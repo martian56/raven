@@ -1,0 +1,49 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 100
+    labels:
+      - type/chore
+    assignees:
+      - martian56
+    commit-message:
+      prefix: build
+
+  - package-ecosystem: npm
+    directory: /raven-vscode
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 100
+    labels:
+      - type/chore
+    assignees:
+      - martian56
+    commit-message:
+      prefix: build
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 100
+    labels:
+      - type/chore
+    assignees:
+      - martian56
+    commit-message:
+      prefix: ci
+
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 100
+    labels:
+      - type/chore
+    assignees:
+      - martian56
+    commit-message:
+      prefix: build
