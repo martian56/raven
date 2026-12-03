@@ -84,7 +84,7 @@ toml = "0.8"
 # Format-preserving rv.toml edits for `rvpm add`.
 toml_edit = "0.22"
 # Content (tree) hashing for the rvpm lock file (rv.lock).
-sha2 = "0.10"
+sha2 = "0.11"
 
 # Every test program links the runtime as a static library. Built without
 # debug info, and optimized, it is about a seventh of the size, and linking the
