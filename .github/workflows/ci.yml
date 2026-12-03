@@ -26,7 +26,7 @@ jobs:
       run:
         working-directory: .
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Format
       run: cargo fmt --check
 
@@ -36,7 +36,7 @@ jobs:
       run:
         working-directory: .
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: Swatinem/rust-cache@v2
     - name: Lint
       run: cargo clippy --workspace --all-targets
@@ -48,7 +48,7 @@ jobs:
         working-directory: .
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: Swatinem/rust-cache@v2
     - name: Build
       run: cargo build --workspace
@@ -61,7 +61,7 @@ jobs:
       run:
         working-directory: .
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: Swatinem/rust-cache@v2
     - name: Build release raven and runtime
       run: |
