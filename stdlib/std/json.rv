@@ -965,7 +965,8 @@ fun json_field(j: JsonValue, key: str) -> Result[JsonValue, Error] {
 // These bottom out field recursion. `int` and float both serialize to a JSON
 // number; an int round-trips through float and loses precision beyond 2^53
 // (the IEEE 754 double mantissa). `bool` maps to a JSON bool, str to a JSON
-// string, list[T] to a JSON array, and Option[T] to null or the inner value.
+// string, list[T] to a JSON array, Option[T] to null or the inner value,
+// dict[str, T] to a JSON object, and a JsonValue to itself.
 
 impl ToJson for int {
     fun to_json(self) -> JsonValue {
@@ -1088,5 +1089,47 @@ fun option_from_json[T: FromJson](j: JsonValue) -> Result[Option[T], Error] {
             var v: T = from_json_value(j)?
             Ok(Some(v))
         }
+    }
+}
+
+impl[T: ToJson] ToJson for dict[str, T] {
+    fun to_json(self) -> JsonValue {
+        let out: dict[str, JsonValue] = {}
+        for (k, v) in self {
+            out[k] = v.to_json()
+        }
+        return JsonValue.Object(out)
+    }
+}
+
+impl[T: FromJson] FromJson for dict[str, T] {
+    fun from_json(j: JsonValue) -> Result[dict[str, T], Error] {
+        return dict_from_json(j)
+    }
+}
+
+fun dict_from_json[T: FromJson](j: JsonValue) -> Result[dict[str, T], Error] {
+    return match j {
+        case Object(fields) {
+            var out: dict[str, T] = {}
+            for (k, v) in fields {
+                let elem: T = from_json_value(v)?
+                out[k] = elem
+            }
+            Ok(out)
+        }
+        case _ { Err(json_error("expected an object")) }
+    }
+}
+
+impl ToJson for JsonValue {
+    fun to_json(self) -> JsonValue {
+        return self
+    }
+}
+
+impl FromJson for JsonValue {
+    fun from_json(j: JsonValue) -> Result[JsonValue, Error] {
+        return Ok(j)
     }
 }

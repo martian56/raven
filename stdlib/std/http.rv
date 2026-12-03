@@ -304,8 +304,8 @@ impl Response {
     }
 
     // 200 with `value` serialized to JSON via its `ToJson` impl (a `@derive(
-    // ToJson)` struct or enum, a list, an Option, or a scalar), with
-    // `Content-Type: application/json`. Chain `.status_code(201)` for Created.
+    // ToJson)` struct or enum, a list, a dict[str, T], a JsonValue, an Option,
+    // or a scalar), with `Content-Type: application/json`. Chain `.status_code(201)` for Created.
     fun json[T: ToJson](value: T) -> Response {
         return Response.with_body(200, stringify(value.to_json())).content_type("application/json")
     }

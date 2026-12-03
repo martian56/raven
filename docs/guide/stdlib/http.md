@@ -520,9 +520,9 @@ the response.
 ### Working with JSON
 
 `Response.json(value)` serializes any value whose type implements
-[`ToJson`](json.md), so a `@derive(ToJson)` class or enum, a `list`, an
-`Option`, or a scalar, and sets `application/json`. No string-building, no manual
-escaping:
+[`ToJson`](json.md), so a `@derive(ToJson)` class or enum, a `list`, a
+`dict[str, T]`, a `JsonValue`, an `Option`, or a scalar, and sets
+`application/json`. No string-building, no manual escaping:
 
 ```rust
 @derive(ToJson, FromJson)
