@@ -27,7 +27,25 @@ fn corpus_dir() -> PathBuf {
 fn ast_dump(src: &str) -> String {
     let tokens = Lexer::new(src, "<t>").tokenize().expect("lex");
     let file = parse(&tokens).expect("parse");
-    pretty_file(&file)
+    strip_gensym_ids(&pretty_file(&file))
+}
+
+// Desugaring numbers its temporaries (`__item3`, `__tuple7`) from a global
+// counter, so two parses of the same text name them differently.
+fn strip_gensym_ids(dump: &str) -> String {
+    let mut out = String::with_capacity(dump.len());
+    let mut rest = dump;
+    while let Some(at) = rest.find("\"__") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let name_len = tail
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(tail.len());
+        out.push_str(&tail[..name_len]);
+        rest = tail[name_len..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    out.push_str(rest);
+    out
 }
 
 #[test]

@@ -516,7 +516,10 @@ fun escape_string(out: str, s: str) -> str {
         } else if b == 9 {
             esc = "\\t"
         } else if b < 32 {
-            esc = __str_concat("\\u00", __str_concat(__str_from_byte(hex_digit(b >> 4)), __str_from_byte(hex_digit(b & 15))))
+            esc = __str_concat(
+                "\\u00",
+                __str_concat(__str_from_byte(hex_digit(b >> 4)), __str_from_byte(hex_digit(b & 15))),
+            )
         } else if b >= 128 {
             // JSON allows raw UTF-8, so a valid sequence passes through; a
             // Raven str can hold arbitrary bytes, and an invalid byte becomes
