@@ -313,7 +313,8 @@ trait FromJson {
 
 `to_json` is an ordinary `self` method; `from_json` is an associated
 function called as `Point.from_json(j)`. Built-in impls cover `int`, `float`,
-`bool`, `str`, `list[T]`, and `Option[T]` so field recursion bottoms out.
+`bool`, `str`, `list[T]`, `Option[T]`, `dict[str, T]` (a JSON object), and
+`JsonValue` itself, so field recursion bottoms out.
 An `int` round-trips through `float` (JSON has one number type) and loses
 precision beyond 2^53; a number decodes back to `int` by truncation toward
 zero.
