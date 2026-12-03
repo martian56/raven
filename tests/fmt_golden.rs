@@ -41,8 +41,12 @@ fn strip_gensym_ids(dump: &str) -> String {
         let name_len = tail
             .find(|c: char| !c.is_ascii_alphabetic())
             .unwrap_or(tail.len());
-        out.push_str(&tail[..name_len]);
-        rest = tail[name_len..].trim_start_matches(|c: char| c.is_ascii_digit());
+        let name = &tail[..name_len];
+        out.push_str(name);
+        rest = &tail[name_len..];
+        if name == "item" || name == "tuple" {
+            rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        }
     }
     out.push_str(rest);
     out
