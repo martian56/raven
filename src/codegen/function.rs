@@ -1201,6 +1201,10 @@ fn emit_binop(
             builder.ins().fdiv(l, r)
         }
         MirBinOp::FloorDiv => {
+            // Floor division by 2^k is an arithmetic shift, negative x included.
+            if let Some(k) = const_pow2_shift(builder, rhs, ty) {
+                return builder.ins().sshr_imm_u(lhs, k);
+            }
             emit_div_guard(cx, builder, lhs, rhs, "division by zero");
             let q = builder.ins().sdiv(lhs, rhs);
             let r = builder.ins().srem(lhs, rhs);
@@ -1208,6 +1212,10 @@ fn emit_binop(
             builder.ins().isub(q, below)
         }
         MirBinOp::Mod => {
+            // With a positive divisor 2^k the floor modulo is the low k bits.
+            if let Some(k) = const_pow2_shift(builder, rhs, ty) {
+                return builder.ins().band_imm_u(lhs, (1i64 << k) - 1);
+            }
             emit_zero_guard(cx, builder, rhs, "modulo by zero");
             // `x % -1` is 0 for every x, so divide by 1 instead and never hit
             // the trapping `MIN % -1`.
@@ -2143,10 +2151,17 @@ fn emit_sign_mismatch(
     ty: types::Type,
 ) -> Value {
     let zero = builder.ins().iconst(ty, 0);
-    let nonzero = builder.ins().icmp(IntCC::NotEqual, r, zero);
-    let signs = builder.ins().bxor(r, rhs);
-    let differ = builder.ins().icmp(IntCC::SignedLessThan, signs, zero);
-    let both = builder.ins().band(nonzero, differ);
+    // A constant divisor fixes its sign, so only the remainder's sign matters.
+    let both = match const_int(builder, rhs) {
+        Some(d) if d > 0 => builder.ins().icmp(IntCC::SignedLessThan, r, zero),
+        Some(d) if d < 0 => builder.ins().icmp(IntCC::SignedGreaterThan, r, zero),
+        _ => {
+            let nonzero = builder.ins().icmp(IntCC::NotEqual, r, zero);
+            let signs = builder.ins().bxor(r, rhs);
+            let differ = builder.ins().icmp(IntCC::SignedLessThan, signs, zero);
+            builder.ins().band(nonzero, differ)
+        }
+    };
     if ty.bits() > 8 {
         builder.ins().uextend(ty, both)
     } else {
@@ -2189,6 +2204,16 @@ fn emit_div_guard(
     let nonzero = builder.ins().icmp(IntCC::NotEqual, rhs, zero);
     emit_status_check(cx, builder, nonzero, zero_msg);
     emit_min_neg_one_check(cx, builder, lhs, rhs, ty);
+}
+
+/// `k` when `v` is the constant `2^k` and fits a positive value of `ty`.
+fn const_pow2_shift(builder: &FunctionBuilder<'_>, v: Value, ty: types::Type) -> Option<i64> {
+    let d = const_int(builder, v)?;
+    if d <= 0 || d.count_ones() != 1 {
+        return None;
+    }
+    let k = d.trailing_zeros();
+    (k + 1 < ty.bits()).then_some(k as i64)
 }
 
 /// The integer constant `v` was defined as, when it comes from an `iconst`.

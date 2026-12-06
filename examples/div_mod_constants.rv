@@ -1,0 +1,20 @@
+// Floor division and modulo by constant divisors, including powers of two,
+// which compile to a shift or a mask. Results follow the divisor's sign.
+fun main() {
+    let xs = [-17, -16, -9, -8, -1, 0, 1, 7, 8, 9, 16, 17]
+    for x in xs {
+        print(x, x div 1, x div 2, x div 8, x div 16, x % 1, x % 2, x % 8, x % 16)
+    }
+    for x in xs {
+        print(x, x div 3, x div 10, x % 3, x % 10, x div -4, x % -4, x div -3, x % -3)
+    }
+    let big = 4611686018427387904
+    print(big div 2, big % 2, -big div 4, -big % 4)
+    let min = -9223372036854775807 - 1
+    print(min div 2, min % 2, min div 4611686018427387904, min % 4611686018427387904)
+    var s = 0
+    for i in range(1000) {
+        s += i div 4 + i % 8 + (i - 500) div 8 + (i - 500) % 16
+    }
+    print(s)
+}
