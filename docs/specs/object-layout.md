@@ -72,6 +72,13 @@ Field offsets on 64-bit:
   the reference count, and the last one frees the buffer. Static string
   literals never set the bit, and code outside the runtime only reads
   `len` and `bytes`.
+* Bit 30 of `header.cap` marks bytes stored inline after the header, and
+  bit 29 marks a string whose bytes are all ASCII, so character indexing
+  can use byte offsets. The bit is set when a string is built from ASCII
+  bytes, carried through concatenation, set by the compiler on ASCII
+  literals, and otherwise cached on first character access; a clear bit
+  means "not known". The capacity is `cap` with bits 29 to 31 masked off,
+  so a string is at most 512 MiB.
 
 ## List
 
