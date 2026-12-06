@@ -29,6 +29,40 @@ impl Clone for Expr {
     }
 }
 
+impl Drop for Expr {
+    fn drop(&mut self) {
+        let kind = std::mem::replace(&mut self.kind, ExprKind::Bool(false));
+        crate::stack::guard(move || drop(kind));
+    }
+}
+
+impl Expr {
+    /// The node's kind, taken out of it. `Expr` implements `Drop`, so its
+    /// fields cannot be moved out directly.
+    pub fn into_kind(mut self) -> ExprKind {
+        std::mem::replace(&mut self.kind, ExprKind::Bool(false))
+    }
+
+    /// This expression as a call argument.
+    pub fn into_arg(self) -> Arg {
+        if !matches!(self.kind, ExprKind::NamedArg { .. }) {
+            return Arg::Positional(self);
+        }
+        let span = self.span.clone();
+        match self.into_kind() {
+            ExprKind::NamedArg { name, value } => Arg::Named(name, *value, span),
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// A call argument: `name: value` with the argument's span, or a plain
+/// expression.
+pub enum Arg {
+    Named(String, Expr, Span),
+    Positional(Expr),
+}
+
 impl PartialEq for Expr {
     fn eq(&self, other: &Self) -> bool {
         crate::stack::guard(|| self.kind == other.kind && self.span == other.span)

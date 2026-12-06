@@ -4,7 +4,7 @@
 
 use crate::ast::visit;
 use crate::ast::{
-    BinaryOp, Block, Decl, DeclKind, ElseBranch, Expr, ExprKind, File, GenericParam, Impl,
+    Arg, BinaryOp, Block, Decl, DeclKind, ElseBranch, Expr, ExprKind, File, GenericParam, Impl,
     MatchArm, Pattern, PatternKind, Stmt, StmtKind, Type, TypeKind, TypePath, TypePathSegment,
     VariantPayload,
 };
@@ -300,15 +300,13 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
                 ExprKind::Int(b.pow(*e as u32))
             }
             (ExprKind::Float(b), ExprKind::Float(e)) => ExprKind::Float(b.powf(*e)),
-            _ => {
-                method(
-                    *lhs,
-                    "pow",
-                    vec![*rhs],
-                    &span.in_copy(crate::span::next_copy_id()),
-                )
-                .kind
-            }
+            _ => method(
+                *lhs,
+                "pow",
+                vec![*rhs],
+                &span.in_copy(crate::span::next_copy_id()),
+            )
+            .into_kind(),
         },
         ExprKind::Binary {
             op: op @ (BinaryOp::In | BinaryOp::NotIn),
@@ -322,7 +320,7 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
                 &span.in_copy(crate::span::next_copy_id()),
             );
             if op == BinaryOp::In {
-                call.kind
+                call.into_kind()
             } else {
                 ExprKind::Unary {
                     op: crate::ast::UnaryOp::Not,
@@ -383,14 +381,14 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
                 kind: ExprKind::Int(k),
                 span: s.in_copy(crate::span::next_copy_id()),
             };
-            method(*receiver, "__from_end", vec![arg], &s).kind
+            method(*receiver, "__from_end", vec![arg], &s).into_kind()
         }
         ExprKind::Index { receiver, index } if matches!(index.kind, ExprKind::Range { .. }) => {
             let ExprKind::Range {
                 start,
                 end,
                 inclusive,
-            } = index.kind
+            } = index.into_kind()
             else {
                 unreachable!()
             };
@@ -416,7 +414,7 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
                 vec![*start, end],
                 &span.in_copy(crate::span::next_copy_id()),
             )
-            .kind
+            .into_kind()
         }
         ExprKind::Comprehension {
             kind,
@@ -441,7 +439,7 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
                 Vec::new(),
                 &span.in_copy(crate::span::next_copy_id()),
             )
-            .kind
+            .into_kind()
         }
         ExprKind::Tuple(items) if items.is_empty() => ExprKind::Block(empty_block(&span)),
         ExprKind::Tuple(items) => ExprKind::Call {
@@ -697,15 +695,15 @@ fn lower_let_tuple(b: &mut Block) -> Result<(), RavenError> {
     for stmt in std::mem::take(&mut b.stmts) {
         match stmt.kind {
             StmtKind::Assign {
-                target:
-                    Expr {
-                        kind: ExprKind::Call { callee, args },
-                        ..
-                    },
+                target,
                 op: crate::ast::AssignOp::Assign,
                 value,
-            } if matches!(&callee.kind, ExprKind::Ident { name, .. } if name.starts_with("Tuple")) =>
+            } if matches!(&target.kind, ExprKind::Call { callee, .. }
+                if matches!(&callee.kind, ExprKind::Ident { name, .. } if name.starts_with("Tuple"))) =>
             {
+                let ExprKind::Call { args, .. } = target.into_kind() else {
+                    unreachable!()
+                };
                 // `(a, b) = (b, a)`: evaluate the right side once, then assign
                 // each part.
                 let tmp = format!("__swap${}", crate::span::next_copy_id());
@@ -1088,10 +1086,17 @@ fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) {
         let mut end = None;
         let mut values = Vec::new();
         for a in std::mem::take(args) {
-            match a.kind {
-                ExprKind::NamedArg { name, value } if name == "sep" => sep = Some(*value),
-                ExprKind::NamedArg { name, value } if name == "end" => end = Some(*value),
-                _ => values.push(a),
+            match a.into_arg() {
+                Arg::Named(name, value, _) if name == "sep" => sep = Some(value),
+                Arg::Named(name, value, _) if name == "end" => end = Some(value),
+                Arg::Named(name, value, span) => values.push(Expr {
+                    kind: ExprKind::NamedArg {
+                        name,
+                        value: Box::new(value),
+                    },
+                    span,
+                }),
+                Arg::Positional(a) => values.push(a),
             }
         }
         let lit = |t: &str| Expr {

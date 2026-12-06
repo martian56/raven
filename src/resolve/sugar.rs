@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use crate::ast::respan::Respan;
 use crate::ast::visit;
 use crate::ast::{
-    Block, Decl, DeclKind, Expr, ExprKind, FieldInit, Function, ImportSource, Param, Stmt,
+    Arg, Block, Decl, DeclKind, Expr, ExprKind, FieldInit, Function, ImportSource, Param, Stmt,
     StmtKind, StructField,
 };
 use crate::error::{RavenError, ResolveError};
@@ -675,22 +675,22 @@ fn construct(
     let mut base: Option<Expr> = None;
     let mut positional = 0usize;
     for a in args.drain(..) {
-        match a.kind {
-            ExprKind::NamedArg { name: n, value } if n == ".." => base = Some(*value),
-            ExprKind::NamedArg { name: n, value } => {
+        match a.into_arg() {
+            Arg::Named(n, value, _) if n == ".." => base = Some(value),
+            Arg::Named(n, value, at) => {
                 if !fields.iter().any(|f| f.name == n) {
-                    return Err(bad(format!("`{name}` has no field `{n}`"), &a.span));
+                    return Err(bad(format!("`{name}` has no field `{n}`"), &at));
                 }
                 if inits.iter().any(|i| i.name == n) {
-                    return Err(bad(format!("field `{n}` is given twice"), &a.span));
+                    return Err(bad(format!("field `{n}` is given twice"), &at));
                 }
                 inits.push(FieldInit {
                     name: n,
-                    value: *value,
-                    span: a.span,
+                    value,
+                    span: at,
                 });
             }
-            _ => {
+            Arg::Positional(a) => {
                 let Some(f) = fields.get(positional) else {
                     return Err(bad(
                         format!(
@@ -788,17 +788,17 @@ fn order_args(
     let mut slots: Vec<Option<Expr>> = vec![None; params.len()];
     let mut positional = 0usize;
     for a in args.drain(..) {
-        match a.kind {
-            ExprKind::NamedArg { name, value } => {
+        match a.into_arg() {
+            Arg::Named(name, value, at) => {
                 let Some(i) = params.iter().position(|p| p.name == name) else {
-                    return Err(bad(format!("`{fname}` has no parameter `{name}`"), &a.span));
+                    return Err(bad(format!("`{fname}` has no parameter `{name}`"), &at));
                 };
                 if slots[i].is_some() {
-                    return Err(bad(format!("argument `{name}` is given twice"), &a.span));
+                    return Err(bad(format!("argument `{name}` is given twice"), &at));
                 }
-                slots[i] = Some(*value);
+                slots[i] = Some(value);
             }
-            _ => {
+            Arg::Positional(a) => {
                 if slots.get(positional).is_some_and(|s| s.is_some()) {
                     return Err(bad(
                         format!(

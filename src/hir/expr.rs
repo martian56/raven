@@ -34,6 +34,13 @@ impl Clone for HirExpr {
     }
 }
 
+impl Drop for HirExpr {
+    fn drop(&mut self) {
+        let kind = std::mem::replace(&mut self.kind, HirExprKind::Unit);
+        crate::stack::guard(move || drop(kind));
+    }
+}
+
 impl std::fmt::Debug for HirExpr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         crate::stack::guard(|| {
