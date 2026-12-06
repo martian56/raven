@@ -13,21 +13,28 @@ on:
         default: '0.0.0-dev'
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   # Build per target. Each job produces a tarball or zip plus the native
-  # installer for its platform. The raven_runtime static library is placed
-  # next to the binaries in every artifact so the installed compiler locates
-  # it when linking user programs without any environment configuration. The
-  # standard library is embedded in the binaries via include_str!, so no
-  # .rv files are shipped as separate assets.
+  # installer for its platform and uploads them as workflow artifacts only.
+  # Nothing is published until every smoke job has passed. The raven_runtime
+  # static library ships with the binaries so the installed compiler finds it
+  # without any environment configuration. The standard library is embedded
+  # in the binaries via include_str!, so no .rv files ship separately.
   build:
     name: build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERT_BASE64 != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -40,16 +47,13 @@ jobs:
             target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Resolve version
         id: version
         shell: bash
         env:
           # Pass the dispatch input through the environment, not string
-          # interpolation, so a value with a quote or command separator cannot
-          # break out of the assignment and run as shell.
+          # interpolation, so a crafted value cannot run as shell.
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
           if [ "${{ github.ref_type }}" = "tag" ]; then
@@ -57,40 +61,47 @@ jobs:
           else
             v="${INPUT_VERSION}"
           fi
-          # Accept only `X.Y.Z` with an optional `-prerelease` suffix: the MSI
-          # ProductVersion must be numeric `X.Y.Z` and only a `-...` suffix is
-          # stripped later, so reject other shapes (build metadata, underscores)
-          # here instead of failing deep in cargo wix. This also rejects any
-          # value crafted to escape a later shell or PowerShell assignment.
-          if ! [[ "$v" =~ ^[0-9]+(\.[0-9]+){2}(-[0-9A-Za-z.-]+)?$ ]]; then
+          # Accept only X.Y.Z with an optional -prerelease suffix.
+          if ! [[ "$v" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "invalid release version: $v" >&2
             exit 1
           fi
+          # An MSI ProductVersion is numeric: major and minor up to 255, build
+          # up to 65535.
+          if (( BASH_REMATCH[1] > 255 || BASH_REMATCH[2] > 255 || BASH_REMATCH[3] > 65535 )); then
+            echo "version $v does not fit an MSI ProductVersion" >&2
+            exit 1
+          fi
           echo "value=$v" >> "$GITHUB_OUTPUT"
+          echo "msi=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}" >> "$GITHUB_OUTPUT"
           echo "Resolved version: $v"
 
       - name: Install Rust target
         run: rustup target add ${{ matrix.target }}
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
       - name: Build release
         run: |
-          cargo build --release --target ${{ matrix.target }}
-          cargo build --release --target ${{ matrix.target }} -p raven-runtime
+          cargo build --release --locked --target ${{ matrix.target }}
+          cargo build --release --locked --target ${{ matrix.target }} -p raven-runtime
 
-      - name: Stage tarball (Unix)
+      - name: Strip runtime debug info (Linux)
+        if: runner.os != 'Windows'
+        run: strip --strip-debug target/${{ matrix.target }}/release/libraven_runtime.a
+
+      - name: Stage tarball (Linux)
         if: runner.os != 'Windows'
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: |
-          v="$VERSION"
-          dir="raven-$v-${{ matrix.target }}"
+          dir="raven-$VERSION-${{ matrix.target }}"
           bindir="target/${{ matrix.target }}/release"
           mkdir -p "stage/$dir"
-          cp "$bindir/raven" "stage/$dir/"
-          cp "$bindir/rvpm" "stage/$dir/"
-          cp "$bindir/libraven_runtime.a" "stage/$dir/"
-          cp README.md "stage/$dir/" || true
+          cp "$bindir/raven" "$bindir/rvpm" "$bindir/libraven_runtime.a" README.md "stage/$dir/"
           cat > "stage/$dir/LAYOUT.txt" <<'EOF'
           Raven toolchain layout.
 
@@ -111,14 +122,10 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: |
-          $v = $env:VERSION
-          $dir = "raven-$v-${{ matrix.target }}"
+          $dir = "raven-$env:VERSION-${{ matrix.target }}"
           $bindir = "target/${{ matrix.target }}/release"
           New-Item -ItemType Directory -Force -Path "stage/$dir" | Out-Null
-          Copy-Item "$bindir/raven.exe" "stage/$dir/"
-          Copy-Item "$bindir/rvpm.exe" "stage/$dir/"
-          Copy-Item "$bindir/raven_runtime.lib" "stage/$dir/"
-          if (Test-Path README.md) { Copy-Item README.md "stage/$dir/" }
+          Copy-Item "$bindir/raven.exe", "$bindir/rvpm.exe", "$bindir/raven_runtime.lib", README.md "stage/$dir/"
           $layout = @'
           Raven toolchain layout.
 
@@ -132,56 +139,69 @@ jobs:
           binaries, so no .rv files ship separately.
           '@
           Set-Content -Path "stage/$dir/LAYOUT.txt" -Value $layout -Encoding ascii
-          Compress-Archive -Path "stage/$dir/*" -DestinationPath "$dir.zip" -Force
+          # Archive the folder itself so the zip unpacks into one top-level
+          # directory, like the tarball.
+          Compress-Archive -Path "stage/$dir" -DestinationPath "$dir.zip" -Force
+
+      - name: Install Linux packaging tools
+        if: runner.os != 'Windows'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb@3.8.0,cargo-generate-rpm@0.21.1
 
       - name: Build Linux packages
-        if: matrix.name == 'linux-x86_64'
+        if: runner.os != 'Windows'
         shell: bash
         run: |
-          cargo install cargo-deb --locked || cargo install cargo-deb
-          cargo install cargo-generate-rpm --locked || cargo install cargo-generate-rpm
           # cargo-deb and cargo-generate-rpm read assets from target/release,
           # so mirror the target-specific artifacts there.
           mkdir -p target/release
-          cp target/${{ matrix.target }}/release/raven target/release/raven
-          cp target/${{ matrix.target }}/release/rvpm target/release/rvpm
-          cp target/${{ matrix.target }}/release/libraven_runtime.a target/release/libraven_runtime.a
+          for f in raven rvpm libraven_runtime.a; do
+            cp "target/${{ matrix.target }}/release/$f" "target/release/$f"
+          done
           cargo deb --no-build --no-strip
           cargo generate-rpm
+
+      - name: Install cargo-wix
+        if: runner.os == 'Windows'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-wix@0.3.9
 
       - name: Build Windows MSI
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.value }}
+          MSI_VERSION: ${{ steps.version.outputs.msi }}
         run: |
           choco install wixtoolset --version 3.14.0 --allow-downgrade --yes
-          cargo install cargo-wix --locked
-          $v = $env:VERSION
-          # An MSI ProductVersion must be numeric (X.Y.Z), so strip any
-          # prerelease suffix (for example 2.0.0-rc1 becomes 2.0.0). The
-          # filename keeps the full version label.
-          $msiVersion = ($v -split '-')[0]
-          # cargo-wix derives the installer version from Cargo.toml; pass the
-          # release version explicitly so the MSI matches the tag.
+          # The ProductVersion drops any prerelease suffix, so 3.9.0-rc.1 and
+          # 3.9.0 share 3.9.0. wix/main.wxs allows same-version upgrades, so
+          # the final release still replaces an installed release candidate.
           # The workspace has more than one package, so name the one to
-          # package (the `raven` binary crate); cargo-wix otherwise errors
-          # with "Workspace detected. Please pass a package name."
+          # package; cargo-wix otherwise errors with "Workspace detected".
           cargo wix -p raven --no-build --nocapture --target ${{ matrix.target }} `
-            --install-version $msiVersion --output "target/wix/raven-$v-${{ matrix.target }}.msi"
+            --install-version $env:MSI_VERSION --output "target/wix/raven-$env:VERSION-${{ matrix.target }}.msi"
 
-      - name: Sign Windows MSI (optional)
-        if: ${{ runner.os == 'Windows' && env.WINDOWS_CERT_BASE64 != '' }}
+      - name: Sign Windows MSI
+        if: runner.os == 'Windows' && env.HAS_WINDOWS_CERT == 'true'
         shell: pwsh
         env:
           WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          Write-Host "Signing the MSI with the provided Authenticode certificate."
-          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
-          $msi = Get-ChildItem target/wix/*.msi | Select-Object -First 1
-          & signtool sign /f "$env:RUNNER_TEMP\cert.pfx" /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $msi.FullName
-
+          $pfx = "$env:RUNNER_TEMP\cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+          try {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            $msi = Get-ChildItem target/wix/*.msi | Select-Object -First 1
+            & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $msi.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item $pfx -Force
+          }
 
       - name: Collect artifacts
         shell: bash
@@ -198,13 +218,169 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: dist/*
+          if-no-files-found: error
           retention-days: 7
 
-      - name: Upload to release
-        if: github.ref_type == 'tag'
+  # Each smoke job installs one artifact the way a user would, then builds and
+  # runs the programs in .github/smoke (hello world plus FFI struct, callback
+  # and variadic calls) without RAVEN_RUNTIME_LIB, so the compiler has to find
+  # its runtime library through the installed layout.
+  smoke-archive:
+    name: smoke ${{ matrix.name }} archive
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            # The build baseline, to confirm the binary runs on its glibc.
+            os: ubuntu-22.04
+            archive: tar.gz
+          - name: windows-x86_64
+            os: windows-latest
+            archive: zip
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/smoke
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist
+
+      - name: Extract
+        shell: bash
+        run: |
+          mkdir extracted
+          if [ "${{ matrix.archive }}" = zip ]; then
+            unzip -q dist/*.zip -d extracted
+          else
+            tar -xzf dist/*.tar.gz -C extracted
+          fi
+          dirs=(extracted/*/)
+          if [ "${#dirs[@]}" -ne 1 ]; then
+            echo "expected one top-level folder in the archive" >&2
+            ls -R extracted
+            exit 1
+          fi
+          bin="$PWD/${dirs[0]%/}"
+          if command -v cygpath >/dev/null; then bin="$(cygpath -w "$bin")"; fi
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Smoke test
+        shell: bash
+        run: bash .github/smoke/run.sh
+
+  smoke-deb:
+    name: smoke linux-x86_64 deb
+    needs: build
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/smoke
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist
+
+      - name: Install the package
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ./dist/*.deb
+
+      - name: Smoke test
+        shell: bash
+        run: bash .github/smoke/run.sh
+
+  smoke-rpm:
+    name: smoke linux-x86_64 rpm
+    needs: build
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/smoke
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist
+
+      - name: Install the package
+        run: dnf install -y ./dist/*.rpm
+
+      - name: Smoke test
+        shell: bash
+        run: bash .github/smoke/run.sh
+
+  smoke-msi:
+    name: smoke windows-x86_64 msi
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/smoke
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x86_64
+          path: dist
+
+      - name: Install the package
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem dist/*.msi | Select-Object -First 1).FullName
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/l*v', 'msi.log') -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            Get-Content msi.log -Tail 50
+            exit $p.ExitCode
+          }
+          # The installer adds its bin directory to the machine PATH, which
+          # this session does not see; add it for the next step.
+          "$env:ProgramFiles\Raven\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Smoke test
+        shell: bash
+        run: bash .github/smoke/run.sh
+
+  # Publish only after every artifact passed its smoke test, from one job, so
+  # the release is created once with every asset and its checksums.
+  publish:
+    name: publish
+    needs: [build, smoke-archive, smoke-deb, smoke-rpm, smoke-msi]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           name: Raven ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
           # The categorized "What's Changed" and "New Contributors"
           # sections are appended below this body. Categories come from
           # .github/release.yml.
@@ -218,103 +394,9 @@ jobs:
             - Linux: `.deb`, `.rpm`, or `.tar.gz`
             - Windows: `.msi` or `.zip`
 
-            Each one installs the `raven` compiler and the `rvpm` package manager. Compiling a program also needs a C linker (the MSVC build tools on Windows, `cc` or `clang` on Linux).
+            Each one installs the `raven` compiler and the `rvpm` package manager. Compiling a program also needs a C linker (the MSVC build tools on Windows, `cc` or `clang` on Linux). `SHA256SUMS` lists the checksum of every asset.
 
             The full changelog is in [CHANGELOG.md](https://github.com/martian56/raven/blob/main/CHANGELOG.md), and the docs are at [martian56.github.io/raven](https://martian56.github.io/raven/).
           generate_release_notes: true
           files: dist/*
-          fail_on_unmatched_files: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  # Install or extract each produced artifact on a clean runner, then compile
-  # and run a hello-world program with the installed toolchain. This proves the
-  # artifact ships a usable compiler that can find its runtime library and link.
-  smoke:
-    name: smoke ${{ matrix.name }}
-    needs: build
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x86_64
-            # Smoke-test on the build baseline (22.04) to confirm the
-            # binary runs against its target glibc.
-            os: ubuntu-22.04
-          - name: windows-x86_64
-            os: windows-latest
-    steps:
-      - name: Download artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ matrix.name }}
-          path: dist
-
-      - name: Smoke test (Unix tarball)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -e
-          tar -xzf dist/*.tar.gz
-          dir="$(find . -maxdepth 1 -type d -name 'raven-*' | head -n1)"
-          export PATH="$PWD/$dir:$PATH"
-          export RAVEN_RUNTIME_LIB="$PWD/$dir/libraven_runtime.a"
-          printf 'fun main() { print("hello") }\n' > hello.rv
-          raven build hello.rv -o hello
-          out="$(./hello)"
-          echo "program output: $out"
-          test "$out" = "hello"
-          # FFI: a 16-byte @repr(C) struct returned by value, exercising the
-          # by-value struct ABI for this target (two registers on System V).
-          # lldiv is in the C runtime on every platform.
-          printf '@repr(C)\nclass D { quot: CLong, rem: CLong }\nextern "C" { fun lldiv(numer: CLong, denom: CLong) -> D }\nfun main() {\n  let r = lldiv(17, 5)\n  print(r.quot)\n  print(r.rem)\n}\n' > ffi.rv
-          raven build ffi.rv -o ffi
-          ffi_out="$(./ffi | tr '\n' ',')"
-          echo "ffi struct-by-value output: $ffi_out"
-          test "$ffi_out" = "3,2,"
-          # FFI: a 16-byte float struct by value, exercising the float
-          # register classification (two SSE registers on System V). The
-          # fixtures ship in libraven_runtime.
-          printf '@repr(C)\nclass V2 { x: CDouble, y: CDouble }\nextern "C" {\n  fun raven_ffi_make_vec2d(x: CDouble, y: CDouble) -> V2\n  fun raven_ffi_vec2d_sum(v: V2) -> CDouble\n}\nfun main() {\n  let v = raven_ffi_make_vec2d(10.0, 20.0)\n  print(raven_ffi_vec2d_sum(v))\n}\n' > ffif.rv
-          raven build ffif.rv -o ffif
-          ffif_out="$(./ffif)"
-          echo "ffi float-struct output: $ffif_out"
-          test "$ffif_out" = "30.0"
-          # FFI: a capturing Raven closure passed as a C callback through a
-          # generated trampoline (userdata-last); the fixture calls back in.
-          printf 'extern "C" {\n  fun raven_ffi_apply_cb(cb: CFnPtr, data: CPtr[()], x: CLong) -> CLong\n}\nfun run(base: CLong) {\n  let add = (x: CLong) -> CLong => x + base\n  print(raven_ffi_apply_cb(add, add, 5))\n}\nfun main() {\n  run(100)\n}\n' > fficb.rv
-          raven build fficb.rv -o fficb
-          fficb_out="$(./fficb)"
-          echo "ffi callback output: $fficb_out"
-          test "$fficb_out" = "105"
-          # FFI: a 24-byte struct by value, over two registers (System V passes
-          # it in memory on the stack, Windows x64 by reference).
-          printf '@repr(C)\nclass Big { a: CLong, b: CLong, c: CLong }\nextern "C" {\n  fun raven_ffi_make_big(a: CLong, b: CLong, c: CLong) -> Big\n  fun raven_ffi_big_sum(v: Big) -> CLong\n}\nfun main() {\n  let g = raven_ffi_make_big(10, 20, 30)\n  print(raven_ffi_big_sum(g))\n}\n' > ffibig.rv
-          raven build ffibig.rv -o ffibig
-          ffibig_out="$(./ffibig)"
-          echo "ffi large-struct output: $ffibig_out"
-          test "$ffibig_out" = "60"
-          # FFI: a variadic C call (printf), dispatched through call_indirect
-          # with a per-call signature. printf links via legacy_stdio on MSVC.
-          printf 'extern "C" {\n  fun printf(fmt: CStr, ...) -> CInt\n}\nfun main() {\n  let _ = printf(c"%%d-%%s\\n", 7, c"ok")\n}\n' > ffivar.rv
-          raven build ffivar.rv -o ffivar
-          ffivar_out="$(./ffivar)"
-          echo "ffi variadic output: $ffivar_out"
-          test "$ffivar_out" = "7-ok"
-
-      - name: Smoke test (Windows zip)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $zip = Get-ChildItem dist/*.zip | Select-Object -First 1
-          Expand-Archive -Path $zip.FullName -DestinationPath extracted -Force
-          $bin = (Get-ChildItem extracted -Directory | Select-Object -First 1).FullName
-          if (-not $bin) { $bin = "extracted" }
-          $env:PATH = "$bin;$env:PATH"
-          $env:RAVEN_RUNTIME_LIB = "$bin\raven_runtime.lib"
-          Set-Content -Path hello.rv -Value 'fun main() { print("hello") }' -Encoding ascii
-          & "$bin\raven.exe" build hello.rv -o hello.exe
-          $out = (& ".\hello.exe")
-          Write-Host "program output: $out"
-          if ($out -ne "hello") { exit 1 }
+          fail_on_unmatched_files: true
