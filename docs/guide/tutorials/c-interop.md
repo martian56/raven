@@ -108,6 +108,10 @@ fun compare(a: CPtr[CInt], b: CPtr[CInt]) -> CInt {
 // qsort(buf, 5, 4, compare)
 ```
 
+The subtraction keeps the example short; it overflows when the two values are
+far apart (for example `INT_MIN` and `INT_MAX`), so a comparator over
+arbitrary input should compare the values instead.
+
 A **capturing closure** also works, through a generated trampoline. Because the
 closure carries an environment, you pass it to the C function's callback slot
 *and* to its `userdata` slot (a `CPtr[()]`); C threads the closure back to the

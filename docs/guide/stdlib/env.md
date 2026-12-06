@@ -143,7 +143,8 @@ fun main() {
 
 ### `os_name() -> str`
 
-The target operating system: `"windows"` or `"linux"`.
+The target operating system: `"windows"` or `"linux"` on the release targets.
+A source build for another system returns `"unknown"`.
 
 ### `arch() -> str`
 

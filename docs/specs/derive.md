@@ -221,8 +221,9 @@ bottoms out on: `int`, `float`, `bool`, `str`, `list[T]`, `Option[T]`,
 `dict[str, T]` (for a `T` that is itself `ToJson`/`FromJson`), and
 `JsonValue`. `int` and `float` both serialize to a JSON number; `bool` to a
 JSON bool; `str` to a JSON string; `list[T]` to a JSON array; `Option[T]` to
-`null` or the inner value; `dict[str, T]` to a JSON object in insertion
-order; and `JsonValue` to itself, so a field can hold arbitrary JSON. An `int`
+`null` or the inner value; `dict[str, T]` to a JSON object in the dict's
+iteration order (insertion order until a key is removed, which can move the
+last entry into the freed slot); and `JsonValue` to itself, so a field can hold arbitrary JSON. An `int`
 round-trips through `float` (JSON has one number type) and loses precision
 beyond 2^53, the IEEE 754 double mantissa. The derive only generates impls for user
 classes and enums; it never generates impls for the built-in types.

@@ -949,7 +949,9 @@ Runtime reflection works over a value whose type is not known statically.
 `type_name_of(a)` reads its runtime type name, `field_names_of(a)` lists
 its class fields, `get_field(a, name)` reads one field back as an
 `Option[Any]`, and `cast[T](a)` recovers a concrete value as an
-`Option[T]` (`None` for the wrong `T`).
+`Option[T]` (`None` for the wrong `T`). A field whose declared type is a
+type parameter, such as `value: T` in `Box[T]`, is not yet boxed with its
+concrete type, so `cast` on it returns `None`.
 
 ```rust
 class User { id: int, name: str }
