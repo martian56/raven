@@ -623,6 +623,38 @@ impl<'a, 'b> Checker<'a, 'b> {
         }
     }
 
+    /// Report `let (a, b) = value` when `value` is not a tuple of that many
+    /// elements. The temporary becomes `Error` so the per-element reads do
+    /// not add follow-on errors.
+    fn check_destructure_arity(&mut self, n: usize, ty: Ty, span: &Span) -> Ty {
+        let resolved = self.infer.resolve(&ty);
+        let actual = match resolved.strip_self() {
+            Ty::Struct { name, args, .. }
+                if name
+                    .strip_prefix("Tuple")
+                    .and_then(|k| k.parse::<usize>().ok())
+                    == Some(args.len()) =>
+            {
+                Some(args.len())
+            }
+            Ty::Var(_) | Ty::Error | Ty::Param(_) => return ty,
+            _ => None,
+        };
+        if actual == Some(n) {
+            return ty;
+        }
+        let msg = match actual {
+            Some(k) => format!(
+                "this pattern has {n} elements, but the value is a tuple of {k}: `{resolved}`"
+            ),
+            None => {
+                format!("this pattern has {n} elements, but the value is `{resolved}`, not a tuple")
+            }
+        };
+        self.push_error(RavenError::ty(TypeError::Custom(msg), span.clone()));
+        Ty::Error
+    }
+
     /// Whether `concrete` has a trait impl for the trait named `trait_name`.
     /// Used to validate a `dyn Trait` unsizing coercion. The match is by
     /// the implementing type's identity (ignoring `Self` wrappers) and the
@@ -790,8 +822,12 @@ impl<'a, 'b> Checker<'a, 'b> {
                 if b.trait_name == "Iterator" {
                     continue;
                 }
+                // The head check alone lets `list[(str, int)]` through a
+                // `ToJson` bound because `list[T]` has an impl; the full check
+                // also requires the impl's own bounds on the element type.
                 if first_err.is_none()
-                    && !super::wf::type_constructor_has_impl(self.env, &resolved, &b.trait_name)
+                    && (!super::wf::type_constructor_has_impl(self.env, &resolved, &b.trait_name)
+                        || !implements_trait_in(self.env, &resolved, &b.trait_name, 0))
                 {
                     first_err = Some(
                         RavenError::ty(
@@ -932,7 +968,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 unreachable!("surface syntax is desugared after parsing")
             }
             StmtKind::Let {
-                name: _,
+                name,
                 ty,
                 init,
                 mutable,
@@ -981,6 +1017,10 @@ impl<'a, 'b> Checker<'a, 'b> {
                         // fresh inference variable to defer the type.
                         Ty::Var(self.infer.fresh(stmt.span.clone()))
                     }
+                };
+                let final_ty = match destructure_arity(name) {
+                    Some(n) => self.check_destructure_arity(n, final_ty, &stmt.span),
+                    None => final_ty,
                 };
                 self.locals
                     .insert(BindingKey::local(&stmt.span), final_ty.clone());
@@ -4297,6 +4337,13 @@ fn structural_match(decl: &Ty, concrete: &Ty, out: &mut HashMap<ParamId, Ty>) ->
         }
         (a, b) => a == b,
     }
+}
+
+/// The element count of a tuple-destructuring temporary (`__tuple$<id>$<n>`,
+/// minted by the desugarer), or `None` for any other name.
+fn destructure_arity(name: &str) -> Option<usize> {
+    let rest = name.strip_prefix("__tuple$")?;
+    rest.rsplit_once('$')?.1.parse().ok()
 }
 
 fn missing_return(ret: &Ty, span: &Span) -> RavenError {

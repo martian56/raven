@@ -247,8 +247,13 @@ pub fn check_file_all<'a>(
     // Reject declared types whose generic arguments do not satisfy the
     // declaration's bounds (for example a `Map<K, V>` key without `Hash`), with
     // a clear error here rather than an unresolved callee at codegen.
-    let wf_errors = wf::check_declared_types(&env);
+    let mut wf_errors = wf::check_declared_types(&env);
     if !wf_errors.is_empty() {
+        // Declarations are visited in hash order; report in source order.
+        wf_errors.sort_by(|a, b| {
+            let (sa, sb) = (a.span(), b.span());
+            (&sa.file, sa.start).cmp(&(&sb.file, sb.start))
+        });
         return Err(wf_errors);
     }
     let mut types = TypeMap::new();

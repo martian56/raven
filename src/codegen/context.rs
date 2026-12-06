@@ -102,13 +102,13 @@ pub struct ModuleCx {
     /// Each distinct heap aggregate type gets one descriptor id; the
     /// `main` shim registers every descriptor with the collector before
     /// running the program so a struct is always traceable.
-    descriptors: HashMap<String, StructDescriptor>,
+    descriptors: BTreeMap<String, StructDescriptor>,
     /// Per-variant GC pointer masks for enum types, keyed by the enum's type id
     /// and then by variant discriminant. An enum is traced by its active
     /// variant's mask (selected at run time by the discriminant), not the union
     /// of every variant, so a scalar payload sharing a slot with a pointer
     /// payload in another variant is not mistaken for a pointer.
-    enum_variants: HashMap<u32, BTreeMap<u32, u64>>,
+    enum_variants: BTreeMap<u32, BTreeMap<u32, u64>>,
     /// Counter handing out the next struct descriptor id.
     next_type_id: u32,
     /// Emitted vtables keyed by `<concrete_type>$<trait>`. Each value is
@@ -168,8 +168,8 @@ impl ModuleCx {
             static_strings: BTreeMap::new(),
             string_counter: 0,
             main_entry: None,
-            descriptors: HashMap::new(),
-            enum_variants: HashMap::new(),
+            descriptors: BTreeMap::new(),
+            enum_variants: BTreeMap::new(),
             next_type_id: 0,
             vtables: HashMap::new(),
             vtable_counter: 0,
@@ -1112,25 +1112,32 @@ impl ModuleCx {
             let handles: Vec<_> = built
                 .chunks_mut(chunk)
                 .map(|part| {
-                    scope.spawn(move || {
-                        for (_, ctx, name) in part.iter_mut() {
-                            let mut plane = cranelift_codegen::control::ControlPlane::default();
-                            if let Err(e) = ctx.compile(isa, &mut plane) {
-                                return Some(format!(
-                                    "define {}: Compilation error: {}",
-                                    name, e.inner
-                                ));
+                    // Cranelift recurses over deep expression trees; give
+                    // these workers the same headroom as the main compiler
+                    // thread instead of the 2 MB default.
+                    std::thread::Builder::new()
+                        .stack_size(256 * 1024 * 1024)
+                        .spawn_scoped(scope, move || {
+                            for (_, ctx, name) in part.iter_mut() {
+                                let mut plane = cranelift_codegen::control::ControlPlane::default();
+                                if let Err(e) = ctx.compile(isa, &mut plane) {
+                                    return Some(format!(
+                                        "define {}: Compilation error: {}",
+                                        name, e.inner
+                                    ));
+                                }
                             }
-                        }
-                        None
-                    })
+                            None
+                        })
                 })
                 .collect();
             handles
                 .into_iter()
-                .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Some("codegen thread panicked".into()))
+                .map(|h| match h {
+                    Ok(h) => h
+                        .join()
+                        .unwrap_or_else(|_| Some("codegen thread panicked".into())),
+                    Err(e) => Some(format!("could not start a codegen thread: {e}")),
                 })
                 .collect()
         });
