@@ -4,7 +4,7 @@
 //!   raven build <source.rv> [-o <output>]
 //!     Compile a single source file to a native executable.
 //!   raven help | --help | -h     Print usage.
-//!   raven --version | -V         Print the compiler version.
+//!   raven version | --version | -V   Print the compiler version.
 //!   raven                        Print usage.
 //!
 //! The `build` subcommand runs the entire pipeline (lex, parse,
@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use raven::driver::{self, DriverError};
+use raven::exit_status::{crash_description, exit_byte};
 
 /// Stack size for the compiler worker thread.
 ///
@@ -59,8 +60,15 @@ fn run() -> ExitCode {
             print_usage();
             ExitCode::SUCCESS
         }
-        Some("--version") | Some("-V") => {
+        Some("--version") | Some("-V") | Some("version") => {
             print_version();
+            ExitCode::SUCCESS
+        }
+        Some("build") if wants_help(&args[2..]) => {
+            println!("Usage: raven build <file.rv> [-o <output>]");
+            println!();
+            println!("Compiles a single source file to a native executable. Use rvpm build");
+            println!("for packages with dependencies.");
             ExitCode::SUCCESS
         }
         Some("build") => match run_build(&args[2..]) {
@@ -100,9 +108,11 @@ fn print_usage() {
     println!("Commands:");
     println!("  build <file.rv> [-o <output>]   Compile a source file to a native executable");
     println!("  run <file.rv> [args...]         Compile and run a source file");
-    println!("  check <file.rv>                 Type-check a source file without building it");
-    println!("  fmt <file.rv>... [--write]      Print formatted source, or rewrite files in place");
+    println!("  check <file.rv>...              Type-check source files without building them");
+    println!("  fmt <file.rv>... [--write | --check]");
+    println!("                                  Print formatted source, rewrite it, or verify it");
     println!("  help                            Print this message");
+    println!("  version                         Print the compiler version");
     println!();
     println!("Options:");
     println!("  -h, --help                      Print this message");
@@ -258,17 +268,69 @@ fn report(e: DriverError) -> ExitCode {
     ExitCode::from(1)
 }
 
+fn wants_help(args: &[OsString]) -> bool {
+    args.iter().any(|a| a == "--help" || a == "-h")
+}
+
+/// Report a usage error for `cmd` and return the usage exit code.
+fn usage_error(cmd: &str, message: impl std::fmt::Display) -> ExitCode {
+    eprintln!("raven: {}", message);
+    eprintln!("Run 'raven {} --help' for usage.", cmd);
+    ExitCode::from(2)
+}
+
+/// The `[fmt]` widths from the nearest `rv.toml` above `file`, or the
+/// defaults when there is none.
+fn fmt_widths_for(file: &Path) -> (u32, u32) {
+    let defaults = (
+        raven::manifest::DEFAULT_INDENT_WIDTH,
+        raven::format::DEFAULT_WRAP_WIDTH,
+    );
+    let Ok(abs) = std::path::absolute(file) else {
+        return defaults;
+    };
+    for dir in abs.ancestors().skip(1) {
+        let manifest = dir.join("rv.toml");
+        if manifest.is_file() {
+            return raven::manifest::Manifest::load(&manifest)
+                .map(|m| (m.fmt.indent_width, m.fmt.wrap_width))
+                .unwrap_or(defaults);
+        }
+    }
+    defaults
+}
+
 fn run_fmt(args: &[OsString]) -> ExitCode {
-    let write = args.iter().any(|a| a == "--write" || a == "-w");
-    let files: Vec<&OsString> = args
-        .iter()
-        .filter(|a| !a.to_string_lossy().starts_with('-'))
-        .collect();
+    if wants_help(args) {
+        println!("Usage: raven fmt <file.rv>... [--write | --check]");
+        println!();
+        println!("Prints the formatted source by default. --write (-w) rewrites the");
+        println!("files in place; --check lists files that are not formatted and exits");
+        println!("non-zero without writing. [fmt] settings come from the nearest rv.toml.");
+        return ExitCode::SUCCESS;
+    }
+    let mut write = false;
+    let mut check = false;
+    let mut files: Vec<&OsString> = Vec::new();
+    for a in args {
+        if a == "--write" || a == "-w" {
+            write = true;
+        } else if a == "--check" {
+            check = true;
+        } else if is_flag(a) {
+            return usage_error("fmt", format!("unknown flag `{}`", a.to_string_lossy()));
+        } else {
+            files.push(a);
+        }
+    }
+    if write && check {
+        return usage_error("fmt", "--write and --check cannot be combined");
+    }
     if files.is_empty() {
-        eprintln!("raven: fmt needs at least one file");
-        return ExitCode::from(2);
+        return usage_error("fmt", "fmt needs at least one file");
     }
     let mut failed = false;
+    let mut unformatted: Vec<&Path> = Vec::new();
     for f in files {
         let path = Path::new(f);
         let src = match std::fs::read_to_string(path) {
@@ -279,7 +341,13 @@ fn run_fmt(args: &[OsString]) -> ExitCode {
                 continue;
             }
         };
-        match raven::format::format_source(&src) {
+        let (indent, wrap) = fmt_widths_for(path);
+        match raven::format::format_source_with_opts(&src, indent, wrap) {
+            Ok(out) if check => {
+                if out != src.replace("\r\n", "\n") {
+                    unformatted.push(path);
+                }
+            }
             Ok(out) if write => {
                 if out != src {
                     if let Err(e) = std::fs::write(path, out) {
@@ -295,6 +363,13 @@ fn run_fmt(args: &[OsString]) -> ExitCode {
             }
         }
     }
+    if !unformatted.is_empty() {
+        eprintln!("The following files are not formatted:");
+        for p in &unformatted {
+            eprintln!("  {}", p.display());
+        }
+        failed = true;
+    }
     if failed {
         ExitCode::from(1)
     } else {
@@ -303,29 +378,58 @@ fn run_fmt(args: &[OsString]) -> ExitCode {
 }
 
 fn run_check(args: &[OsString]) -> ExitCode {
-    let Some(file) = args.first() else {
-        eprintln!("raven: check needs a file");
-        return ExitCode::from(2);
-    };
-    let path = Path::new(file);
-    let src = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("raven: read {}: {}", path.display(), e);
-            return ExitCode::from(1);
+    if wants_help(args) {
+        println!("Usage: raven check <file.rv>...");
+        println!();
+        println!("Type-checks each file without building it.");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(flag) = args.iter().find(|a| is_flag(a)) {
+        return usage_error(
+            "check",
+            format!("unknown flag `{}`", flag.to_string_lossy()),
+        );
+    }
+    if args.is_empty() {
+        return usage_error("check", "check needs a file");
+    }
+    let mut failed = false;
+    for file in args {
+        let path = Path::new(file);
+        let src = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("raven: read {}: {}", path.display(), e);
+                failed = true;
+                continue;
+            }
+        };
+        if let Err(e) = driver::check(&src, path, None) {
+            let _ = report(e);
+            failed = true;
         }
-    };
-    match driver::check(&src, path, None) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => report(e),
+    }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
 fn run_program(args: &[OsString]) -> ExitCode {
     let Some(file) = args.first() else {
-        eprintln!("raven: run needs a file");
-        return ExitCode::from(2);
+        return usage_error("run", "run needs a file");
     };
+    if file == "--help" || file == "-h" {
+        println!("Usage: raven run <file.rv> [args...]");
+        println!();
+        println!("Compiles the file and runs it, passing the remaining arguments to the");
+        println!("program and exiting with its exit code.");
+        return ExitCode::SUCCESS;
+    }
+    if is_flag(file) {
+        return usage_error("run", format!("unknown flag `{}`", file.to_string_lossy()));
+    }
     let input = Path::new(file);
     let stem = input
         .file_stem()
@@ -354,60 +458,4 @@ fn run_program(args: &[OsString]) -> ExitCode {
             ExitCode::from(1)
         }
     }
-}
-
-/// What went wrong when the program died from a crash rather than exiting,
-/// so `raven run` never fails silently.
-fn crash_description(s: &std::process::ExitStatus) -> Option<String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = s.signal() {
-            let name = match sig {
-                4 => "illegal instruction (SIGILL)",
-                6 => "aborted (SIGABRT)",
-                7 => "bus error (SIGBUS)",
-                8 => "arithmetic error (SIGFPE)",
-                9 => "killed (SIGKILL)",
-                11 => "segmentation fault (SIGSEGV)",
-                _ => return Some(format!("killed by signal {sig}")),
-            };
-            return Some(name.to_string());
-        }
-        None
-    }
-    #[cfg(windows)]
-    {
-        let code = s.code()? as u32;
-        let name = match code {
-            0xC000_0005 => "access violation",
-            0xC000_00FD => "stack overflow",
-            0xC000_0409 => "stack buffer overrun",
-            0xC000_001D => "illegal instruction",
-            0xC000_0094 => "integer division by zero",
-            0xC000_0374 => "heap corruption",
-            _ if code >= 0xC000_0000 => return Some(format!("exception 0x{code:08X}")),
-            _ => return None,
-        };
-        Some(format!("{name} (0x{code:08X})"))
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = s;
-        None
-    }
-}
-
-/// The exit code to pass on: the program's own when it fits in a byte, 128
-/// plus the signal number for a Unix crash, as shells report it, and 1
-/// otherwise.
-fn exit_byte(s: &std::process::ExitStatus) -> u8 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = s.signal() {
-            return u8::try_from(128 + sig).unwrap_or(1);
-        }
-    }
-    s.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)
 }
