@@ -1,0 +1,39 @@
+enum Color {
+    Red,
+    Blue,
+}
+
+enum Box {
+    Wrap(Color),
+}
+
+fun f(o: Option[Option[int]]) -> int {
+    return match o {
+        case Some(None) { 1 }
+        case Some(Some(n)) { n }
+        case None { 0 }
+    }
+}
+
+fun g(b: Box) -> int {
+    return match b {
+        case Wrap(Blue) { 2 }
+        case Wrap(Red) { 1 }
+    }
+}
+
+fun h(t: (Color, int)) -> int {
+    return match t {
+        case (Blue, n) { n }
+        case (Red, n) { 0 - n }
+    }
+}
+
+fun main() {
+    print(f(Some(Some(7))), f(Some(None)), f(None))
+    print(g(Box.Wrap(Color.Red)), g(Box.Wrap(Color.Blue)))
+    print(h((Color.Red, 5)), h((Color.Blue, 5)))
+    for x in [Some(1), None, Some(3)] {
+        print(x)
+    }
+}
