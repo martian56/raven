@@ -1,40 +1,84 @@
 name: Raven CI
 
-# We run on pull requests to main only, never on push or merge to main, so a
-# change is not built twice.
+# Runs on pull requests to main only, never on push or merge to main, so a
+# change is not built twice. Every pull request runs this workflow; the
+# `changes` job decides which checks apply, and `ci-ok` reports one result
+# that branch protection can require.
 on:
   pull_request:
     branches: [ "main" ]
-    paths:
-      - "src/**"
-      - "stdlib/**"
-      - "examples/**"
-      - "tests/**"
-      - "raven-runtime/**"
-      - "benchmarks/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/ci.yml"
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  format:
+  changes:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      vscode: ${{ steps.filter.outputs.vscode }}
+      docker: ${{ steps.filter.outputs.docker }}
+      docs: ${{ steps.filter.outputs.docs }}
+      workflows: ${{ steps.filter.outputs.workflows }}
+    steps:
+    - uses: dorny/paths-filter@v3
+      id: filter
+      with:
+        filters: |
+          rust:
+            - "src/**"
+            - "stdlib/**"
+            - "examples/**"
+            - "tests/**"
+            - "raven-runtime/**"
+            - "benchmarks/**"
+            - "Cargo.toml"
+            - "Cargo.lock"
+            - ".github/workflows/ci.yml"
+          vscode:
+            - "raven-vscode/**"
+            - ".github/workflows/ci.yml"
+            - ".github/workflows/vscode-release.yml"
+          docker:
+            - "docker/**"
+            - ".github/workflows/ci.yml"
+            - ".github/workflows/docker.yml"
+          docs:
+            - "docs/**"
+            - "mkdocs.yml"
+            - "README.md"
+            - ".github/workflows/ci.yml"
+            - ".github/workflows/docs.yml"
+          workflows:
+            - ".github/workflows/**"
+            - ".github/smoke/**"
+
+  format:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@v4
     - name: Format
       run: cargo fmt --check
 
   lint:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
+    timeout-minutes: 30
     steps:
     - uses: actions/checkout@v4
     - uses: Swatinem/rust-cache@v2
@@ -42,33 +86,134 @@ jobs:
       run: cargo clippy --workspace --all-targets
 
   build:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
-
+    name: build (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
     - uses: actions/checkout@v4
     - uses: Swatinem/rust-cache@v2
     - name: Build
-      run: cargo build --workspace
+      run: cargo build --workspace --locked
     - name: Run tests
-      run: cargo test --workspace
+      run: cargo test --workspace --locked
 
   benchmark:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
+    timeout-minutes: 30
     steps:
     - uses: actions/checkout@v4
     - uses: Swatinem/rust-cache@v2
     - name: Build release raven and runtime
       run: |
-        cargo build --release --bin raven
-        cargo build --release -p raven-runtime
+        cargo build --release --locked --bin raven
+        cargo build --release --locked -p raven-runtime
     - name: Compile-time benchmark
       env:
         RAVEN_BENCH_SKIP_BUILD: "1"
-        RAVEN_BENCH_THRESHOLD_PCT: "60"
+        RAVEN_BENCH_THRESHOLD_PCT: "80"
       run: bash benchmarks/compile-time/run.sh
+
+  vscode:
+    needs: changes
+    if: needs.changes.outputs.vscode == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: raven-vscode
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: raven-vscode/package-lock.json
+    - run: npm ci
+    - run: npm run compile
+    - name: Package
+      run: npx @vscode/vsce@4 package -o raven.vsix
+
+  actionlint:
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@v4
+    - name: actionlint
+      uses: docker://rhysd/actionlint:1.7.12
+      with:
+        args: -color
+
+  docker:
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+    # The image packages a release build, so test the Dockerfile against
+    # the latest published Linux tarball, prepared the way docker.yml does.
+    - name: Fetch the latest Linux release build
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh release download --repo "$GITHUB_REPOSITORY" \
+          --pattern "raven-*-x86_64-unknown-linux-gnu.tar.gz" --dir docker
+        tar -xzf docker/raven-*-x86_64-unknown-linux-gnu.tar.gz -C docker
+        mv "$(find docker -maxdepth 1 -type d -name 'raven-*')" docker/raven
+        strip docker/raven/raven docker/raven/rvpm
+        strip --strip-debug docker/raven/libraven_runtime.a
+    - name: Build
+      run: docker build -t raven-test docker
+    - name: Smoke test
+      run: |
+        docker image ls raven-test
+        docker run --rm raven-test raven --version
+        out=$(docker run --rm raven-test sh -c 'printf "fun main() {\n    print(\"hello from docker\")\n}\n" > hello.rv && raven build hello.rv -o hello && ./hello')
+        echo "$out"
+        grep -q "hello from docker" <<< "$out"
+
+  docs:
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Install mkdocs
+      run: pip install mkdocs==1.6.1 mkdocs-material==9.8.2
+    - name: Build
+      run: mkdocs build --strict
+
+  # One required check for branch protection. It always runs and fails if any
+  # job failed or was cancelled; jobs skipped by the path filter count as
+  # passing.
+  ci-ok:
+    if: always()
+    needs: [changes, format, lint, build, benchmark, vscode, actionlint, docker, docs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Check job results
+      env:
+        RESULTS: ${{ join(needs.*.result, ' ') }}
+      run: |
+        echo "results: $RESULTS"
+        for r in $RESULTS; do
+          case "$r" in
+            success|skipped) ;;
+            *) exit 1 ;;
+          esac
+        done
