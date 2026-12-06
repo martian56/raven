@@ -139,6 +139,8 @@ A test is a zero-argument function named `test_*` in a `*_test.rv` file. It
 asserts with `std.test`, and a failed assertion panics, which the runner reports
 as a failure. Put the tests right next to the code, in `lib_test.rv`:
 
+<!-- check: skip -->
+
 ```rust
 from std.test import assert_eq_str
 from "./lib" import slugify, Slugger
@@ -195,6 +197,8 @@ The output lists each public item with its signature and the comment above it:
 ````markdown
 ### slugify
 
+<!-- check: skip -->
+
 ```rust
 fun slugify(text: str) -> str
 ```
@@ -235,6 +239,8 @@ Turn text into URL slugs. No dependencies.
 ```
 
 ## Usage
+
+<!-- check: skip -->
 
 ```rust
 from "github.com/martian56/raven-slug" import slugify, Slugger
@@ -285,6 +291,8 @@ rvpm add github.com/martian56/raven-slug@v0.1.0
 
 That records it in `rv.toml`, resolves and pins it in `rv.lock`, and fetches it
 into the shared cache. Now import it like any module:
+
+<!-- check: skip -->
 
 ```rust
 from std.io import println

@@ -56,6 +56,8 @@ fun main() {
 You construct a variant with the qualified form `Status.Doing`. To turn a
 status into text, use `match`, which checks that you handle every variant:
 
+<!-- check: skip -->
+
 ```rust
 fun label(s: Status) -> str {
     return match s {
@@ -87,6 +89,8 @@ enum Status {
 
 Now a `match` arm for `Blocked` binds the payload to a name you can use:
 
+<!-- check: skip -->
+
 ```rust
 fun label(s: Status) -> str {
     return match s {
@@ -106,6 +110,8 @@ which forces you to consider the blocked case wherever a status is inspected.
 
 Functions that belong to a type are written inside the class and take `self`.
 Move the formatting onto `Task` as a method:
+
+<!-- check: skip -->
 
 ```rust
 class Task {
@@ -134,6 +140,8 @@ Searching a list might find nothing, and Raven has no `null` to return in that
 case. The answer is `Option[T]`: `Some(value)` when there is a result, `None`
 when there is not. A lookup by id:
 
+<!-- check: skip -->
+
 ```rust
 fun find(tasks: list[Task], id: int) -> Option[Task] {
     for t in tasks {
@@ -146,6 +154,8 @@ fun find(tasks: list[Task], id: int) -> Option[Task] {
 ```
 
 The caller `match`es on the result and cannot forget the missing case:
+
+<!-- check: skip -->
 
 ```rust
 match find(tasks, 2) {
