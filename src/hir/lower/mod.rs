@@ -34,6 +34,14 @@ pub fn lower_file(typed: &TypedFile<'_>) -> Result<HirProgram, RavenError> {
     let cx = LowerCtx::new(typed.resolved, &typed.env, typed);
     let mut items = Vec::new();
     for decl in &typed.file.items {
+        if crate::resolve::derive::is_implicit_span(&decl.span)
+            && typed
+                .env
+                .skipped_implicit
+                .contains(&crate::tycheck::env::span_key(&decl.span))
+        {
+            continue;
+        }
         if let Some(item) = lower_decl(decl, &cx)? {
             items.push(item);
         }

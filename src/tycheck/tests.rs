@@ -1614,3 +1614,39 @@ fn panic_on_the_right_of_or_does_not_end_the_function() {
         .unwrap_err();
     assert!(matches!(err, RavenError::Type(..)), "got: {}", err);
 }
+
+#[test]
+fn lazy_check_skips_implicit_impls_nothing_uses() {
+    let src = "class Used { x: int }\nclass Shown { y: int }\nclass Outer { s: Shown }\nclass Unused { z: int }\nfun main() {\n    let a = Used(x: 1)\n    print(a == Used(x: 2))\n    print(Outer(s: Shown(y: 3)))\n    let c = Unused(z: 4)\n}\n";
+    let tokens = Lexer::new(src.to_string(), PathBuf::from("t.rv"))
+        .tokenize()
+        .expect("lex");
+    let file = parse(&tokens).expect("parse");
+    let file = crate::resolve::expand_with_stdlib(&file).expect("expand");
+    let mut loader = NoLoader;
+    let resolved = resolve_file(&file, &mut loader).expect("resolve");
+    let typed = super::check_file_lazy(&resolved).expect("check");
+    let skipped = |ty: &str, tr: &str| {
+        let imp = typed
+            .env
+            .impls
+            .iter()
+            .find(|i| {
+                i.trait_name.as_deref() == Some(tr)
+                    && matches!(i.self_ty.strip_self(), Ty::Struct { name, .. } if name == ty)
+            })
+            .unwrap_or_else(|| panic!("no implicit {tr} for {ty}"));
+        typed
+            .env
+            .skipped_implicit
+            .contains(&super::env::span_key(&imp.span))
+    };
+    assert!(!skipped("Used", "Eq"));
+    assert!(skipped("Used", "Hash"));
+    assert!(skipped("Used", "ToString"));
+    // Printing `Outer` needs its `to_string`, whose body needs `Shown`'s.
+    assert!(!skipped("Outer", "ToString"));
+    assert!(!skipped("Shown", "ToString"));
+    assert!(skipped("Unused", "Eq"));
+    assert!(skipped("Unused", "ToString"));
+}

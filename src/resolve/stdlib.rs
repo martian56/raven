@@ -1550,6 +1550,7 @@ pub fn clear_parse_caches() {
     BUNDLED.with(|c| c.borrow_mut().clear());
     NAMES_CACHE.with(|c| c.borrow_mut().clear());
     PARSED_LOCAL.with(|c| c.borrow_mut().clear());
+    super::derive::clear_implicit();
 }
 
 /// A local module's source parsed without macro expansion, shared by the
