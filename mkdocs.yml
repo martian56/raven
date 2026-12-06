@@ -75,6 +75,9 @@ markdown_extensions:
   - toc:
       permalink: true
 
+exclude_docs: |
+  superpowers/
+
 plugins:
   - search:
       lang: en
@@ -138,6 +141,20 @@ nav:
   - rvpm:
     - Overview and commands: guide/rvpm.md
     - Distributing applications: specs/rvpm-dist.md
+  - Internals:
+    - Core traits: specs/core-traits.md
+    - derive: specs/derive.md
+    - C FFI: specs/ffi.md
+    - std.ffi: specs/std-ffi.md
+    - std.error: specs/std-error.md
+    - std.hash: specs/std-hash.md
+    - std.iter: specs/std-iter.md
+    - std.path: specs/std-path.md
+    - Runtime crate: specs/runtime.md
+    - Object layout: specs/object-layout.md
+    - Garbage collector: specs/gc.md
+    - M:N scheduler: specs/mn-scheduler.md
+    - Multi-core parallelism: specs/concurrency-parallelism.md
   - GitHub: https://github.com/martian56/raven
   - VS Code Marketplace: https://marketplace.visualstudio.com/items?itemName=martian56.raven-language
 

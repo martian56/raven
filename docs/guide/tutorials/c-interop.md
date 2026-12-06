@@ -95,11 +95,15 @@ A Raven function or closure can be passed where a C `CFnPtr` is expected, so a
 C API can call back into Raven. A **top-level function** passes directly:
 
 ```rust
+from std.ffi import load
+
 extern "C" {
     fun qsort(base: CPtr[CInt], n: CSize, size: CSize, cmp: CFnPtr)
 }
 
-fun compare(a: CPtr[CInt], b: CPtr[CInt]) -> CInt { ... }
+fun compare(a: CPtr[CInt], b: CPtr[CInt]) -> CInt {
+    return load[CInt](a) - load[CInt](b)
+}
 
 // qsort(buf, 5, 4, compare)
 ```

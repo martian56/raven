@@ -86,7 +86,10 @@ There are no implicit numeric conversions. Convert with `x as float`,
 `x as int` (truncates toward zero), and `x as str`, or with the builtins
 `float(x)`, `int(x)`, and `str(x)`. `int("42")` and `float("3.5")` parse text
 and panic on bad input; `"42".parse_int()` and `"3.5".parse_float()` return an
-`Option` instead. A float always prints with its point: `5.0`.
+`Option` instead. A float always prints with its point: `5.0`. The same
+conversions are methods: `x.as_int()` and `x.as_float()` on `int` and
+`float`, `b.as_int()` on `bool`, and `s.as_int()` and `s.as_float()` on a
+`str` (which panic like `int(s)` and `float(s)`).
 
 ## Tuples
 
@@ -104,7 +107,9 @@ var b = 2
 ```
 
 Tuples compare, hash, order, and print by their items, so they work as dict
-keys and sort naturally. `()` is the unit value.
+keys and sort naturally. `()` is the unit value. A tuple of two to six items
+is an instance of the prelude classes `Tuple2` to `Tuple6`, so
+`Tuple2[int, str]` and `(int, str)` name the same type.
 
 ## Strings
 
@@ -142,9 +147,11 @@ more) need no import; `" ".join(parts)` joins a list. Triple-quoted strings
 - Ranges: `a..b` (excludes `b`) and `a..=b` (includes `b`)
 - `?` propagates an `Err` or `None` out of the current function
 
-`==` compares values. Every class and enum whose fields can be compared gets
-`==` automatically; a type holding a function or trait object needs a
-written `impl Eq` before it can be compared.
+`==` compares values. Every class and enum you declare whose fields can be
+compared gets `==` automatically; a type holding a function or trait object
+needs a written `impl Eq` before it can be compared. Standard library types
+are not covered by this: one supports `==` only where its module implements
+`Eq` (for example `Path`, `Uuid`, and `DateTime`, but not `Duration`).
 
 A class supports an operator by defining its method: `add`, `sub`, `mul`,
 `div`, `mod`, and `neg` for arithmetic, `index` and `set_index` for `x[i]`
@@ -410,8 +417,8 @@ A `match` can also produce a value when every case block ends in one.
 let xs = [1, 2, 3]
 let ages = {"ann": 31, "bob": 27}
 let tags = {"a", "b"}
-let empty_dict = {}
-let empty_set = set()
+let empty_dict: dict[str, int] = {}
+let empty_set: set[str] = set()
 ```
 
 `xs[-1]` is the last item and `xs[1..3]` a slice; `xs + ys` joins two lists
@@ -438,9 +445,9 @@ Lists carry `push`, `pop`, `insert(i, x)`, `remove_at(i)`, `clear`, `copy`,
 `len`, `map`, `filter`, `fold`, `each`, `any`, `all`, `find`, `position`,
 `count`, `first`, `last`, `slice`, `take`, `skip`, `reversed`, `extend`,
 `concat`, `sorted_by`, `enumerate`, `zip`, plus `contains`, `index_of`, and
-`remove(x)` (elements with `Eq`), `sorted`, `sort`, `min`,
-`max` (elements with `Ord`), `sum`, and `join` on `list[str]`. Dicts carry
-`get` (an `Option`), `get_or`, `set`, `has`, `remove`, `keys`, `values`,
+`remove(x)` (elements with `Eq`), `sorted`, `sort`, `sort_desc` (the same
+as `sort(reverse: true)`), `min`, `max` (elements with `Ord`), `sum`, and
+`join` on `list[str]`. Dicts carry `get` (an `Option`), `get_or`, `set`, `has`, `remove`, `keys`, `values`,
 `items`, and `len`. None of these need an import.
 
 ## Option and Result
@@ -576,9 +583,10 @@ fun main() {
 
 A `Channel[T]` carries values of any type: classes, strings, tuples. A send on
 a full channel and a receive on an empty one block only the goroutine.
-`let task = spawn { ... }` keeps a handle, and `task.join()` waits for the
-block to finish. When `main` returns, the program exits. `std.sync` also provides
-`select_recv`, a mutex, a wait group, and `sleep_millis`.
+`let task = spawn { ... }` keeps a handle (a prelude `Task`), and
+`task.join()` waits for the block to finish. When `main` returns, the program
+exits. `std.sync` also provides `select_recv`, a mutex, a wait group, and
+`sleep_millis`.
 
 ## Modules and imports
 
@@ -654,7 +662,7 @@ fun main() {
 ### Strings across the boundary
 
 To pass a runtime `str` to C, convert it with
-[`std.ffi`](standard-library.md#stdffi)'s `to_cstr`; a native `str` is
+[`std.ffi`](stdlib/ffi.md)'s `to_cstr`; a native `str` is
 not itself a valid `const char *`. `from_cstr` reads a `CStr` back into a
 `str`. `to_cstr` copies into a buffer outside the GC and does not free
 it, so it leaks one buffer per call; hoist the conversion out of a hot
@@ -806,7 +814,7 @@ fun main() {
     let p = Point(x: 1, y: 2)
     let q = Point(x: 1, y: 2)
     print(p == q) // true
-    print(p) // Point(x: 1, y: 2)
+    print(p) // Point { x: 1, y: 2 }
     print(Point(0, 9) < p) // true: fields compare in order
 
     // Equality and hashing let the class key a dict or join a set.
@@ -847,10 +855,10 @@ fun main() {
 }
 ```
 
-Object keys keep their insertion order.
-Enum variants with named-field payloads are not derivable yet; unit and
-tuple variants are. `Ord` derives a `compare` that orders field by field
-(class) or by variant then payload (enum).
+Object keys keep their insertion order. Every enum variant shape can be
+derived: unit, positional, and named-field variants (a named-field variant is
+treated like a positional one). `Ord` derives a `compare` that orders field
+by field (class) or by variant then payload (enum).
 
 ### Declarative macros
 
@@ -907,4 +915,68 @@ fun introspect[T]() {
     print("type ${type_name[T]()}")
     let names = field_names[T]()
     let types = field_types[T]()
+    for i in range(len(names)) {
+        print("field ${names[i]}: ${types[i]}")
+    }
+}
+
+fun main() {
+    print(type_name[int]()) // int
+    introspect[Point]() // type Point, field x: int, field y: int
+}
+```
+
+For enums, `variant_names[T]()` lists the variant names in declaration order
+and `variant_field_types[T]()` gives each variant's payload type names as an
+inner list (empty for a unit variant), so the inner length is the variant's
+payload arity.
+
+```rust
+enum Shape {
+    Circle(radius: float)
+    Rectangle(w: float, h: float)
+    Dot
+}
+
+fun main() {
+    print(variant_names[Shape]()) // ["Circle", "Rectangle", "Dot"]
+    print(variant_field_types[Shape]()) // [["float"], ["float", "float"], []]
+}
+```
+
+Runtime reflection works over a value whose type is not known statically.
+`to_any[T](v)` boxes a value into an `Any`. Over an `Any`,
+`type_name_of(a)` reads its runtime type name, `field_names_of(a)` lists
+its class fields, `get_field(a, name)` reads one field back as an
+`Option[Any]`, and `cast[T](a)` recovers a concrete value as an
+`Option[T]` (`None` for the wrong `T`).
+
+```rust
+class User { id: int, name: str }
+
+fun describe(a: Any) {
+    print("type: ${type_name_of(a)}")
+    for f in field_names_of(a) {
+        match get_field(a, f) {
+            case Some(v) {
+                match cast[int](v) {
+                    case Some(n) { print("field ${f} = ${n}") }
+                    case None {
+                        match cast[str](v) {
+                            case Some(s) { print("field ${f} = ${s}") }
+                            case None { print("field ${f} = ?") }
+                        }
+                    }
+                }
+            }
+            case None { print("field ${f}: missing") }
+        }
+    }
+}
+
+fun main() {
+    let u = User(id: 7, name: "ada")
+    describe(to_any[User](u))
+    // type: User, field id = 7, field name = ada
+}
 ```

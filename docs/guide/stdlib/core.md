@@ -20,9 +20,9 @@ type that implements it, including your own.
 
 | Trait | Method | Purpose |
 |-------|--------|---------|
-| `ToString` | `to_string(self) -> str` | Generic textual rendering. The basis of generic printing and of string interpolation for user types. |
+| `ToString` | `to_string(self) -> str`, `repr(self) -> str` | Generic textual rendering. The basis of generic printing and of string interpolation for user types. |
 | `Eq` | `equals(self, other: Self) -> bool` | Structural equality. Reflexive, symmetric, and transitive for the built-in impls. |
-| `Ord` | `compare(self, other: Self) -> int` | Total ordering. Negative when `self` sorts first, zero when equal, positive otherwise. |
+| `Ord` | `compare(self, other: Self) -> int`, plus `lt`, `le`, `gt`, `ge` | Total ordering. Negative when `self` sorts first, zero when equal, positive otherwise. |
 | `Hash` | `hash(self) -> int` | Stable hash for hash maps and sets. A `Hash` type should also be `Eq` so equal values hash equally. |
 | `Iterator[T]` | `next(self) -> Option[T]` | A sequence producing values one at a time. The element type `T` is a parameter on the trait. |
 
@@ -31,15 +31,20 @@ type that implements it, including your own.
 
 ## ToString
 
-```rust
+```text
 trait ToString {
     fun to_string(self) -> str
+    fun repr(self) -> str
 }
 ```
 
 Renders a value as text. `print` and string interpolation both render any
 value whose type implements `ToString`, so implementing it is what lets a type
 print.
+
+`repr` is the text shown for a value inside a list, dict, set, tuple, or
+`Option`. Its default returns `to_string()`; `str` and `char` override it to
+quote the value, which is why `print(["a"])` shows `["a"]`.
 
 Built in for `int`, `float`, `bool`, `char`, and `str`. The scalar impls
 render through interpolation (`"${self}"`); `ToString for str` returns the
@@ -58,7 +63,7 @@ fun main() {
 
 ## Eq
 
-```rust
+```text
 trait Eq {
     fun equals(self, other: Self) -> bool
 }
@@ -77,9 +82,13 @@ fun main() {
 
 ## Ord
 
-```rust
+```text
 trait Ord {
     fun compare(self, other: Self) -> int
+    fun lt(self, other: Self) -> bool
+    fun le(self, other: Self) -> bool
+    fun gt(self, other: Self) -> bool
+    fun ge(self, other: Self) -> bool
 }
 ```
 
@@ -87,6 +96,10 @@ Total ordering. `compare` returns a negative `int` when `self` sorts before
 `other`, zero when they are equal, and a positive `int` when `self` sorts
 after. Built in for `int`, `float`, `char`, `bool` (`false` sorts before
 `true`), and `str` (lexicographic over bytes).
+
+Only `compare` is required. `lt`, `le`, `gt`, and `ge` have default bodies
+built on `compare`, and they are what `<`, `<=`, `>`, and `>=` call on classes
+and tuples.
 
 ```rust
 fun main() {
@@ -116,18 +129,19 @@ fun main() {
 
 ## Hash
 
-```rust
+```text
 trait Hash {
     fun hash(self) -> int
 }
 ```
 
 A stable hash for keying hash maps and sets. Built in for `int` (identity),
-`bool` (`0` or `1`), and `str` (a multiplier-31 rolling hash over the
-bytes). A `Hash` type should also be `Eq`, so that equal values produce equal
-hashes.
+`bool` (`0` or `1`), `str` (a multiplier-31 rolling hash over the bytes),
+`char` (the hash of its one-character string), and tuples of hashable
+elements. A `Hash` type should also be `Eq`, so that equal values produce
+equal hashes.
 
-`Hash for char` and `Hash for float` are not provided yet.
+`Hash for float` is not provided.
 
 ```rust
 fun main() {
@@ -138,7 +152,7 @@ fun main() {
 
 ## Iterator&lt;T&gt;
 
-```rust
+```text
 trait Iterator[T] {
     fun next(self) -> Option[T]
 }
@@ -195,7 +209,9 @@ fun main() {
 
 Most of the time you do not hand-write these impls. A class or enum whose
 fields allow it gets `Eq`, `Hash`, and `ToString` automatically, and
-`@derive(...)` generates the others from the fields:
+`@derive(...)` generates the others from the fields. This covers types
+declared in your program and its packages; a standard library type
+implements only the traits its own page lists:
 
 ```rust
 @derive(Ord, Debug)

@@ -20,7 +20,7 @@ tools on Windows, or `cc`/`clang` on Linux. The compiler uses it to link
 the final binary.
 
 With Docker, the `ghcr.io/martian56/raven` image has `raven`, `rvpm`, and a
-C linker. Tags follow releases (`3.3.3`, `3.3`, and `latest`):
+C linker. Tags follow releases (`3.8.0`, `3.8`, and `latest`):
 
 ```bash
 docker run --rm -v "$PWD":/app ghcr.io/martian56/raven:latest rvpm build
@@ -28,7 +28,10 @@ docker run --rm -v "$PWD":/app ghcr.io/martian56/raven:latest rvpm build
 
 A compiled program does not need Raven to run, so a Dockerfile can build
 in this image and copy the binary into a small runtime image (see the
-README for an example). In GitHub Actions, use the
+README for an example). It is a native executable but not a fully static
+one: on Windows it needs the Microsoft Visual C++ runtime
+(`vcruntime140.dll` and the Universal C Runtime), and on Linux it links
+glibc and `libgcc_s` dynamically. In GitHub Actions, use the
 [`martian56/setup-raven`](https://github.com/martian56/setup-raven) action
 instead.
 
