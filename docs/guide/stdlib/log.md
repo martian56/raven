@@ -20,10 +20,12 @@ fun main() {
 - `Logger.new(name)`: text lines at INFO.
 - `Logger.from_env(name)`: `LOG_LEVEL` (`debug`, `info`, `warn`, `error`)
   sets the level, and `LOG_FORMAT=json` switches to JSON lines.
-- `with_level(level)` and `with_json(on)` change it.
+- `with_level(level)` and `with_json(on)` return a copy with that setting.
+  The original logger is unchanged.
 - `with_field(key, value)` returns a child logger with one more field. The
   parent is unchanged, so a handler can add a request id without affecting
-  other requests.
+  other requests. Fields are stored as `LogField` values (`key` and `value`,
+  both `str`) in the logger's `fields` list.
 
 ## Writing
 

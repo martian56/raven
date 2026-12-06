@@ -95,14 +95,22 @@ A Raven function or closure can be passed where a C `CFnPtr` is expected, so a
 C API can call back into Raven. A **top-level function** passes directly:
 
 ```rust
+from std.ffi import load
+
 extern "C" {
     fun qsort(base: CPtr[CInt], n: CSize, size: CSize, cmp: CFnPtr)
 }
 
-fun compare(a: CPtr[CInt], b: CPtr[CInt]) -> CInt { ... }
+fun compare(a: CPtr[CInt], b: CPtr[CInt]) -> CInt {
+    return load[CInt](a) - load[CInt](b)
+}
 
 // qsort(buf, 5, 4, compare)
 ```
+
+The subtraction keeps the example short; it overflows when the two values are
+far apart (for example `INT_MIN` and `INT_MAX`), so a comparator over
+arbitrary input should compare the values instead.
 
 A **capturing closure** also works, through a generated trampoline. Because the
 closure carries an environment, you pass it to the C function's callback slot

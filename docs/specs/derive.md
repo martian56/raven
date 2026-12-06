@@ -11,7 +11,13 @@ Every class and enum whose fields support it gets `Eq`, `Hash`, and
 `src/resolve/derive.rs`). A type keeps its own impl when it writes the method
 itself (`equals`, `hash`, or `to_string`) or implements the trait explicitly,
 and a type is skipped when a field's type lacks the trait. `@repr(C)` classes
-and enums with named-field payloads are not derived implicitly.
+are not derived implicitly. The implicit pass runs over the program's own types
+and over package modules, but not over the bundled standard library, so a
+stdlib type has only the impls its module writes by hand.
+
+An enum variant with named fields, such as `Rect(w: int, h: int)`, is lowered
+to a tuple variant before derive runs, so it is derived like `Rect(int, int)`:
+the names do not appear in `to_string` or in the JSON form.
 
 ## Syntax
 
@@ -208,15 +214,18 @@ object/array accessors). They cannot live in `std.json` because a bundled
 free function is namespaced (`std.json.f`) and so not callable by its bare
 name from generated source.
 
-### Scalar, List, and Option impls
+### Built-in type impls
 
 `std.json` hand-writes the `ToJson`/`FromJson` impls that field recursion
-bottoms out on: `int`, `float`, `bool`, `str`, `list[T]`, and `Option[T]`
-(for a `T` that is itself `ToJson`/`FromJson`). `int` and `float` both serialize to a JSON
-number; `bool` to a JSON bool; `str` to a JSON string; `list[T]` to a JSON
-array; and `Option[T]` to `null` or the inner value. An `int` round-trips
-through `float` (JSON has one number type) and loses precision beyond 2^53,
-the IEEE 754 double mantissa. The derive only generates impls for user
+bottoms out on: `int`, `float`, `bool`, `str`, `list[T]`, `Option[T]`,
+`dict[str, T]` (for a `T` that is itself `ToJson`/`FromJson`), and
+`JsonValue`. `int` and `float` both serialize to a JSON number; `bool` to a
+JSON bool; `str` to a JSON string; `list[T]` to a JSON array; `Option[T]` to
+`null` or the inner value; `dict[str, T]` to a JSON object in the dict's
+iteration order (insertion order until a key is removed, which can move the
+last entry into the freed slot); and `JsonValue` to itself, so a field can hold arbitrary JSON. An `int`
+round-trips through `float` (JSON has one number type) and loses precision
+beyond 2^53, the IEEE 754 double mantissa. The derive only generates impls for user
 classes and enums; it never generates impls for the built-in types.
 
 ## Generics
@@ -252,9 +261,6 @@ The bound is required because `equals` on a field of type `A` needs
 
 * Only `Eq`, `Ord`, `Hash`, `ToString`, `Debug`, `ToJson`, and `FromJson` are
   supported. Other traits are not derivable yet.
-* Enum variants with named-field payloads, for example `V(a: int)`, are
-  rejected with a clear error. Unit and tuple variants are
-  fully supported.
 * `Debug` reuses the `ToString` field shape with `debug()` formatting rather
   than offering a separate layout.
 * A derived `FromJson` reads only the keys it declares; extra object members
