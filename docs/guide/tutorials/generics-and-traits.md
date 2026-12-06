@@ -55,6 +55,8 @@ fun main() {
 `unwrap` is compiled once per concrete `T` it is called with. You can also add
 methods for a *specific* instantiation with a concrete `impl`:
 
+<!-- check: skip -->
+
 ```rust
 impl Box[int] {
     fun doubled(self) -> int = self.value * 2

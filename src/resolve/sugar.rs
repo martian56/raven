@@ -10,7 +10,7 @@ use crate::ast::{
 };
 use crate::error::{RavenError, ResolveError};
 
-pub fn expand(items: &mut Vec<Decl>) -> Result<(), RavenError> {
+pub fn expand(items: &mut [Decl]) -> Result<(), RavenError> {
     drop_shadowed_bundled_methods(items);
     distribute_class_methods(items);
     expand_calls(items, true)
@@ -71,6 +71,7 @@ pub fn expand_calls(items: &mut [Decl], strict: bool) -> Result<(), RavenError> 
 }
 
 type FileKey = std::sync::Arc<std::path::PathBuf>;
+type VariantFields = HashMap<String, Vec<StructField>>;
 
 /// Which classes and default-argument functions each file can name.
 struct Visible {
@@ -78,7 +79,7 @@ struct Visible {
     structs: HashMap<String, Vec<(FileKey, Vec<StructField>)>>,
     funcs: HashMap<String, Vec<(FileKey, Vec<Param>)>>,
     /// Per enum, its named-field variants and their fields.
-    variants: HashMap<String, Vec<(FileKey, HashMap<String, Vec<StructField>>)>>,
+    variants: HashMap<String, Vec<(FileKey, VariantFields)>>,
     /// Per file, local name to imported name from its selector imports.
     imports: HashMap<FileKey, HashMap<String, String>>,
     /// Every top-level name each file declares.

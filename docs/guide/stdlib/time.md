@@ -1,7 +1,9 @@
 # std.time
 
-Date and time over the raven-runtime C ABI, backed by `chrono`. Every value
-is UTC, and there is no local-timezone handling. Timestamps are Unix time:
+Date and time over the raven-runtime C ABI, backed by `chrono` and
+`chrono-tz`. The timestamp functions work in UTC; a `DateTime` shows its
+fields at a fixed offset or in an IANA time zone (see
+[Time zones](#time-zones)). Timestamps are Unix time:
 whole seconds, except `now_millis`, which is milliseconds. The functions are
 brought into scope with a selective import.
 
@@ -286,7 +288,8 @@ instead.
 - `ToJson` writes an RFC 3339 string with the offset, and `FromJson` reads it
   back at that offset. A `Duration` is a JSON number of nanoseconds.
   `Duration`, `Date`, and `Time` are `==` and hashable by their fields.
-- `format(pattern)` (strftime on the local fields) and `to_rfc3339()`.
+- `format(pattern)` (strftime on the local fields; `%Z` is the zone
+  abbreviation and `%z` the offset) and `to_rfc3339()`.
 
 ```rust
 from std.time import DateTime, hours
@@ -298,6 +301,124 @@ fun main() {
     print(order.with_offset(240).to_rfc3339()) // 2024-02-01T02:30:00+04:00
 }
 ```
+
+## Time zones
+
+`Zone` is an IANA time zone, like Python's `zoneinfo.ZoneInfo`. The zone
+database ships inside the runtime (chrono-tz), so it works the same on every
+machine and needs no system tz files.
+
+| Function | Does |
+|----------|------|
+| `zone(key) -> Zone` | the zone named `key` (`"Europe/Berlin"`, `"UTC"`); panics on an unknown name |
+| `try_zone(key) -> Result[Zone, Error]` | the same, returning an `Err` of kind `"time"` instead |
+| `Zone.utc()` | UTC as a zone |
+| `local_zone() -> Zone` | the machine's zone, or UTC when it cannot be determined |
+| `available_zones() -> list[str]` | every zone name in the bundled database |
+
+A `Zone` has a `key` field, prints as its key, and is `==` and hashable by it.
+
+A `DateTime` in a zone follows the zone's rules: its offset is whatever the
+zone uses at that instant, so it moves with daylight saving time.
+
+- `DateTime.now_in(zone)` is the current moment in `zone`.
+- `dt.in_zone(zone)` is the same instant in `zone`.
+- `DateTime.of_in(zone, year, month, day, hour, minute, second, fold: 0)` is
+  a wall-clock time in `zone`; `try_of_in` returns an error for a field out of
+  range instead of panicking.
+- `dt.zone()` is `Some(zone)`, or `None` for a fixed offset (`of`,
+  `with_offset`, `to_utc`, and RFC 3339 parsing give fixed offsets).
+- `dt.utc_offset()` is the offset as a `Duration`, `dt.dst()` the daylight
+  saving part of it (zero in winter and for a fixed offset), and
+  `dt.tzname()` the abbreviation, such as `CEST`.
+
+```rust
+from std.time import DateTime, zone
+
+fun main() {
+    let berlin = zone("Europe/Berlin")
+    let t = DateTime.of(2024, 7, 1, 10, 0, 0).in_zone(berlin)
+    print(t.format("%Y-%m-%d %H:%M %Z %z")) // 2024-07-01 12:00 CEST +0200
+    print(t.utc_offset()) // 2h0m0s
+    print(t.in_zone(zone("America/New_York")).format("%H:%M %Z")) // 06:00 EDT
+}
+```
+
+### DST gaps and folds
+
+When clocks jump forward, an hour of wall-clock time never happens (a gap);
+when they go back, an hour happens twice (a fold). `zone.is_skipped(...)`
+and `zone.is_ambiguous(...)` take the same fields as `of_in` and tell you
+whether a wall-clock time falls in one. `of_in` never fails on them; its
+`fold` argument chooses, as in Python:
+
+| Case | `fold: 0` (default) | `fold: 1` |
+|------|---------------------|-----------|
+| fold (time happens twice) | the first occurrence | the second occurrence |
+| gap (time never happens) | read with the offset from before the change, so the result lands after the gap | read with the offset from after the change, so the result lands before the gap |
+
+In Berlin on 2024-03-31 the clocks go from 02:00 to 03:00, so 02:30 with
+`fold: 0` becomes 03:30 CEST and with `fold: 1` becomes 01:30 CET. On
+2024-10-27 they go from 03:00 back to 02:00, so 02:30 with `fold: 0` is
+02:30 CEST (00:30 UTC) and with `fold: 1` is 02:30 CET (01:30 UTC).
+
+```rust
+from std.time import DateTime, zone
+
+fun main() {
+    let berlin = zone("Europe/Berlin")
+    print(berlin.is_skipped(2024, 3, 31, 2, 30, 0)) // true
+    let t = DateTime.of_in(berlin, 2024, 3, 31, 2, 30, 0)
+    print(t.format("%H:%M %Z")) // 03:30 CEST
+    let late = DateTime.of_in(berlin, 2024, 10, 27, 2, 30, 0, fold: 1)
+    print(late.to_utc()) // 2024-10-27 01:30:00
+}
+```
+
+### Arithmetic in a zone
+
+`plus` and `minus` add exact time, so 24 hours after 09:00 the day before a
+spring change is 10:00. `add_days` and `add_months` move the calendar and
+keep the wall-clock time, so one day after 09:00 is 09:00 again (23 hours
+later). If the target wall-clock time falls in a gap it resolves with
+`fold: 0`. `start_of_day()` is local midnight, or the first moment of the day
+when a change skips midnight.
+
+```rust
+from std.time import DateTime, zone, hours
+
+fun main() {
+    let start = DateTime.of_in(zone("America/New_York"), 2024, 3, 9, 9, 0, 0)
+    print(start.plus(hours(24)).format("%m-%d %H:%M %Z")) // 03-10 10:00 EDT
+    print(start.add_days(1).format("%m-%d %H:%M %Z")) // 03-10 09:00 EDT
+    print(start.add_days(1).since(start)) // 23h0m0s
+}
+```
+
+### Parsing with zones
+
+`DateTime.parse_format(text, pattern)` parses by a strftime pattern. `%z`
+reads an offset (`+0530`) and gives a fixed-offset `DateTime`; `%Z` reads a
+zone name (`Europe/Berlin`) and gives a `DateTime` in that zone, with the
+wall-clock time resolved by `fold: 0`. Without either the text is UTC.
+`DateTime.parse_in(text, pattern, zone)` reads a text without `%z` or `%Z` as
+wall-clock time in `zone`. A failure is an `Err` of kind `"time"`, including
+an unknown zone name.
+
+```rust
+from std.time import DateTime, zone
+
+fun main() {
+    let a = DateTime.parse_format("2024-07-01 12:00 Europe/Berlin", "%Y-%m-%d %H:%M %Z").unwrap()
+    print(a.to_utc()) // 2024-07-01 10:00:00
+    let b = DateTime.parse_in("2024-01-15 08:00", "%Y-%m-%d %H:%M", zone("Asia/Tokyo")).unwrap()
+    print(b.to_rfc3339()) // 2024-01-15T08:00:00+09:00
+}
+```
+
+Offsets are whole minutes in `offset` and `to_rfc3339()`. Before about 1900
+many zones used local mean time with an offset in seconds; the calendar
+fields and `format` stay exact, while `offset` rounds down to the minute.
 
 ## Worked example: a formatted timestamp round trip
 

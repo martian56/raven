@@ -4,7 +4,9 @@ tsconfig.json
 sample.rv
 **/*.ts
 icons/**
+!icons/raven-fullsize.png
 node_modules/**
 .vscode/**
 *.vsix
 .gitignore
+raven.png

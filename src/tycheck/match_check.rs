@@ -115,7 +115,7 @@ pub fn check(
             _ => false,
         };
         if compares {
-            if seen.iter().any(|s| *s == h) {
+            if seen.contains(&h) {
                 return Err(RavenError::ty(TypeError::RedundantPattern, span.clone()));
             }
             seen.push(h);

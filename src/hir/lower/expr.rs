@@ -115,7 +115,7 @@ pub(crate) fn lower_expr(
                         // routed through its `ToString` impl here, so the
                         // MIR part is already a `String`.
                         let lowered = lower_expr(e, &Ty::Str, cx)?;
-                        parts.push(InterpolPart::Expr(to_string_if_needed(lowered)));
+                        parts.push(InterpolPart::Expr(Box::new(to_string_if_needed(lowered))));
                     }
                 }
             }

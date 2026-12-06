@@ -291,6 +291,8 @@ written `fun(int) -> int`.
 
 ## Control flow
 
+<!-- check: skip -->
+
 ```rust
 if n > 0 {
     print("positive")
@@ -309,6 +311,8 @@ does not take (`True`, `f"..."`, `xs[a:b]`, `let a, b = ...`) are errors that
 name the Raven form.
 
 Loops:
+
+<!-- check: skip -->
 
 ```rust
 for x in [3, 5, 7] {
@@ -329,6 +333,8 @@ let first = loop {
 the value its `break` carries.
 
 `if let`, `while let`, and `let ... else` test a value against a pattern:
+
+<!-- check: skip -->
 
 ```rust
 if let Some(user) = find(id) {
@@ -403,6 +409,8 @@ fun main() {
 Construct with positional arguments in field order, with named arguments, or
 both. Omitted fields take their defaults. `..base` copies the remaining
 fields from another value:
+
+<!-- check: skip -->
 
 ```rust
 let p = Point(1.0, 2.0)
@@ -671,6 +679,8 @@ exits. `std.sync` also provides `select_recv`, a mutex, a wait group, and
 `sleep_millis`.
 
 ## Modules and imports
+
+<!-- check: skip -->
 
 ```rust
 import std.fs

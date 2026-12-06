@@ -1,0 +1,73 @@
+// IANA time zones in std.time: conversion, DST gaps and folds, zone-aware
+// arithmetic, %Z/%z formatting, and parsing with named zones.
+from std.time import DateTime, Zone, zone, try_zone, available_zones, hours, minutes
+
+fun show(label: str, dt: DateTime) {
+    print("${label}: ${dt.format("%Y-%m-%d %H:%M:%S %Z %z")} (utc ${dt.to_utc()})")
+}
+
+fun show_parsed(r: Result[DateTime, Error]) {
+    match r {
+        case Ok(dt) { show("parsed", dt) }
+        case Err(e) { print("${e.kind()}: ${e.message()}") }
+    }
+}
+
+fun main() {
+    let berlin = zone("Europe/Berlin")
+    let new_york = zone("America/New_York")
+    let kolkata = zone("Asia/Kolkata")
+    print(berlin)
+
+    let meeting = DateTime.of(2024, 7, 1, 10, 0, 0)
+    show("berlin", meeting.in_zone(berlin))
+    show("new york", meeting.in_zone(new_york))
+    show("kolkata", meeting.in_zone(kolkata))
+    print(meeting.in_zone(kolkata).utc_offset())
+    print(meeting.in_zone(berlin).dst())
+    print(DateTime.of(2024, 1, 1, 10, 0, 0).in_zone(berlin).dst().is_zero())
+    print(meeting.in_zone(berlin).tzname())
+    print(meeting.in_zone(berlin).to_rfc3339())
+    print(meeting.in_zone(berlin) == meeting)
+    print(meeting.zone().is_none())
+    print(meeting.in_zone(berlin).zone().unwrap() == berlin)
+
+    show("local", DateTime.of_in(berlin, 2024, 12, 24, 18, 0, 0))
+
+    // Spring forward: 02:00 to 03:00 is skipped on 2024-03-31.
+    print(berlin.is_skipped(2024, 3, 31, 2, 30, 0))
+    show("gap fold 0", DateTime.of_in(berlin, 2024, 3, 31, 2, 30, 0))
+    show("gap fold 1", DateTime.of_in(berlin, 2024, 3, 31, 2, 30, 0, fold: 1))
+
+    // Fall back: 02:00 to 03:00 happens twice on 2024-10-27.
+    print(berlin.is_ambiguous(2024, 10, 27, 2, 30, 0))
+    print(berlin.is_ambiguous(2024, 10, 27, 12, 0, 0))
+    show("fold 0", DateTime.of_in(berlin, 2024, 10, 27, 2, 30, 0))
+    show("fold 1", DateTime.of_in(berlin, 2024, 10, 27, 2, 30, 0, fold: 1))
+
+    // Exact time versus wall-clock time across the spring change.
+    let before = DateTime.of_in(new_york, 2024, 3, 9, 9, 0, 0)
+    show("plus 24h", before.plus(hours(24)))
+    show("add_days 1", before.add_days(1))
+    show("add_months 1", before.add_months(1))
+    show("start_of_day", before.plus(hours(30)).start_of_day())
+    show("minus 90m", DateTime.of_in(berlin, 2024, 3, 31, 3, 15, 0).minus(minutes(90)))
+    print(before.add_days(1).since(before))
+    print(before.weekday())
+
+    show_parsed(DateTime.parse_format("2024-07-01 12:00 Europe/Berlin", "%Y-%m-%d %H:%M %Z"))
+    show_parsed(DateTime.parse_format("Asia/Kolkata 01/07/2024 15:30", "%Z %d/%m/%Y %H:%M"))
+    show_parsed(DateTime.parse_format("2024-07-01 12:00 +0530", "%Y-%m-%d %H:%M %z"))
+    show_parsed(DateTime.parse_format("2024-07-01 12:00", "%Y-%m-%d %H:%M"))
+    show_parsed(DateTime.parse_in("2024-03-31 02:30", "%Y-%m-%d %H:%M", berlin))
+    show_parsed(DateTime.parse_format("2024-07-01 12:00 Mars/Olympus", "%Y-%m-%d %H:%M %Z"))
+
+    match try_zone("Mars/Olympus") {
+        case Ok(z) { print(z) }
+        case Err(e) { print("${e.kind()}: ${e.message()}") }
+    }
+    print(Zone.utc())
+    let names = available_zones()
+    print(names.contains("Europe/Berlin") and names.contains("America/Sao_Paulo"))
+    print(DateTime.now_in(berlin).zone().unwrap())
+}

@@ -335,10 +335,7 @@ impl<'a> Printer<'a> {
         byte: usize,
         mut prev_end_line: Option<usize>,
     ) -> Option<usize> {
-        loop {
-            let Some(c) = self.comments.get(self.next_comment) else {
-                break;
-            };
+        while let Some(c) = self.comments.get(self.next_comment) {
             if c.start >= byte {
                 break;
             }

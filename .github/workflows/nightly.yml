@@ -1,0 +1,41 @@
+name: Nightly
+
+# The golden suite in ci.yml links the debug runtime. This runs it against the
+# release runtime with a low GC threshold, where optimized-code GC races show up.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      gc_threshold:
+        description: RAVEN_GC_THRESHOLD in bytes
+        default: "4096"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  golden-release-gc:
+    name: golden, release runtime, low GC threshold (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+    - uses: actions/checkout@v4
+    - uses: Swatinem/rust-cache@v2
+    - name: Build release runtime
+      run: cargo build --release --locked -p raven-runtime
+    - name: Golden suite
+      shell: bash
+      env:
+        RAVEN_GC_THRESHOLD: ${{ inputs.gc_threshold || '4096' }}
+        RAVEN_GOLDEN_TIMEOUT_SECS: "120"
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then lib=raven_runtime.lib; else lib=libraven_runtime.a; fi
+        RAVEN_RUNTIME_LIB="$PWD/target/release/$lib" cargo test --locked --test golden

@@ -79,6 +79,8 @@ name (a different shape) does not reach `greet`.
 
 `Response` has a constructor per common case, so you say what you mean:
 
+<!-- check: skip -->
+
 ```rust
 Response.text("plain") // 200, text/plain
 Response.html("<h1>hi[/h1]") // 200, text/html
@@ -89,6 +91,8 @@ Response.bad_request("why") // 400
 ```
 
 Builders refine a response and chain, because each returns the response:
+
+<!-- check: skip -->
 
 ```rust
 fun teapot(req: Request) -> Response {
@@ -132,6 +136,8 @@ A guestbook needs to remember messages between requests. A module-level `let`
 is shared by every handler, and a handler can push to it. Seed it with one
 message:
 
+<!-- check: skip -->
+
 ```rust
 let messages: list[str] = ["Welcome to the guestbook!"]
 
@@ -152,6 +158,8 @@ requests for as long as the server runs.
 To list the messages as a JSON array, build the array text by joining the
 entries. (A real service would reach for [std.json](../stdlib/json.md) to
 escape values; here we keep it to string building.)
+
+<!-- check: skip -->
 
 ```rust
 fun messages_json() -> str {
@@ -175,6 +183,8 @@ fun list_messages(req: Request) -> Response {
 To fetch one message by its index, the captured `:id` arrives as a `str`, so
 parse it. `parse_int` returns an `Option[int]`, which a `match` turns into
 either a lookup or a `400`:
+
+<!-- check: skip -->
 
 ```rust
 fun message_at(i: int) -> Response {

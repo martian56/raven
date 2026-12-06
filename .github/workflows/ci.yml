@@ -30,6 +30,7 @@ jobs:
       vscode: ${{ steps.filter.outputs.vscode }}
       docker: ${{ steps.filter.outputs.docker }}
       docs: ${{ steps.filter.outputs.docs }}
+      doc_blocks: ${{ steps.filter.outputs.doc_blocks }}
       workflows: ${{ steps.filter.outputs.workflows }}
     steps:
     - uses: dorny/paths-filter@v3
@@ -60,6 +61,12 @@ jobs:
             - "README.md"
             - ".github/workflows/ci.yml"
             - ".github/workflows/docs.yml"
+          doc_blocks:
+            - "docs/guide/**"
+            - "stdlib/**"
+            - "src/**"
+            - ".github/tools/check_doc_blocks.py"
+            - ".github/workflows/ci.yml"
           workflows:
             - ".github/workflows/**"
             - ".github/smoke/**"
@@ -83,7 +90,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: Swatinem/rust-cache@v2
     - name: Lint
-      run: cargo clippy --workspace --all-targets
+      run: cargo clippy --workspace --all-targets -- -D warnings
 
   build:
     name: build (${{ matrix.os }})
@@ -197,12 +204,25 @@ jobs:
     - name: Build
       run: mkdocs build --strict
 
+  doc-blocks:
+    needs: changes
+    if: needs.changes.outputs.doc_blocks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+    - uses: Swatinem/rust-cache@v2
+    - name: Build raven
+      run: cargo build --locked --bin raven
+    - name: Check rust blocks in docs/guide
+      run: python3 .github/tools/check_doc_blocks.py --raven target/debug/raven
+
   # One required check for branch protection. It always runs and fails if any
   # job failed or was cancelled; jobs skipped by the path filter count as
   # passing.
   ci-ok:
     if: always()
-    needs: [changes, format, lint, build, benchmark, vscode, actionlint, docker, docs]
+    needs: [changes, format, lint, build, benchmark, vscode, actionlint, docker, docs, doc-blocks]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
