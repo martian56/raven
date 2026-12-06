@@ -426,6 +426,15 @@ fn collect_free_expr(
     seen: &mut HashSet<String>,
     out: &mut Vec<String>,
 ) {
+    crate::stack::guard(|| collect_free_expr_inner(expr, bound, seen, out))
+}
+
+fn collect_free_expr_inner(
+    expr: &HirExpr,
+    bound: &mut HashSet<String>,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<String>,
+) {
     match &expr.kind {
         HirExprKind::Int(_)
         | HirExprKind::Float(_)

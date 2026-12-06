@@ -1117,6 +1117,10 @@ impl Printer<'_> {
     /// literal, or signature whose single-line form would push past
     /// `wrap_width` is broken onto multiple lines.
     fn expr_at(&mut self, e: &Expr, base: usize, col: usize) -> String {
+        crate::stack::guard(|| self.expr_at_inner(e, base, col))
+    }
+
+    fn expr_at_inner(&mut self, e: &Expr, base: usize, col: usize) -> String {
         match &e.kind {
             ExprKind::NamedArg { name, value } if name == ".." => {
                 format!("..{}", self.expr_at(value, base, col + 2))

@@ -325,6 +325,14 @@ fn walk_expr(
     scope: &mut ScopeStack,
     map: &mut ResolutionMap,
 ) -> Result<(), RavenError> {
+    crate::stack::guard(|| walk_expr_inner(expr, scope, map))
+}
+
+fn walk_expr_inner(
+    expr: &Expr,
+    scope: &mut ScopeStack,
+    map: &mut ResolutionMap,
+) -> Result<(), RavenError> {
     match &expr.kind {
         ExprKind::IfLet { .. } | ExprKind::WhileLet { .. } => unreachable!("surface syntax is desugared after parsing"),
         ExprKind::Int(_)

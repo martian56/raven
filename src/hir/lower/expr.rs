@@ -67,13 +67,13 @@ pub(crate) fn lower_expr_as_block(
     Ok(block_of_tail(lowered))
 }
 
-/// Lower one expression. `_hint` is currently unused but reserved for
+/// Lower one expression. `hint` is currently unused but reserved for
 /// future hints (e.g. `if`-as-expression target type).
-pub(crate) fn lower_expr(
-    expr: &Expr,
-    _hint: &Ty,
-    cx: &LowerCtx<'_>,
-) -> Result<HirExpr, RavenError> {
+pub(crate) fn lower_expr(expr: &Expr, hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExpr, RavenError> {
+    crate::stack::guard(|| lower_expr_inner(expr, hint, cx))
+}
+
+fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExpr, RavenError> {
     let ty = cx.ty_at(&expr.span);
     let span = expr.span.clone();
     // A closure passed where a `CFnPtr` is expected lowers to a trampoline

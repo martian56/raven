@@ -1179,7 +1179,7 @@ impl<'a, 'b> Checker<'a, 'b> {
     }
 
     fn check_expr(&mut self, expr: &Expr) -> Result<Ty, RavenError> {
-        let ty = self.check_expr_inner(expr)?;
+        let ty = crate::stack::guard(|| self.check_expr_inner(expr))?;
         self.record(&expr.span, ty.clone());
         Ok(ty)
     }

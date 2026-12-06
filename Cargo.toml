@@ -86,6 +86,8 @@ toml = "0.8"
 toml_edit = "0.22"
 # Content (tree) hashing for the rvpm lock file (rv.lock).
 sha2 = "0.10"
+# Grows the stack for passes that recurse on expression nesting.
+stacker = "0.1.25"
 
 # Every test program links the runtime as a static library. Built without
 # debug info, and optimized, it is about a seventh of the size, and linking the
