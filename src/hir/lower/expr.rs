@@ -1936,7 +1936,8 @@ fn hir_pattern_is_refutable(pat: &HirPattern) -> bool {
     match &pat.kind {
         HirPatternKind::Wildcard | HirPatternKind::Binding(_) => false,
         HirPatternKind::Literal(_) | HirPatternKind::Range { .. } => true,
-        HirPatternKind::Constructor { .. } => true,
+        HirPatternKind::Constructor { .. } | HirPatternKind::List { .. } => true,
+        HirPatternKind::Or(alts) => alts.iter().all(hir_pattern_is_refutable),
         HirPatternKind::Struct { fields, .. } => fields
             .iter()
             .any(|f| f.pattern.as_ref().is_some_and(hir_pattern_is_refutable)),
@@ -2316,6 +2317,18 @@ fn reclassify_unit_variant(pat: &mut HirPattern, scrut_ty: &Ty, cx: &LowerCtx<'_
                 };
                 if let Some((_, ty)) = field_tys.iter().find(|(n, _)| *n == field.name) {
                     reclassify_unit_variant(sub, ty, cx);
+                }
+            }
+        }
+        HirPatternKind::Or(alts) => {
+            for a in alts {
+                reclassify_unit_variant(a, scrut_ty, cx);
+            }
+        }
+        HirPatternKind::List { prefix, suffix, .. } => {
+            if let Ty::List(elem) = scrut_ty {
+                for p in prefix.iter_mut().chain(suffix.iter_mut()) {
+                    reclassify_unit_variant(p, elem, cx);
                 }
             }
         }

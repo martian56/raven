@@ -3745,7 +3745,6 @@ impl<'a, 'b> Checker<'a, 'b> {
         let scrut_stripped = self.infer.resolve(scrut_ty.strip_self());
 
         let mut arm_tys: Vec<(Ty, Span)> = Vec::new();
-        let mut pattern_names: Vec<super::match_check::PatternHead> = Vec::new();
         let outer = std::mem::take(&mut self.diverges);
         let mut all_div = !arms.is_empty();
 
@@ -3766,39 +3765,20 @@ impl<'a, 'b> Checker<'a, 'b> {
             self.locals = saved_locals;
 
             arm_tys.push((body_ty, arm.span.clone()));
-            // A guarded arm only matches when its guard holds, so it neither
-            // covers its pattern for exhaustiveness nor shadows a later arm with
-            // the same pattern. Treat it as a non-covering specific head.
-            let head = if arm.guard.is_some() || has_refutable_subpattern(&arm.pattern) {
-                super::match_check::PatternHead::Other
-            } else {
-                super::match_check::pattern_head(&arm.pattern)
-            };
-            pattern_names.push(head);
         }
 
         self.diverges = outer || all_div;
-        if arms
+        // A guarded arm only matches when its guard holds, so it does not
+        // cover its pattern; it can still be unreachable.
+        let checked: Vec<super::match_check::Arm> = arms
             .iter()
-            .any(|a| a.guard.is_none() && has_refutable_subpattern(&a.pattern))
-        {
-            let rows: Vec<&crate::ast::Pattern> = arms
-                .iter()
-                .filter(|a| a.guard.is_none())
-                .map(|a| &a.pattern)
-                .collect();
-            let scrut = self.infer.resolve(&scrut_stripped);
-            if !super::match_check::rows_cover(&rows, &scrut, self.env) {
-                return Err(RavenError::ty(
-                    TypeError::NonExhaustiveMatch {
-                        missing: vec!["some values (add a `_` arm)".into()],
-                    },
-                    span.clone(),
-                ));
-            }
-        } else {
-            super::match_check::check(&scrut_stripped, &pattern_names, span, self.env)?;
-        }
+            .map(|a| super::match_check::Arm {
+                pattern: &a.pattern,
+                guarded: a.guard.is_some(),
+            })
+            .collect();
+        let scrut = self.infer.resolve(&scrut_stripped);
+        super::match_check::check(&scrut, &checked, span, self.env)?;
         // A statement match discards its value, and an arm with no value makes
         // the whole match unit wherever that arm sits; either way the other
         // arms are still linked where compatible. Otherwise every arm must
@@ -4331,30 +4311,6 @@ fn compound_binary_op(op: AssignOp) -> BinaryOp {
         AssignOp::Shl => BinaryOp::Shl,
         AssignOp::Shr => BinaryOp::Shr,
         AssignOp::Assign => BinaryOp::Add, // unreachable in callers
-    }
-}
-
-/// The span of the first constructor-pattern element that is itself a
-/// constructor, literal, or range (an unsupported nested pattern), or `None`
-/// when the pattern nests only wildcards and bindings. A bare identifier is
-/// allowed because it lowers to a simple binding.
-/// Whether a constructor pattern constrains one of its parts (`Some(0)`,
-/// `Some(Ok(x))`). Such an arm does not cover its constructor, so it counts
-/// like a guarded arm for exhaustiveness.
-fn has_refutable_subpattern(pat: &crate::ast::Pattern) -> bool {
-    use crate::ast::PatternKind;
-    let refutable = |p: &crate::ast::Pattern| match &p.kind {
-        PatternKind::Wildcard => false,
-        PatternKind::Ident(n) => n.chars().next().is_some_and(|c| c.is_ascii_uppercase()),
-        _ => true,
-    };
-    match &pat.kind {
-        PatternKind::Tuple { elements, .. } => elements.iter().any(refutable),
-        PatternKind::Struct { fields, .. } => fields
-            .iter()
-            .filter_map(|f| f.pattern.as_ref())
-            .any(refutable),
-        _ => false,
     }
 }
 

@@ -501,6 +501,33 @@ fun describe(r: Option[Result[int, str]]) -> str {
 }
 ```
 
+`a | b` matches when either side does, at the top of an arm or nested
+inside another pattern. Every alternative must bind the same names with the
+same types. List patterns match by length and position: `[]`, `[a, b]`,
+`[first, *rest]`, and `[*init, last]`. `*rest` binds a new list of the
+elements in between; `*_` skips them without copying.
+
+```rust
+fun classify(n: int) -> str {
+    match n {
+        case 1 | 2 | 3 { return "small" }
+        case _ { return "big" }
+    }
+}
+
+fun command(words: list[str]) -> str {
+    match words {
+        case ["go", dir] { return "going ${dir}" }
+        case [] { return "nothing to do" }
+        case [verb, *rest] { return "${verb} with ${rest.len()} more" }
+    }
+}
+```
+
+The exhaustiveness check treats a list as "length 0, 1, ..., or more", so
+the last `match` above needs no `case _`. An arm that no value can reach
+(because earlier arms already cover it) is an error.
+
 A `match` can also produce a value when every case block ends in one.
 
 ## Collections

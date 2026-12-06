@@ -1,0 +1,81 @@
+(file
+  (fn "f" params=("xs":List<Int> "n":Int)
+    (body
+      (expr-stmt
+        (match
+          (ident "n")
+          (arm
+            (pattern (or 1 2 3))
+            (body
+                            (block
+                (trailing
+                  (call
+                    (ident "print")
+                    (int 1)
+                  )
+                )
+              )
+            )
+          )
+          (arm
+            (pattern _)
+            (body
+                            (block
+                (trailing
+                  (call
+                    (ident "print")
+                    (int 0)
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+      (trailing
+        (match
+          (ident "xs")
+          (arm
+            (pattern [])
+            (body
+                            (block
+                (trailing
+                  (call
+                    (ident "print")
+                    (int 0)
+                  )
+                )
+              )
+            )
+          )
+          (arm
+            (pattern [ident:"a" *ident:"rest"])
+            (body
+                            (block
+                (trailing
+                  (call
+                    (ident "print")
+                    (ident "a")
+                  )
+                )
+              )
+            )
+          )
+          (arm
+            (pattern [*_ ident:"last"])
+            (body
+                            (block
+                (trailing
+                  (call
+                    (ident "print")
+                    (ident "last")
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+)

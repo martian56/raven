@@ -63,6 +63,29 @@ pub(crate) fn lower_pattern(pat: &Pattern, cx: &LowerCtx<'_>) -> Result<HirPatte
             hi: *hi,
             inclusive: *inclusive,
         },
+        PatternKind::Or(alts) => HirPatternKind::Or(
+            alts.iter()
+                .map(|a| lower_pattern(a, cx))
+                .collect::<Result<_, _>>()?,
+        ),
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => HirPatternKind::List {
+            prefix: prefix
+                .iter()
+                .map(|p| lower_pattern(p, cx))
+                .collect::<Result<_, _>>()?,
+            rest: rest.as_ref().map(|r| match &r.kind {
+                PatternKind::Ident(n) => Some(n.clone()),
+                _ => None,
+            }),
+            suffix: suffix
+                .iter()
+                .map(|p| lower_pattern(p, cx))
+                .collect::<Result<_, _>>()?,
+        },
     };
     Ok(HirPattern {
         kind,
