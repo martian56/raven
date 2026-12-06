@@ -635,3 +635,8 @@ fn a_parse_error_renders_against_the_file() {
     assert!(text.contains("m.rv:2:9"), "{text}");
     assert!(text.contains("    let = 1"), "{text}");
 }
+
+#[test]
+fn an_attribute_before_a_macro_call_is_an_error() {
+    assert!(format_source("@derive(Eq)\nmake_type!()\n").is_err());
+}

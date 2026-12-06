@@ -373,7 +373,7 @@ impl Parser {
     fn unclosed_brace(&self) -> Option<RavenError> {
         let mut indent: std::collections::HashMap<u32, u32> = Default::default();
         let mut open: Vec<usize> = Vec::new();
-        let mut mismatched: Option<usize> = None;
+        let mut mismatched: Vec<usize> = Vec::new();
         for (i, t) in self.tokens.iter().enumerate() {
             if t.span.copy_id() != 0 || matches!(t.kind, TokenKind::Newline | TokenKind::Eof) {
                 continue;
@@ -384,15 +384,19 @@ impl Parser {
                 TokenKind::RBrace => {
                     if let Some(o) = open.pop() {
                         let o_line = self.tokens[o].span.line;
-                        if mismatched.is_none() && indent[&t.span.line] < indent[&o_line] {
-                            mismatched = Some(o);
+                        if indent[&t.span.line] < indent[&o_line] {
+                            mismatched.push(o);
                         }
                     }
                 }
                 _ => {}
             }
         }
-        let opener = mismatched.or_else(|| open.last().copied())?;
+        // A misplaced `}` before the first unclosed block is not the cause.
+        let opener = mismatched
+            .into_iter()
+            .find(|m| open.first().is_none_or(|o| m > o))
+            .or_else(|| open.last().copied())?;
         let o = &self.tokens[opener];
         let base = indent.get(&o.span.line).copied().unwrap_or(1);
         let back_out = self.tokens[opener + 1..]

@@ -1129,6 +1129,13 @@ impl Parser {
     /// expression. The distinguisher is an `Arrow` token at depth 0
     /// before any statement separator outside parens or brackets.
     fn parse_brace_primary(&mut self) -> ParseResult<Expr> {
+        let saved = std::mem::replace(&mut self.group_depth, 0);
+        let r = self.parse_brace_primary_inner();
+        self.group_depth = saved;
+        r
+    }
+
+    fn parse_brace_primary_inner(&mut self) -> ParseResult<Expr> {
         if self.is_shorthand_lambda() {
             return self.parse_lambda_shorthand();
         }

@@ -1074,3 +1074,21 @@ fn a_recovered_error_inside_parens_does_not_cascade_to_eof() {
         parse_all_errors("fun main() {\n    print(\"x\" \"y\")\n    let a = 1\n}\nfun g() {}\n");
     assert_eq!(errs.len(), 1, "{errs:?}");
 }
+
+#[test]
+fn a_brace_block_inside_parens_keeps_statement_newlines() {
+    let f = parse_ok("fun main() {\n    f({ 1\n        -2 })\n}\n");
+    let text = crate::ast::pretty_file(&f);
+    assert!(text.contains("(unary neg"), "{text}");
+}
+
+#[test]
+fn a_misplaced_brace_in_a_closed_item_is_not_blamed() {
+    let errs =
+        parse_all_errors("fun closed() {\n    if true {\n        print(1)\n}\n}\nfun broken() {\n");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(
+        errs[0].to_string(),
+        "test.rv:6:14: this `{` is never closed"
+    );
+}

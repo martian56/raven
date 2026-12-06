@@ -32,7 +32,9 @@ impl Parser {
             return self.parse_macro_def();
         }
         if let TokenKind::Identifier(name) = self.peek_kind().clone() {
-            if matches!(self.peek_kind_at(1), TokenKind::Bang)
+            if derives.is_empty()
+                && !repr_c
+                && matches!(self.peek_kind_at(1), TokenKind::Bang)
                 && matches!(
                     self.peek_kind_at(2),
                     TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace
