@@ -1,0 +1,45 @@
+// The rest of Python's builtins and their common signatures.
+class Person {
+    name: str
+    age: int
+}
+
+fun main() {
+    print(round(2.567, 2), round(2.675, 2), round(1234.5, -2), round(1250, -2))
+    print(max(3, 1, 2), min(3, 1, 2, 0))
+    print(max(["aa", "b"], key: x => len(x)), min([3, 1, 2], key: x => -x))
+    let none: list[int] = []
+    let flags: list[bool] = []
+    print(max(none, default: 0), min([4, 2], default: 0))
+    print(max("pear", "fig", "apple", key: s => len(s)))
+    print(sum([1, 2, 3], 10), sum([[1], [2]], []), sum([0.5, 0.25], 1.0))
+    for (i, x) in enumerate(["a", "b"], 1) {
+        print(i, x)
+    }
+    for (i, x) in enumerate(["c"], start: 5) {
+        print(i, x)
+    }
+    print(sorted(["bb", "a", "ccc"], key: s => len(s)))
+    print(sorted(["bb", "a", "cc"], key: s => len(s), reverse: true))
+    let people = [Person(name: "b", age: 30), Person(name: "a", age: 25)]
+    print(sorted(people, key: p => p.age)[0].name)
+    people.sort(key: p => p.age)
+    print(people[0].name)
+    people.sort(key: p => p.age, reverse: true)
+    print(people[0].name)
+    print(any([x > 2 for x in [1, 2, 3]]), all([true, false]), any(flags), all(flags))
+    print(list(map(x => x * 2, [1, 2])), list(filter(x => x > 1, [1, 2, 3])))
+    let d = dict([("a", 1), ("b", 2)])
+    print(d, dict(x: 1, y: 2), set([1, 1, 2]), set("aba"), dict(d))
+    print(divmod(7, 2), divmod(-7, 2), pow(2, 10), pow(2.0, 0.5) > 1.41)
+    print(pow(3, 200, 1000), pow(7, 3, -5), pow(123456789123, 2, 1000000007))
+    print(ord("a"), ord("é"), chr(98), chr(8364))
+    print(bool(0), bool(3), bool(""), bool("x"), bool(none), bool([1]), bool(0.0))
+    let nothing: Option[int] = None
+    let ids: set[int] = set()
+    print(bool(nothing), bool(Some(1)), bool({"k": 1}), bool(ids))
+    print(hash(5) == hash(5), hash("a") == hash("a"))
+    print(repr("a"), repr(1), repr([1, 2]))
+    print(str(), int(), float(), bool())
+    print(list(zip([1, 2], ["a", "b"], [true, false])))
+}

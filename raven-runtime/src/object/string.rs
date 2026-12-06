@@ -769,6 +769,34 @@ pub extern "C" fn raven_char_to_string(value: u32) -> *mut String {
     raven_string_from_bytes(s.as_ptr(), s.len())
 }
 
+/// `chr(n)`: the one-character string for code point `n`. A value that is
+/// not a Unicode scalar value gives the replacement character; the caller
+/// checks the range first.
+#[no_mangle]
+pub extern "C" fn raven_str_from_code_point(value: i64) -> *mut String {
+    let ch = u32::try_from(value)
+        .ok()
+        .and_then(char::from_u32)
+        .unwrap_or('\u{FFFD}');
+    let mut buf = [0u8; 4];
+    let s = ch.encode_utf8(&mut buf);
+    raven_string_from_bytes(s.as_ptr(), s.len())
+}
+
+/// `ord(s)`: the code point of a one-character string, or -1 when `s`
+/// does not hold exactly one character.
+#[no_mangle]
+pub extern "C" fn raven_str_code_point(s: *const String) -> i64 {
+    let Ok(text) = std::str::from_utf8(string_slice(s)) else {
+        return -1;
+    };
+    let mut it = text.chars();
+    match (it.next(), it.next()) {
+        (Some(c), None) => c as i64,
+        _ => -1,
+    }
+}
+
 /// Format `value` into `buf` as base-ten ASCII and return the written
 /// slice. Twenty bytes hold the widest `i64` (`-9223372036854775808`).
 /// Mirrors the `format_i64` helper in the crate root; kept local so the

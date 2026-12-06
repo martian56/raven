@@ -40,6 +40,7 @@ use super::imports::{CachingLoader, FsLoader, GithubPath, SourceLoader};
 /// `include_str!` row here.
 pub const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("core", include_str!("../../stdlib/std/core.rv")),
+    ("builtins", include_str!("../../stdlib/std/builtins.rv")),
     ("io", include_str!("../../stdlib/std/io.rv")),
     ("string", include_str!("../../stdlib/std/string.rv")),
     ("iter", include_str!("../../stdlib/std/iter.rv")),
