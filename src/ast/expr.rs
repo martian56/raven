@@ -14,10 +14,36 @@ use super::stmt::Stmt;
 use super::ty::Type;
 
 /// An expression with its source span.
-#[derive(Debug, Clone, PartialEq)]
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
+}
+
+// Written out instead of derived so a very deep expression gets more stack.
+impl Clone for Expr {
+    fn clone(&self) -> Self {
+        crate::stack::guard(|| Expr {
+            kind: self.kind.clone(),
+            span: self.span.clone(),
+        })
+    }
+}
+
+impl PartialEq for Expr {
+    fn eq(&self, other: &Self) -> bool {
+        crate::stack::guard(|| self.kind == other.kind && self.span == other.span)
+    }
+}
+
+impl std::fmt::Debug for Expr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::stack::guard(|| {
+            f.debug_struct("Expr")
+                .field("kind", &self.kind)
+                .field("span", &self.span)
+                .finish()
+        })
+    }
 }
 
 /// All expression node kinds.

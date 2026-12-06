@@ -789,6 +789,10 @@ impl Parser {
 
 /// Literals combined with operators: a value known at compile time.
 fn is_constant_expr(e: &crate::ast::Expr) -> bool {
+    crate::stack::guard(|| is_constant_expr_inner(e))
+}
+
+fn is_constant_expr_inner(e: &crate::ast::Expr) -> bool {
     use crate::ast::ExprKind;
     match &e.kind {
         ExprKind::Int(_)

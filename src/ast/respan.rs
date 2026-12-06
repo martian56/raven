@@ -208,6 +208,10 @@ impl<'a> Respan<'a> {
     }
 
     pub fn expr(&self, e: &mut Expr) {
+        crate::stack::guard(|| self.expr_inner(e))
+    }
+
+    fn expr_inner(&self, e: &mut Expr) {
         self.span(&mut e.span);
         match &mut e.kind {
             ExprKind::Int(_)

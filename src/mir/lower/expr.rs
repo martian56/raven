@@ -22,6 +22,10 @@ use super::{mir_ty, stmt, LoopFrame, LowerCx};
 /// current block. Control-flow constructs may switch the current
 /// block before returning.
 pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
+    crate::stack::guard(|| lower_expr_inner(cx, expr))
+}
+
+fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
     let ty = mir_ty(&expr.ty, cx.subst);
     match &expr.kind {
         HirExprKind::Int(i) => MirOperand::Const(MirConstant::Int(*i)),
@@ -1031,6 +1035,15 @@ fn lower_if(
 /// block that computed a condition's operands dominates the branch it takes
 /// and later code can reuse those values.
 fn lower_cond_branch(
+    cx: &mut LowerCx<'_>,
+    cond: &HirExpr,
+    then_bb: super::super::ir::MirBlockId,
+    else_bb: super::super::ir::MirBlockId,
+) {
+    crate::stack::guard(|| lower_cond_branch_inner(cx, cond, then_bb, else_bb))
+}
+
+fn lower_cond_branch_inner(
     cx: &mut LowerCx<'_>,
     cond: &HirExpr,
     then_bb: super::super::ir::MirBlockId,

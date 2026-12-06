@@ -1747,6 +1747,10 @@ fn rewrite_module_alias_access(expr: &mut Expr, rename: &HashMap<String, String>
 }
 
 fn rewrite_expr(expr: &mut Expr, rename: &HashMap<String, String>) {
+    crate::stack::guard(|| rewrite_expr_inner(expr, rename))
+}
+
+fn rewrite_expr_inner(expr: &mut Expr, rename: &HashMap<String, String>) {
     // A qualified access through a whole-module alias (`dep.fn()` / `dep.GLOBAL`
     // from `import "./b" as dep`) is rewritten to b's namespaced symbol before
     // the ordinary walk, since the alias binding itself is gone after the merge.
