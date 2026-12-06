@@ -160,9 +160,52 @@ pub struct LowerCx<'a> {
     /// transitively its field types) gets one entry; the monomorphizer
     /// drains these into the program for the back end to register.
     pub reflect_types: HashMap<String, super::ir::ReflectType>,
+    /// The function's name as a backtrace shows it.
+    pub display: std::sync::Arc<str>,
+}
+
+/// `Type.method` for a method symbol (`Type_Args$method`), else `name`.
+pub fn display_name(mangled: &str, name: &str) -> String {
+    // Names from an imported module carry its qualifier (`mod.hash.f`).
+    let unqualified = |s: &str| s.rsplit('.').next().unwrap_or(s).to_string();
+    let name = unqualified(name);
+    let Some((ty, _)) = mangled.split_once('$') else {
+        return name;
+    };
+    let ty = unqualified(ty);
+    // Type names double their own underscores; a single one starts the
+    // type arguments.
+    let mut base = String::new();
+    let mut chars = ty.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '_' {
+            if chars.peek() == Some(&'_') {
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        base.push(c);
+    }
+    format!("{base}.{name}")
 }
 
 impl LowerCx<'_> {
+    /// Record that the code lowered next comes from `span`'s line.
+    pub fn mark_loc(&mut self, span: &crate::span::Span) {
+        if self.diverged || span.line == 0 {
+            return;
+        }
+        self.builder.emit(
+            self.current,
+            super::ir::MirStatement::Loc(super::ir::MirLoc {
+                file: span.file.clone(),
+                line: span.line,
+                func: self.display.clone(),
+            }),
+        );
+    }
+
     /// Look up an identifier across the scope stack.
     pub fn lookup(&self, name: &str) -> Option<MirLocal> {
         for scope in self.scopes.iter().rev() {
@@ -316,6 +359,7 @@ pub fn lower_function(
         diverged: false,
         lifted: Vec::new(),
         lambda_seq: 0,
+        display: display_name(&mangled, &hir.name).into(),
         enclosing: mangled,
         reflect_types: HashMap::new(),
     };
@@ -325,6 +369,7 @@ pub fn lower_function(
         .as_ref()
         .expect("HIR function passed to MIR lowering must have a body");
 
+    cx.mark_loc(&hir.span);
     // Lower the body. The result of the block (its tail or `()`) is
     // the function's return value.
     let result = stmt::lower_block(&mut cx, body);

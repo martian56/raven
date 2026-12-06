@@ -216,7 +216,8 @@ fn analyze(f: &MirFunction, body: usize, math: &HashSet<String>) -> Option<Plan>
             | MirStatement::StoreIndex { .. }
             | MirStatement::StorageLive(_)
             | MirStatement::StorageDead(_)
-            | MirStatement::Nop => true,
+            | MirStatement::Nop
+            | MirStatement::Loc(_) => true,
             _ => false,
         };
         if !plain {

@@ -96,7 +96,13 @@ fn pretty_function(buf: &mut String, f: &MirFunction, depth: usize) {
 fn pretty_block(buf: &mut String, block: &MirBlock, depth: usize) {
     indent(buf, depth);
     writeln!(buf, "(bb{}", block.id.0).unwrap();
-    for s in &block.statements {
+    // Source locations only feed panic reports; leaving them out keeps the
+    // dumps about the program's shape.
+    for s in block
+        .statements
+        .iter()
+        .filter(|s| !matches!(s, MirStatement::Loc(_)))
+    {
         pretty_stmt(buf, s, depth + 1);
     }
     pretty_terminator(buf, &block.terminator, depth + 1);
@@ -154,6 +160,7 @@ fn pretty_stmt(buf: &mut String, s: &MirStatement, depth: usize) {
         MirStatement::StorageLive(l) => writeln!(buf, "(storage-live _{})", l.0).unwrap(),
         MirStatement::StorageDead(l) => writeln!(buf, "(storage-dead _{})", l.0).unwrap(),
         MirStatement::Nop => writeln!(buf, "(nop)").unwrap(),
+        MirStatement::Loc(l) => writeln!(buf, "(loc {})", l.line).unwrap(),
     }
 }
 

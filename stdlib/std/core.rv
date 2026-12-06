@@ -1356,7 +1356,16 @@ impl int {
     }
 
     // `x ** n` for a non-negative `n`. Panics when the result overflows.
-    fun pow(self, n: int) -> int = raven_int_pow(self, n)
+    fun pow(self, n: int) -> int {
+        if n < 0 {
+            panic("int ** needs a non-negative exponent; use a float")
+        }
+        let r = raven_int_pow_or_min(self, n)
+        if r == -9223372036854775807 - 1 and raven_int_pow_overflows(self, n) {
+            panic("integer overflow in **")
+        }
+        return r
+    }
 }
 
 impl float {
@@ -1385,7 +1394,8 @@ impl bool {
 extern "C" {
     fun raven_str_join(parts: list[str], sep: str) -> str
     fun raven_float_pow(x: float, y: float) -> float
-    fun raven_int_pow(x: int, n: int) -> int
+    fun raven_int_pow_or_min(x: int, n: int) -> int
+    fun raven_int_pow_overflows(x: int, n: int) -> bool
     fun raven_float_round_even(x: float) -> float
     fun raven_waitgroup_new() -> int
     fun raven_waitgroup_add(id: int, delta: int)

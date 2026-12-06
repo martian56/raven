@@ -22,7 +22,7 @@ use crate::mir::{
     ReprCLayout,
 };
 
-use super::context::ModuleCx;
+use super::context::{ModuleCx, NO_LOC};
 use super::intrinsics;
 use super::layout;
 use super::CodegenError;
@@ -207,8 +207,11 @@ impl<'cx, 'func> FunctionLowering<'cx, 'func> {
         // The safepoint flag's address, computed once in the entry block so
         // loops poll with a single load instead of reloading the address.
         let mut stop_flag: Option<Value> = None;
+        let entry_locs = block_entry_locs(self.cx, self.func);
         for (idx, mir_block) in self.func.blocks.iter().enumerate() {
             builder.switch_to_block(blocks[idx]);
+            self.cx.set_current_loc(entry_locs[idx]);
+            builder.set_srcloc(cranelift_codegen::ir::SourceLoc::new(entry_locs[idx]));
             if idx == entry_idx {
                 if has_loop {
                     let flag = self.cx.gc_stop_flag()?;
@@ -457,7 +460,43 @@ fn lower_stmt(
             Ok(())
         }
         MirStatement::StorageLive(_) | MirStatement::StorageDead(_) | MirStatement::Nop => Ok(()),
+        MirStatement::Loc(loc) => {
+            let id = cx.intern_loc(loc);
+            cx.set_current_loc(id);
+            builder.set_srcloc(cranelift_codegen::ir::SourceLoc::new(id));
+            Ok(())
+        }
     }
+}
+
+/// The source location in effect on entry to each block: the last one set
+/// by a predecessor, found by walking the control flow graph from the entry.
+fn block_entry_locs(cx: &mut ModuleCx, f: &MirFunction) -> Vec<u32> {
+    let last: Vec<Option<u32>> = f
+        .blocks
+        .iter()
+        .map(|b| {
+            b.statements.iter().rev().find_map(|st| match st {
+                MirStatement::Loc(l) => Some(cx.intern_loc(l)),
+                _ => None,
+            })
+        })
+        .collect();
+    let mut entry: Vec<Option<u32>> = vec![None; f.blocks.len()];
+    let start = f.entry.0 as usize;
+    entry[start] = Some(NO_LOC);
+    let mut work = vec![start];
+    while let Some(b) = work.pop() {
+        let out = last[b].or(entry[b]).unwrap_or(NO_LOC);
+        for s in f.blocks[b].terminator.successors() {
+            let s = s.0 as usize;
+            if entry[s].is_none() {
+                entry[s] = Some(out);
+                work.push(s);
+            }
+        }
+    }
+    entry.into_iter().map(|e| e.unwrap_or(NO_LOC)).collect()
 }
 
 /// Lower `base.field = value`.
@@ -2263,7 +2302,7 @@ fn emit_status_check(
     builder.seal_block(continue_block);
 }
 
-/// Emit a `raven_panic(msg_ptr, msg_len)` call for a static message.
+/// Emit a `raven_panic_at` call for a static message.
 fn emit_panic(cx: &mut ModuleCx, builder: &mut FunctionBuilder<'_>, message: &str) {
     let ptr = cx.pointer_type();
     let bytes = message.as_bytes();
@@ -2273,11 +2312,22 @@ fn emit_panic(cx: &mut ModuleCx, builder: &mut FunctionBuilder<'_>, message: &st
     let local_id = cx.module().declare_data_in_func(id, builder.func);
     let msg_ptr = builder.ins().symbol_value(ptr, local_id);
     let msg_len = builder.ins().iconst(ptr, bytes.len() as i64);
+    emit_panic_call(cx, builder, msg_ptr, msg_len);
+}
+
+/// Call `raven_panic_at` with the current source location.
+fn emit_panic_call(
+    cx: &mut ModuleCx,
+    builder: &mut FunctionBuilder<'_>,
+    msg_ptr: Value,
+    msg_len: Value,
+) {
+    let loc = builder.ins().iconst(types::I32, cx.current_loc() as i64);
     let panic_id = cx
-        .runtime_id(intrinsics::RUNTIME_PANIC)
+        .runtime_id(intrinsics::RUNTIME_PANIC_AT)
         .expect("panic declared at module init");
     let panic_ref = cx.module().declare_func_in_func(panic_id, builder.func);
-    builder.ins().call(panic_ref, &[msg_ptr, msg_len]);
+    builder.ins().call(panic_ref, &[msg_ptr, msg_len, loc]);
 }
 
 /// Widen or pass through an integer value to i64 (a native `Int`).
@@ -3298,14 +3348,10 @@ fn lower_intrinsic(
                 )));
             }
             let (ptr_val, len_val) = lower_string_arg(cx, builder, &args[0], slots)?;
-            let func_id = cx
-                .runtime_id(intrinsics::RUNTIME_PANIC)
-                .expect("panic declared at module init");
-            let local_ref = cx.module().declare_func_in_func(func_id, builder.func);
-            // raven_panic terminates the process; the call is treated as a
+            // raven_panic_at terminates the process; the call is treated as a
             // normal returning void call so lowering of any trailing code in
             // the block stays well formed (that code is dead at runtime).
-            builder.ins().call(local_ref, &[ptr_val, len_val]);
+            emit_panic_call(cx, builder, ptr_val, len_val);
             Ok(None)
         }
         intrinsics::IO_READ_LINE => {
