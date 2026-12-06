@@ -86,6 +86,7 @@ nav:
   - Home: index.md
   - Getting Started: guide/getting-started.md
   - Language Reference: guide/language-reference.md
+  - Debugging: guide/debugging.md
   - Tutorials:
     - Word-frequency counter: guide/tutorials/word-frequency.md
     - Modeling data with structs and enums: guide/tutorials/task-tracker.md

@@ -22,7 +22,7 @@ pub const IO_READ_LINE: &str = "__io_read_line";
 
 /// Internal panic intrinsic. The bundled `std/test` source calls
 /// `__panic(msg: String)` to abort the process with a message on a failed
-/// assertion; it lowers to the runtime's `raven_panic` symbol. The
+/// assertion; it lowers to the runtime's `raven_panic_at` symbol. The
 /// leading `__` marks it internal (a user calls `std/test`'s assertions).
 pub const PANIC_FN: &str = "__panic";
 
@@ -209,9 +209,12 @@ pub const RUNTIME_LIST_POP: &str = "raven_list_pop";
 /// index is out of range.
 pub const RUNTIME_LIST_GET: &str = "raven_list_get";
 
-/// Runtime C symbol reporting a fatal panic and terminating the process.
-/// Used by the out-of-bounds index check.
-pub const RUNTIME_PANIC: &str = "raven_panic";
+/// `raven_panic_at(msg, len, loc)` reports a fatal panic at source location
+/// id `loc` and terminates the process. Every compiled panic site calls it.
+pub const RUNTIME_PANIC_AT: &str = "raven_panic_at";
+/// `raven_debug_register(table)` hands the runtime the program's table of
+/// functions and source locations, emitted by the back end.
+pub const RUNTIME_DEBUG_REGISTER: &str = "raven_debug_register";
 pub const RUNTIME_FLOAT_MOD: &str = "raven_float_mod";
 pub const RUNTIME_FLOAT_FLOORDIV: &str = "raven_float_floordiv";
 

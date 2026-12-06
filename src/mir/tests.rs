@@ -921,3 +921,27 @@ fn reflect_metadata_grounds_generic_struct_fields() {
     assert!(prog.reflect_types.contains_key(&int_box));
     assert!(prog.reflect_types.contains_key(&str_box));
 }
+
+#[test]
+fn backtrace_names_show_the_type_of_a_method() {
+    use crate::mir::lower::display_name;
+    assert_eq!(display_name("Option_Int$unwrap", "unwrap"), "Option.unwrap");
+    assert_eq!(display_name("My__Type$go", "go"), "My_Type.go");
+    assert_eq!(display_name("helper", "util.abc123.helper"), "helper");
+}
+
+#[test]
+fn statements_carry_their_source_line() {
+    let mir = compile("fun main() {\n    let x = 1\n    let y = x + 2\n}\n");
+    let main = mir.functions.iter().find(|f| f.origin == "main").unwrap();
+    let lines: Vec<u32> = main
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|st| match st {
+            MirStatement::Loc(l) => Some(l.line),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, vec![1, 2, 3]);
+}

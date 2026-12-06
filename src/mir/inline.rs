@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 
 use super::ir::{
-    MirBlock, MirBlockId, MirFunction, MirLocal, MirLocalDecl, MirOperand, MirProgram, MirRvalue,
-    MirStatement, MirTerminator,
+    MirBlock, MirBlockId, MirFunction, MirLoc, MirLocal, MirLocalDecl, MirOperand, MirProgram,
+    MirRvalue, MirStatement, MirTerminator,
 };
 
 const MAX_STATEMENTS: usize = 40;
@@ -103,6 +103,9 @@ fn inlinable_with(f: &MirFunction, allow_self: bool) -> bool {
             return false;
         }
         for st in &b.statements {
+            if matches!(st, MirStatement::Loc(_)) {
+                continue;
+            }
             count += 1;
             let ok = match st {
                 MirStatement::Assign { rvalue, .. } => {
@@ -195,8 +198,23 @@ fn splice(
     let map_local = |l: MirLocal| MirLocal(l.0 + local_base);
     let map_block = |b: MirBlockId| MirBlockId(b.0 + block_base);
 
+    // An inlined standard library body reports the caller's line, like the
+    // call it replaces. A user body keeps its own lines; the caller's line
+    // comes back after it.
+    let caller_loc = loc_before(caller, bi, k);
+    let callee_has_user_loc = callee.blocks.iter().any(|b| {
+        b.statements
+            .iter()
+            .any(|st| matches!(st, MirStatement::Loc(l) if !l.is_bundled()))
+    });
+
     let block = &mut caller.blocks[bi];
-    let rest: Vec<MirStatement> = block.statements.drain(k..).skip(1).collect();
+    let mut rest: Vec<MirStatement> = block.statements.drain(k..).skip(1).collect();
+    if callee_has_user_loc {
+        if let Some(l) = caller_loc {
+            rest.insert(0, MirStatement::Loc(l));
+        }
+    }
     let after = std::mem::replace(
         &mut block.terminator,
         MirTerminator::Goto(map_block(callee.entry)),
@@ -212,6 +230,7 @@ fn splice(
         let mut statements: Vec<MirStatement> = cb
             .statements
             .iter()
+            .filter(|st| !matches!(st, MirStatement::Loc(l) if l.is_bundled()))
             .map(|st| map_statement(st, &map_local))
             .collect();
         let terminator = match &cb.terminator {
@@ -247,6 +266,30 @@ fn splice(
         terminator: after,
         is_loop_header: false,
     });
+}
+
+/// The source location in effect at statement `k` of block `bi`, looking
+/// back through predecessors when the block has none of its own.
+fn loc_before(f: &MirFunction, mut bi: usize, mut k: usize) -> Option<MirLoc> {
+    for _ in 0..16 {
+        let found = f.blocks[bi].statements[..k]
+            .iter()
+            .rev()
+            .find_map(|st| match st {
+                MirStatement::Loc(l) => Some(l.clone()),
+                _ => None,
+            });
+        if found.is_some() {
+            return found;
+        }
+        let id = f.blocks[bi].id;
+        bi = f
+            .blocks
+            .iter()
+            .position(|b| b.terminator.successors().contains(&id))?;
+        k = f.blocks[bi].statements.len();
+    }
+    None
 }
 
 fn map_operand(op: &MirOperand, f: &dyn Fn(MirLocal) -> MirLocal) -> MirOperand {

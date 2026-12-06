@@ -15,6 +15,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 pub mod crypto;
+pub mod debug;
 pub mod ffi_test;
 pub mod gc;
 pub mod netpoll;
@@ -545,15 +546,35 @@ pub extern "C" fn raven_int_pow(x: i64, n: i64) -> i64 {
         let msg = "int ** needs a non-negative exponent; use a float";
         raven_panic(msg.as_ptr(), msg.len());
     }
-    match u32::try_from(n).ok().and_then(|n| x.checked_pow(n)) {
+    match int_pow(x, n) {
         Some(v) => v,
-        // 0, 1 and -1 never overflow, whatever the exponent.
-        None if x == 0 || x == 1 => x,
-        None if x == -1 => 1 - 2 * (n & 1),
         None => {
             let msg = "integer overflow in **";
             raven_panic(msg.as_ptr(), msg.len());
         }
+    }
+}
+
+/// `x ** n` for `n >= 0`, or `i64::MIN` when it overflows. `int.pow` checks
+/// `raven_int_pow_overflows` on that value and panics from Raven code, so
+/// the panic reports the caller's line.
+#[no_mangle]
+pub extern "C" fn raven_int_pow_or_min(x: i64, n: i64) -> i64 {
+    int_pow(x, n).unwrap_or(i64::MIN)
+}
+
+#[no_mangle]
+pub extern "C" fn raven_int_pow_overflows(x: i64, n: i64) -> bool {
+    int_pow(x, n).is_none()
+}
+
+fn int_pow(x: i64, n: i64) -> Option<i64> {
+    match u32::try_from(n).ok().and_then(|n| x.checked_pow(n)) {
+        Some(v) => Some(v),
+        // 0, 1 and -1 never overflow, whatever the exponent.
+        None if x == 0 || x == 1 => Some(x),
+        None if x == -1 => Some(1 - 2 * (n & 1)),
+        None => None,
     }
 }
 
@@ -609,6 +630,44 @@ pub extern "C" fn raven_dealloc(ptr: *mut u8, size: usize, align: usize) {
 /// `msg_len` may be zero, in which case `msg_ptr` is not dereferenced.
 #[no_mangle]
 pub extern "C" fn raven_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
+    panic_with_frame(msg_ptr, msg_len, u32::MAX, std::ptr::null())
+}
+
+/// `raven_panic` from compiled code that knows where it is: `loc` is the
+/// source location id of the panic site. The caller's frame pointer is still
+/// in `rbp` on entry; it is passed on as a fourth argument so the report can
+/// walk the Raven call stack.
+///
+/// # Safety
+///
+/// As `raven_panic`. Only compiled Raven code may call this, since `rbp` must
+/// hold the caller's frame pointer.
+#[cfg(all(target_arch = "x86_64", windows))]
+#[unsafe(naked)]
+#[no_mangle]
+pub extern "C" fn raven_panic_at(_msg_ptr: *const u8, _msg_len: usize, _loc: u32) -> ! {
+    std::arch::naked_asm!("mov r9, rbp", "jmp {}", sym panic_with_frame)
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[unsafe(naked)]
+#[no_mangle]
+pub extern "C" fn raven_panic_at(_msg_ptr: *const u8, _msg_len: usize, _loc: u32) -> ! {
+    std::arch::naked_asm!("mov rcx, rbp", "jmp {}", sym panic_with_frame)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+#[no_mangle]
+pub extern "C" fn raven_panic_at(msg_ptr: *const u8, msg_len: usize, loc: u32) -> ! {
+    panic_with_frame(msg_ptr, msg_len, loc, std::ptr::null())
+}
+
+extern "C" fn panic_with_frame(
+    msg_ptr: *const u8,
+    msg_len: usize,
+    loc: u32,
+    fp: *const usize,
+) -> ! {
     let msg = if msg_len == 0 || msg_ptr.is_null() {
         ""
     } else {
@@ -617,10 +676,12 @@ pub extern "C" fn raven_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
         std::str::from_utf8(bytes).unwrap_or("<invalid utf-8>")
     };
     sched::isolate_panic(msg);
+    let report = debug::panic_report(loc, fp);
     let stderr = io::stderr();
     let mut handle = stderr.lock();
     // Best-effort write; we are about to exit either way.
     let _ = writeln!(handle, "raven panic: {msg}");
+    let _ = handle.write_all(report.as_bytes());
     let _ = handle.flush();
     process::exit(101);
 }

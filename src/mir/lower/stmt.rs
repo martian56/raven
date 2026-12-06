@@ -10,6 +10,7 @@ use super::{mir_ty, LowerCx};
 
 /// Lower one HIR statement into the current block.
 pub fn lower_stmt(cx: &mut LowerCx<'_>, stmt: &HirStmt) {
+    cx.mark_loc(&stmt.span);
     match &stmt.kind {
         HirStmtKind::Let { name, ty, init } => {
             let mty = mir_ty(ty, cx.subst);
