@@ -89,6 +89,17 @@ pub fn host_isa() -> Result<Arc<dyn TargetIsa>, CodegenError> {
     flag_builder
         .set("tls_model", tls_model)
         .map_err(|e| CodegenError::Target(e.to_string()))?;
+    // A frame bigger than a page must touch each page in order, or it can
+    // jump past the guard page (a crash on Windows, silent corruption on
+    // Linux).
+    for (name, value) in [
+        ("enable_probestack", "true"),
+        ("probestack_strategy", "inline"),
+    ] {
+        flag_builder
+            .set(name, value)
+            .map_err(|e| CodegenError::Target(e.to_string()))?;
+    }
     let flags = settings::Flags::new(flag_builder);
     let isa_builder = cranelift_native::builder()
         .map_err(|s| CodegenError::Target(format!("native ISA: {}", s)))?;

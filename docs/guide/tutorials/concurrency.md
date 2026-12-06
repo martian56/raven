@@ -239,6 +239,21 @@ parallel increments would race and lose updates. `wg.add(8)` declares how many
 goroutines to wait for, each calls `wg.done()` as it finishes, and `wg.wait()`
 blocks `main` until all eight are done.
 
+### Sharing lists, dicts, and sets
+
+The built-in collections are not synchronized. Unlike Python, where the GIL
+makes a single `append` atomic, two goroutines that `push` to the same list at
+the same time can both write the same slot, so one value is lost. The runtime
+keeps this memory safe (a racing goroutine never reads freed memory or crashes
+the collector), but the contents are not what either goroutine meant. The same
+holds for `dict` and `set`, and for a read that runs while another goroutine
+writes.
+
+Guard a collection that several goroutines change with a `mutex`, as with the
+counter above, or give each goroutine its own list and combine them at the end,
+or send the values over a channel to one goroutine that owns the collection.
+Collections that are only read after they are built need no lock.
+
 ## Step 7: a parallel reduction
 
 Putting it together, here is a parallel sum. Eight workers each compute a

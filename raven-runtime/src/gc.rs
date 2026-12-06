@@ -504,6 +504,29 @@ unsafe impl Send for OrphanHeap {}
 
 static ORPHANS: Mutex<Vec<OrphanHeap>> = Mutex::new(Vec::new());
 
+/// Collection buffers replaced by a grow while goroutines run. A goroutine
+/// racing on the same object may still read or write the old buffer, so it is
+/// freed at the next collection, when every such goroutine is at a safepoint
+/// and holds no raw buffer pointer.
+static RETIRED: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
+
+/// Hand a replaced buffer to the collector. Before any goroutine is spawned
+/// nothing can race on it, so it is freed at once.
+pub(crate) fn retire_buffer(ptr: *mut u8, size: usize, align: usize) {
+    if !crate::sched::pool_started() {
+        raven_dealloc(ptr, size, align);
+        return;
+    }
+    lock(&RETIRED).push((ptr as usize, size, align));
+}
+
+fn free_retired() {
+    let retired = std::mem::take(&mut *lock(&RETIRED));
+    for (ptr, size, align) in retired {
+        raven_dealloc(ptr as *mut u8, size, align);
+    }
+}
+
 #[cfg(test)]
 static ADOPTED_OBJECTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -1139,6 +1162,7 @@ fn collect() {
     CURRENT_EPOCH.with(|e| e.set(next_epoch()));
     mark();
     let live = sweep();
+    free_retired();
     LIVE_AFTER_GC.store(live, Ordering::Relaxed);
     ALLOCATED.store(0, Ordering::Relaxed);
     ALLOC.with(|a| {
@@ -1238,17 +1262,21 @@ unsafe fn trace_object(object: *mut ObjectHeader, work: &mut Vec<*mut ObjectHead
         TAG_LIST => {
             let list = object as *const List;
             // SAFETY: tag confirms the List layout.
-            let (flag, len, elements) = unsafe {
+            // Every slot up to `cap` is traced, not just `len`: an unlocked
+            // push racing a pop can raise `len` back over slots that were
+            // popped, so those must still point at live objects.
+            let (flag, cap, elements) = unsafe {
                 (
                     (*list).elements_are_gc_ptrs,
-                    (*list).header.len,
+                    (*list).header.cap,
                     (*list).elements,
                 )
             };
             if flag != 0 && !elements.is_null() {
                 let slots = elements as *const *mut u8;
-                for i in 0..len as usize {
-                    // SAFETY: the first `len` slots are initialised.
+                for i in 0..cap as usize {
+                    // SAFETY: the buffer is zero-filled when allocated, so
+                    // every slot is null or a pointer the list once held.
                     visit_slot(unsafe { slots.add(i) }, work);
                 }
             }
