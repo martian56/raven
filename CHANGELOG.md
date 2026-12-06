@@ -2,6 +2,21 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.10.0] - 2026-12-06
+
+### Standard library
+
+- `std.time` has IANA time zones: `zone("Europe/Berlin")`, `DateTime.now_in(zone)`, `of_in`, `in_zone`, `utc_offset`, `dst`, `tzname`, `%Z` in `format`, and named zones in `parse_format`. A wall-clock time in a DST gap or overlap is resolved by `fold`, as in Python. Only programs that use `DateTime` carry the zone data.
+- Dicts and sets keep insertion order after a removal, like Python, and a long run of inserts and removals no longer grows the index without limit.
+
+### Fixes
+
+- `Enum.Variant.method()` and `Enum.Variant(...)` failed in 3.9.0 when some class shared the variant's name (`Level.Error.rank()`). Only a whole-module import can qualify a class now.
+- A payload variant used as a value (`let make = Widget.Image`, `xs.map(Widget.Label)`) crashed at run time; it now works like a function.
+- `cast` on a field of generic type read through `get_field` returned `None`.
+- Passing a capturing closure to C as a callback could crash the collector, which treated the callback's code address as a heap pointer.
+- Clippy warnings are fixed, and CI now rejects new ones. Every code block in the guide is type checked in CI, and a nightly job runs the examples under GC stress.
+
 ## [3.9.0] - 2026-12-06
 
 This release changes how numbers behave and how a server starts listening. Both changes break existing code; the migration notes below cover them.
