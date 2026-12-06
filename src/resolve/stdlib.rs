@@ -1438,8 +1438,17 @@ fn collect_pattern_bindings(pat: &Pattern, out: &mut Vec<String>) {
                 out.push(name.clone());
             }
         }
-        PatternKind::Tuple { elements, .. } => {
+        PatternKind::Tuple { elements, .. } | PatternKind::Or(elements) => {
             for e in elements {
+                collect_pattern_bindings(e, out);
+            }
+        }
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            for e in prefix.iter().chain(rest.as_deref()).chain(suffix.iter()) {
                 collect_pattern_bindings(e, out);
             }
         }
@@ -1519,6 +1528,16 @@ fn rewrite_pattern(pat: &mut Pattern, rename: &HashMap<String, String>) {
                 }
             }
             for e in elements {
+                rewrite_pattern(e, rename);
+            }
+        }
+        PatternKind::Or(alts) => {
+            for a in alts {
+                rewrite_pattern(a, rename);
+            }
+        }
+        PatternKind::List { prefix, suffix, .. } => {
+            for e in prefix.iter_mut().chain(suffix.iter_mut()) {
                 rewrite_pattern(e, rename);
             }
         }

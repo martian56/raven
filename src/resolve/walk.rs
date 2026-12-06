@@ -623,8 +623,17 @@ fn bind_pattern(pattern: &Pattern, scope: &mut ScopeStack) -> Result<(), RavenEr
                 pattern.span.clone(),
             );
         }
-        PatternKind::Tuple { elements, .. } => {
+        PatternKind::Tuple { elements, .. } | PatternKind::Or(elements) => {
             for e in elements {
+                bind_pattern(e, scope)?;
+            }
+        }
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            for e in prefix.iter().chain(rest.as_deref()).chain(suffix.iter()) {
                 bind_pattern(e, scope)?;
             }
         }

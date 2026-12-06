@@ -1,402 +1,576 @@
-//! Match arm exhaustiveness analysis.
+//! Match exhaustiveness and redundancy.
 //!
-//! For each known closed type (`Bool`, user enums, `Option`, `Result`),
-//! the arms must cover every variant or include a wildcard. For other
-//! types a wildcard is required.
+//! This is the usefulness algorithm over a pattern matrix (Maranget,
+//! "Warnings for pattern matching"). A column whose rows name no
+//! constructor is not split: it goes straight to the default matrix, so the
+//! work is bounded by the size of the patterns, not by the depth of a
+//! recursive type.
 
-use crate::ast::{Pattern, PatternKind};
+use std::collections::HashMap;
+
+use crate::ast::{LiteralPattern, Pattern, PatternKind};
 use crate::error::{RavenError, TypeError};
 use crate::span::Span;
 
-use super::env::TypeEnv;
+use super::env::{TypeEnv, VariantPayloadSig};
 use super::ty::Ty;
 
-/// What a single pattern contributes to the variant cover. We only
-/// need a coarse view: was it a wildcard, a constructor name, or a
-/// literal that we cannot easily reason about?
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PatternHead {
-    Wildcard,
-    /// A constructor identifier (`None`, `Some`, `Ok`, `Err`, a user
-    /// enum variant).
-    Ctor(String),
-    /// A literal pattern. Treated as "specific value" without further
-    /// reasoning; a wildcard is required for exhaustiveness unless the
-    /// scrutinee is `Bool`.
-    Literal(LiteralKind),
-    /// Anything else (struct destructuring, range, etc.). Requires a
-    /// wildcard arm for exhaustiveness.
-    Other,
+/// One arm as the checker sees it.
+pub struct Arm<'a> {
+    pub pattern: &'a Pattern,
+    pub guarded: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LiteralKind {
-    Bool(bool),
-    Int(i64),
-    Str(String),
-    Char(char),
-    Float,
-}
-
-/// Compute the coarse head of a pattern for exhaustiveness purposes.
-pub fn pattern_head(pat: &Pattern) -> PatternHead {
-    match &pat.kind {
-        PatternKind::Wildcard => PatternHead::Wildcard,
-        PatternKind::Ident(name) => {
-            // A bare identifier may be a binding (catch all) or a
-            // nullary constructor. We err on the side of "catch all"
-            // for built in nullary constructors that are known
-            // covers (`None`, user enum unit variants). For unknown
-            // names we keep them as Ctor; the body checker has
-            // already validated the name.
-            //
-            // The body checker uses `is_nullary_constructor` which
-            // needs the scrutinee type. To keep this side cheap, we
-            // record the name as Ctor and let `check` resolve it
-            // against the scrutinee.
-            PatternHead::Ctor(name.clone())
-        }
-        PatternKind::Tuple { name, .. } => match name {
-            Some(n) => PatternHead::Ctor(n.clone()),
-            None => PatternHead::Other,
-        },
-        PatternKind::Struct { name, .. } => PatternHead::Ctor(name.clone()),
-        PatternKind::Literal(lit) => PatternHead::Literal(match lit {
-            crate::ast::LiteralPattern::Bool(b) => LiteralKind::Bool(*b),
-            crate::ast::LiteralPattern::Int(i) => LiteralKind::Int(*i),
-            crate::ast::LiteralPattern::String(s) => LiteralKind::Str(s.clone()),
-            crate::ast::LiteralPattern::Char(c) => LiteralKind::Char(*c),
-            crate::ast::LiteralPattern::Float(_) => LiteralKind::Float,
-        }),
-        PatternKind::Range { .. } => PatternHead::Other,
+/// Report an unreachable arm or a value no arm matches.
+pub fn check(scrut: &Ty, arms: &[Arm<'_>], span: &Span, env: &TypeEnv) -> Result<(), RavenError> {
+    if scrut.is_error() {
+        return Ok(());
     }
-}
-
-/// Run the exhaustiveness check on `arms` over `scrut`.
-pub fn check(
-    scrut: &Ty,
-    arms: &[PatternHead],
-    span: &Span,
-    env: &TypeEnv,
-) -> Result<(), RavenError> {
-    if arms.is_empty() {
-        return Err(RavenError::ty(
-            TypeError::NonExhaustiveMatch {
-                missing: vec!["any value".into()],
-            },
-            span.clone(),
-        ));
-    }
-
-    // The constructor names this scrutinee actually has. A bare identifier
-    // pattern is a constructor only when it names one of these; any other
-    // identifier is a binding that matches everything. Deciding this by the
-    // real variant set, rather than by the identifier's letter case, is what
-    // lets a lowercase enum variant (`pos`) stay a constructor and an
-    // uppercase binding (`Found`) stay a binding.
-    let ctors = scrutinee_ctors(scrut, env);
-    let is_catch_all = |h: &PatternHead| match h {
-        PatternHead::Wildcard => true,
-        PatternHead::Ctor(name) => !ctors.iter().any(|c| c == name),
-        _ => false,
-    };
-
-    // Redundancy: an arm whose head exactly repeats an earlier arm's can never
-    // match. A duplicate literal value, or a real variant named twice, is
-    // unreachable. (A `Float` literal carries no value here, so floats are not
-    // compared; a binding identifier matches everything and is handled by the
-    // catch-all check below; a range is `Other` and not compared.)
-    let mut seen: Vec<&PatternHead> = Vec::new();
-    for h in arms {
-        let compares = match h {
-            PatternHead::Literal(LiteralKind::Float) => false,
-            PatternHead::Literal(_) => true,
-            PatternHead::Ctor(name) => ctors.iter().any(|c| c == name),
-            _ => false,
+    let cx = Cx { env };
+    let tys = vec![scrut.strip_self().clone()];
+    let mut rows: Vec<Row> = Vec::new();
+    for arm in arms {
+        let q = vec![Pat::Ast(arm.pattern)];
+        // A trailing `case _` after arms that already cover every value is
+        // allowed; it is only unreachable when a catch-all came before it.
+        let catch_all = matches!(cx.head(&q[0], &cx.shape(&tys[0])), Head::Wild);
+        let shadowed = if catch_all {
+            rows.iter()
+                .any(|r| matches!(cx.head(&r[0], &cx.shape(&tys[0])), Head::Wild))
+        } else {
+            !cx.useful(&rows, &q, &tys)
         };
-        if compares {
-            if seen.contains(&h) {
-                return Err(RavenError::ty(TypeError::RedundantPattern, span.clone()));
-            }
-            seen.push(h);
+        if shadowed {
+            return Err(RavenError::ty(
+                TypeError::RedundantPattern,
+                arm.pattern.span.clone(),
+            ));
         }
-    }
-
-    // Redundancy: a catch-all arm renders every arm after it unreachable. A
-    // catch-all anywhere also makes the match exhaustive.
-    if let Some(idx) = arms.iter().position(&is_catch_all) {
-        if idx + 1 < arms.len() {
-            return Err(RavenError::ty(TypeError::RedundantPattern, span.clone()));
+        if !arm.guarded {
+            rows.push(q);
         }
-        return Ok(());
-    }
-
-    match scrut.strip_self() {
-        Ty::Bool => check_bool(arms, span),
-        Ty::Option(_) => check_variant_set(arms, &["None", "Some"], span),
-        Ty::Result(_, _) => check_variant_set(arms, &["Ok", "Err"], span),
-        Ty::Enum { id, .. } => match env.enums.get(id) {
-            Some(esig) => {
-                let names: Vec<String> = esig.variants.iter().map(|v| v.name.clone()).collect();
-                let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
-                check_variant_set(arms, &refs, span)
-            }
-            None => Err(RavenError::ty(
-                TypeError::Custom("enum signature missing for exhaustiveness check".into()),
-                span.clone(),
-            )),
-        },
-        Ty::Error => Ok(()),
-        _ => Err(RavenError::ty(
-            TypeError::NonExhaustiveMatch {
-                missing: vec!["_ (wildcard arm required)".into()],
-            },
-            span.clone(),
-        )),
-    }
-}
-
-fn check_bool(arms: &[PatternHead], span: &Span) -> Result<(), RavenError> {
-    let mut has_true = false;
-    let mut has_false = false;
-    for h in arms {
-        match h {
-            PatternHead::Literal(LiteralKind::Bool(true)) => has_true = true,
-            PatternHead::Literal(LiteralKind::Bool(false)) => has_false = true,
-            _ => {}
-        }
-    }
-    if has_true && has_false {
-        return Ok(());
     }
     let mut missing = Vec::new();
-    if !has_true {
-        missing.push("true".to_string());
+    cx.witnesses(&rows, &tys, &mut missing, 6);
+    if missing.is_empty() {
+        return Ok(());
     }
-    if !has_false {
-        missing.push("false".to_string());
-    }
+    let missing = missing
+        .into_iter()
+        .map(|mut w| w.pop().unwrap_or_else(|| "_".into()))
+        .collect();
     Err(RavenError::ty(
         TypeError::NonExhaustiveMatch { missing },
         span.clone(),
     ))
 }
 
-fn check_variant_set(
-    arms: &[PatternHead],
-    expected: &[&str],
-    span: &Span,
-) -> Result<(), RavenError> {
-    let covered: std::collections::HashSet<&str> = arms
-        .iter()
-        .filter_map(|h| match h {
-            PatternHead::Ctor(name) => Some(name.as_str()),
-            _ => None,
-        })
-        .collect();
-    let missing: Vec<String> = expected
-        .iter()
-        .filter(|v| !covered.contains(*v))
-        .map(|v| (*v).to_string())
-        .collect();
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(RavenError::ty(
-            TypeError::NonExhaustiveMatch { missing },
-            span.clone(),
-        ))
-    }
-}
-
-/// The constructor names a scrutinee type offers, used to tell a real
-/// constructor pattern from a binding. An open type (`Int`, `String`, a
-/// struct, ...) has none, so any bare identifier over it is a binding.
-fn scrutinee_ctors(scrut: &Ty, env: &TypeEnv) -> Vec<String> {
-    match scrut.strip_self() {
-        Ty::Option(_) => vec!["None".to_string(), "Some".to_string()],
-        Ty::Result(_, _) => vec!["Ok".to_string(), "Err".to_string()],
-        Ty::Enum { id, .. } => env
-            .enums
-            .get(id)
-            .map(|esig| esig.variants.iter().map(|v| v.name.clone()).collect())
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    }
-}
-
-/// Whether the patterns `rows` together match every value of `ty`, looking
-/// inside constructors: `Some(Ok(_))`, `Some(Err(_))`, and `None` cover an
-/// `Option[Result[T, E]]`.
-pub fn rows_cover(rows: &[&Pattern], ty: &Ty, env: &TypeEnv) -> bool {
-    let rows: Vec<Vec<Pat>> = rows.iter().map(|p| vec![Pat::Ast(p)]).collect();
-    covers(rows, vec![ty.clone()], env, 0)
-}
-
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum Pat<'a> {
     Ast(&'a Pattern),
     Wild,
 }
 
-/// A closed type's constructors and their payload types.
-fn ctors_of(ty: &Ty, env: &TypeEnv) -> Option<Vec<(String, Vec<Ty>)>> {
-    use std::collections::HashMap;
-    match ty.strip_self() {
-        Ty::Bool => Some(vec![("true".into(), vec![]), ("false".into(), vec![])]),
-        Ty::Option(t) => Some(vec![
-            ("Some".into(), vec![(**t).clone()]),
-            ("None".into(), vec![]),
-        ]),
-        Ty::Result(t, e) => Some(vec![
-            ("Ok".into(), vec![(**t).clone()]),
-            ("Err".into(), vec![(**e).clone()]),
-        ]),
-        Ty::Enum { id, args, .. } => {
-            let sig = env.enums.get(id)?;
-            let subst: HashMap<_, _> = sig
-                .generics
-                .iter()
-                .zip(args.iter())
-                .map(|(p, a)| (p.id.clone(), a.clone()))
-                .collect();
-            Some(
-                sig.variants
-                    .iter()
-                    .map(|v| {
-                        let tys = match &v.payload {
-                            super::env::VariantPayloadSig::Unit => vec![],
-                            super::env::VariantPayloadSig::Tuple(ts) => ts
-                                .iter()
-                                .map(|t| super::infer::substitute(t, &subst))
-                                .collect(),
-                            super::env::VariantPayloadSig::Struct(fs) => fs
-                                .iter()
-                                .map(|f| super::infer::substitute(&f.ty, &subst))
-                                .collect(),
-                        };
-                        (v.name.clone(), tys)
-                    })
-                    .collect(),
-            )
-        }
-        _ => None,
-    }
+type Row<'a> = Vec<Pat<'a>>;
+
+/// The constructor space of a type.
+enum Shape {
+    /// A closed set of constructors with their payload types.
+    Variants(Vec<(String, Vec<Ty>)>),
+    /// A struct: one constructor whose parts are the fields.
+    Struct(Vec<(String, Ty)>),
+    List(Ty),
+    /// Infinitely many values (numbers, strings, unknown types).
+    Open,
 }
 
-fn is_wild(p: &Pat, ctors: &[(String, Vec<Ty>)]) -> bool {
-    match p {
-        Pat::Wild => true,
-        Pat::Ast(p) => match &p.kind {
-            PatternKind::Wildcard => true,
-            PatternKind::Ident(n) => !ctors.iter().any(|(c, _)| c == n),
-            _ => false,
-        },
-    }
+#[derive(Clone, PartialEq, Debug)]
+enum Ctor {
+    Variant(usize),
+    Struct,
+    Int(i64),
+    Str(String),
+    Char(char),
+    /// A list of exactly this many elements.
+    Len(usize),
+    /// A list of at least `len` elements, seen as `prefix` leading and
+    /// `len - prefix` trailing positions.
+    AtLeast {
+        len: usize,
+        prefix: usize,
+    },
 }
 
-/// The parts of `p` when it is constructor `name` with `arity` parts.
-fn specialize<'a>(p: &Pat<'a>, name: &str, arity: usize) -> Option<Vec<Pat<'a>>> {
-    let Pat::Ast(p) = p else {
-        return Some(vec![Pat::Wild; arity]);
-    };
-    match &p.kind {
-        PatternKind::Ident(n) if n == name => Some(vec![Pat::Wild; arity]),
-        PatternKind::Tuple {
-            name: Some(n),
-            elements,
-        } if n == name && elements.len() == arity => Some(elements.iter().map(Pat::Ast).collect()),
-        PatternKind::Literal(crate::ast::LiteralPattern::Bool(b)) if b.to_string() == name => {
-            Some(Vec::new())
-        }
-        _ => None,
-    }
+enum Head<'a> {
+    Wild,
+    Or(&'a [Pattern]),
+    Ctor(Ctor),
+    /// A list pattern with a `*rest`: every length from `min` up.
+    ListVar {
+        prefix: usize,
+        suffix: usize,
+    },
+    /// A pattern the checker does not split on (a float or a range): it
+    /// matches some values of the column, but never covers it.
+    Opaque,
 }
 
-fn covers(rows: Vec<Vec<Pat>>, tys: Vec<Ty>, env: &TypeEnv, depth: usize) -> bool {
-    if tys.is_empty() {
-        return !rows.is_empty();
-    }
-    if rows.is_empty() {
-        return false;
-    }
-    if depth > 64 {
-        return true;
-    }
-    let head_ty = tys[0].clone();
-    let rest_tys = tys[1..].to_vec();
-    if let Some(ctors) = ctors_of(&head_ty, env) {
-        for (name, ptys) in &ctors {
-            let mut spec = Vec::new();
-            for row in &rows {
-                let head = &row[0];
-                let parts = if is_wild(head, &ctors) {
-                    Some(vec![Pat::Wild; ptys.len()])
-                } else {
-                    specialize(head, name, ptys.len())
+struct Cx<'e> {
+    env: &'e TypeEnv,
+}
+
+impl<'e> Cx<'e> {
+    fn shape(&self, ty: &Ty) -> Shape {
+        match ty.strip_self() {
+            Ty::Bool => Shape::Variants(vec![("true".into(), vec![]), ("false".into(), vec![])]),
+            Ty::Option(t) => Shape::Variants(vec![
+                ("Some".into(), vec![(**t).clone()]),
+                ("None".into(), vec![]),
+            ]),
+            Ty::Result(t, e) => Shape::Variants(vec![
+                ("Ok".into(), vec![(**t).clone()]),
+                ("Err".into(), vec![(**e).clone()]),
+            ]),
+            Ty::Enum { id, args, .. } => {
+                let Some(sig) = self.env.enums.get(id) else {
+                    return Shape::Open;
                 };
-                if let Some(mut parts) = parts {
-                    parts.extend(row[1..].iter().cloned());
-                    spec.push(parts);
-                }
-            }
-            let mut sub_tys = ptys.clone();
-            sub_tys.extend(rest_tys.iter().cloned());
-            if !covers(spec, sub_tys, env, depth + 1) {
-                return false;
-            }
-        }
-        return true;
-    }
-    if let Ty::Struct { id, args, .. } = head_ty.strip_self() {
-        if let Some(sig) = env.structs.get(id) {
-            let expands = rows.iter().any(
-                |r| matches!(&r[0], Pat::Ast(p) if matches!(p.kind, PatternKind::Struct { .. })),
-            );
-            if expands {
-                let subst: std::collections::HashMap<_, _> = sig
+                let subst: HashMap<_, _> = sig
                     .generics
                     .iter()
                     .zip(args.iter())
                     .map(|(p, a)| (p.id.clone(), a.clone()))
                     .collect();
-                let field_tys: Vec<Ty> = sig
-                    .fields
+                Shape::Variants(
+                    sig.variants
+                        .iter()
+                        .map(|v| {
+                            let tys = match &v.payload {
+                                VariantPayloadSig::Unit => vec![],
+                                VariantPayloadSig::Tuple(ts) => ts
+                                    .iter()
+                                    .map(|t| super::infer::substitute(t, &subst))
+                                    .collect(),
+                                VariantPayloadSig::Struct(fs) => fs
+                                    .iter()
+                                    .map(|f| super::infer::substitute(&f.ty, &subst))
+                                    .collect(),
+                            };
+                            (v.name.clone(), tys)
+                        })
+                        .collect(),
+                )
+            }
+            Ty::Struct { id, args, .. } => {
+                let Some(sig) = self.env.structs.get(id) else {
+                    return Shape::Open;
+                };
+                let subst: HashMap<_, _> = sig
+                    .generics
                     .iter()
-                    .map(|f| super::infer::substitute(&f.ty, &subst))
+                    .zip(args.iter())
+                    .map(|(p, a)| (p.id.clone(), a.clone()))
                     .collect();
-                let mut spec = Vec::new();
-                for row in &rows {
-                    let mut parts: Vec<Pat> = vec![Pat::Wild; field_tys.len()];
-                    match &row[0] {
-                        Pat::Ast(p) => match &p.kind {
-                            PatternKind::Struct { fields, .. } => {
-                                for f in fields {
-                                    if let (Some((i, _)), Some(sub)) =
-                                        (sig.field(&f.name), f.pattern.as_ref())
-                                    {
-                                        parts[i] = Pat::Ast(sub);
-                                    }
-                                }
-                            }
-                            PatternKind::Wildcard | PatternKind::Ident(_) => {}
-                            _ => continue,
-                        },
-                        Pat::Wild => {}
+                Shape::Struct(
+                    sig.fields
+                        .iter()
+                        .map(|f| (f.name.clone(), super::infer::substitute(&f.ty, &subst)))
+                        .collect(),
+                )
+            }
+            Ty::List(t) => Shape::List((**t).clone()),
+            _ => Shape::Open,
+        }
+    }
+
+    fn head<'a>(&self, p: &Pat<'a>, shape: &Shape) -> Head<'a> {
+        let Pat::Ast(p) = p else {
+            return Head::Wild;
+        };
+        let variant = |name: &str| match shape {
+            Shape::Variants(vs) => vs.iter().position(|(n, _)| n == name),
+            _ => None,
+        };
+        match &p.kind {
+            PatternKind::Wildcard => Head::Wild,
+            PatternKind::Ident(n) => match variant(n) {
+                Some(i) => Head::Ctor(Ctor::Variant(i)),
+                None => Head::Wild,
+            },
+            PatternKind::Tuple { name: Some(n), .. } => match variant(n) {
+                Some(i) => Head::Ctor(Ctor::Variant(i)),
+                None => Head::Opaque,
+            },
+            PatternKind::Tuple { name: None, .. } => Head::Opaque,
+            PatternKind::Struct { name, .. } => match (shape, variant(name)) {
+                (_, Some(i)) => Head::Ctor(Ctor::Variant(i)),
+                (Shape::Struct(_), None) => Head::Ctor(Ctor::Struct),
+                _ => Head::Opaque,
+            },
+            PatternKind::Literal(lit) => match lit {
+                LiteralPattern::Bool(b) => match variant(if *b { "true" } else { "false" }) {
+                    Some(i) => Head::Ctor(Ctor::Variant(i)),
+                    None => Head::Opaque,
+                },
+                LiteralPattern::Int(i) => Head::Ctor(Ctor::Int(*i)),
+                LiteralPattern::String(s) => Head::Ctor(Ctor::Str(s.clone())),
+                LiteralPattern::Char(c) => Head::Ctor(Ctor::Char(*c)),
+                LiteralPattern::Float(_) => Head::Opaque,
+            },
+            PatternKind::Range { .. } => Head::Opaque,
+            PatternKind::Or(alts) => Head::Or(alts),
+            PatternKind::List {
+                prefix,
+                rest,
+                suffix,
+            } => {
+                if !matches!(shape, Shape::List(_)) {
+                    Head::Opaque
+                } else if rest.is_some() {
+                    Head::ListVar {
+                        prefix: prefix.len(),
+                        suffix: suffix.len(),
                     }
-                    parts.extend(row[1..].iter().cloned());
-                    spec.push(parts);
+                } else {
+                    Head::Ctor(Ctor::Len(prefix.len() + suffix.len()))
                 }
-                let mut sub_tys = field_tys;
-                sub_tys.extend(rest_tys.iter().cloned());
-                return covers(spec, sub_tys, env, depth + 1);
             }
         }
     }
-    let default: Vec<Vec<Pat>> = rows
-        .iter()
-        .filter(|r| is_wild(&r[0], &[]))
-        .map(|r| r[1..].to_vec())
-        .collect();
-    covers(default, rest_tys, env, depth + 1)
+
+    /// Replace every row whose first pattern is an or-pattern with one row
+    /// per alternative.
+    fn expand<'a>(&self, rows: &[Row<'a>]) -> Vec<Row<'a>> {
+        let mut out = Vec::with_capacity(rows.len());
+        let mut stack: Vec<Row<'a>> = rows.iter().rev().cloned().collect();
+        while let Some(row) = stack.pop() {
+            match row.first() {
+                Some(Pat::Ast(Pattern {
+                    kind: PatternKind::Or(alts),
+                    ..
+                })) => {
+                    for a in alts.iter().rev() {
+                        let mut r = Vec::with_capacity(row.len());
+                        r.push(Pat::Ast(a));
+                        r.extend_from_slice(&row[1..]);
+                        stack.push(r);
+                    }
+                }
+                _ => out.push(row),
+            }
+        }
+        out
+    }
+
+    /// The part types of constructor `c` in `shape`.
+    fn arity_tys(&self, shape: &Shape, c: &Ctor) -> Vec<Ty> {
+        match (shape, c) {
+            (Shape::Variants(vs), Ctor::Variant(i)) => vs[*i].1.clone(),
+            (Shape::Struct(fs), Ctor::Struct) => fs.iter().map(|(_, t)| t.clone()).collect(),
+            (Shape::List(t), Ctor::Len(n)) => vec![t.clone(); *n],
+            (Shape::List(t), Ctor::AtLeast { len, .. }) => vec![t.clone(); *len],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The parts of `p` when the value is built by `c`, or `None` when `p`
+    /// cannot match such a value.
+    fn specialize<'a>(
+        &self,
+        p: &Pat<'a>,
+        shape: &Shape,
+        c: &Ctor,
+        arity: usize,
+    ) -> Option<Row<'a>> {
+        let wilds = || vec![Pat::Wild; arity];
+        let Pat::Ast(ast) = p else {
+            return Some(wilds());
+        };
+        match self.head(p, shape) {
+            Head::Wild => Some(wilds()),
+            Head::Or(_) | Head::Opaque => None,
+            Head::Ctor(pc) => match (&pc, c) {
+                (Ctor::Len(n), Ctor::Len(m)) if n == m => match &ast.kind {
+                    PatternKind::List { prefix, .. } => Some(prefix.iter().map(Pat::Ast).collect()),
+                    _ => None,
+                },
+                _ if pc == *c => Some(match (&ast.kind, shape) {
+                    (PatternKind::Tuple { elements, .. }, _) if elements.len() == arity => {
+                        elements.iter().map(Pat::Ast).collect()
+                    }
+                    (PatternKind::Struct { fields, .. }, Shape::Struct(fs)) => {
+                        let mut parts = wilds();
+                        for f in fields {
+                            if let (Some(i), Some(sub)) = (
+                                fs.iter().position(|(n, _)| *n == f.name),
+                                f.pattern.as_ref(),
+                            ) {
+                                parts[i] = Pat::Ast(sub);
+                            }
+                        }
+                        parts
+                    }
+                    _ => wilds(),
+                }),
+                _ => None,
+            },
+            Head::ListVar {
+                prefix: p_len,
+                suffix: s_len,
+            } => {
+                let PatternKind::List { prefix, suffix, .. } = &ast.kind else {
+                    return None;
+                };
+                let (len, split) = match c {
+                    Ctor::Len(n) => (*n, *n - s_len.min(*n)),
+                    Ctor::AtLeast { len, prefix } => (*len, *prefix),
+                    _ => return None,
+                };
+                if p_len > split || s_len > len - split {
+                    return None;
+                }
+                let mut parts = wilds();
+                for (i, sub) in prefix.iter().enumerate() {
+                    parts[i] = Pat::Ast(sub);
+                }
+                for (i, sub) in suffix.iter().enumerate() {
+                    parts[len - s_len + i] = Pat::Ast(sub);
+                }
+                Some(parts)
+            }
+        }
+    }
+
+    fn spec_rows<'a>(
+        &self,
+        rows: &[Row<'a>],
+        shape: &Shape,
+        c: &Ctor,
+        arity: usize,
+    ) -> Vec<Row<'a>> {
+        rows.iter()
+            .filter_map(|r| {
+                let mut parts = self.specialize(&r[0], shape, c, arity)?;
+                parts.extend_from_slice(&r[1..]);
+                Some(parts)
+            })
+            .collect()
+    }
+
+    fn default_rows<'a>(&self, rows: &[Row<'a>], shape: &Shape) -> Vec<Row<'a>> {
+        rows.iter()
+            .filter(|r| matches!(self.head(&r[0], shape), Head::Wild))
+            .map(|r| r[1..].to_vec())
+            .collect()
+    }
+
+    /// The list constructors that split a column holding list patterns, or
+    /// `None` when no row is a list pattern.
+    fn list_ctors(&self, heads: &[Head<'_>]) -> Option<Vec<Ctor>> {
+        let mut any = false;
+        let mut max_exact = 0usize;
+        let mut max_prefix = 0usize;
+        let mut max_suffix = 0usize;
+        for h in heads {
+            match h {
+                Head::Ctor(Ctor::Len(n)) => {
+                    any = true;
+                    max_exact = max_exact.max(*n);
+                }
+                Head::ListVar { prefix, suffix } => {
+                    any = true;
+                    max_prefix = max_prefix.max(*prefix);
+                    max_suffix = max_suffix.max(*suffix);
+                }
+                _ => {}
+            }
+        }
+        if !any {
+            return None;
+        }
+        let len = (max_exact + 1).max(max_prefix + max_suffix);
+        let mut out: Vec<Ctor> = (0..len).map(Ctor::Len).collect();
+        out.push(Ctor::AtLeast {
+            len,
+            prefix: len - max_suffix,
+        });
+        Some(out)
+    }
+
+    /// Every constructor of the column when the rows name all of them (so
+    /// the column must be split), or `None` when some constructor is
+    /// missing and the default matrix decides.
+    fn complete(&self, shape: &Shape, heads: &[Head<'_>]) -> Option<Vec<Ctor>> {
+        match shape {
+            Shape::Variants(vs) => {
+                let all: Vec<Ctor> = (0..vs.len()).map(Ctor::Variant).collect();
+                let named = |c: &Ctor| heads.iter().any(|h| matches!(h, Head::Ctor(x) if x == c));
+                if !all.is_empty() && all.iter().all(named) {
+                    Some(all)
+                } else {
+                    None
+                }
+            }
+            Shape::Struct(_) => heads
+                .iter()
+                .any(|h| matches!(h, Head::Ctor(Ctor::Struct)))
+                .then(|| vec![Ctor::Struct]),
+            Shape::List(_) => self.list_ctors(heads),
+            Shape::Open => None,
+        }
+    }
+
+    /// Whether some value matches `q` but no row of `rows`.
+    fn useful(&self, rows: &[Row<'_>], q: &[Pat<'_>], tys: &[Ty]) -> bool {
+        if q.is_empty() {
+            return rows.is_empty();
+        }
+        let rows = self.expand(rows);
+        let shape = self.shape(&tys[0]);
+        let rest_tys = &tys[1..];
+        let recurse = |c: &Ctor| {
+            let sub = self.arity_tys(&shape, c);
+            let Some(mut q2) = self.specialize(&q[0], &shape, c, sub.len()) else {
+                return false;
+            };
+            q2.extend_from_slice(&q[1..]);
+            let mut tys2 = sub.clone();
+            tys2.extend_from_slice(rest_tys);
+            self.useful(&self.spec_rows(&rows, &shape, c, sub.len()), &q2, &tys2)
+        };
+        match self.head(&q[0], &shape) {
+            Head::Or(alts) => alts.iter().any(|a| {
+                let mut q2 = vec![Pat::Ast(a)];
+                q2.extend_from_slice(&q[1..]);
+                self.useful(&rows, &q2, tys)
+            }),
+            Head::Ctor(c) => recurse(&c),
+            h @ Head::ListVar { .. } => {
+                let mut heads: Vec<Head> = rows.iter().map(|r| self.head(&r[0], &shape)).collect();
+                heads.push(h);
+                let ctors = self.list_ctors(&heads).unwrap_or_default();
+                ctors.iter().any(recurse)
+            }
+            Head::Opaque => self.useful(&self.default_rows(&rows, &shape), &q[1..], rest_tys),
+            Head::Wild => {
+                let heads: Vec<Head> = rows.iter().map(|r| self.head(&r[0], &shape)).collect();
+                match self.complete(&shape, &heads) {
+                    Some(ctors) => ctors.iter().any(recurse),
+                    None => self.useful(&self.default_rows(&rows, &shape), &q[1..], rest_tys),
+                }
+            }
+        }
+    }
+
+    /// Collect up to `limit` example values (one string per column) that no
+    /// row matches.
+    fn witnesses(&self, rows: &[Row<'_>], tys: &[Ty], out: &mut Vec<Vec<String>>, limit: usize) {
+        if out.len() >= limit {
+            return;
+        }
+        if tys.is_empty() {
+            if rows.is_empty() {
+                out.push(Vec::new());
+            }
+            return;
+        }
+        let rows = self.expand(rows);
+        let shape = self.shape(&tys[0]);
+        let heads: Vec<Head> = rows.iter().map(|r| self.head(&r[0], &shape)).collect();
+        match self.complete(&shape, &heads) {
+            Some(ctors) => {
+                for c in &ctors {
+                    let sub = self.arity_tys(&shape, c);
+                    let mut tys2 = sub.clone();
+                    tys2.extend_from_slice(&tys[1..]);
+                    let mut found = Vec::new();
+                    self.witnesses(
+                        &self.spec_rows(&rows, &shape, c, sub.len()),
+                        &tys2,
+                        &mut found,
+                        limit - out.len(),
+                    );
+                    for mut w in found {
+                        let parts = w.split_off(w.len() - sub.len());
+                        w.push(render(&shape, c, &parts));
+                        out.push(w);
+                    }
+                    if out.len() >= limit {
+                        return;
+                    }
+                }
+            }
+            None => {
+                let mut found = Vec::new();
+                self.witnesses(
+                    &self.default_rows(&rows, &shape),
+                    &tys[1..],
+                    &mut found,
+                    limit - out.len(),
+                );
+                if found.is_empty() {
+                    return;
+                }
+                let named_any = heads.iter().any(|h| matches!(h, Head::Ctor(_)));
+                let heads_missing: Vec<String> = match &shape {
+                    Shape::Variants(vs) if named_any => (0..vs.len())
+                        .map(Ctor::Variant)
+                        .filter(|c| !heads.iter().any(|h| matches!(h, Head::Ctor(x) if x == c)))
+                        .map(|c| {
+                            let n = self.arity_tys(&shape, &c).len();
+                            render(&shape, &c, &vec!["_".to_string(); n])
+                        })
+                        .collect(),
+                    _ => vec!["_".to_string()],
+                };
+                for w in found {
+                    for h in &heads_missing {
+                        if out.len() >= limit {
+                            return;
+                        }
+                        let mut full = w.clone();
+                        full.push(h.clone());
+                        out.push(full);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Witness rows are built back to front: the last element is the first
+/// column. `parts` is in column order.
+fn render(shape: &Shape, c: &Ctor, parts: &[String]) -> String {
+    let parts: Vec<String> = parts.iter().rev().cloned().collect();
+    match (shape, c) {
+        (Shape::Variants(vs), Ctor::Variant(i)) => {
+            let name = &vs[*i].0;
+            if parts.is_empty() {
+                name.clone()
+            } else {
+                format!("{}({})", name, parts.join(", "))
+            }
+        }
+        (Shape::Struct(fs), Ctor::Struct) => {
+            let inner: Vec<String> = fs
+                .iter()
+                .zip(parts.iter())
+                .filter(|(_, p)| p.as_str() != "_")
+                .map(|((n, _), p)| format!("{n}: {p}"))
+                .collect();
+            if inner.is_empty() {
+                "_".into()
+            } else {
+                format!("{{ {} }}", inner.join(", "))
+            }
+        }
+        (_, Ctor::Len(_)) => format!("[{}]", parts.join(", ")),
+        (_, Ctor::AtLeast { prefix, .. }) => {
+            let mut items: Vec<String> = parts[..*prefix].to_vec();
+            items.push("*_".into());
+            items.extend_from_slice(&parts[*prefix..]);
+            format!("[{}]", items.join(", "))
+        }
+        _ => "_".into(),
+    }
 }

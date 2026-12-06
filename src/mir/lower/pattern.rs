@@ -340,6 +340,9 @@ fn lower_sequential_match(
                     },
                 );
             }
+            HirPatternKind::Or(_) | HirPatternKind::List { .. } => {
+                unreachable!("or and list patterns take the nested lowering")
+            }
             HirPatternKind::Constructor { .. } | HirPatternKind::Struct { .. } => {
                 match variant_index_of(&arm.pattern, scrut_ty, cx) {
                     Some(idx) => cx.builder.close_block(
@@ -456,8 +459,255 @@ fn has_nested(pat: &HirPattern) -> bool {
         HirPatternKind::Struct { fields, .. } => {
             !fields.iter().filter_map(|f| f.pattern.as_ref()).all(simple)
         }
+        HirPatternKind::Or(_) | HirPatternKind::List { .. } => true,
         _ => false,
     }
+}
+
+/// The names a pattern binds, in first-seen order.
+fn bound_names(pat: &HirPattern, out: &mut Vec<String>) {
+    match &pat.kind {
+        HirPatternKind::Binding(n) => out.push(n.clone()),
+        HirPatternKind::Constructor { elements, .. } => {
+            for e in elements {
+                bound_names(e, out);
+            }
+        }
+        HirPatternKind::Struct { fields, .. } => {
+            for f in fields {
+                match &f.pattern {
+                    Some(p) => bound_names(p, out),
+                    None => out.push(f.name.clone()),
+                }
+            }
+        }
+        HirPatternKind::Or(alts) => {
+            if let Some(a) = alts.first() {
+                bound_names(a, out);
+            }
+        }
+        HirPatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            for p in prefix {
+                bound_names(p, out);
+            }
+            if let Some(Some(n)) = rest {
+                out.push(n.clone());
+            }
+            for p in suffix {
+                bound_names(p, out);
+            }
+        }
+        HirPatternKind::Wildcard | HirPatternKind::Literal(_) | HirPatternKind::Range { .. } => {}
+    }
+}
+
+/// Test each alternative in turn. The names an alternative binds are copied
+/// into locals shared by all alternatives, so the arm body sees one set.
+fn test_or_pattern(
+    cx: &mut LowerCx<'_>,
+    alts: &[HirPattern],
+    scrut_ty: &Ty,
+    scrut: &MirOperand,
+    fail: MirBlockId,
+) {
+    let mut names = Vec::new();
+    if let Some(a) = alts.first() {
+        bound_names(a, &mut names);
+    }
+    let matched = cx.builder.new_block();
+    let mut shared: Vec<Option<super::super::ir::MirLocal>> = vec![None; names.len()];
+    for (i, alt) in alts.iter().enumerate() {
+        let next = if i + 1 == alts.len() {
+            fail
+        } else {
+            cx.builder.new_block()
+        };
+        cx.push_scope();
+        test_pattern(cx, alt, scrut_ty, scrut, next);
+        for (slot, name) in shared.iter_mut().zip(names.iter()) {
+            let Some(local) = cx.lookup(name) else {
+                continue;
+            };
+            let target = *slot.get_or_insert_with(|| {
+                let ty = cx.builder.locals()[local.0 as usize].ty.clone();
+                cx.builder.named_local(name.clone(), ty)
+            });
+            cx.builder
+                .assign(cx.current, target, MirRvalue::Use(MirOperand::Copy(local)));
+        }
+        cx.pop_scope();
+        if !cx.builder.is_closed(cx.current) {
+            cx.builder
+                .close_block(cx.current, MirTerminator::Goto(matched));
+        }
+        cx.current = next;
+    }
+    cx.current = matched;
+    for (slot, name) in shared.into_iter().zip(names) {
+        if let Some(local) = slot {
+            cx.bind(name, local);
+        }
+    }
+}
+
+/// Test a list against `[prefix..., *rest, suffix...]`: check the length,
+/// then match each fixed element by index and copy out the rest.
+fn test_list_pattern(
+    cx: &mut LowerCx<'_>,
+    pat: (&[HirPattern], &Option<Option<String>>, &[HirPattern]),
+    scrut_ty: &Ty,
+    scrut: &MirOperand,
+    fail: MirBlockId,
+) {
+    use super::super::ir::{ListMethodOp, MirBinOp};
+    let (prefix, rest, suffix) = pat;
+    let elem_ty = match scrut_ty {
+        Ty::List(t) => (**t).clone(),
+        _ => Ty::Error,
+    };
+    let elem_mty = MirType::from_ty(&elem_ty);
+    let fixed = (prefix.len() + suffix.len()) as i64;
+    let len = cx.builder.fresh_temp("len", MirType::Int);
+    cx.builder.assign(
+        cx.current,
+        len,
+        MirRvalue::ListMethod {
+            op: ListMethodOp::Len,
+            receiver: scrut.clone(),
+            arg: None,
+            elem_ty: elem_mty.clone(),
+        },
+    );
+    let op = if rest.is_some() {
+        MirBinOp::Ge
+    } else {
+        MirBinOp::Eq
+    };
+    require(
+        cx,
+        MirRvalue::BinaryOp(
+            op,
+            MirOperand::Copy(len),
+            MirOperand::Const(MirConstant::Int(fixed)),
+        ),
+        fail,
+    );
+    let element = |cx: &mut LowerCx<'_>, index: MirOperand| {
+        let part = cx.builder.fresh_temp("elem", elem_mty.clone());
+        cx.builder.assign(
+            cx.current,
+            part,
+            MirRvalue::IndexAccess {
+                base: scrut.clone(),
+                index,
+                checked: false,
+            },
+        );
+        MirOperand::Copy(part)
+    };
+    for (i, p) in prefix.iter().enumerate() {
+        if matches!(p.kind, HirPatternKind::Wildcard) {
+            continue;
+        }
+        let part = element(cx, MirOperand::Const(MirConstant::Int(i as i64)));
+        test_pattern(cx, p, &elem_ty, &part, fail);
+    }
+    for (i, p) in suffix.iter().enumerate() {
+        if matches!(p.kind, HirPatternKind::Wildcard) {
+            continue;
+        }
+        let at = cx.builder.fresh_temp("at", MirType::Int);
+        cx.builder.assign(
+            cx.current,
+            at,
+            MirRvalue::BinaryOp(
+                MirBinOp::Sub,
+                MirOperand::Copy(len),
+                MirOperand::Const(MirConstant::Int((suffix.len() - i) as i64)),
+            ),
+        );
+        let part = element(cx, MirOperand::Copy(at));
+        test_pattern(cx, p, &elem_ty, &part, fail);
+    }
+    let Some(Some(name)) = rest else {
+        return;
+    };
+    // `*name`: copy elements `prefix.len() .. len - suffix.len()`.
+    let list_mty = MirType::from_ty(scrut_ty);
+    let out = cx.builder.named_local(name.clone(), list_mty.clone());
+    cx.builder.assign(
+        cx.current,
+        out,
+        MirRvalue::ArrayLit {
+            ty: list_mty,
+            elements: Vec::new(),
+        },
+    );
+    let end = cx.builder.fresh_temp("rest_end", MirType::Int);
+    cx.builder.assign(
+        cx.current,
+        end,
+        MirRvalue::BinaryOp(
+            MirBinOp::Sub,
+            MirOperand::Copy(len),
+            MirOperand::Const(MirConstant::Int(suffix.len() as i64)),
+        ),
+    );
+    let i = cx.builder.fresh_temp("rest_i", MirType::Int);
+    cx.builder.assign(
+        cx.current,
+        i,
+        MirRvalue::Use(MirOperand::Const(MirConstant::Int(prefix.len() as i64))),
+    );
+    let header = cx.builder.new_block();
+    let body = cx.builder.new_block();
+    let exit = cx.builder.new_block();
+    cx.builder.mark_loop_header(header);
+    cx.builder
+        .close_block(cx.current, MirTerminator::Goto(header));
+    let more = cx.builder.fresh_temp("rest_more", MirType::Bool);
+    cx.builder.assign(
+        header,
+        more,
+        MirRvalue::BinaryOp(MirBinOp::Lt, MirOperand::Copy(i), MirOperand::Copy(end)),
+    );
+    cx.builder.close_block(
+        header,
+        MirTerminator::SwitchInt {
+            discriminant: MirOperand::Copy(more),
+            targets: vec![(1, body)],
+            otherwise: exit,
+        },
+    );
+    cx.current = body;
+    let item = element(cx, MirOperand::Copy(i));
+    let unit = cx.builder.fresh_temp("rest_push", MirType::Unit);
+    cx.builder.assign(
+        body,
+        unit,
+        MirRvalue::ListMethod {
+            op: ListMethodOp::Push,
+            receiver: MirOperand::Copy(out),
+            arg: Some(item),
+            elem_ty: elem_mty,
+        },
+    );
+    cx.builder.assign(
+        body,
+        i,
+        MirRvalue::BinaryOp(
+            MirBinOp::Add,
+            MirOperand::Copy(i),
+            MirOperand::Const(MirConstant::Int(1)),
+        ),
+    );
+    cx.builder.close_block(body, MirTerminator::Goto(header));
+    cx.current = exit;
+    cx.bind(name.clone(), out);
 }
 
 /// Lower a match whose patterns nest. Each arm tests its whole pattern in
@@ -531,6 +781,12 @@ fn test_pattern(
     match &pat.kind {
         HirPatternKind::Wildcard => {}
         HirPatternKind::Binding(_) => bind_pattern(cx, pat, scrut_ty, scrut),
+        HirPatternKind::Or(alts) => test_or_pattern(cx, alts, scrut_ty, scrut, fail),
+        HirPatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => test_list_pattern(cx, (prefix, rest, suffix), scrut_ty, scrut, fail),
         HirPatternKind::Literal(lit) => {
             let test = if let HirLiteralPat::Str(s) = lit {
                 MirRvalue::Call {
@@ -684,7 +940,11 @@ fn variant_index_of(pat: &HirPattern, scrut_ty: &Ty, cx: &LowerCx<'_>) -> Option
 /// rvalues with the payload index.
 fn bind_pattern(cx: &mut LowerCx<'_>, pat: &HirPattern, scrut_ty: &Ty, scrut: &MirOperand) {
     match &pat.kind {
-        HirPatternKind::Wildcard | HirPatternKind::Literal(_) | HirPatternKind::Range { .. } => {}
+        HirPatternKind::Wildcard
+        | HirPatternKind::Literal(_)
+        | HirPatternKind::Range { .. }
+        | HirPatternKind::Or(_)
+        | HirPatternKind::List { .. } => {}
         HirPatternKind::Binding(name) => {
             let mty = MirType::from_ty(scrut_ty);
             let local = cx.builder.named_local(name.clone(), mty);
