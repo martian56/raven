@@ -1,0 +1,21 @@
+class Server {
+    name: str
+
+    fun listen(self, port: int, host: str = "127.0.0.1") -> str {
+        return "${self.name} on ${host}:${port}"
+    }
+
+    fun get(self, key: str, fallback: str = "none") -> str {
+        return "${key}=${fallback}"
+    }
+}
+
+fun main() {
+    let s = Server(name: "app")
+    print(s.listen(8080))
+    print(s.listen(8080, host: "0.0.0.0"))
+    print(s.listen(port: 9000, host: "::1"))
+    let d: dict[str, int] = {"a": 1}
+    print(d.get("a"))
+    print(s.get("k", "v"))
+}

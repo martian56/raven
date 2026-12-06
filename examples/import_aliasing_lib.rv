@@ -12,4 +12,9 @@ fun shout(s: str) -> str {
 
 class Wrapper {
     value: int
+    label: str = "w"
+
+    fun of(value: int) -> Wrapper {
+        return Wrapper(value: value)
+    }
 }

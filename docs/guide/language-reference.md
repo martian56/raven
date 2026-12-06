@@ -194,6 +194,29 @@ fun main() {
 }
 ```
 
+Methods work the same way, with one limit: the receiver's type is not known
+when arguments are matched to parameters, so defaults and named arguments on a
+method apply only when every method with that name, across all types in the
+program, has the same parameters. Named arguments on an ambiguous name such as
+`get` (which `dict` also has) are an error. A class reached through a module
+alias takes named arguments too: `geo.Point(x: 1, y: 2)`, `time.DateTime.of(...)`.
+
+```rust
+class Server {
+    name: str
+
+    fun listen(self, port: int, host: str = "127.0.0.1") -> str {
+        return "${self.name} on ${host}:${port}"
+    }
+}
+
+fun main() {
+    let s = Server(name: "app")
+    print(s.listen(8080))
+    print(s.listen(8080, host: "0.0.0.0"))
+}
+```
+
 Every path through a function with a return type must return a value.
 `return`, `break`, `continue`, and `panic(msg)` never produce a value, so they
 fit anywhere a value is expected.
