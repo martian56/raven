@@ -211,6 +211,15 @@ impl InferCtx {
             Ty::Ffi(super::ty::FfiTy::CPtr(inner)) => {
                 Ty::Ffi(super::ty::FfiTy::CPtr(Box::new(self.resolve(inner))))
             }
+            Ty::Dyn {
+                name,
+                methods,
+                args,
+            } => Ty::Dyn {
+                name: name.clone(),
+                methods: methods.clone(),
+                args: args.iter().map(|t| self.resolve(t)).collect(),
+            },
             _ => ty.clone(),
         }
     }
@@ -314,6 +323,19 @@ fn unify_inner(cx: &mut InferCtx, a: &Ty, b: &Ty, span: &Span) -> Result<(), Rav
             Ok(())
         }
         (Ty::Option(x), Ty::Option(y)) => unify_inner(cx, x, y, span),
+        (
+            Ty::Dyn {
+                name: na, args: aa, ..
+            },
+            Ty::Dyn {
+                name: nb, args: ab, ..
+            },
+        ) if na == nb && aa.len() == ab.len() => {
+            for (x, y) in aa.iter().zip(ab.iter()) {
+                unify_inner(cx, x, y, span)?;
+            }
+            Ok(())
+        }
         (Ty::List(x), Ty::List(y)) => unify_inner(cx, x, y, span),
         (Ty::Result(t1, e1), Ty::Result(t2, e2)) => {
             unify_inner(cx, t1, t2, span)?;
@@ -437,7 +459,7 @@ fn first_unresolved_var(ty: &Ty) -> Option<(Span, InferVarId)> {
         }
         Ty::Option(t) | Ty::List(t) | Ty::SelfTy(t) => first_unresolved_var(t),
         Ty::Result(a, b) => first_unresolved_var(a).or_else(|| first_unresolved_var(b)),
-        Ty::Struct { args, .. } | Ty::Enum { args, .. } => {
+        Ty::Struct { args, .. } | Ty::Enum { args, .. } | Ty::Dyn { args, .. } => {
             args.iter().find_map(first_unresolved_var)
         }
         Ty::Function { params, ret } => params
@@ -454,7 +476,9 @@ fn occurs(v: InferVarId, ty: &Ty) -> bool {
         Ty::Var(other) => *other == v,
         Ty::Option(t) | Ty::List(t) | Ty::SelfTy(t) => occurs(v, t),
         Ty::Result(a, b) => occurs(v, a) || occurs(v, b),
-        Ty::Struct { args, .. } | Ty::Enum { args, .. } => args.iter().any(|t| occurs(v, t)),
+        Ty::Struct { args, .. } | Ty::Enum { args, .. } | Ty::Dyn { args, .. } => {
+            args.iter().any(|t| occurs(v, t))
+        }
         Ty::Function { params, ret } => params.iter().any(|t| occurs(v, t)) || occurs(v, ret),
         Ty::Ffi(super::ty::FfiTy::CPtr(inner)) => occurs(v, inner),
         _ => false,
@@ -557,6 +581,15 @@ pub fn substitute(ty: &Ty, subst: &HashMap<ParamId, Ty>) -> Ty {
         Ty::Ffi(super::ty::FfiTy::CPtr(inner)) => {
             Ty::Ffi(super::ty::FfiTy::CPtr(Box::new(substitute(inner, subst))))
         }
+        Ty::Dyn {
+            name,
+            methods,
+            args,
+        } => Ty::Dyn {
+            name: name.clone(),
+            methods: methods.clone(),
+            args: args.iter().map(|t| substitute(t, subst)).collect(),
+        },
         _ => ty.clone(),
     }
 }

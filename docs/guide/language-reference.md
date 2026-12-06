@@ -659,6 +659,35 @@ fun main() {
 }
 ```
 
+A generic trait works as a type too. Its type arguments carry into the
+methods, so `Iterator[int]` accepts any iterator of ints:
+
+```rust
+class Countdown: Iterator[int] {
+    n: int
+
+    fun next(self) -> Option[int] {
+        if self.n == 0 {
+            return None
+        }
+        self.n -= 1
+        return Some(self.n + 1)
+    }
+}
+
+fun drain(it: Iterator[int]) -> list[int] {
+    let out: list[int] = []
+    while let Some(x) = it.next() {
+        out.push(x * 10)
+    }
+    return out
+}
+
+fun main() {
+    print(drain(Countdown(3)))
+}
+```
+
 ## Generics
 
 Type parameters go in square brackets, with bounds after `:`:

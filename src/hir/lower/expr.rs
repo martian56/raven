@@ -774,6 +774,7 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
         let dyn_ty = Ty::Dyn {
             name: c.trait_name.clone(),
             methods: c.methods.clone(),
+            args: c.args.clone(),
         };
         let coerce_span = inner.span.clone();
         return Ok(HirExpr {

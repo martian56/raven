@@ -111,7 +111,7 @@ impl MirType {
                 params: params.iter().map(MirType::from_ty).collect(),
                 ret: Box::new(MirType::from_ty(ret)),
             },
-            Ty::Dyn { name, methods } => MirType::Dyn {
+            Ty::Dyn { name, methods, .. } => MirType::Dyn {
                 name: name.clone(),
                 methods: methods.clone(),
             },
