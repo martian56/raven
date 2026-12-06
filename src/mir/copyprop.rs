@@ -123,7 +123,7 @@ fn field_safe(rv: &MirRvalue) -> bool {
             | MirRvalue::EnvLoad { .. }
             | MirRvalue::DynCoerce { .. }
             | MirRvalue::PtrIsNull { .. }
-            | MirRvalue::PtrNull { .. }
+            | MirRvalue::PtrNull
             | MirRvalue::PtrOffset { .. }
             | MirRvalue::FnAddr { .. }
     )

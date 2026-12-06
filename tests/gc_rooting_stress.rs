@@ -212,7 +212,7 @@ fn emit_struct_shape(
 ) {
     let id = (rng.next() % 90 + 1) as i64;
     let w = words[(rng.next() as usize) % words.len()];
-    let nested = rng.next() % 2 == 0;
+    let nested = rng.next().is_multiple_of(2);
     let v = next_var(rng);
     if nested {
         body.push_str(&format!(

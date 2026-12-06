@@ -1282,12 +1282,13 @@ fn collect_param_indices(
                     return;
                 }
             }
-            TokenKind::Identifier(s) if depth == 1 && is_t(k) => {
-                if is_t(k + 1)
-                    && matches!(tokens.get(k + 1).map(|t| &t.kind), Some(TokenKind::Colon))
-                {
-                    bindings.insert(k, (s.clone(), BindKind::Param));
-                }
+            TokenKind::Identifier(s)
+                if depth == 1
+                    && is_t(k)
+                    && is_t(k + 1)
+                    && matches!(tokens.get(k + 1).map(|t| &t.kind), Some(TokenKind::Colon)) =>
+            {
+                bindings.insert(k, (s.clone(), BindKind::Param));
             }
             _ => {}
         }

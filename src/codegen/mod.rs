@@ -43,7 +43,7 @@ pub enum CodegenError {
     /// The MIR construct is not yet supported by the backend.
     Unsupported(String),
     /// The Cranelift module API rejected a declaration or definition.
-    Module(ModuleError),
+    Module(Box<ModuleError>),
     /// Cranelift's instruction selection failed.
     Codegen(String),
     /// The host target could not be resolved.
@@ -65,7 +65,7 @@ impl std::error::Error for CodegenError {}
 
 impl From<ModuleError> for CodegenError {
     fn from(e: ModuleError) -> Self {
-        CodegenError::Module(e)
+        CodegenError::Module(Box::new(e))
     }
 }
 

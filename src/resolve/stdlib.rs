@@ -1517,9 +1517,10 @@ fn rewrite_pattern(pat: &mut Pattern, rename: &HashMap<String, String>) {
 }
 
 type TopLevelNames = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
+type NamesCache = HashMap<(PathBuf, u64), Option<std::rc::Rc<TopLevelNames>>>;
 
 thread_local! {
-    static NAMES_CACHE: std::cell::RefCell<HashMap<(PathBuf, u64), Option<std::rc::Rc<TopLevelNames>>>> =
+    static NAMES_CACHE: std::cell::RefCell<NamesCache> =
         std::cell::RefCell::new(HashMap::new());
 }
 
@@ -1953,6 +1954,58 @@ fn bundled_error(module: &str, detail: String) -> RavenError {
         span,
     )
     .with_hint(format!("bundled stdlib module failed to load: {detail}"))
+}
+
+/// Copy default trait methods into impls that do not override them.
+fn inject_default_methods(items: &mut [Decl]) {
+    use crate::ast::respan::Respan;
+    let mut traits: HashMap<String, Option<Trait>> = HashMap::new();
+    for decl in items.iter() {
+        if let DeclKind::Trait(t) = &decl.kind {
+            if !t
+                .members
+                .iter()
+                .any(|m| !matches!(m.body, FunctionBody::None))
+            {
+                continue;
+            }
+            traits
+                .entry(t.name.clone())
+                .and_modify(|e| *e = None)
+                .or_insert_with(|| Some(t.clone()));
+        }
+    }
+    if traits.is_empty() {
+        return;
+    }
+    for decl in items.iter_mut() {
+        let DeclKind::Impl(imp) = &mut decl.kind else {
+            continue;
+        };
+        if imp.for_type.is_none() {
+            continue;
+        }
+        let Some(seg) = imp.trait_or_type.segments.last() else {
+            continue;
+        };
+        let Some(Some(tr)) = traits.get(&seg.name) else {
+            continue;
+        };
+        let mut subst = HashMap::new();
+        for (g, arg) in tr.generics.iter().zip(seg.generics.iter()) {
+            subst.insert(g.name.clone(), arg.clone());
+        }
+        for member in &tr.members {
+            if matches!(member.body, FunctionBody::None)
+                || imp.items.iter().any(|f| f.name == member.name)
+            {
+                continue;
+            }
+            let mut f = member.clone();
+            Respan::new(crate::span::next_copy_id(), &subst).function(&mut f);
+            imp.items.push(f);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2657,7 +2710,7 @@ mod tests {
         let mut idents = Vec::new();
         collect_fn_body_idents(&answer_fn.body, &mut idents);
         assert!(
-            idents.iter().any(|n| *n == value),
+            idents.contains(&value),
             "answer should call {value}, got {idents:?}"
         );
 
@@ -2745,7 +2798,7 @@ mod tests {
         let mut idents = Vec::new();
         collect_fn_body_idents(&answer_fn.body, &mut idents);
         assert!(
-            idents.iter().any(|n| *n == value),
+            idents.contains(&value),
             "answer should call {value}, got {idents:?}"
         );
 
@@ -2821,7 +2874,7 @@ mod tests {
         let mut idents = Vec::new();
         collect_fn_body_idents(&via_fn.body, &mut idents);
         assert!(
-            idents.iter().any(|n| *n == value),
+            idents.contains(&value),
             "via should call {value}, got {idents:?}"
         );
 
@@ -3186,7 +3239,7 @@ mod tests {
         let mut idents = Vec::new();
         collect_fn_body_idents(&via.body, &mut idents);
         assert!(
-            idents.iter().any(|n| *n == base_mangled),
+            idents.contains(&base_mangled),
             "via should call {base_mangled}, got {idents:?}"
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -3227,7 +3280,7 @@ mod tests {
         let mut idents = Vec::new();
         collect_fn_body_idents(&via.body, &mut idents);
         assert!(
-            idents.iter().any(|n| *n == base_mangled),
+            idents.contains(&base_mangled),
             "via should call {base_mangled}, got {idents:?}"
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -3270,7 +3323,7 @@ mod tests {
             "the parameter use stays bare, got {idents:?}"
         );
         assert!(
-            !idents.iter().any(|n| *n == global_mangled),
+            !idents.contains(&global_mangled),
             "the parameter must not be rewritten to {global_mangled}, got {idents:?}"
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -3279,58 +3332,6 @@ mod tests {
     fn collect_fn_body_idents(body: &FunctionBody, out: &mut Vec<String>) {
         if let FunctionBody::Block(b) = body {
             collect_block_idents(b, out);
-        }
-    }
-}
-
-/// Copy default trait methods into impls that do not override them.
-fn inject_default_methods(items: &mut [Decl]) {
-    use crate::ast::respan::Respan;
-    let mut traits: HashMap<String, Option<Trait>> = HashMap::new();
-    for decl in items.iter() {
-        if let DeclKind::Trait(t) = &decl.kind {
-            if !t
-                .members
-                .iter()
-                .any(|m| !matches!(m.body, FunctionBody::None))
-            {
-                continue;
-            }
-            traits
-                .entry(t.name.clone())
-                .and_modify(|e| *e = None)
-                .or_insert_with(|| Some(t.clone()));
-        }
-    }
-    if traits.is_empty() {
-        return;
-    }
-    for decl in items.iter_mut() {
-        let DeclKind::Impl(imp) = &mut decl.kind else {
-            continue;
-        };
-        if imp.for_type.is_none() {
-            continue;
-        }
-        let Some(seg) = imp.trait_or_type.segments.last() else {
-            continue;
-        };
-        let Some(Some(tr)) = traits.get(&seg.name) else {
-            continue;
-        };
-        let mut subst = HashMap::new();
-        for (g, arg) in tr.generics.iter().zip(seg.generics.iter()) {
-            subst.insert(g.name.clone(), arg.clone());
-        }
-        for member in &tr.members {
-            if matches!(member.body, FunctionBody::None)
-                || imp.items.iter().any(|f| f.name == member.name)
-            {
-                continue;
-            }
-            let mut f = member.clone();
-            Respan::new(crate::span::next_copy_id(), &subst).function(&mut f);
-            imp.items.push(f);
         }
     }
 }

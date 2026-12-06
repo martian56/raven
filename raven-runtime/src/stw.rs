@@ -377,6 +377,7 @@ mod tests {
     fn collectors_serialize() {
         const ROUNDS: usize = 500;
         let stw = Arc::new(StopTheWorld::new());
+        #[allow(clippy::arc_with_non_send_sync)] // shared through the Send wrapper below
         let counter = Arc::new(std::cell::UnsafeCell::new(0u64));
         struct Wrap(Arc<std::cell::UnsafeCell<u64>>);
         // SAFETY: the cell is touched only between stop and resume, which the
