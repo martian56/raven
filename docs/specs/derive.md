@@ -234,8 +234,8 @@ and `JsonValue` (for a `T` that is itself `ToJson`/`FromJson`). `std.uuid`,
 the [json guide](../guide/stdlib/json.md) for each encoding. `int` and `float`
 both serialize to a JSON number; `bool` to a JSON bool; `str` to a JSON
 string; `list[T]` to a JSON array; `Option[T]` to `null` or the inner value;
-`dict[str, T]` to a JSON object in the dict's iteration order (insertion order
-until a key is removed, which can move the last entry into the freed slot);
+`dict[str, T]` to a JSON object in the dict's iteration order (insertion
+order, kept across removals);
 and `JsonValue` to itself, so a field can hold arbitrary JSON. An `int`
 round-trips through `float` (JSON has one number type) and loses precision
 beyond 2^53, the IEEE 754 double mantissa. The derive only generates impls for user

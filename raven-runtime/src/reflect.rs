@@ -509,4 +509,60 @@ mod tests {
         .join()
         .unwrap();
     }
+
+    // Each instance of a generic class registers under its own id with its
+    // own field type ids, so the same field name boxes per instance (#1032).
+    #[test]
+    fn get_field_tags_each_generic_instance_with_its_field_type() {
+        std::thread::spawn(|| {
+            use crate::gc::raven_struct_register;
+            use crate::object::raven_struct_new;
+            let field_names = [c"value".as_ptr()];
+            let int_ids = [7u32];
+            let str_ids = [9u32];
+            let no_gc = [0u32];
+            let gc = [1u32];
+            // SAFETY: static names and arrays outlive the program.
+            unsafe {
+                raven_type_register(
+                    41,
+                    c"Box<Int>".as_ptr(),
+                    1,
+                    1,
+                    field_names.as_ptr(),
+                    int_ids.as_ptr(),
+                    no_gc.as_ptr(),
+                );
+                raven_type_register(
+                    42,
+                    c"Box<String>".as_ptr(),
+                    1,
+                    1,
+                    field_names.as_ptr(),
+                    str_ids.as_ptr(),
+                    gc.as_ptr(),
+                );
+            }
+            raven_struct_register(41, 0);
+            raven_struct_register(42, 1);
+            let name = raven_string_from_bytes(b"value".as_ptr(), 5);
+
+            let int_box = raven_struct_new(1, 41);
+            // SAFETY: one writable slot.
+            unsafe { (raven_struct_fields(int_box) as *mut u64).write(5) };
+            let f = raven_any_get_field(raven_any_new(int_box as u64, 41, 1), name);
+            assert_eq!(raven_any_type_id(f), 7);
+            assert_eq!(raven_any_payload(f), 5);
+
+            let s = raven_string_from_bytes(b"x".as_ptr(), 1);
+            let str_box = raven_struct_new(1, 42);
+            // SAFETY: one writable slot.
+            unsafe { (raven_struct_fields(str_box) as *mut u64).write(s as u64) };
+            let f = raven_any_get_field(raven_any_new(str_box as u64, 42, 1), name);
+            assert_eq!(raven_any_type_id(f), 9);
+            assert_eq!(raven_any_payload(f), s as u64);
+        })
+        .join()
+        .unwrap();
+    }
 }

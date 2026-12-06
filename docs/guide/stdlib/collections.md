@@ -321,9 +321,22 @@ fun main() {
 ## Iteration order
 
 Both types keep their items in dense lists in insertion order and find them
-through an open-addressed index table, which doubles once it is three quarters
-full. `keys()`, `values()`, `entries()`, and `to_list()` follow insertion
-order. Removing an item moves the most recently inserted one into its place.
+through an open-addressed index table, which is rebuilt once it is three
+quarters full. `keys()`, `values()`, `entries()`, and `to_list()` follow
+insertion order, as Python's dict does. Removing an item keeps the order of
+the rest: it leaves a hole that iteration skips, and the lists are compacted
+once holes outnumber live items. A removed key that is added again goes to
+the end.
+
+```rust
+fun main() {
+    let d = {"a": 1, "b": 2, "c": 3}
+    d.remove("a")
+    print(d) // {"b": 2, "c": 3}
+    d["a"] = 4
+    print(d.keys()) // ["b", "c", "a"]
+}
+```
 
 ## Worked example: word frequencies
 

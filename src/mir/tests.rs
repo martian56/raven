@@ -884,3 +884,40 @@ fn plain_struct_has_no_repr_c_layout() {
     );
     assert!(prog.repr_c_structs.is_empty());
 }
+
+#[test]
+fn reflect_metadata_grounds_generic_struct_fields() {
+    // A field declared as `T` records the instance's type id, so an Any read
+    // back through get_field casts to the concrete type (#1032).
+    let prog = compile(
+        r#"
+        class Box[T] { value: T }
+        fun wrap[T](x: T) -> Any = to_any[Box[T]](Box(value: x))
+        fun main() {
+            let a = to_any[Box[int]](Box(value: 5))
+            let b = wrap[str]("x")
+        }
+        "#,
+    );
+    let field = |mangle: &str| {
+        let info = prog
+            .reflect_types
+            .get(mangle)
+            .unwrap_or_else(|| panic!("no reflect metadata for {mangle}"));
+        let f = &info.fields[0];
+        (f.type_mangle.clone(), f.is_gc_ptr)
+    };
+    let int_box = MirType::Int.mangle();
+    let str_box = MirType::Str.mangle();
+    let box_of = |inner: &str| {
+        prog.reflect_types
+            .keys()
+            .find(|k| k.contains("Box") && k.ends_with(inner))
+            .cloned()
+            .unwrap_or_else(|| panic!("no Box of {inner}: {:?}", prog.reflect_types.keys()))
+    };
+    assert_eq!(field(&box_of(&int_box)), (int_box.clone(), false));
+    assert_eq!(field(&box_of(&str_box)), (str_box.clone(), true));
+    assert!(prog.reflect_types.contains_key(&int_box));
+    assert!(prog.reflect_types.contains_key(&str_box));
+}

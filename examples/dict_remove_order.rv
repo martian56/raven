@@ -1,0 +1,98 @@
+// Dicts and sets keep insertion order across removals, like Python.
+from std.json import stringify, JsonValue
+
+fun main() {
+    let d: dict[str, int] = {"a": 1, "b": 2, "c": 3}
+    d.remove("a")
+    print(d)
+    for (k, v) in d {
+        print("${k}=${v}")
+    }
+
+    d["a"] = 4
+    print(d)
+    print(d.keys())
+    print(d.values())
+
+    let _ = d.pop("b")
+    d["b"] = 5
+    print(d)
+    print(d.len())
+
+    // Remove from the middle, then the end, then re-add.
+    let m: dict[int, str] = {}
+    var i = 0
+    while i < 10 {
+        m[i] = "v${i}"
+        i += 1
+    }
+    m.remove(3)
+    m.remove(9)
+    m.remove(0)
+    m[3] = "again"
+    print(m.keys())
+    print(m.get(4))
+    print(m.get(9))
+
+    // Heavy churn compacts the hidden holes but keeps the survivors in order.
+    let big: dict[int, int] = {}
+    i = 0
+    while i < 1000 {
+        big[i] = i * i
+        i += 1
+    }
+    i = 0
+    while i < 1000 {
+        if i % 10 != 7 {
+            big.remove(i)
+        }
+        i += 1
+    }
+    print(big.len())
+    let ks = big.keys()
+    print(ks.len())
+    print(ks[0])
+    print(ks[1])
+    print(ks[ks.len() - 1])
+    print(big[997])
+    var total = 0
+    for (k, v) in big {
+        total += v - k * k
+    }
+    print(total)
+
+    let copy: dict[int, int] = {}
+    for (k, v) in big {
+        copy[k] = v
+    }
+    print(copy == big)
+
+    let s: set[int] = {1, 2, 3, 4}
+    s.remove(2)
+    print(s)
+    s.add(2)
+    print(s.to_list())
+    print(s.contains(3))
+
+    let obj: dict[str, JsonValue] = {
+        "x": JsonValue.Number(1.0),
+        "y": JsonValue.Number(2.0),
+        "z": JsonValue.Number(3.0),
+    }
+    obj.remove("x")
+    print(stringify(JsonValue.Object(obj)))
+
+    d.clear()
+    print(d)
+    print(d.is_empty())
+
+    // A key whose hash equals the internal hole marker still iterates.
+    let odd = -7046029254386353131
+    let e: dict[int, int] = {1: 1, odd: 2, 3: 3}
+    e.remove(1)
+    print(e)
+    e.remove(odd)
+    e[odd] = 4
+    e.remove(3)
+    print(e)
+}
