@@ -50,6 +50,97 @@ fun __min2[T: Ord](a: T, b: T) -> T = a if a.compare(b) <= 0 else b
 
 fun __max2[T: Ord](a: T, b: T) -> T = a if a.compare(b) >= 0 else b
 
+// The targets of Python's builtins that have no method form: `any(xs)`,
+// `all(xs)`, `divmod(a, b)`, `pow(a, b, m)`, `ord(c)`, `chr(n)`, `input(p)`.
+fun __any(xs: list[bool]) -> bool {
+    for x in xs {
+        if x {
+            return true
+        }
+    }
+    return false
+}
+
+fun __all(xs: list[bool]) -> bool {
+    for x in xs {
+        if not x {
+            return false
+        }
+    }
+    return true
+}
+
+fun __divmod(a: int, b: int) -> (int, int) = (a div b, a % b)
+
+fun __mul_mod(a: int, b: int, m: int) -> int {
+    if a < 3037000499 and b < 3037000499 {
+        return a * b % m
+    }
+    var r = 0
+    var x = a
+    var y = b
+    while y > 0 {
+        if y % 2 == 1 {
+            r = r + x if r < m - x else r - (m - x)
+        }
+        x = x + x if x < m - x else x - (m - x)
+        y = y div 2
+    }
+    return r
+}
+
+fun __pow_mod(base: int, exp: int, m: int) -> int {
+    if m == 0 {
+        panic("pow() 3rd argument cannot be 0")
+    }
+    if exp < 0 {
+        panic("pow() with a modulus needs a non-negative exponent")
+    }
+    let neg = m < 0
+    let n = -m if neg else m
+    var r = 1 % n
+    var b = base % n
+    var e = exp
+    while e > 0 {
+        if e % 2 == 1 {
+            r = __mul_mod(r, b, n)
+        }
+        b = __mul_mod(b, b, n)
+        e = e div 2
+    }
+    return r - n if neg and r != 0 else r
+}
+
+fun __ord(c: str) -> int {
+    let n = raven_str_code_point(c)
+    if n < 0 {
+        panic("ord() expected a character, but got a string of length ${c.len()}")
+    }
+    return n
+}
+
+fun __chr(n: int) -> str {
+    if n < 0 or n > 1114111 or (n >= 55296 and n <= 57343) {
+        panic("chr() arg not in range(0x110000): ${n}")
+    }
+    return raven_str_from_code_point(n)
+}
+
+fun __zip3[A, B, C](a: list[A], b: list[B], c: list[C]) -> list[(A, B, C)] {
+    let out: list[(A, B, C)] = []
+    var i = 0
+    while i < a.len() and i < b.len() and i < c.len() {
+        out.push((a[i], b[i], c[i]))
+        i += 1
+    }
+    return out
+}
+
+fun __input(prompt: str) -> str {
+    __io_print_str(prompt)
+    return __io_read_line()
+}
+
 // `range(a, b, step)`: from `a` toward `b` by `step`, counting down for a
 // negative step, as in Python.
 fun __print_with(items: list[str], sep: str, end: str) {
@@ -384,6 +475,8 @@ impl[T] Option[T] {
         case None { None }
     }
 
+    fun __bool(self) -> bool = self.is_some()
+
     fun ok_or[E](self, err: E) -> Result[T, E] = match self {
         case Some(v) { Ok(v) }
         case None { Err(err) }
@@ -470,6 +563,34 @@ impl[T] list[T] {
         }
         return out
     }
+
+    // `enumerate(xs, start)`.
+    fun __enumerate_from(self, start: int) -> list[(int, T)] {
+        let out: list[(int, T)] = []
+        var i = 0
+        while i < self.len() {
+            out.push((start + i, self[i]))
+            i += 1
+        }
+        return out
+    }
+
+    // `sorted(xs, key: f, reverse: true)`: stable, so equal keys keep their order.
+    fun __sorted_by_key_desc[K: Ord](self, key: fun(T) -> K) -> list[T] = self.sorted_by(
+        (a: T, b: T) -> int => key(b).compare(key(a)),
+    )
+
+    fun __sort_by_key_desc[K: Ord](self, key: fun(T) -> K) {
+        let s = self.__sorted_by_key_desc(key)
+        var i = 0
+        while i < s.len() {
+            self[i] = s[i]
+            i += 1
+        }
+    }
+
+    // `bool(xs)`: true when not empty.
+    fun __bool(self) -> bool = self.len() > 0
 
     // `xs + ys`: a new list of both.
     fun add(self, other: list[T]) -> list[T] {
@@ -1357,6 +1478,23 @@ impl int {
 
     // `x ** n` for a non-negative `n`. Panics when the result overflows.
     fun pow(self, n: int) -> int = raven_int_pow(self, n)
+
+    fun __bool(self) -> bool = self != 0
+
+    // `round(x, n)` on an int: unchanged for `n >= 0`, otherwise rounded to
+    // a multiple of `10 ** -n` with halves going to the even neighbor.
+    fun __round_to(self, n: int) -> int {
+        if n >= 0 {
+            return self
+        }
+        let p = raven_int_pow(10, -n)
+        let q = self div p
+        let r = self - q * p
+        if 2 * r > p or (2 * r == p and q % 2 != 0) {
+            return (q + 1) * p
+        }
+        return q * p
+    }
 }
 
 impl float {
@@ -1376,10 +1514,14 @@ impl float {
 
     // The nearest int, halves rounding to the even neighbor as in Python.
     fun round(self) -> int = raven_float_round_even(self).as_int()
+
+    fun __bool(self) -> bool = self != 0.0
 }
 
 impl bool {
     fun as_int(self) -> int = 1 if self else 0
+
+    fun __bool(self) -> bool = self
 }
 
 extern "C" {
@@ -1387,6 +1529,8 @@ extern "C" {
     fun raven_float_pow(x: float, y: float) -> float
     fun raven_int_pow(x: int, n: int) -> int
     fun raven_float_round_even(x: float) -> float
+    fun raven_str_code_point(s: str) -> int
+    fun raven_str_from_code_point(n: int) -> str
     fun raven_waitgroup_new() -> int
     fun raven_waitgroup_add(id: int, delta: int)
     fun raven_waitgroup_wait(id: int)
