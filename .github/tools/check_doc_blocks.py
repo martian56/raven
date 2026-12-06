@@ -116,7 +116,7 @@ def main():
     ap.add_argument("--raven", default=os.environ.get("RAVEN", "raven"))
     ap.add_argument("paths", nargs="*", default=[str(ROOT / "docs" / "guide")])
     args = ap.parse_args()
-    raven = shutil.which(args.raven) or args.raven
+    raven = str(Path(shutil.which(args.raven) or args.raven).resolve())
 
     files = []
     for p in map(Path, args.paths):
