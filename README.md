@@ -27,8 +27,8 @@
 ## Why Raven
 
 - Reads like Python with braces: classes, tuples, comprehensions, `x in xs`, f-string formatting, `len`/`sorted`/`enumerate` and the other builtins, named and default arguments, `x => x * 2` lambdas, inferred types.
-- Runs at native speed: compiled through Cranelift into a single static binary. On the benchmarks below it is ahead of Go on seven of nine and within 9% on the other two, faster than C on dictionaries and strings, within 7% of C on recursion, mandelbrot, and the sieve, and ahead of C, Go, and Rust on allocation-heavy code.
-- Compiles fast: a small program builds in about 0.25 seconds, and a 10,000-line program in about 0.75 seconds, roughly four times faster than `go build` on the same program.
+- Runs at native speed: compiled through Cranelift into a native executable. On the benchmarks below it is ahead of Go on seven of nine and within 9% on the other two, faster than C on dictionaries and strings, within 8% of C on recursion, mandelbrot, and the sieve, and ahead of C, Go, and Rust on allocation-heavy code.
+- Compiles fast: a small program builds in about 0.25 seconds, and a 10,000-line program in about 0.77 seconds, roughly four times faster than `go build` on the same program.
 - Static typing with generics, traits, and sum types checked by an exhaustive `match`.
 - A tracing garbage collector and `Result`/`Option` instead of `null`.
 - Goroutines and channels that run in parallel across CPU cores (an M:N scheduler over a multi-threaded collector), with mutexes, wait groups, and `select`, and a C FFI for native libraries.
@@ -72,7 +72,7 @@ includes process startup: a program that only prints one line takes about
 | n-body, float math | 453 | 340 | 463 | 279 |
 
 Compile time for the same programs is about 250 ms with Raven. The
-`benchmarks/compile-time` corpus (10,000 lines across 62 modules) builds in
+`benchmarks/compile-time` corpus (10,000 lines: a main file and 62 modules) builds in
 about 0.77 s with Raven against 3.3 s for `go build`.
 
 ## Install
@@ -82,12 +82,12 @@ Download the installer or archive for your platform from the [releases page](htt
 - Linux: `.deb`, `.rpm`, or `.tar.gz`
 - Windows: `.msi` or `.zip`
 
-This installs the `raven` compiler and the `rvpm` package manager and adds them to your `PATH`. Compiling a program also needs a C linker on your machine (the MSVC build tools on Windows, `cc`/`clang` on Linux).
+This installs the `raven` compiler and the `rvpm` package manager and adds them to your `PATH`. Compiling a program also needs a C linker on your machine (the MSVC build tools on Windows, `cc`/`clang` on Linux). A compiled program runs without Raven installed; on Windows it needs the Visual C++ runtime (`vcruntime140.dll`), and on Linux it links glibc dynamically.
 
 A Docker image with the toolchain and a C linker is published for every release, as `ghcr.io/martian56/raven:<version>` and `:latest`. Build in it and copy the binary into a small runtime image:
 
 ```dockerfile
-FROM ghcr.io/martian56/raven:3.3 AS build
+FROM ghcr.io/martian56/raven:3.8 AS build
 COPY . /app
 RUN rvpm build
 

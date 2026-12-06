@@ -379,19 +379,26 @@ fn walk_expr(
             // A free identifier a macro template introduced resolves at the
             // macro's definition site (the module scope), not the call site,
             // so a caller's local of the same name cannot capture it.
-            let resolved = if scope.is_def_site(&expr.span) {
-                scope.lookup_module(name)
-            } else {
-                scope.lookup(name)
-            };
-            let resolved = resolved.or_else(|| {
+            // The `__` prelude helpers are what desugared code calls
+            // (`print(.., sep: ..)`, `spawn { }`); a user local of the same
+            // name must not capture them, so they skip scope lookup.
+            let prelude = || {
                 PRELUDE_FUNCTIONS
                     .iter()
                     .find(|(n, _)| *n == name)
                     .and_then(|(n, module)| {
                         scope.lookup_module(&super::stdlib::mangle_stdlib_fn(module, n))
                     })
-            });
+            };
+            let internal = name.starts_with("__") && PRELUDE_FUNCTIONS.iter().any(|(n, _)| n == name);
+            let resolved = if internal {
+                prelude()
+            } else if scope.is_def_site(&expr.span) {
+                scope.lookup_module(name)
+            } else {
+                scope.lookup(name)
+            };
+            let resolved = resolved.or_else(prelude);
             if let Some(entry) = resolved {
                 let binding = entry.binding.clone();
                 map.bind_use(&expr.span, binding);

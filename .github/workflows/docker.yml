@@ -52,7 +52,9 @@ jobs:
             --pattern "raven-*-x86_64-unknown-linux-gnu.tar.gz" --dir docker
           tar -xzf docker/raven-*-x86_64-unknown-linux-gnu.tar.gz -C docker
           mv "$(find docker -maxdepth 1 -type d -name 'raven-*')" docker/raven
-          ls docker/raven
+          strip docker/raven/raven docker/raven/rvpm
+          strip --strip-debug docker/raven/libraven_runtime.a
+          ls -l docker/raven
 
       - uses: docker/setup-buildx-action@v3
 

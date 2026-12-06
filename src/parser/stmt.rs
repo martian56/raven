@@ -540,7 +540,7 @@ impl Hoist {
     /// Evaluate `e` now into a fresh local and leave a read of it in place.
     fn temp(&mut self, e: &mut Expr) {
         let value = Self::take(e);
-        let name = format!("__spawn{}_{}", self.id, self.lets.len());
+        let name = format!("__spawn${}_{}", self.id, self.lets.len());
         let at = value.span.in_copy(crate::span::next_copy_id());
         self.lets.push(Stmt {
             span: at.clone(),

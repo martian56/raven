@@ -30,23 +30,16 @@ fn ast_dump(src: &str) -> String {
     strip_gensym_ids(&pretty_file(&file))
 }
 
-// Desugaring numbers its temporaries (`__item3`, `__tuple7`) from a global
-// counter, so two parses of the same text name them differently.
+// Desugaring numbers its temporaries (`__item$3`, `__tuple$7`) from a global
+// counter, so two parses of the same text name them differently. Only names
+// with a `$`, which user code cannot spell, are renumbered.
 fn strip_gensym_ids(dump: &str) -> String {
     let mut out = String::with_capacity(dump.len());
     let mut rest = dump;
-    while let Some(at) = rest.find("\"__") {
-        let (head, tail) = rest.split_at(at + 3);
+    while let Some(at) = rest.find('$') {
+        let (head, tail) = rest.split_at(at + 1);
         out.push_str(head);
-        let name_len = tail
-            .find(|c: char| !c.is_ascii_alphabetic())
-            .unwrap_or(tail.len());
-        let name = &tail[..name_len];
-        out.push_str(name);
-        rest = &tail[name_len..];
-        if name == "item" || name == "tuple" {
-            rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-        }
+        rest = tail.trim_start_matches(|c: char| c.is_ascii_digit());
     }
     out.push_str(rest);
     out

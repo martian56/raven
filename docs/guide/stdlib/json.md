@@ -301,7 +301,7 @@ fun main() {
 `std.json` also defines two traits for converting between a Raven value and
 its JSON form:
 
-```rust
+```text
 trait ToJson {
     fun to_json(self) -> JsonValue
 }

@@ -15,8 +15,11 @@
 //! staticlib has not been built. On a configured host it links and runs the
 //! programs for real, so the baselines are an end to end check.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use raven::codegen::linker::{self, RuntimeStaticLib};
 use raven::codegen::{self, CodegenError};
@@ -126,12 +129,14 @@ fn run_example(example: &Example, runtime: &RuntimeStaticLib, update: bool) -> O
         return Outcome::Failed(format!("{}: link failed: {}", example.label, e));
     }
 
-    let output = Command::new(&binary)
-        .output()
-        .unwrap_or_else(|e| panic!("run {} binary: {}", example.label, e));
+    let output = run_with_timeout(&binary, binary_timeout());
+    cleanup(&tmp);
+    let output = match output {
+        Ok(o) => o,
+        Err(e) => return Outcome::RanAndFailed(format!("{}: {}", example.label, e)),
+    };
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    cleanup(&tmp);
 
     if !output.status.success() {
         return Outcome::Failed(format!(
@@ -171,6 +176,56 @@ fn run_example(example: &Example, runtime: &RuntimeStaticLib, update: bool) -> O
         ));
     }
     Outcome::Ran
+}
+
+/// How long one example binary may run. `RAVEN_GOLDEN_TIMEOUT_SECS`
+/// overrides the default.
+fn binary_timeout() -> Duration {
+    let secs = std::env::var("RAVEN_GOLDEN_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(120);
+    Duration::from_secs(secs)
+}
+
+/// Run `binary` and collect its output, killing it once `timeout` passes.
+fn run_with_timeout(binary: &Path, timeout: Duration) -> Result<Output, String> {
+    let mut child = Command::new(binary)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn failed: {}", e))?;
+    fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    }
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("binary timed out after {}s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => return Err(format!("wait failed: {}", e)),
+        }
+    };
+    Ok(Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
 }
 
 /// One runnable example: its entry source, the stem used to name temporary
@@ -238,22 +293,29 @@ fn is_skipped(path: &Path) -> bool {
 }
 
 /// Return the runtime staticlib when a linker and the staticlib are both
-/// present, or skip with a diagnostic. Mirrors the gate in `codegen_smoke.rs`.
+/// present, or skip with a diagnostic. Under CI (`CI` set) a missing linker
+/// or runtime fails the test instead, so the suite cannot pass by skipping.
 fn supported_runtime() -> Option<RuntimeStaticLib> {
+    let skip = |why: &str| {
+        if std::env::var_os("CI").is_some() {
+            panic!("golden: {} (CI is set, so this is an error)", why);
+        }
+        eprintln!("golden: skipping, {}", why);
+    };
     if !linker::linker_available() {
-        eprintln!(
-            "golden: skipping, no linker available for the host. \
+        skip(
+            "no linker available for the host. \
              Install the MSVC C++ build tools on windows-msvc, a 64-bit \
-             MinGW-w64 on windows-gnu, or a `cc` driver on Unix."
+             MinGW-w64 on windows-gnu, or a `cc` driver on Unix",
         );
         return None;
     }
     match locate_runtime() {
         Some(r) => Some(r),
         None => {
-            eprintln!(
-                "golden: skipping, raven_runtime staticlib not built. \
-                 Run `cargo build -p raven-runtime` to produce it."
+            skip(
+                "raven_runtime staticlib not built. \
+                 Run `cargo build -p raven-runtime` to produce it",
             );
             None
         }
