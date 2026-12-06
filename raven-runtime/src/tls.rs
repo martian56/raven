@@ -719,10 +719,9 @@ mod tests {
     /// client goes away.
     fn serve_once() -> std::net::SocketAddr {
         ensure_provider();
-        let certs = load_certs(include_bytes!("testdata/tls-cert.pem")).unwrap();
-        let key = rustls_pemfile::private_key(&mut &include_bytes!("testdata/tls-key.pem")[..])
-            .unwrap()
-            .unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let certs = vec![cert.cert.der().clone()];
+        let key = PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
         let config = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(certs, key)
