@@ -2156,6 +2156,35 @@ fn gc_call_args_survive_repeated_collections() {
 }
 
 #[test]
+fn ffi_callback_closure_survives_collections() {
+    let Some(runtime) = supported_runtime() else {
+        return;
+    };
+    // The trampoline address passed for a closure callback used to sit in a
+    // closure-typed slot, so the collector traced a code address as an
+    // object and crashed (#1054).
+    let example = build_example_binary("ffi_callback_closure.rv", &runtime);
+    let expected = "105\n203\n599500\n";
+    for threshold in ["1", "4096"] {
+        let output = Command::new(&example.binary)
+            .env("RAVEN_GC_THRESHOLD", threshold)
+            .output()
+            .expect("run ffi_callback_closure binary");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        if !output.status.success() || stdout != expected {
+            cleanup(&example.tmp);
+            panic!(
+                "ffi_callback_closure diverged at RAVEN_GC_THRESHOLD={threshold}: \
+                 status={:?}\n  expected: {expected:?}\n  actual:   {stdout:?}\n  stderr: {stderr}",
+                output.status
+            );
+        }
+    }
+    cleanup(&example.tmp);
+}
+
+#[test]
 fn list_get_rejects_out_of_range_index() {
     let Some(runtime) = supported_runtime() else {
         return;
