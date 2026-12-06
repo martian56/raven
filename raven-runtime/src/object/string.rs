@@ -594,7 +594,7 @@ pub extern "C" fn raven_float_round_even(value: f64) -> f64 {
     value.round_ties_even()
 }
 
-fn string_slice<'a>(s: *const String) -> &'a [u8] {
+pub(crate) fn string_slice<'a>(s: *const String) -> &'a [u8] {
     let len = raven_string_len(s) as usize;
     let ptr = raven_string_bytes(s);
     if ptr.is_null() || len == 0 {

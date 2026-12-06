@@ -7,6 +7,14 @@ extern "C" {
     fun raven_str_to_lower(s: str) -> str
     fun raven_str_to_float(s: str) -> float
     fun raven_str_is_float(s: str) -> bool
+    fun raven_str_find(s: str, needle: str, start: int) -> int
+    fun raven_str_rfind(s: str, needle: str) -> int
+    fun raven_str_count(s: str, needle: str) -> int
+    fun raven_str_replace(s: str, from: str, to: str) -> str
+    fun raven_str_split(s: str, sep: str) -> list[str]
+    fun raven_str_matches_at(s: str, needle: str, at: int) -> bool
+    fun raven_str_chars(s: str) -> list[str]
+    fun raven_str_is_ascii(s: str) -> bool
 }
 
 // `"${x:.2}"`: `x` with exactly `places` decimals.
@@ -60,25 +68,7 @@ impl str {
 
     fun chars(self) -> list[str] = self.iter()
 
-    fun iter(self) -> list[str] {
-        let out: list[str] = []
-        let n = __str_len(self)
-        var i = 0
-        while i < n {
-            let b = __str_byte_at(self, i)
-            var w = 1
-            if b >= 240 {
-                w = 4
-            } else if b >= 224 {
-                w = 3
-            } else if b >= 192 {
-                w = 2
-            }
-            out.push(__str_substring(self, i, i + w))
-            i += w
-        }
-        return out
-    }
+    fun iter(self) -> list[str] = raven_str_chars(self)
 
     fun length(self) -> int {
         return __str_len(self)
@@ -141,58 +131,13 @@ impl str {
 
     fun strip(self) -> str = self.trim()
 
-    // Upper case. ASCII text is mapped here; other text uses the Unicode
-    // rules, so "straße" becomes "STRASSE".
-    fun to_upper(self) -> str {
-        if not self.is_ascii() {
-            return raven_str_to_upper(self)
-        }
-        let n = __str_len(self)
-        let out: list[str] = []
-        var i = 0
-        while i < n {
-            let b = __str_byte_at(self, i)
-            if b >= 97 {
-                out.push(__str_from_byte(b - 32)) if b <= 122 else out.push(__str_from_byte(b))
-            } else {
-                out.push(__str_from_byte(b))
-            }
-            i = i + 1
-        }
-        return "".join(out)
-    }
+    // Upper case by the Unicode rules, so "straße" becomes "STRASSE".
+    fun to_upper(self) -> str = raven_str_to_upper(self)
 
-    fun to_lower(self) -> str {
-        if not self.is_ascii() {
-            return raven_str_to_lower(self)
-        }
-        let n = __str_len(self)
-        let out: list[str] = []
-        var i = 0
-        while i < n {
-            let b = __str_byte_at(self, i)
-            if b >= 65 {
-                out.push(__str_from_byte(b + 32)) if b <= 90 else out.push(__str_from_byte(b))
-            } else {
-                out.push(__str_from_byte(b))
-            }
-            i = i + 1
-        }
-        return "".join(out)
-    }
+    fun to_lower(self) -> str = raven_str_to_lower(self)
 
     // True when every byte is ASCII (the empty string included).
-    fun is_ascii(self) -> bool {
-        let n = __str_len(self)
-        var i = 0
-        while i < n {
-            if __str_byte_at(self, i) >= 128 {
-                return false
-            }
-            i += 1
-        }
-        return true
-    }
+    fun is_ascii(self) -> bool = raven_str_is_ascii(self)
 
     // Byte index of the first occurrence of `needle`, or None when absent.
     // `index_of` is the same but returns -1.
@@ -434,47 +379,13 @@ impl str {
     }
 
     // True when the bytes of `needle` occur starting at byte index `at`.
-    fun matches_at(self, needle: str, at: int) -> bool {
-        let m = __str_len(needle)
-        let n = __str_len(self)
-        if at < 0 {
-            return false
-        }
-        if at + m > n {
-            return false
-        }
-        var j = 0
-        while j < m {
-            if __str_byte_at(self, at + j) == __str_byte_at(needle, j) {
-                j = j + 1
-            } else {
-                return false
-            }
-        }
-        return true
-    }
+    fun matches_at(self, needle: str, at: int) -> bool = raven_str_matches_at(self, needle, at)
 
     // Byte index of the first occurrence of `needle`, or -1 when absent.
     // An empty needle matches at 0.
-    fun index_of(self, needle: str) -> int {
-        let n = __str_len(self)
-        let m = __str_len(needle)
-        if m == 0 {
-            return 0
-        }
-        var i = 0
-        while i + m <= n {
-            if self.matches_at(needle, i) {
-                return i
-            }
-            i = i + 1
-        }
-        return -1
-    }
+    fun index_of(self, needle: str) -> int = raven_str_find(self, needle, 0)
 
-    fun contains(self, needle: str) -> bool {
-        return self.index_of(needle) >= 0
-    }
+    fun contains(self, needle: str) -> bool = raven_str_find(self, needle, 0) >= 0
 
     fun starts_with(self, prefix: str) -> bool {
         return self.matches_at(prefix, 0)
@@ -491,33 +402,7 @@ impl str {
 
     // Replace every non-overlapping occurrence of `from`, left to right.
     // An empty `from` returns the input unchanged.
-    fun replace(self, from: str, to: str) -> str {
-        let m = __str_len(from)
-        if m == 0 {
-            return self
-        }
-        // Unchanged runs between matches are kept whole and joined once;
-        // appending byte by byte copied the result again for every byte.
-        let n = __str_len(self)
-        let parts: list[str] = []
-        var start = 0
-        var i = 0
-        while i + m <= n {
-            if self.matches_at(from, i) {
-                parts.push(__str_substring(self, start, i))
-                parts.push(to)
-                i = i + m
-                start = i
-            } else {
-                i = i + 1
-            }
-        }
-        if start == 0 {
-            return self
-        }
-        parts.push(__str_substring(self, start, n))
-        return "".join(parts)
-    }
+    fun replace(self, from: str, to: str) -> str = raven_str_replace(self, from, to)
 
     // The byte value (0..255) at index `i`, or -1 when out of range.
     fun byte_at(self, i: int) -> int {
@@ -531,42 +416,11 @@ impl str {
     }
 
     // Byte index of the last occurrence of `needle`, or -1 when absent.
-    fun last_index_of(self, needle: str) -> int {
-        let m = __str_len(needle)
-        let n = __str_len(self)
-        if m == 0 {
-            return n
-        }
-        var i = n - m
-        while i >= 0 {
-            if self.matches_at(needle, i) {
-                return i
-            }
-            i = i - 1
-        }
-        return -1
-    }
+    fun last_index_of(self, needle: str) -> int = raven_str_rfind(self, needle)
 
     // The number of non-overlapping occurrences of `needle`. An empty needle
     // counts as 0.
-    fun count(self, needle: str) -> int {
-        let m = __str_len(needle)
-        if m == 0 {
-            return 0
-        }
-        let n = __str_len(self)
-        var total = 0
-        var i = 0
-        while i + m <= n {
-            if self.matches_at(needle, i) {
-                total = total + 1
-                i = i + m
-            } else {
-                i = i + 1
-            }
-        }
-        return total
-    }
+    fun count(self, needle: str) -> int = raven_str_count(self, needle)
 
     // The string with its bytes reversed. Safe for ASCII; a multi-byte
     // character's encoding is reversed byte-wise.
@@ -611,28 +465,7 @@ impl str {
 
     // Split on every non-overlapping occurrence of `sep`, left to right. An
     // empty `sep` returns the whole string as a single element.
-    fun split(self, sep: str) -> list[str] {
-        var out: list[str] = []
-        let m = __str_len(sep)
-        let n = __str_len(self)
-        if m == 0 {
-            out.push(self)
-            return out
-        }
-        var start = 0
-        var i = 0
-        while i + m <= n {
-            if self.matches_at(sep, i) {
-                out.push(__str_substring(self, start, i))
-                i = i + m
-                start = i
-            } else {
-                i = i + 1
-            }
-        }
-        out.push(__str_substring(self, start, n))
-        return out
-    }
+    fun split(self, sep: str) -> list[str] = raven_str_split(self, sep)
 
     // Split on runs of ASCII whitespace, discarding empty pieces. Leading and
     // trailing whitespace produce no empty elements.

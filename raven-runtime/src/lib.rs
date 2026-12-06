@@ -23,6 +23,7 @@ pub mod reflect;
 pub mod roots;
 pub mod sched;
 pub mod stw;
+pub mod text;
 pub mod tls;
 pub mod tz;
 

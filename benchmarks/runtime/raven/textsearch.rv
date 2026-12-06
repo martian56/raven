@@ -1,0 +1,22 @@
+fun main() {
+    var parts: list[str] = []
+    for i in range(200000) {
+        parts.append("{\"id\": ${i}, \"name\": \"user${i}\", \"tags\": [\"a\", \"b\"]}")
+    }
+    let doc = "[" + ",".join(parts) + "]"
+    var total = 0
+    for r in range(5) {
+        total += len(doc.replace("user", "u"))
+        total += len(doc.split(","))
+        total += doc.count("user1")
+        total += doc.index_of("user199999")
+        var n = 0
+        for ch in doc.chars() {
+            if ch == "u" {
+                n += 1
+            }
+        }
+        total += n
+    }
+    print(total)
+}
