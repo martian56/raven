@@ -319,16 +319,7 @@ impl Hash for bool {
 }
 
 impl Hash for str {
-    fun hash(self) -> int {
-        var n = __str_len(self)
-        var h = 0
-        var i = 0
-        while i < n {
-            h = h * 31 + __str_byte_at(self, i)
-            i = i + 1
-        }
-        h
-    }
+    fun hash(self) -> int = raven_str_hash(self)
 }
 
 // ----- Option and Result methods -----
@@ -1407,6 +1398,7 @@ impl bool {
 }
 
 extern "C" {
+    fun raven_str_hash(s: str) -> int
     fun raven_float_pow(x: float, y: float) -> float
     fun raven_int_pow(x: int, n: int) -> int
     fun raven_float_round_even(x: float) -> float

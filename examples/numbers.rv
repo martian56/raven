@@ -92,7 +92,13 @@ fun main() {
     print(json.stringify(json.parse("2.2250738585072014e-308").unwrap()))
     print(json.stringify(json.parse("1.7976931348623157e308").unwrap()))
     print(json.stringify(json.parse("0.1").unwrap()))
-    print(json.stringify(json.parse("[1, -0, 2.50, 1e2, 1E+2, 12345678901234567890]").unwrap()))
+    print(
+        json.stringify(
+            json.parse("[1, -0, -0.0, 2.50, 1e2, 1E+2, 12345678901234567890.0]").unwrap(),
+        ),
+    )
+    // An integer too big for an int is an error, not a rounded float.
+    print(json.parse("12345678901234567890").is_err())
     let long_frac = "0." + "3" * 330
     print(json.stringify(json.parse(long_frac).unwrap()))
     print(json.parse("1e999").unwrap().as_int().is_none())

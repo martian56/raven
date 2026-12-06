@@ -1,8 +1,8 @@
-// std.json: a JSON parser and serializer in pure Raven over the byte
-// intrinsics. `parse` is a recursive descent parser returning
-// Result[JsonValue, Error]; `stringify` is a compact serializer. All JSON
-// numbers parse to float, so integers beyond the 53-bit mantissa lose
-// precision. See docs/guide/stdlib/json.md.
+// std.json: JSON parsing and serialization. The runtime scans a document
+// into a flat token tape that `parse` turns into `JsonValue`s, and
+// `stringify` writes into a runtime byte buffer, so neither builds a string
+// per byte or per fragment. Integers stay exact `Int`s. See
+// docs/guide/stdlib/json.md.
 
 import std.collections
 import std.error
@@ -11,16 +11,30 @@ import std.string
 extern "C" {
     fun raven_int_to_float(x: int) -> float
     fun raven_float_to_int(x: float) -> int
-    fun raven_str_to_float(s: str) -> float
-    fun raven_json_number(x: float) -> str
     fun raven_json_quote(s: str) -> str
     fun raven_str_first_char(s: str) -> char
+    fun raven_json_scan(text: str) -> int
+    fun raven_json_error(t: int) -> str
+    fun raven_json_free(t: int)
+    fun raven_json_kind(t: int, i: int) -> int
+    fun raven_json_count(t: int, i: int) -> int
+    fun raven_json_int(t: int, i: int) -> int
+    fun raven_json_float(t: int, i: int) -> float
+    fun raven_json_str(t: int, i: int) -> str
+    fun raven_json_key(t: int, i: int) -> str
+    fun raven_sb_new() -> int
+    fun raven_sb_push(h: int, s: str)
+    fun raven_sb_push_int(h: int, n: int)
+    fun raven_sb_push_json_quoted(h: int, s: str)
+    fun raven_sb_push_json_number(h: int, x: float)
+    fun raven_sb_push_spaces(h: int, n: int)
+    fun raven_sb_finish(h: int) -> str
 }
 
 // The JSON value tree. Construct variants with the qualified form
-// (`JsonValue.Null`, `JsonValue.Number(1.0)`, ...); match with the bare
-// variant names. Object preserves insertion order through the underlying
-// Map's parallel key and value lists.
+// (`JsonValue.Null`, `JsonValue.Int(1)`, ...); match with the bare variant
+// names. A number with no fraction or exponent parses to `Int`; any other
+// number is a `Number`. Object preserves insertion order.
 enum JsonValue {
     Null,
     Bool(bool),
@@ -28,700 +42,164 @@ enum JsonValue {
     Str(str),
     Array(list[JsonValue]),
     Object(dict[str, JsonValue]),
+    Int(int),
 }
 
-// A JsonError is an std.error `Error` tagged with kind "json". Raven has
-// no type alias and a bundled module cannot call another bundled module's
-// free functions, so the struct literal is built directly here.
+// A JsonError is an std.error `Error` tagged with kind "json".
 fun json_error(msg: str) -> Error {
     return Error(kind: "json", message: msg)
 }
 
-// Parser cursor: the input bytes and the current byte offset. A shared
-// Cursor is threaded through the recursive helpers, which advance it by
-// mutating `pos`.
-class Cursor {
-    text: str
+// A position on a scanned token tape.
+class _Tape {
+    h: int
     pos: int
-    depth: int
 }
 
-impl Cursor {
-    fun at_end(self) -> bool {
-        return self.pos >= __str_len(self.text)
+fun _build(t: _Tape) -> JsonValue {
+    let i = t.pos
+    t.pos += 1
+    let k = raven_json_kind(t.h, i)
+    if k == 5 {
+        return JsonValue.Str(raven_json_str(t.h, i))
     }
-
-    // Current byte, or -1 at end of input.
-    fun peek(self) -> int {
-        if self.pos >= __str_len(self.text) {
-            return -1
+    if k == 3 {
+        return JsonValue.Int(raven_json_int(t.h, i))
+    }
+    if k == 7 {
+        let n = raven_json_count(t.h, i)
+        let map: dict[str, JsonValue] = Map.new()
+        var j = 0
+        while j < n {
+            let key = raven_json_key(t.h, t.pos)
+            t.pos += 1
+            map.set(key, _build(t))
+            j += 1
         }
-        return __str_byte_at(self.text, self.pos)
+        return JsonValue.Object(map)
     }
-
-    fun advance(self) {
-        self.pos = self.pos + 1
-    }
-
-    fun skip_ws(self) {
-        var scanning = true
-        while scanning {
-            let b = self.peek()
-            if b == 32 {
-                self.pos = self.pos + 1
-            } else if b == 9 {
-                self.pos = self.pos + 1
-            } else if b == 10 {
-                self.pos = self.pos + 1
-            } else if b == 13 {
-                self.pos = self.pos + 1
-            } else {
-                scanning = false
-            }
+    if k == 6 {
+        let n = raven_json_count(t.h, i)
+        let items: list[JsonValue] = []
+        var j = 0
+        while j < n {
+            items.push(_build(t))
+            j += 1
         }
+        return JsonValue.Array(items)
     }
-}
-
-fun is_digit(b: int) -> bool {
-    return b >= 48 and b <= 57
-}
-
-// Append the UTF-8 encoding of a Unicode code point to `out`.
-fun encode_utf8(out: str, cp: int) -> str {
-    if cp < 128 {
-        return __str_concat(out, __str_from_byte(cp))
+    if k == 4 {
+        return JsonValue.Number(raven_json_float(t.h, i))
     }
-    if cp < 2048 {
-        let b0 = 192 | (cp >> 6)
-        let b1 = 128 | (cp & 63)
-        return __str_concat(__str_concat(out, __str_from_byte(b0)), __str_from_byte(b1))
+    if k == 1 {
+        return JsonValue.Bool(true)
     }
-    if cp < 65536 {
-        let b0 = 224 | (cp >> 12)
-        let b1 = 128 | ((cp >> 6) & 63)
-        let b2 = 128 | (cp & 63)
-        var r = __str_concat(out, __str_from_byte(b0))
-        r = __str_concat(r, __str_from_byte(b1))
-        return __str_concat(r, __str_from_byte(b2))
+    if k == 2 {
+        return JsonValue.Bool(false)
     }
-    let b0 = 240 | (cp >> 18)
-    let b1 = 128 | ((cp >> 12) & 63)
-    let b2 = 128 | ((cp >> 6) & 63)
-    let b3 = 128 | (cp & 63)
-    var r = __str_concat(out, __str_from_byte(b0))
-    r = __str_concat(r, __str_from_byte(b1))
-    r = __str_concat(r, __str_from_byte(b2))
-    return __str_concat(r, __str_from_byte(b3))
-}
-
-// Value of one hex digit byte, or -1 when it is not a hex digit.
-fun hex_nibble(b: int) -> int {
-    if b >= 48 and b <= 57 {
-        return b - 48
-    }
-    if b >= 97 and b <= 102 {
-        return b - 87
-    }
-    if b >= 65 and b <= 70 {
-        return b - 55
-    }
-    return -1
-}
-
-// Read four hex digits starting at the cursor, returning the 16-bit code
-// unit or -1 on a non-hex digit or short input. Advances the cursor over
-// the digits read.
-fun read_hex4(c: Cursor) -> int {
-    var value = 0
-    var i = 0
-    while i < 4 {
-        let n = hex_nibble(c.peek())
-        if n < 0 {
-            return -1
-        }
-        value = (value << 4) | n
-        c.advance()
-        i = i + 1
-    }
-    return value
-}
-
-// Parse the body of a string literal after the opening quote. Returns the
-// decoded str, or an Err on a bad escape or unterminated input. The
-// cursor ends just past the closing quote.
-fun parse_string(c: Cursor) -> Result[str, Error] {
-    var out = ""
-    var scanning = true
-    while scanning {
-        if c.at_end() {
-            return Err(json_error("unterminated string"))
-        }
-        let b = c.peek()
-        c.advance()
-        if b == 34 {
-            scanning = false
-        } else if b == 92 {
-            let e = c.peek()
-            c.advance()
-            if e == 34 {
-                out = __str_concat(out, __str_from_byte(34))
-            } else if e == 92 {
-                out = __str_concat(out, __str_from_byte(92))
-            } else if e == 47 {
-                out = __str_concat(out, __str_from_byte(47))
-            } else if e == 98 {
-                out = __str_concat(out, __str_from_byte(8))
-            } else if e == 102 {
-                out = __str_concat(out, __str_from_byte(12))
-            } else if e == 110 {
-                out = __str_concat(out, __str_from_byte(10))
-            } else if e == 114 {
-                out = __str_concat(out, __str_from_byte(13))
-            } else if e == 116 {
-                out = __str_concat(out, __str_from_byte(9))
-            } else if e == 117 {
-                let cp = read_hex4(c)
-                if cp < 0 {
-                    return Err(json_error("bad unicode escape"))
-                }
-                if cp >= 55296 and cp <= 56319 {
-                    // High surrogate: decode an astral code point when a
-                    // low surrogate follows. Unpaired surrogates are invalid
-                    // JSON strings for this parser.
-                    if c.peek() == 92 {
-                        c.advance()
-                        if c.peek() == 117 {
-                            c.advance()
-                            let low = read_hex4(c)
-                            if low >= 56320 and low <= 57343 {
-                                let astral = 65536 + ((cp - 55296) << 10) + (low - 56320)
-                                out = encode_utf8(out, astral)
-                            } else {
-                                return Err(json_error("invalid low surrogate in \\u escape"))
-                            }
-                        } else {
-                            return Err(json_error("unpaired high surrogate in \\u escape"))
-                        }
-                    } else {
-                        return Err(json_error("unpaired high surrogate in \\u escape"))
-                    }
-                } else if cp >= 56320 and cp <= 57343 {
-                    return Err(json_error("lone low surrogate in \\u escape"))
-                } else {
-                    out = encode_utf8(out, cp)
-                }
-            } else {
-                return Err(json_error("bad escape"))
-            }
-        } else {
-            // JSON forbids a raw control character (U+0000..U+001F) in a
-            // string; it must be escaped. Reject it rather than copy it through.
-            if b < 32 {
-                return Err(json_error("unescaped control character in string"))
-            }
-            if b < 128 {
-                out = __str_concat(out, __str_from_byte(b))
-            } else {
-                let start = c.pos - 1
-                let len = utf8_seq_len(c.text, start, c.text.length())
-                if len == 0 {
-                    return Err(json_error("invalid UTF-8 in string"))
-                }
-                var j = 0
-                while j < len {
-                    out = __str_concat(out, __str_from_byte(__str_byte_at(c.text, start + j)))
-                    j = j + 1
-                }
-                c.pos = c.pos + (len - 1)
-            }
-        }
-    }
-    return Ok(out)
-}
-
-// Parse a JSON number into a float. The cursor is positioned at the first
-// byte of the number (an optional minus or a digit). The grammar is checked
-// here and the text converted by the runtime, which rounds correctly.
-fun parse_number(c: Cursor) -> Result[float, Error] {
-    let start = c.pos
-    if c.peek() == 45 {
-        c.advance()
-    }
-    if not is_digit(c.peek()) {
-        return Err(json_error("invalid number"))
-    }
-    let lead = c.peek()
-    var int_digits = 0
-    while is_digit(c.peek()) {
-        c.advance()
-        int_digits = int_digits + 1
-    }
-    // JSON forbids a leading zero in the integer part (`01`, `00`); a lone `0`
-    // is fine.
-    if lead == 48 and int_digits > 1 {
-        return Err(json_error("number has a leading zero"))
-    }
-    if c.peek() == 46 {
-        c.advance()
-        if not is_digit(c.peek()) {
-            return Err(json_error("invalid fraction"))
-        }
-        while is_digit(c.peek()) {
-            c.advance()
-        }
-    }
-    let e = c.peek()
-    if e == 101 or e == 69 {
-        c.advance()
-        if c.peek() == 43 or c.peek() == 45 {
-            c.advance()
-        }
-        if not is_digit(c.peek()) {
-            return Err(json_error("invalid exponent"))
-        }
-        while is_digit(c.peek()) {
-            c.advance()
-        }
-    }
-    return Ok(raven_str_to_float(__str_substring(c.text, start, c.pos)))
-}
-
-// True when the next bytes spell `word`; advances over them on a match.
-fun match_keyword(c: Cursor, word: str) -> bool {
-    let n = __str_len(word)
-    var i = 0
-    while i < n {
-        if __str_byte_at(c.text, c.pos + i) != __str_byte_at(word, i) {
-            return false
-        }
-        i = i + 1
-    }
-    c.pos = c.pos + n
-    return true
-}
-
-fun parse_value(c: Cursor) -> Result[JsonValue, Error] {
-    c.skip_ws()
-    let b = c.peek()
-    // Containers recurse, so bound the nesting depth to keep untrusted input
-    // from overflowing the stack. Depth is incremented on the way into a
-    // container and decremented on the way out, so siblings at the same level
-    // do not accumulate; only genuine nesting counts.
-    if b == 123 {
-        c.depth = c.depth + 1
-        if c.depth > 256 {
-            return Err(json_error("maximum nesting depth exceeded"))
-        }
-        var v = parse_object(c)?
-        c.depth = c.depth - 1
-        return Ok(v)
-    }
-    if b == 91 {
-        c.depth = c.depth + 1
-        if c.depth > 256 {
-            return Err(json_error("maximum nesting depth exceeded"))
-        }
-        var v = parse_array(c)?
-        c.depth = c.depth - 1
-        return Ok(v)
-    }
-    if b == 34 {
-        c.advance()
-        let s = parse_string(c)?
-        return Ok(JsonValue.Str(s))
-    }
-    if b == 116 {
-        if match_keyword(c, "true") {
-            return Ok(JsonValue.Bool(true))
-        }
-        return Err(json_error("invalid token"))
-    }
-    if b == 102 {
-        if match_keyword(c, "false") {
-            return Ok(JsonValue.Bool(false))
-        }
-        return Err(json_error("invalid token"))
-    }
-    if b == 110 {
-        if match_keyword(c, "null") {
-            return Ok(JsonValue.Null)
-        }
-        return Err(json_error("invalid token"))
-    }
-    if b == 45 or is_digit(b) {
-        let n = parse_number(c)?
-        return Ok(JsonValue.Number(n))
-    }
-    return Err(json_error("unexpected byte at offset ".concat(offset_str(c.pos))))
-}
-
-fun parse_array(c: Cursor) -> Result[JsonValue, Error] {
-    c.advance()
-    let items: list[JsonValue] = []
-    c.skip_ws()
-    if c.peek() == 93 {
-        c.advance()
-        return Ok(JsonValue.Array(items))
-    }
-    var scanning = true
-    while scanning {
-        var v = parse_value(c)?
-        items.push(v)
-        c.skip_ws()
-        let b = c.peek()
-        if b == 44 {
-            c.advance()
-        } else if b == 93 {
-            c.advance()
-            scanning = false
-        } else {
-            return Err(json_error("expected , or ] in array"))
-        }
-    }
-    return Ok(JsonValue.Array(items))
-}
-
-fun parse_object(c: Cursor) -> Result[JsonValue, Error] {
-    c.advance()
-    let map: dict[str, JsonValue] = Map.new()
-    c.skip_ws()
-    if c.peek() == 125 {
-        c.advance()
-        return Ok(JsonValue.Object(map))
-    }
-    var scanning = true
-    while scanning {
-        c.skip_ws()
-        if c.peek() != 34 {
-            return Err(json_error("expected string key in object"))
-        }
-        c.advance()
-        let key = parse_string(c)?
-        c.skip_ws()
-        if c.peek() != 58 {
-            return Err(json_error("expected : in object"))
-        }
-        c.advance()
-        var v = parse_value(c)?
-        map.set(key, v)
-        c.skip_ws()
-        let b = c.peek()
-        if b == 44 {
-            c.advance()
-        } else if b == 125 {
-            c.advance()
-            scanning = false
-        } else {
-            return Err(json_error("expected , or } in object"))
-        }
-    }
-    return Ok(JsonValue.Object(map))
-}
-
-// Render a non-negative byte offset as decimal.
-fun offset_str(n: int) -> str {
-    if n == 0 {
-        return "0"
-    }
-    var digits = ""
-    var v = n
-    while v > 0 {
-        digits = __str_concat(__str_from_byte(48 + (v - (v div 10) * 10)), digits)
-        v = v div 10
-    }
-    return digits
+    return JsonValue.Null
 }
 
 // Parse `text` as a single JSON value. Trailing content other than
-// whitespace after the top-level value is rejected.
+// whitespace after the top-level value is rejected, and so is an integer
+// that does not fit in an int.
 fun parse(text: str) -> Result[JsonValue, Error] {
-    let c = Cursor(text: text, pos: 0, depth: 0)
-    var v = parse_value(c)?
-    c.skip_ws()
-    if not c.at_end() {
-        return Err(json_error("trailing content at offset ".concat(offset_str(c.pos))))
+    let h = raven_json_scan(text)
+    let err = raven_json_error(h)
+    if __str_len(err) > 0 {
+        raven_json_free(h)
+        return Err(json_error(err))
     }
+    let v = _build(_Tape(h: h, pos: 0))
+    raven_json_free(h)
     return Ok(v)
 }
 
-// Append the JSON string escaping of `s` (without surrounding quotes) to
-// `out`. Control bytes below 0x20 become \uXXXX; quote and backslash are
-// escaped; every other byte passes through unchanged.
+// `s` JSON-escaped, without the surrounding quotes, appended to `out`.
 fun escape_string(out: str, s: str) -> str {
-    // Runs that need no escaping are copied whole and everything is joined
-    // once; appending byte by byte copied the result again for every byte.
-    let n = __str_len(s)
-    let parts: list[str] = [out]
-    var start = 0
-    var i = 0
-    while i < n {
-        let b = __str_byte_at(s, i)
-        var esc = ""
-        var step = 1
-        if b == 34 {
-            esc = "\\\""
-        } else if b == 92 {
-            esc = "\\\\"
-        } else if b == 8 {
-            esc = "\\b"
-        } else if b == 12 {
-            esc = "\\f"
-        } else if b == 10 {
-            esc = "\\n"
-        } else if b == 13 {
-            esc = "\\r"
-        } else if b == 9 {
-            esc = "\\t"
-        } else if b < 32 {
-            esc = __str_concat(
-                "\\u00",
-                __str_concat(__str_from_byte(hex_digit(b >> 4)), __str_from_byte(hex_digit(b & 15))),
-            )
-        } else if b >= 128 {
-            // JSON allows raw UTF-8, so a valid sequence passes through; a
-            // Raven str can hold arbitrary bytes, and an invalid byte becomes
-            // the U+FFFD escape so the output is always valid JSON.
-            let len = utf8_seq_len(s, i, n)
-            if len == 0 {
-                esc = "\\uFFFD"
-            } else {
-                step = len
-            }
-        }
-        if esc != "" {
-            parts.push(__str_substring(s, start, i))
-            parts.push(esc)
-            start = i + 1
-        }
-        i = i + step
-    }
-    if start == 0 {
-        return __str_concat(out, s)
-    }
-    parts.push(__str_substring(s, start, n))
-    return "".join(parts)
+    let q = raven_json_quote(s)
+    return out + __str_substring(q, 1, __str_len(q) - 1)
 }
 
-// The length (1..4) of the valid UTF-8 sequence starting at byte `i` of `s`, or
-// 0 when the byte cannot begin a valid sequence (an invalid lead byte or a
-// truncated/ill-formed continuation).
-fun utf8_seq_len(s: str, i: int, n: int) -> int {
-    let b = __str_byte_at(s, i)
-    if b < 128 {
-        return 1
-    }
-    if b >= 194 and b <= 223 {
-        if i + 1 < n and is_utf8_cont(__str_byte_at(s, i + 1)) {
-            return 2
-        }
-        return 0
-    }
-    if b == 224 {
-        if i + 2 < n and utf8_in_range(__str_byte_at(s, i + 1), 160, 191) and is_utf8_cont(
-            __str_byte_at(s, i + 2),
-        ) {
-            return 3
-        }
-        return 0
-    }
-    if b >= 225 and b <= 236 {
-        if i + 2 < n and is_utf8_cont(__str_byte_at(s, i + 1)) and is_utf8_cont(__str_byte_at(s, i + 2)) {
-            return 3
-        }
-        return 0
-    }
-    if b == 237 {
-        if i + 2 < n and utf8_in_range(__str_byte_at(s, i + 1), 128, 159) and is_utf8_cont(
-            __str_byte_at(s, i + 2),
-        ) {
-            return 3
-        }
-        return 0
-    }
-    if b >= 238 and b <= 239 {
-        if i + 2 < n and is_utf8_cont(__str_byte_at(s, i + 1)) and is_utf8_cont(__str_byte_at(s, i + 2)) {
-            return 3
-        }
-        return 0
-    }
-    if b == 240 {
-        if i + 3 < n and utf8_in_range(__str_byte_at(s, i + 1), 144, 191) and is_utf8_cont(
-            __str_byte_at(s, i + 2),
-        ) and is_utf8_cont(__str_byte_at(s, i + 3)) {
-            return 4
-        }
-        return 0
-    }
-    if b >= 241 and b <= 243 {
-        if i + 3 < n and is_utf8_cont(__str_byte_at(s, i + 1)) and is_utf8_cont(__str_byte_at(s, i + 2)) and is_utf8_cont(
-            __str_byte_at(s, i + 3),
-        ) {
-            return 4
-        }
-        return 0
-    }
-    if b == 244 {
-        if i + 3 < n and utf8_in_range(__str_byte_at(s, i + 1), 128, 143) and is_utf8_cont(
-            __str_byte_at(s, i + 2),
-        ) and is_utf8_cont(__str_byte_at(s, i + 3)) {
-            return 4
-        }
-        return 0
-    }
-    return 0
-}
-
-fun utf8_in_range(b: int, lo: int, hi: int) -> bool {
-    return b >= lo and b <= hi
-}
-
-fun is_utf8_cont(b: int) -> bool {
-    return b >= 128 and b <= 191
-}
-
-fun hex_digit(v: int) -> int {
-    if v < 10 {
-        return 48 + v
-    }
-    return 87 + v
-}
-
-// Render a JSON number. A non-finite float (infinity or NaN) has no JSON form,
-// so it is written as `null`, the way mainstream JSON encoders handle it. A
-// value is finite exactly when `n - n` is zero; for an infinity or a NaN that
-// subtraction is NaN.
+// Render a JSON number. A non-finite float has no JSON form, so it is
+// written as `null`, the way mainstream JSON encoders handle it.
 fun number_to_json(n: float) -> str {
-    return raven_json_number(n)
+    let h = raven_sb_new()
+    raven_sb_push_json_number(h, n)
+    return raven_sb_finish(h)
 }
 
-// Compact (non-pretty) serialization. A whole-number float renders the way
-// the runtime's float-to-string does (for example 1 prints as `1`).
+// Compact serialization. An integral float prints without a fraction (`1`).
 fun stringify(value: JsonValue) -> str {
-    return match value {
-        case Null { "null" }
-        case Bool(b) { "true" if b else "false" }
-        case Number(n) { raven_json_number(n) }
-        case Str(s) { raven_json_quote(s) }
-        case _ {
-            let parts: list[str] = []
-            write_json(parts, value)
-            "".join(parts)
-        }
-    }
-}
-
-// Append the compact JSON fragments of `value` to `parts`, so a whole tree is
-// joined once instead of building a string per nested value.
-fun write_json(parts: list[str], value: JsonValue) {
-    match value {
-        case Null { parts.push("null") }
-        case Bool(b) { parts.push("true" if b else "false") }
-        case Number(n) { parts.push(raven_json_number(n)) }
-        case Str(s) { parts.push(raven_json_quote(s)) }
-        case Array(items) {
-            parts.push("[")
-            var i = 0
-            while i < items.len() {
-                if i > 0 {
-                    parts.push(",")
-                }
-                write_json(parts, items[i])
-                i += 1
-            }
-            parts.push("]")
-        }
-        case Object(map) {
-            parts.push("{")
-            var first = true
-            for (k, v) in map {
-                if not first {
-                    parts.push(",")
-                }
-                first = false
-                parts.push(raven_json_quote(k))
-                parts.push(":")
-                write_json(parts, v)
-            }
-            parts.push("}")
-        }
-    }
-}
-
-// `n` spaces, for pretty-printing indentation.
-fun pretty_indent(n: int) -> str {
-    let out: list[str] = []
-    var i = 0
-    while i < n {
-        out.push(" ")
-        i = i + 1
-    }
-    return "".join(out)
-}
-
-fun stringify_pretty_at(value: JsonValue, indent: int, depth: int) -> str {
-    return match value {
-        case Null { "null" }
-        case Bool(b) { "true" if b else "false" }
-        case Number(n) { number_to_json(n) }
-        case Str(s) {
-            let q = __str_concat("\"", escape_string("", s))
-            __str_concat(q, "\"")
-        }
-        case Array(items) {
-            let n = items.len()
-            if n == 0 {
-                "[]"
-            } else {
-                let pad = pretty_indent((depth + 1) * indent)
-                let closepad = pretty_indent(depth * indent)
-                var out = "[\n"
-                var i = 0
-                while i < n {
-                    if i > 0 {
-                        out = __str_concat(out, ",\n")
-                    }
-                    out = __str_concat(out, pad)
-                    out = __str_concat(out, stringify_pretty_at(items[i], indent, depth + 1))
-                    i = i + 1
-                }
-                out = __str_concat(out, "\n")
-                out = __str_concat(out, closepad)
-                __str_concat(out, "]")
-            }
-        }
-        case Object(map) {
-            let keys = map.keys()
-            let values = map.values()
-            let n = keys.len()
-            if n == 0 {
-                "{}"
-            } else {
-                let pad = pretty_indent((depth + 1) * indent)
-                let closepad = pretty_indent(depth * indent)
-                var out = "{\n"
-                var i = 0
-                while i < n {
-                    if i > 0 {
-                        out = __str_concat(out, ",\n")
-                    }
-                    out = __str_concat(out, pad)
-                    let kq = __str_concat("\"", escape_string("", keys[i]))
-                    out = __str_concat(out, __str_concat(kq, "\": "))
-                    out = __str_concat(out, stringify_pretty_at(values[i], indent, depth + 1))
-                    i = i + 1
-                }
-                out = __str_concat(out, "\n")
-                out = __str_concat(out, closepad)
-                __str_concat(out, "}")
-            }
-        }
-    }
+    let h = raven_sb_new()
+    _write(h, value, -1, 0)
+    return raven_sb_finish(h)
 }
 
 // Like `stringify`, but multi-line with `indent` spaces per nesting level.
 // Empty arrays and objects stay on one line as `[]` / `{}`.
-fun stringify_pretty(value: JsonValue, indent: int) -> str {
-    return stringify_pretty_at(value, indent, 0)
+fun stringify_pretty(value: JsonValue, indent: int) -> str = stringify_pretty_at(value, indent, 0)
+
+fun stringify_pretty_at(value: JsonValue, indent: int, depth: int) -> str {
+    let h = raven_sb_new()
+    _write(h, value, indent, depth)
+    return raven_sb_finish(h)
+}
+
+// Write `value` into buffer `h`; an `indent` of 0 or more pretty-prints.
+fun _write(h: int, value: JsonValue, indent: int, depth: int) {
+    match value {
+        case Null { raven_sb_push(h, "null") }
+        case Bool(b) { raven_sb_push(h, "true" if b else "false") }
+        case Int(n) { raven_sb_push_int(h, n) }
+        case Number(n) { raven_sb_push_json_number(h, n) }
+        case Str(s) { raven_sb_push_json_quoted(h, s) }
+        case Array(items) {
+            if items.len() == 0 {
+                raven_sb_push(h, "[]")
+                return
+            }
+            raven_sb_push(h, "[")
+            var i = 0
+            while i < items.len() {
+                if i > 0 {
+                    raven_sb_push(h, ",")
+                }
+                _newline(h, indent, depth + 1)
+                _write(h, items[i], indent, depth + 1)
+                i += 1
+            }
+            _newline(h, indent, depth)
+            raven_sb_push(h, "]")
+        }
+        case Object(map) {
+            if map.len() == 0 {
+                raven_sb_push(h, "{}")
+                return
+            }
+            raven_sb_push(h, "{")
+            var first = true
+            for (k, v) in map.items() {
+                if not first {
+                    raven_sb_push(h, ",")
+                }
+                first = false
+                _newline(h, indent, depth + 1)
+                raven_sb_push_json_quoted(h, k)
+                raven_sb_push(h, ": " if indent >= 0 else ":")
+                _write(h, v, indent, depth + 1)
+            }
+            _newline(h, indent, depth)
+            raven_sb_push(h, "}")
+        }
+    }
+}
+
+fun _newline(h: int, indent: int, depth: int) {
+    if indent >= 0 {
+        raven_sb_push(h, "\n")
+        raven_sb_push_spaces(h, indent * depth)
+    }
 }
 
 impl JsonValue {
@@ -752,8 +230,8 @@ impl JsonValue {
         return array_at(self, i)
     }
 
-    // The number truncated to an int, or None when not a number or out of
-    // the int range.
+    // An `Int` exactly, a `Number` truncated to an int, or None when not a
+    // number or out of the int range.
     fun as_int(self) -> Option[int] {
         return value_as_int(self)
     }
@@ -786,12 +264,14 @@ fun value_as_bool(value: JsonValue) -> Option[bool] {
 fun value_as_number(value: JsonValue) -> Option[float] {
     return match value {
         case Number(n) { Some(n) }
+        case Int(n) { Some(raven_int_to_float(n)) }
         case _ { None }
     }
 }
 
 fun value_as_int(value: JsonValue) -> Option[int] {
     return match value {
+        case Int(n) { Some(n) }
         case Number(n) { float_to_int_checked(n) }
         case _ { None }
     }
@@ -838,7 +318,7 @@ fun json_number(n: float) -> JsonValue {
 }
 
 fun json_int(n: int) -> JsonValue {
-    return JsonValue.Number(raven_int_to_float(n))
+    return JsonValue.Int(n)
 }
 
 fun json_string(s: str) -> JsonValue {
@@ -930,23 +410,24 @@ fun json_field(j: JsonValue, key: str) -> Result[JsonValue, Error] {
 // ----- Built-in ToJson/FromJson impls -----
 //
 // These bottom out field recursion. `int` and float both serialize to a JSON
-// number; an int round-trips through float and loses precision beyond 2^53
-// (the IEEE 754 double mantissa). `bool` maps to a JSON bool, str to a JSON
+// number, an int exactly. `bool` maps to a JSON bool, str to a JSON
 // string, list[T] to a JSON array, Option[T] to null or the inner value,
 // dict[str, T] to a JSON object, and a JsonValue to itself.
 
 impl ToJson for int {
     fun to_json(self) -> JsonValue {
-        return JsonValue.Number(raven_int_to_float(self))
+        return JsonValue.Int(self)
     }
 }
 
+// A whole-number float such as `3.0` or `1e3` is accepted; a fraction is not.
 impl FromJson for int {
     fun from_json(j: JsonValue) -> Result[int, Error] {
         return match j {
+            case Int(n) { Ok(n) }
             case Number(n) {
                 match float_to_int_checked(n) {
-                    case Some(i) { Ok(i) }
+                    case Some(i) { Ok(i) if raven_int_to_float(i) == n else Err(json_error("expected an integer, got ${n}")) }
                     case None { Err(json_error("number out of range for int")) }
                 }
             }
@@ -965,6 +446,7 @@ impl FromJson for float {
     fun from_json(j: JsonValue) -> Result[float, Error] {
         return match j {
             case Number(n) { Ok(n) }
+            case Int(n) { Ok(raven_int_to_float(n)) }
             case _ { Err(json_error("expected a number")) }
         }
     }
