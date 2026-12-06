@@ -1532,11 +1532,14 @@ fn rewrite_pattern(pat: &mut Pattern, rename: &HashMap<String, String>) {
 
 type TopLevelNames = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
 type NamesCache = HashMap<(PathBuf, u64), Option<std::rc::Rc<TopLevelNames>>>;
+type ParsedCache = HashMap<(PathBuf, u64), Option<std::rc::Rc<File>>>;
 
 thread_local! {
     static BUNDLED: std::cell::RefCell<HashMap<String, File>> =
         std::cell::RefCell::new(HashMap::new());
     static NAMES_CACHE: std::cell::RefCell<NamesCache> =
+        std::cell::RefCell::new(HashMap::new());
+    static PARSED_LOCAL: std::cell::RefCell<ParsedCache> =
         std::cell::RefCell::new(HashMap::new());
 }
 
@@ -1546,6 +1549,24 @@ thread_local! {
 pub fn clear_parse_caches() {
     BUNDLED.with(|c| c.borrow_mut().clear());
     NAMES_CACHE.with(|c| c.borrow_mut().clear());
+    PARSED_LOCAL.with(|c| c.borrow_mut().clear());
+}
+
+/// A local module's source parsed without macro expansion, shared by the
+/// expander's import renames and the resolver's import walk so each file is
+/// parsed once for both. `None` when it does not lex or parse.
+pub(crate) fn parsed_local_module(source: &str, path: &Path) -> Option<std::rc::Rc<File>> {
+    // Keyed on the contents, so a file edited in place between two compiles
+    // in one process is parsed again.
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    let key = (path.to_path_buf(), hasher.finish());
+    if let Some(hit) = PARSED_LOCAL.with(|c| c.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let file = parse_loaded(source, path).map(std::rc::Rc::new);
+    PARSED_LOCAL.with(|c| c.borrow_mut().insert(key, file.clone()));
+    file
 }
 
 /// The function, type, and global names a local module declares, parsed once
@@ -1559,7 +1580,7 @@ fn module_top_level_names(source: &str, path: &Path) -> Option<std::rc::Rc<TopLe
     if let Some(hit) = NAMES_CACHE.with(|c| c.borrow().get(&key).cloned()) {
         return hit;
     }
-    let names = parse_loaded(source, path).map(|f| {
+    let names = parsed_local_module(source, path).map(|f| {
         std::rc::Rc::new((
             top_level_fn_names(&f),
             top_level_type_names(&f),

@@ -383,25 +383,33 @@ fn resolve_local_import(
     // Lex, parse, and walk the inner file to discover what names it
     // exports. We don't resolve the inner file's bodies here (use sites
     // inside the inner file are not our concern at this pass); we only
-    // need its top level names to populate `module_names`.
-    let tokens = Lexer::new(loaded.source.clone(), loaded.canonical_path.clone())
-        .tokenize()
-        .map_err(|e| {
-            // Surface the underlying lex error with the import span so
-            // the user sees where the import points at.
-            RavenError::resolve(
-                ResolveError::UnresolvedImport(path.to_string()),
-                import.span.clone(),
-            )
-            .with_hint(format!("inner file failed to lex: {}", e))
-        })?;
-    let inner_file = parse(&tokens).map_err(|e| {
-        RavenError::resolve(
-            ResolveError::UnresolvedImport(path.to_string()),
-            import.span.clone(),
-        )
-        .with_hint(format!("inner file failed to parse: {}", e))
-    })?;
+    // need its top level names to populate `module_names`. The parse is
+    // shared with the expander, which parsed the same file for its renames.
+    let inner_file =
+        match super::stdlib::parsed_local_module(&loaded.source, &loaded.canonical_path) {
+            Some(file) => file,
+            None => {
+                let tokens = Lexer::new(loaded.source.clone(), loaded.canonical_path.clone())
+                    .tokenize()
+                    .map_err(|e| {
+                        // Surface the underlying lex error with the import span so
+                        // the user sees where the import points at.
+                        RavenError::resolve(
+                            ResolveError::UnresolvedImport(path.to_string()),
+                            import.span.clone(),
+                        )
+                        .with_hint(format!("inner file failed to lex: {}", e))
+                    })?;
+                let file = parse(&tokens).map_err(|e| {
+                    RavenError::resolve(
+                        ResolveError::UnresolvedImport(path.to_string()),
+                        import.span.clone(),
+                    )
+                    .with_hint(format!("inner file failed to parse: {}", e))
+                })?;
+                std::rc::Rc::new(file)
+            }
+        };
 
     walk.in_progress.insert(loaded.canonical_path.clone());
 
