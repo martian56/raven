@@ -5,11 +5,18 @@
 // The runtime keeps a thread-local last-error string; each
 // wrapper runs the op and turns a non-empty last error into an Err. The
 // non-fallible queries (exists, is_file, is_dir) treat a missing path as a
-// normal false. Path manipulation is pure Raven string work on `/`. See
+// normal false. Path helpers come from std.path. See
 // docs/guide/stdlib/fs.md.
 
 from std.error import error_kind
 import std.string
+from std.path import (
+    last_slash as path_last_slash,
+    join as path_join,
+    basename as path_basename,
+    dirname as path_dirname,
+    components as path_components,
+)
 
 extern "C" {
     fun raven_fs_modified(path: str) -> int
@@ -224,84 +231,17 @@ fun split_lines(s: str) -> list[str] {
     return out
 }
 
-// Path manipulation on `/` separators. Forward slash works on Windows for
-// these std ops; the OS separator is not detected. These overlap with
-// std.path; they are duplicated here so std.fs is usable without a second
-// import.
+// Path helpers kept for `from std.fs import join`; std.path does the work.
+fun last_slash(p: str) -> int = path_last_slash(p)
 
-// Byte index of the last `/`, or -1 when none.
-fun last_slash(p: str) -> int {
-    var i = p.length() - 1
-    while i >= 0 {
-        if p.char_at(i).starts_with("/") {
-            return i
-        }
-        i = i - 1
-    }
-    return -1
-}
+fun join(a: str, b: str) -> str = path_join(a, b)
 
-fun join(a: str, b: str) -> str {
-    if a.length() == 0 {
-        return b
-    }
-    if b.length() == 0 {
-        return a
-    }
-    let a_slash = a.ends_with("/")
-    let b_slash = b.starts_with("/")
-    if a_slash {
-        if b_slash {
-            return a.concat(b.substring(1, b.length()))
-        }
-        return a.concat(b)
-    }
-    if b_slash {
-        return a.concat(b)
-    }
-    return a.concat("/").concat(b)
-}
+fun basename(p: str) -> str = path_basename(p)
 
-fun basename(p: str) -> str {
-    var i = last_slash(p)
-    if i < 0 {
-        return p
-    }
-    return p.substring(i + 1, p.length())
-}
+fun dirname(p: str) -> str = path_dirname(p)
 
-fun dirname(p: str) -> str {
-    var i = last_slash(p)
-    if i < 0 {
-        return "."
-    }
-    if i == 0 {
-        return "/"
-    }
-    return p.substring(0, i)
-}
-
-// Split `p` on `/` into its components, dropping empty pieces produced by
-// leading, trailing, or repeated separators.
-fun split(p: str) -> list[str] {
-    let out: list[str] = []
-    let n = p.length()
-    var start = 0
-    var i = 0
-    while i < n {
-        if p.char_at(i).starts_with("/") {
-            if i > start {
-                out.push(p.substring(start, i))
-            }
-            start = i + 1
-        }
-        i = i + 1
-    }
-    if n > start {
-        out.push(p.substring(start, n))
-    }
-    return out
-}
+// The non-empty components of `p`.
+fun split(p: str) -> list[str] = path_components(p)
 
 // Rename or move `from` to `to`, replacing `to` if it is a file.
 fun rename(from: str, to: str) -> Result[bool, Error] {

@@ -1,0 +1,50 @@
+// On Windows, std.path and the std.fs path helpers treat `\` as a separator
+// and understand drives and UNC shares. Elsewhere `\` is an ordinary byte.
+// Each line prints true on both platforms.
+import std.path
+import std.fs
+import std.env
+
+fun check(got: str, on_windows: str, elsewhere: str) {
+    let want = on_windows if env.os_name() == "windows" else elsewhere
+    print(true) if got == want else print(false, got)
+}
+
+fun check_bool(got: bool, on_windows: bool, elsewhere: bool) {
+    print(got == (on_windows if env.os_name() == "windows" else elsewhere))
+}
+
+fun main() {
+    check(fs.dirname("C:\\x\\y.txt"), "C:\\x", ".")
+    check(fs.basename("C:\\x\\y.txt"), "y.txt", "C:\\x\\y.txt")
+    check(path.dirname("C:\\x"), "C:\\", ".")
+    check(path.dirname("C:x.txt"), "C:", ".")
+    check(path.basename("C:x.txt"), "x.txt", "C:x.txt")
+    check(path.dirname("\\\\srv\\share\\a.txt"), "\\\\srv\\share\\", ".")
+    check(path.dirname("a/b\\c"), "a/b", "a")
+    check(path.stem("C:\\dir.d\\report.tar.gz"), "report.tar", "C:\\dir.d\\report.tar")
+    check(path.extension("C:\\dir.d\\README"), "", "d\\README")
+    check(path.join("C:\\x\\", "y"), "C:\\x\\y", "C:\\x\\/y")
+    check(path.normalize("C:\\a\\.\\b\\..\\c"), "C:/a/c", "C:\\a\\.\\b\\..\\c")
+    check(
+        path.normalize("\\\\srv\\share\\a\\..\\b"),
+        "\\\\srv\\share/b",
+        "\\\\srv\\share\\a\\..\\b",
+    )
+    check("|".join(path.components("C:\\a\\b")), "C:|a|b", "C:\\a\\b")
+    check(path.Path.new("D:\\data\\logs\\api.log").parent().name(), "logs", ".")
+    check(path.sep(), "\\", "/")
+    check_bool(path.is_absolute("C:\\x"), true, false)
+    check_bool(path.is_absolute("C:/x"), true, false)
+    check_bool(path.is_absolute("\\\\server\\share"), true, false)
+    check_bool(path.is_absolute("C:x"), false, false)
+    check_bool(path.is_absolute("/etc"), true, true)
+
+    // Forward slashes behave the same everywhere.
+    print(
+        path.dirname("/a/b.txt"),
+        path.basename("/a/b.txt"),
+        path.dirname("/x"),
+        path.normalize("/a/../b//c/"),
+    )
+}

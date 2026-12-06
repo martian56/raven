@@ -1,6 +1,6 @@
 # std.path
 
-Pure path string manipulation on the POSIX `/` separator. Every function
+Pure path string manipulation. Every function
 here is plain string work. Nothing in this module touches the disk: it
 never checks whether a file exists, never reads a directory, never
 resolves a real path. For anything that talks to the filesystem, reach for
@@ -32,14 +32,30 @@ you do not need a separate `import std.string`.
 
 ## The path model
 
-A path is a `str` whose components are separated by `/`. That is the
-only separator this module understands. Windows backslash (`\`) paths,
-drive letters, and UNC paths are out of scope: a `\` is treated as an
-ordinary path byte, not a separator.
+A path is a `str` whose components are separated by `/`. On Windows, `\`
+is a separator too, and a path may start with a drive letter (`C:`) or a
+UNC share (`\\server\share`); `dirname`, `basename`, `components`, `stem`,
+`extension`, `normalize`, `is_absolute`, and the `Path` class all
+understand them there. On other systems `\` is an ordinary byte in a file
+name, as in Python's `os.path`.
 
-Indices are byte offsets, consistent with `std.string`. Paths are assumed
-to be valid UTF-8 with the separator and the dot appearing only as their
-own single-byte ASCII forms.
+`join` and `normalize` always write `/` between segments, on every
+platform; Windows accepts `/` wherever it takes a path. `sep()` returns the
+native separator (`\` on Windows, `/` elsewhere) for code that wants to
+show paths the platform way.
+
+```rust
+import std.path
+
+fun main() {
+    let p = "C:\\Users\\me\\report.txt"
+    // On Windows: C:\Users\me report.txt C:/Users/me/a.txt
+    print(path.dirname(p), path.basename(p), path.normalize("C:\\Users\\me\\..\\me\\a.txt"))
+}
+```
+
+Indices are byte offsets. Paths are assumed to be valid UTF-8 with the
+separator and the dot appearing only as their own single-byte ASCII forms.
 
 ## Surface
 
@@ -50,8 +66,9 @@ own single-byte ASCII forms.
 | `dirname(p: str) -> str` | `str` | everything up to the last `/` |
 | `extension(p: str) -> str` | `str` | text after the last `.` in the basename |
 | `stem(p: str) -> str` | `str` | basename without its extension |
-| `is_absolute(p: str) -> bool` | `bool` | whether `p` starts with `/` |
-| `is_relative(p: str) -> bool` | `bool` | whether `p` does not start with `/` |
+| `is_absolute(p: str) -> bool` | `bool` | whether `p` starts at a root |
+| `is_relative(p: str) -> bool` | `bool` | the complement of `is_absolute` |
+| `sep() -> str` | `str` | the native separator |
 | `components(p: str) -> list[str]` | `list[str]` | the non-empty `/`-separated segments |
 | `normalize(p: str) -> str` | `str` | collapse `.`, `..`, and redundant slashes |
 | `with_extension(p: str, ext: str) -> str` | `str` | replace the extension |
@@ -148,7 +165,10 @@ fun main() {
 
 ### `is_absolute(p: str) -> bool`
 
-True when `p` starts with `/`. The empty string is relative.
+True when `p` starts with `/`. On Windows it is also true for `\x`,
+`C:\x`, `C:/x`, and a UNC share `\\server\share`; a drive without a root
+(`C:x`) is relative to that drive's current directory. The empty string is
+relative.
 
 ```rust
 from std.path import is_absolute
