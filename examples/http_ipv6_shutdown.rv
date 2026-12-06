@@ -61,6 +61,6 @@ fun main() {
         println("served: ${resp}")
         app.shutdown()
     }
-    app.listen("[::]:18643")
+    let _ = app.listen_on("::", 18643)
     println("listen returned")
 }

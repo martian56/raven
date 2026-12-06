@@ -1885,6 +1885,37 @@ pub extern "C" fn raven_net_set_write_timeout_ms(stream_id: i64, ms: i64) {
     }
 }
 
+fn net_addr_string(result: io::Result<std::net::SocketAddr>) -> *mut object::String {
+    match result {
+        Ok(addr) => {
+            net_clear_error();
+            let text = addr.to_string();
+            object::raven_string_from_bytes(text.as_ptr(), text.len())
+        }
+        Err(e) => {
+            net_set_error(e.to_string());
+            object::raven_string_from_bytes(std::ptr::null(), 0)
+        }
+    }
+}
+
+/// The local address of the listener or stream `id` as "host:port" (an IPv6
+/// host is bracketed). On failure sets the last error and returns "".
+#[no_mangle]
+pub extern "C" fn raven_net_local_addr(id: i64) -> *mut object::String {
+    net_addr_string(net_get(id).and_then(|sock| match sock {
+        Socket::Listener(l) => l.io.local_addr(),
+        Socket::Stream(s) => s.io.local_addr(),
+    }))
+}
+
+/// The remote address of the stream `id` as "host:port". On failure sets the
+/// last error and returns "".
+#[no_mangle]
+pub extern "C" fn raven_net_peer_addr(id: i64) -> *mut object::String {
+    net_addr_string(net_get_stream(id).and_then(|s| s.io.peer_addr()))
+}
+
 /// Resolve `host` to its IP addresses, newline-joined. On failure stores
 /// the error and returns an empty `String`.
 ///
@@ -3667,6 +3698,38 @@ mod tests {
             Some(Socket::Listener(l)) => l.io.local_addr().unwrap().port(),
             _ => panic!("listener not registered"),
         }
+    }
+
+    fn rv_str(s: *mut object::String) -> std::string::String {
+        let ptr = object::raven_string_bytes(s);
+        let len = object::raven_string_len(s) as usize;
+        if len == 0 {
+            return std::string::String::new();
+        }
+        std::string::String::from_utf8_lossy(unsafe { slice::from_raw_parts(ptr, len) })
+            .into_owned()
+    }
+
+    #[test]
+    fn local_and_peer_addr_report_the_bound_ports() {
+        let lid = raven_net_listen(rv_string("127.0.0.1:0"));
+        assert!(lid > 0, "listen failed");
+        let port = listener_port(lid);
+        assert_eq!(
+            rv_str(raven_net_local_addr(lid)),
+            format!("127.0.0.1:{port}")
+        );
+        let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let sid = raven_net_accept(lid);
+        assert!(sid > 0);
+        assert_eq!(
+            rv_str(raven_net_peer_addr(sid)),
+            client.local_addr().unwrap().to_string()
+        );
+        assert_eq!(rv_str(raven_net_peer_addr(lid)), "");
+        raven_net_close(sid);
+        raven_net_close(lid);
+        assert_eq!(rv_str(raven_net_local_addr(lid)), "");
     }
 
     #[test]

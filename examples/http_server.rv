@@ -49,6 +49,8 @@ fun main() {
     app.get("/greet/:name", greet)
     app.get("/search", search)
     app.post("/users", create_user)
-    print("listening on http://127.0.0.1:8080")
-    app.listen("127.0.0.1:8080")
+    match app.listen(8080) {
+        case Ok(_) {}
+        case Err(e) { print(e.message) }
+    }
 }

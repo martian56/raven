@@ -139,6 +139,11 @@ Set the write timeout in milliseconds, the same way as the read timeout: `0`
 means no timeout, and a positive value makes a stalled write fail rather than
 hang. This method does not return a `Result`.
 
+### `local_addr(self) -> Result[str, Error]` and `peer_addr(self) -> Result[str, Error]`
+
+This end's address and the remote end's address, as `"host:port"`. An IPv6
+host is bracketed, as in `"[::1]:51000"`.
+
 ### `close(self)`
 
 Close the stream, releasing the runtime-side socket. It does not return a
@@ -211,10 +216,33 @@ loop in one goroutine and open client connections from another. Goroutines run
 in parallel across the worker pool, so the server keeps accepting while the
 client work proceeds.
 
+### `local_addr(self) -> Result[str, Error]`
+
+A method on `TcpListener`. The bound address as `"host:port"`. After binding
+port `0`, this reports the port the system picked:
+
+```rust
+from std.net import listen
+
+fun main() {
+    match listen("127.0.0.1:0") {
+        case Ok(server) {
+            match server.local_addr() {
+                case Ok(addr) { print("bound ${addr}") }
+                case Err(e) { print(e.message) }
+            }
+            server.close()
+        }
+        case Err(e) { print(e.message) }
+    }
+}
+```
+
 ### `close(self)`
 
 A method on `TcpListener`. Stop listening and release the runtime-side socket,
-freeing the bound port. It does not return a `Result`.
+freeing the bound port. An `accept` blocked on the listener in another
+goroutine returns an `Err`. It does not return a `Result`.
 
 ## Resolving and probing
 

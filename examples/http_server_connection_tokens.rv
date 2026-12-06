@@ -61,7 +61,7 @@ fun main() {
     let app = Server.new()
     app.get("/", ok)
     spawn {
-        app.listen(addr)
+        let _ = app.listen_addr(addr)
     }
 
     let r1 = send(addr, "GET / HTTP/1.1\r\nHost: t\r\nConnection: keep-alive, close\r\n\r\n")

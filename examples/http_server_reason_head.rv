@@ -67,7 +67,7 @@ fun main() {
     app.get("/x", down)
     app.route(Method.Head, "/x", down)
     spawn {
-        app.listen(addr)
+        let _ = app.listen_addr(addr)
     }
 
     let get_resp = send(addr, "GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
