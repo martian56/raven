@@ -1,8 +1,8 @@
 # std.list
 
-Free utility functions over the built-in `list[T]`. A list already has
-`len`, `get`, `push`, `append`, and `pop` as built-in methods; this module adds the
-common operations on top of them. Functions that build a new list return a
+Free utility functions over the built-in `list[T]`. Each one behaves the same
+as the list method of the same name (`list.slice(xs, 0, -1)` is
+`xs.slice(0, -1)`), except that functions that build a new list return a
 fresh list and never mutate their input.
 
 ```rust
@@ -39,9 +39,9 @@ indexing, `len`, `get`, `push`, or `pop`.
 
 True when `xs` holds a value equal to `x`. Bound by `T: Eq`.
 
-### `index_of[T: Eq](xs: list[T], x: T) -> int`
+### `index_of[T: Eq](xs: list[T], x: T) -> Option[int]`
 
-The index of the first element equal to `x`, or `-1` when absent.
+The index of the first element equal to `x`, or `None` when absent.
 
 ```rust
 import std.list
@@ -49,8 +49,8 @@ import std.list
 fun main() {
     let xs = [10, 20, 30]
     print(list.contains(xs, 20)) // true
-    print(list.index_of(xs, 30)) // 2
-    print(list.index_of(xs, 99)) // -1
+    print(list.index_of(xs, 30)) // Some(2)
+    print(list.index_of(xs, 99)) // None
 }
 ```
 
@@ -62,7 +62,8 @@ A new list with the elements of `xs` in reverse order.
 
 ### `slice[T](xs: list[T], start: int, end: int) -> list[T]`
 
-The half-open range `[start, end)` as a new list, clamped to the list bounds.
+The half-open range `[start, end)` as a new list. Negative bounds count from
+the end and out of range bounds clamp, as in Python.
 
 ```rust
 import std.list
@@ -131,12 +132,13 @@ These return a new list and leave their input unchanged.
 
 ### `insert[T](xs: list[T], i: int, x: T) -> list[T]`
 
-A new list with `x` inserted at index `i`, clamped to `[0, len]`.
+A new list with `x` inserted before index `i`. A negative `i` counts from the
+end, and an index past either end clamps.
 
 ### `remove_at[T](xs: list[T], i: int) -> list[T]`
 
-A new list with the element at index `i` removed. An out-of-range index leaves
-the list unchanged.
+A new list with the element at index `i` removed; a negative `i` counts from
+the end. An out-of-range index leaves the list unchanged.
 
 ```rust
 import std.list
