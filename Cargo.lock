@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "raven"
-version = "3.9.0"
+version = "3.10.0"
 dependencies = [
  "cc",
  "cranelift-codegen",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "raven-runtime"
-version = "3.9.0"
+version = "3.10.0"
 dependencies = [
  "chrono",
  "chrono-tz",
