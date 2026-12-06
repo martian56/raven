@@ -36,14 +36,14 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: '3.x'
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install mkdocs mkdocs-material
+          pip install mkdocs==1.6.1 mkdocs-material==9.8.2
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

@@ -23,7 +23,8 @@ fun main() {
 - `with_level(level)` and `with_json(on)` change it.
 - `with_field(key, value)` returns a child logger with one more field. The
   parent is unchanged, so a handler can add a request id without affecting
-  other requests.
+  other requests. Fields are stored as `LogField` values (`key` and `value`,
+  both `str`) in the logger's `fields` list.
 
 ## Writing
 

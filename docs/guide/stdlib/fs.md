@@ -279,7 +279,7 @@ fun main() {
 
 ## Boolean checks
 
-```rust
+```text
 fun exists(path: str) -> bool
 fun is_file(path: str) -> bool
 fun is_dir(path: str) -> bool
@@ -309,7 +309,7 @@ fun main() {
 
 ## Path helpers
 
-```rust
+```text
 fun join(a: str, b: str) -> str
 fun basename(p: str) -> str
 fun dirname(p: str) -> str
