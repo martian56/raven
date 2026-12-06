@@ -32,7 +32,7 @@ use crate::lexer::Lexer;
 use crate::macros::{collect_macro_table, expand_tokens_hygienic, DefSites};
 use crate::parser::{parse, parse_with_macros};
 
-use super::imports::{FsLoader, GithubPath, SourceLoader};
+use super::imports::{CachingLoader, FsLoader, GithubPath, SourceLoader};
 
 /// The embedded source of one bundled stdlib module, keyed by its module
 /// path under `std/`. A `std/io` import maps to the `"io"` entry. The
@@ -330,7 +330,8 @@ pub fn expand_with_stdlib_ctx(
     // transitively, before computing the bundled set: a local module may
     // itself `import std/...`, and those bundled modules must merge too so
     // the local module's own calls resolve.
-    let mut loader = FsLoader;
+    let mut fs_loader = FsLoader;
+    let mut loader = CachingLoader::new(&mut fs_loader);
     let local_modules = load_local_modules(user, &mut loader, &mut def_sites)?;
     for module_file in &local_modules {
         collect_std_module_imports(module_file, &mut wanted);
