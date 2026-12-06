@@ -4,43 +4,67 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 100
+    open-pull-requests-limit: 20
     labels:
       - type/chore
     assignees:
       - martian56
     commit-message:
       prefix: build
+    groups:
+      cargo-minor-patch:
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # Both majors change APIs the runtime uses and need a manual port.
+      - dependency-name: ureq
+        update-types: ["version-update:semver-major"]
+      - dependency-name: sha2
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directory: /raven-vscode
     schedule:
       interval: weekly
-    open-pull-requests-limit: 100
+    open-pull-requests-limit: 20
     labels:
       - type/chore
     assignees:
       - martian56
     commit-message:
       prefix: build
+    groups:
+      npm:
+        patterns:
+          - "*"
+    ignore:
+      # @types/vscode must not pass engines.vscode in package.json, or vsce
+      # refuses to package the extension. Raise both together by hand.
+      - dependency-name: "@types/vscode"
+        versions: [">=1.75.0"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 100
+    open-pull-requests-limit: 20
     labels:
       - type/chore
     assignees:
       - martian56
     commit-message:
       prefix: ci
+    groups:
+      github-actions:
+        patterns:
+          - "*"
 
   - package-ecosystem: docker
     directory: /docker
     schedule:
       interval: weekly
-    open-pull-requests-limit: 100
+    open-pull-requests-limit: 20
     labels:
       - type/chore
     assignees:
