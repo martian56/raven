@@ -1014,8 +1014,40 @@ impl Parser {
         }
     }
 
-    /// `spawn { ... }` as a value: a `Task` handle for the running block.
+    /// `spawn { ... }` or `spawn f(x)` as a value: a `Task` handle for the
+    /// running goroutine. A call's arguments are evaluated where the `spawn`
+    /// runs, as in the statement form.
     fn parse_spawn_expr(&mut self) -> ParseResult<Expr> {
+        if !matches!(self.peek_kind_at(1), TokenKind::LBrace) {
+            let start = self.advance().span;
+            let call = self.parse_expr()?;
+            if !matches!(
+                call.kind,
+                ExprKind::Call { .. } | ExprKind::MethodCall { .. }
+            ) {
+                return Err(RavenError::parse(
+                    crate::error::ParseError::Custom(
+                        "`spawn` takes a block or a function call".into(),
+                    ),
+                    call.span.clone(),
+                ));
+            }
+            let span = merge_spans(&start, &call.span);
+            // Desugar hoists the arguments and wraps the call in a closure.
+            return Ok(Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident {
+                            name: "__spawn_task".into(),
+                            generics: Vec::new(),
+                        },
+                        span: start,
+                    }),
+                    args: vec![call],
+                },
+                span,
+            });
+        }
         let start = self.advance().span;
         let block = self.parse_block()?;
         let span = merge_spans(&start, &block.span);

@@ -723,10 +723,26 @@ fun main() {
 
 A `Channel[T]` carries values of any type: classes, strings, tuples. A send on
 a full channel and a receive on an empty one block only the goroutine.
-`let task = spawn { ... }` keeps a handle (a prelude `Task`), and
-`task.join()` waits for the block to finish. When `main` returns, the program
-exits. `std.sync` also provides `select_recv`, a mutex, a wait group, and
-`sleep_millis`.
+`spawn` used as a value returns a handle, a prelude `Task[T]`:
+`let t = spawn f(x)` or `let t = spawn { ... return v }`. `t.join()` waits
+and returns what the goroutine returned. A panic in a task ends only its
+goroutine and is raised again by `join()`; `try_join()` returns it as an
+`Err(Panic)` instead.
+
+```rust
+fun square(x: int) -> int = x * x
+
+fun main() {
+    let t = spawn square(7)
+    print(t.join()) // 49
+}
+```
+
+`ch.close()` ends a channel, and `for v in ch` receives until it is closed
+and drained. When `main` returns, the program exits. `std.sync` also
+provides `Select` (waiting on several channels, timers, and contexts at
+once), a worker `Pool`, locks with scoped `with_lock`, wait groups,
+cancellation contexts, and `sleep_millis`.
 
 ## Modules and imports
 

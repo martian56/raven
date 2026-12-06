@@ -36,7 +36,7 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
         items.extend(extra);
     }
     for decl in &mut items {
-        visit::walk_decl(decl, &mut |_| {}, &mut lower_spawn_calls);
+        visit::walk_decl(decl, &mut lower_spawn_expr, &mut lower_spawn_calls);
     }
     let mut error = None;
     // `xs.sort(reverse: true)` is rewritten for lists only when no type in the
@@ -897,6 +897,44 @@ fn lower_spawn_calls(b: &mut Block) {
         };
         *stmt = super::stmt::spawn_call(call, span);
     }
+}
+
+/// `spawn f(args)` as a value: the arguments are evaluated here, then
+/// `__spawn_task` runs the call in a new goroutine.
+fn lower_spawn_expr(e: &mut Expr) {
+    let ExprKind::Call { callee, args } = &mut e.kind else {
+        return;
+    };
+    if !matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "__spawn_task")
+        || args.len() != 1
+        || !matches!(
+            args[0].kind,
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. }
+        )
+    {
+        return;
+    }
+    let call = std::mem::replace(&mut args[0].kind, ExprKind::Bool(false));
+    let call_span = args[0].span.clone();
+    let (lets, closure) = super::stmt::spawn_parts(
+        Expr {
+            kind: call,
+            span: call_span,
+        },
+        true,
+    );
+    args[0] = closure;
+    if lets.is_empty() {
+        return;
+    }
+    let span = e.span.clone();
+    let task = std::mem::replace(&mut e.kind, ExprKind::Bool(false));
+    let block_span = span.in_copy(crate::span::next_copy_id());
+    e.kind = ExprKind::Block(Block {
+        stmts: lets,
+        trailing: Some(Box::new(Expr { kind: task, span })),
+        span: block_span,
+    });
 }
 
 /// `assert c, m` as `if not c { panic("assertion failed: " + m) }`, where the

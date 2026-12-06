@@ -559,6 +559,41 @@ impl<'a, 'b> Checker<'a, 'b> {
     }
 
     /// Convenience: resolve an AST type using the current generic scope.
+    /// A generic class named without its type arguments in a local's
+    /// annotation (`list[Task]`) gets fresh variables, solved from use.
+    fn fill_bare_generics(&mut self, t: Ty, span: &Span) -> Ty {
+        match t {
+            Ty::Struct { id, name, args } => {
+                let n = self.env.structs.get(&id).map_or(0, |s| s.generics.len());
+                let args = self.fill_args(args, n, span);
+                Ty::Struct { id, name, args }
+            }
+            Ty::Enum { id, name, args } => {
+                let n = self.env.enums.get(&id).map_or(0, |e| e.generics.len());
+                let args = self.fill_args(args, n, span);
+                Ty::Enum { id, name, args }
+            }
+            Ty::Option(t) => Ty::Option(Box::new(self.fill_bare_generics(*t, span))),
+            Ty::List(t) => Ty::List(Box::new(self.fill_bare_generics(*t, span))),
+            Ty::Result(a, b) => Ty::Result(
+                Box::new(self.fill_bare_generics(*a, span)),
+                Box::new(self.fill_bare_generics(*b, span)),
+            ),
+            other => other,
+        }
+    }
+
+    fn fill_args(&mut self, args: Vec<Ty>, n: usize, span: &Span) -> Vec<Ty> {
+        if args.is_empty() && n > 0 {
+            return (0..n)
+                .map(|_| Ty::Var(self.infer.fresh(span.clone())))
+                .collect();
+        }
+        args.into_iter()
+            .map(|a| self.fill_bare_generics(a, span))
+            .collect()
+    }
+
     fn resolve_ast_ty(&self, t: &crate::ast::Type) -> Result<Ty, RavenError> {
         resolve_ty(
             t,
@@ -1002,7 +1037,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                             if let Err(e) = super::wf::check_type(self.env, &d, &stmt.span) {
                                 self.push_error(e);
                             }
-                            Some(d)
+                            Some(self.fill_bare_generics(d, &stmt.span))
                         }
                         Err(e) => {
                             self.push_error(e);

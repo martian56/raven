@@ -19,6 +19,8 @@ const KIND_ATOMIC: u32 = 1;
 const KIND_SEMA: u32 = 2;
 const KIND_CHANNEL: u32 = 3;
 const KIND_WAITGROUP: u32 = 4;
+const KIND_CORE: u32 = 5;
+const KIND_SELECT: u32 = 6;
 
 #[repr(C)]
 pub struct Resource {
@@ -59,6 +61,18 @@ fn new_resource(kind: u32, value: i64) -> *mut Resource {
     r
 }
 
+pub(crate) fn new_chan(core: i64) -> *mut Resource {
+    new_resource(KIND_CORE, core)
+}
+
+pub(crate) fn new_select(set: i64) -> *mut Resource {
+    new_resource(KIND_SELECT, set)
+}
+
+pub(crate) fn value(r: *const Resource) -> i64 {
+    cell(r).load(Ordering::Relaxed)
+}
+
 fn cell<'a>(r: *const Resource) -> &'a AtomicI64 {
     // SAFETY: Raven passes a live resource it holds a reference to.
     unsafe { &(*r).value }
@@ -94,6 +108,14 @@ pub(crate) unsafe fn finalize(r: *mut Resource) {
         KIND_SEMA if value != 0 => {
             // SAFETY: the value came from Box::into_raw in raven_sema_new.
             drop(unsafe { Box::from_raw(value as *mut crate::sched::Sema) });
+        }
+        KIND_CORE if value != 0 => {
+            // SAFETY: the value came from Arc::into_raw in chan::new_handle.
+            unsafe { crate::chan::release(value) };
+        }
+        KIND_SELECT if value != 0 => {
+            // SAFETY: the value came from Box::into_raw in raven_select_set_new.
+            unsafe { crate::chan::release_select(value) };
         }
         KIND_CHANNEL | KIND_WAITGROUP if value != 0 => {
             RELEASED
