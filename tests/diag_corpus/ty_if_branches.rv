@@ -1,0 +1,4 @@
+fun main() {
+    let c = true
+    let x = if c { 1 } else { "a" }
+}

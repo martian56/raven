@@ -1,0 +1,7 @@
+error: cannot store a `float` in `total`, which is an `int`
+  ┌─ ty_float_add_assign_int.rv:3:5
+  │
+3 │     total += 1.5
+  │     ^^^^^^^^^^^^
+  │
+  help: start `total` as a float, such as `0.0`, or convert the value with `.to_int()`

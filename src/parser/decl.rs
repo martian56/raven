@@ -720,7 +720,17 @@ impl Parser {
                 return Err(self.python_form("`def`", "write `fun`"));
             }
             if matches!(self.peek_kind(), TokenKind::Fun) {
-                methods.push(self.parse_function(false)?);
+                let method = self.parse_function(false)?;
+                if method.name == "__init__" {
+                    return Err(RavenError::parse(
+                        ParseError::Custom(format!(
+                            "`__init__` is not a constructor in Raven: `{name}(...)` sets the fields directly"
+                        )),
+                        method.span,
+                    )
+                    .with_hint("give the fields defaults, or write a function that builds the object"));
+                }
+                methods.push(method);
             } else {
                 let (fname, fspan) = self.expect_ident("field name or `fun`")?;
                 self.expect(&TokenKind::Colon, "`:`")?;

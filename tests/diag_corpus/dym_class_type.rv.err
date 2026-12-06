@@ -1,0 +1,7 @@
+error: cannot find `Piont` in scope
+  ┌─ dym_class_type.rv:5:10
+  │
+5 │ fun f(p: Piont) -> int = 1
+  │          ^^^^^
+  │
+  help: did you mean `Point`?

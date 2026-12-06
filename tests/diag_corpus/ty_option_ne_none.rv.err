@@ -1,0 +1,7 @@
+error: this should be `Option[int]`, but it's `Option[_]`
+  ┌─ ty_option_ne_none.rv:3:8
+  │
+3 │     if x != None {
+  │        ^^^^^^^^^ this is `Option[_]`
+  │
+  help: test an option with `x.is_some()` or `x.is_none()`, or match it with `if let Some(v) = x`

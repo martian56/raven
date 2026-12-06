@@ -1,0 +1,7 @@
+error: this should be `int`, but it's `float`
+  ┌─ ty_div_into_int.rv:3:18
+  │
+3 │     let y: int = x / 2
+  │                  ^^^^^ this is `float`
+  │
+  help: `/` always gives a `float`; use `x div 2` for integer division

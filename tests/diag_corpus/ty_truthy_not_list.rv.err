@@ -1,0 +1,7 @@
+error: this should be `bool`, but it's `list[int]`
+  ┌─ ty_truthy_not_list.rv:3:12
+  │
+3 │     if not xs {
+  │            ^^ this is `list[int]`
+  │
+  help: Raven has no truthiness; write `len(xs) == 0` in place of `not xs`

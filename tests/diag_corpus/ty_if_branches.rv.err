@@ -1,0 +1,7 @@
+error: the `if` and `else` branches have different types
+  ┌─ ty_if_branches.rv:3:13
+  │
+3 │     let x = if c { 1 } else { "a" }
+  │             ^^^^^^^^^^^^^^^^^^^^^^^
+  │
+  help: one branch is `int` and the other is `str`

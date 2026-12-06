@@ -1,0 +1,7 @@
+error: `__init__` is not a constructor in Raven: `P(...)` sets the fields directly
+  ┌─ ty_init_method.rv:4:5
+  │
+4 │     fun __init__(self, x: int) {
+  │     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  │
+  help: give the fields defaults, or write a function that builds the object

@@ -1,0 +1,6 @@
+fun main() {
+    let x: Option[int] = Some(1)
+    if x != None {
+        print(1)
+    }
+}

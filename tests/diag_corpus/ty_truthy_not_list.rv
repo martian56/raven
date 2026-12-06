@@ -1,0 +1,6 @@
+fun main() {
+    let xs = [1]
+    if not xs {
+        print(1)
+    }
+}
