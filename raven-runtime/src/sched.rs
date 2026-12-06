@@ -151,6 +151,10 @@ static MAIN_CV: Condvar = Condvar::new();
 /// Whether the worker pool has been started (lazily, on the first spawn).
 static POOL_STARTED: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn pool_started() -> bool {
+    POOL_STARTED.load(Ordering::Acquire)
+}
+
 /// Worker OS threads currently alive. Starts at [`worker_target`]; grows when a
 /// worker blocks in a syscall (a replacement is spawned so the pool keeps
 /// `worker_target` runnable threads) and shrinks as the extra workers go idle.
