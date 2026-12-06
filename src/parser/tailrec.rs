@@ -324,7 +324,7 @@ fn rewrite_return(
     let site = classify(&e, name, params.len());
     let (prefix, call) = match (site, op) {
         (Some(Site::Tail), _) => (None, e),
-        (Some(Site::Acc(o)), Some(a)) if o == a => match e.kind {
+        (Some(Site::Acc(o)), Some(a)) if o == a => match e.into_kind() {
             ExprKind::Binary { lhs, rhs, .. } => (Some(*lhs), *rhs),
             _ => unreachable!("classified as a binary site"),
         },
@@ -336,7 +336,7 @@ fn rewrite_return(
             return StmtKind::Return(Some(value));
         }
     };
-    let ExprKind::Call { args, .. } = call.kind else {
+    let ExprKind::Call { args, .. } = call.into_kind() else {
         unreachable!("classified as a self call");
     };
     let mut stmts = Vec::new();
