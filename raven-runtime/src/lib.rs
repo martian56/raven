@@ -99,6 +99,18 @@ fn fs_clear_error() {
 
 /// Record the result of a fallible fs op: clear the last error on success,
 /// store the OS message on failure.
+/// Refuse data too large for a Raven String, so a huge read is an `Err`
+/// instead of a panic in the String constructor.
+fn fits_string(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+    if bytes.len() > object::string::MAX_STRING_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "data is too large for a string (limit is 1 GiB)",
+        ));
+    }
+    Ok(bytes)
+}
+
 fn fs_record<T>(r: io::Result<T>) -> Option<T> {
     match r {
         Ok(v) => {
@@ -590,6 +602,49 @@ pub extern "C" fn raven_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
     let _ = handle.flush();
     process::exit(101);
 }
+
+/// Raise a Raven panic from inside the runtime.
+#[cold]
+pub(crate) fn fatal(msg: &str) -> ! {
+    raven_panic(msg.as_ptr(), msg.len())
+}
+
+/// Run `body` in a child copy of the test binary and assert it raised a Raven
+/// panic whose message contains `msg`. A Raven panic exits the process, so it
+/// cannot be caught in place. `test` is the calling test's full path.
+#[cfg(test)]
+pub(crate) fn expect_raven_panic(test: &str, msg: &str, body: impl FnOnce()) {
+    const CHILD: &str = "RAVEN_PANIC_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        body();
+        process::exit(0);
+    }
+    let test = test.split_once("::").map_or(test, |(_, rest)| rest);
+    let out = process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stderr = std::string::String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(101), "stderr: {stderr}");
+    assert!(stderr.contains(msg), "stderr: {stderr}");
+}
+
+#[cfg(test)]
+macro_rules! raven_panic_test {
+    ($name:ident, $msg:expr, $body:block) => {
+        #[test]
+        fn $name() {
+            $crate::expect_raven_panic(
+                concat!(module_path!(), "::", stringify!($name)),
+                $msg,
+                || $body,
+            );
+        }
+    };
+}
+#[cfg(test)]
+pub(crate) use raven_panic_test;
 
 /// Write a byte slice to standard output without a trailing newline.
 ///
@@ -1174,6 +1229,7 @@ pub extern "C" fn raven_fs_read(path: *const object::String) -> *mut object::Str
         env_name(path)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path is not valid UTF-8"))
             .and_then(std::fs::read)
+            .and_then(fits_string)
     });
     let value = fs_record(contents).unwrap_or_default();
     object::raven_string_from_bytes(value.as_ptr(), value.len())
@@ -2949,8 +3005,9 @@ pub extern "C" fn raven_process_close_stdin(id: i64) -> i64 {
             None => return 0,
         }
     };
-    // Dropping the ChildStdin closes the pipe.
-    *handle.lock().unwrap() = None;
+    // Dropping the ChildStdin closes the pipe. A writer blocked on a full
+    // pipe holds the lock, so wait for it outside the collector's running set.
+    crate::gc::blocking(|| *handle.lock().unwrap_or_else(|e| e.into_inner()) = None);
     1
 }
 
@@ -3391,7 +3448,7 @@ pub extern "C" fn raven_file_read_line(id: i64) -> *mut object::String {
         FileHandle::Read(r) => {
             let mut buf = Vec::new();
             r.read_until(b'\n', &mut buf)?;
-            Ok(buf)
+            fits_string(buf)
         }
         FileHandle::Write(_) => Err(not_readable()),
     })
