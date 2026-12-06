@@ -3128,8 +3128,8 @@ impl<'a, 'b> Checker<'a, 'b> {
             });
         }
         let head = |t: &Ty| match t.strip_self() {
-            Ty::Struct { id, .. } => Some((0, id.clone())),
-            Ty::Enum { id, .. } => Some((1, id.clone())),
+            Ty::Struct { id, .. } => Some((0, *id)),
+            Ty::Enum { id, .. } => Some((1, *id)),
             _ => None,
         };
         let Some(want) = head(ty) else {
@@ -3138,7 +3138,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         self.env
             .impls_with_method(name)
             .iter()
-            .any(|&i| head(&self.env.impls[i].self_ty) == Some(want.clone()))
+            .any(|&i| head(&self.env.impls[i].self_ty) == Some(want))
     }
 
     /// If `recv` has a `next(self) -> Option<T>` method (from any impl,

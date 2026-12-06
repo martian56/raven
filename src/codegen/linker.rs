@@ -390,64 +390,6 @@ fn object_hash_sidecar(object: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    #[test]
-    fn missing_compiler_errors_are_actionable() {
-        // The Windows message must name the toolchain and the command that
-        // installs it, so a user who hits the no-compiler path knows exactly
-        // what to do rather than seeing a raw "program not found".
-        assert!(NO_MSVC_C_COMPILER.contains("Build Tools"));
-        assert!(NO_MSVC_C_COMPILER.contains("winget"));
-        assert!(NO_MSVC_C_COMPILER.contains("cl.exe"));
-        // The non-Windows message must point at the fix (PATH or CC).
-        assert!(NO_C_COMPILER.contains("PATH"));
-        assert!(NO_C_COMPILER.contains("CC"));
-    }
-
-    #[test]
-    fn compile_reuses_an_unchanged_object() {
-        // Needs a C compiler; skip cleanly where none is available.
-        if !cc_available() {
-            return;
-        }
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "raven-ffi-cache-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let out = dir.join("out");
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let source = dir.join("t.c");
-        std::fs::write(
-            &source,
-            "#include <stdint.h>\nint64_t t(int64_t x){return x;}\n",
-        )
-        .expect("write source");
-
-        let first = compile_c_sources(&[source.clone()], &out).expect("first compile");
-        assert_eq!(first.len(), 1);
-        let object = first[0].clone();
-        let mtime = std::fs::metadata(&object).unwrap().modified().unwrap();
-
-        // A second compile with the source unchanged reuses the object: the
-        // file is not rewritten, so its mtime is identical.
-        let second = compile_c_sources(&[source.clone()], &out).expect("second compile");
-        assert_eq!(second[0], object);
-        assert_eq!(
-            std::fs::metadata(&object).unwrap().modified().unwrap(),
-            mtime,
-            "an unchanged source should reuse the cached object"
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-}
-
 /// Link `object_path` with `runtime` and any `native` FFI inputs into `output`.
 ///
 /// Selects the linker by host target triple. See the module docs for
@@ -726,4 +668,63 @@ fn run_linker(mut cmd: Command, name: &str, output: &Path) -> Result<LinkOutput,
     Ok(LinkOutput {
         binary: output.to_path_buf(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn missing_compiler_errors_are_actionable() {
+        // The Windows message must name the toolchain and the command that
+        // installs it, so a user who hits the no-compiler path knows exactly
+        // what to do rather than seeing a raw "program not found".
+        assert!(NO_MSVC_C_COMPILER.contains("Build Tools"));
+        assert!(NO_MSVC_C_COMPILER.contains("winget"));
+        assert!(NO_MSVC_C_COMPILER.contains("cl.exe"));
+        // The non-Windows message must point at the fix (PATH or CC).
+        assert!(NO_C_COMPILER.contains("PATH"));
+        assert!(NO_C_COMPILER.contains("CC"));
+    }
+
+    #[test]
+    fn compile_reuses_an_unchanged_object() {
+        // Needs a C compiler; skip cleanly where none is available.
+        if !cc_available() {
+            return;
+        }
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "raven-ffi-cache-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let out = dir.join("out");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let source = dir.join("t.c");
+        std::fs::write(
+            &source,
+            "#include <stdint.h>\nint64_t t(int64_t x){return x;}\n",
+        )
+        .expect("write source");
+
+        let first = compile_c_sources(std::slice::from_ref(&source), &out).expect("first compile");
+        assert_eq!(first.len(), 1);
+        let object = first[0].clone();
+        let mtime = std::fs::metadata(&object).unwrap().modified().unwrap();
+
+        // A second compile with the source unchanged reuses the object: the
+        // file is not rewritten, so its mtime is identical.
+        let second =
+            compile_c_sources(std::slice::from_ref(&source), &out).expect("second compile");
+        assert_eq!(second[0], object);
+        assert_eq!(
+            std::fs::metadata(&object).unwrap().modified().unwrap(),
+            mtime,
+            "an unchanged source should reuse the cached object"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

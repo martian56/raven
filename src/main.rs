@@ -224,42 +224,6 @@ impl std::fmt::Display for BuildError {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn same_file_detects_the_input_as_output() {
-        // A per-process directory so parallel test runs do not collide.
-        let dir = std::env::temp_dir().join(format!("raven_same_file_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("prog.rv");
-        std::fs::write(&src, "fun main() {}\n").unwrap();
-
-        // The output pointing at the existing source is the same file, even
-        // when written with a `.` segment.
-        assert!(same_file(&src, &src));
-        assert!(same_file(&src, &dir.join(".").join("prog.rv")));
-
-        // A distinct (non-existent) output path is not the input.
-        assert!(!same_file(&src, &dir.join("prog.exe")));
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    // A non-UTF-8 source path must reach the build pipeline with its bytes
-    // intact instead of panicking while the arguments are collected.
-    #[cfg(unix)]
-    #[test]
-    fn build_args_keep_non_utf8_input_path() {
-        use std::os::unix::ffi::OsStringExt;
-
-        let input = OsString::from_vec(b"bad-\xff.rv".to_vec());
-        let opts = parse_build_args(&[input.clone()]).expect("non-UTF-8 path parses");
-        assert_eq!(opts.input.as_os_str(), input.as_os_str());
-    }
-}
-
 fn report(e: DriverError) -> ExitCode {
     match e {
         DriverError::Diagnostic(s) => eprint!("{}", s),
@@ -457,5 +421,41 @@ fn run_program(args: &[OsString]) -> ExitCode {
             eprintln!("raven: run {}: {}", exe.display(), e);
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_file_detects_the_input_as_output() {
+        // A per-process directory so parallel test runs do not collide.
+        let dir = std::env::temp_dir().join(format!("raven_same_file_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("prog.rv");
+        std::fs::write(&src, "fun main() {}\n").unwrap();
+
+        // The output pointing at the existing source is the same file, even
+        // when written with a `.` segment.
+        assert!(same_file(&src, &src));
+        assert!(same_file(&src, &dir.join(".").join("prog.rv")));
+
+        // A distinct (non-existent) output path is not the input.
+        assert!(!same_file(&src, &dir.join("prog.exe")));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // A non-UTF-8 source path must reach the build pipeline with its bytes
+    // intact instead of panicking while the arguments are collected.
+    #[cfg(unix)]
+    #[test]
+    fn build_args_keep_non_utf8_input_path() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let input = OsString::from_vec(b"bad-\xff.rv".to_vec());
+        let opts = parse_build_args(&[input.clone()]).expect("non-UTF-8 path parses");
+        assert_eq!(opts.input.as_os_str(), input.as_os_str());
     }
 }

@@ -121,7 +121,7 @@ pub enum InterpolPart {
     /// A literal text chunk between embedded expressions.
     Text(String),
     /// An embedded expression that should be stringified.
-    Expr(HirExpr),
+    Expr(Box<HirExpr>),
 }
 
 /// Expression node kinds.

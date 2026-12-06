@@ -95,7 +95,7 @@ fn executable_has_group_icon(path: &Path) -> bool {
 
     const LOAD_LIBRARY_AS_DATAFILE: u32 = 0x0000_0002;
     const RT_GROUP_ICON: *const u16 = 14usize as *const u16;
-    const ICON_ID: *const u16 = 1usize as *const u16;
+    const ICON_ID: *const u16 = std::ptr::dangling::<u16>();
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     unsafe {
         let module = LoadLibraryExW(

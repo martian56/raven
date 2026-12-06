@@ -310,6 +310,7 @@ fn rewrite_expr(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rewrite_return(
     e: Expr,
     name: &str,
