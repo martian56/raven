@@ -25,8 +25,10 @@ fun home(req: Request) -> Response {
 fun main() {
     let app = Server.new()
     app.get("/", home)
-    print("listening on http://127.0.0.1:8080")
-    app.listen("127.0.0.1:8080")
+    match app.listen(8080) {
+        case Ok(_) {}
+        case Err(e) { print(e.message) }
+    }
 }
 ```
 
@@ -37,8 +39,10 @@ $ curl http://127.0.0.1:8080/
 Hello from Raven!
 ```
 
-`app.listen` binds the address and blocks, serving requests until you stop the
-process (Ctrl-C). `Response.text` builds a `200 OK` with a `text/plain` body;
+`app.listen(8080)` binds `127.0.0.1:8080`, prints `listening on
+http://127.0.0.1:8080` to stderr, and blocks, serving requests until you stop
+the process (Ctrl-C). If the port is taken it returns an `Err` instead, which
+the `match` prints. `Response.text` builds a `200 OK` with a `text/plain` body;
 the server adds the `Content-Length` and `Connection` headers for you.
 
 ## Step 2: capturing part of the path
@@ -56,7 +60,10 @@ fun greet(req: Request) -> Response {
 fun main() {
     let app = Server.new()
     app.get("/greet/:name", greet)
-    app.listen("127.0.0.1:8080")
+    match app.listen(8080) {
+        case Ok(_) {}
+        case Err(e) { print(e.message) }
+    }
 }
 ```
 
@@ -107,7 +114,10 @@ fun echo(req: Request) -> Response {
 fun main() {
     let app = Server.new()
     app.post("/echo", echo)
-    app.listen("127.0.0.1:8080")
+    match app.listen(8080) {
+        case Ok(_) {}
+        case Err(e) { print(e.message) }
+    }
 }
 ```
 
@@ -249,7 +259,10 @@ fun main() {
     app.post("/messages", add_message)
     app.get("/messages/:id", get_message)
     print("Guestbook on http://127.0.0.1:8080")
-    app.listen("127.0.0.1:8080")
+    match app.listen(8080) {
+        case Ok(_) {}
+        case Err(e) { print(e.message) }
+    }
 }
 ```
 

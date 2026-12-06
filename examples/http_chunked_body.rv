@@ -64,7 +64,7 @@ fun main() {
     let app = Server.new()
     app.post("/echo", echo)
     spawn {
-        app.listen(addr)
+        let _ = app.listen_addr(addr)
     }
 
     // Two chunks "Wiki" (4) and "pedia" (5), then the zero-size terminator.

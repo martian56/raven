@@ -76,7 +76,7 @@ fun raw_get(path: str, encoding: str) -> str {
 }
 
 fun serve(s: Server) {
-    s.listen("127.0.0.1:18431")
+    let _ = s.listen(18431)
 }
 
 fun main() {

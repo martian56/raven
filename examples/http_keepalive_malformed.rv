@@ -34,7 +34,7 @@ fun main() {
     let app = Server.new()
     app.get("/x", ok_handler)
     spawn {
-        app.listen(addr)
+        let _ = app.listen_addr(addr)
     }
 
     // A valid keep-alive request, then a malformed one (no HTTP version) on the

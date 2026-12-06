@@ -62,7 +62,7 @@ fun main() {
     app.get("/neg", negative)
     app.get("/big", huge)
     spawn {
-        app.listen(addr)
+        let _ = app.listen_addr(addr)
     }
 
     let neg = send(addr, "GET /neg HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
