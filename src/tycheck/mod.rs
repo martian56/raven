@@ -242,6 +242,8 @@ pub struct TypedFile<'a> {
     pub resolved: &'a ResolvedFile<'a>,
     pub env: TypeEnv,
     pub types: TypeMap,
+    /// Warnings found while checking; they never fail the build.
+    pub warnings: Vec<crate::error::Warning>,
 }
 
 /// Run the type checker on `resolved` and return either a `TypedFile`
@@ -256,6 +258,7 @@ pub fn check_file_all<'a>(
     resolved: &'a ResolvedFile<'a>,
 ) -> Result<TypedFile<'a>, Vec<RavenError>> {
     let t0 = std::time::Instant::now();
+    let _ = crate::error::take_warnings();
     let mut env = TypeEnv::new();
     collect::collect_declarations(resolved, &mut env).map_err(|e| vec![e])?;
     if std::env::var_os("RAVEN_TIMINGS").is_some() {
@@ -285,6 +288,7 @@ pub fn check_file_all<'a>(
         resolved,
         env,
         types,
+        warnings: crate::error::take_warnings(),
     })
 }
 

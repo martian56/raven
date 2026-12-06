@@ -113,7 +113,12 @@ Numbers behave like Python's, with a fixed 64-bit `int`.
 - An `int` compared with a `float` compares the exact values, as in Python:
   `3 == 3.0` is true, and `2 ** 53 + 1 > 2.0 ** 53` is true even though the
   int does not fit a float exactly.
-- `/` is true division and always gives a `float`: `7 / 2` is `3.5`.
+- `/` is true division and always gives a `float`: `7 / 2` is `3.5`. Before
+  3.9 two ints gave an int, so the compiler warns when `int / int` is only
+  printed, interpolated into a string, or passed to `str`/`to_string`, where
+  the change would show up silently as `2.5` or `3.0`. Write `a div b` for
+  the integer result, or `a.as_float() / b` to keep the float and silence the
+  warning. Warnings are printed like errors but never stop the build.
 - `a div b` is floor division. It rounds toward negative infinity, so
   `7 div 2` is `3` and `-7 div 2` is `-4`. On floats it gives the floor as a
   `float`: `7.5 div 2.0` is `3.0`. (`//` starts a comment, so floor division
