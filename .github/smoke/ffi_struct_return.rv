@@ -1,0 +1,17 @@
+// lldiv returns a 16-byte struct by value: two registers on System V, a
+// hidden return pointer on Windows x64.
+@repr(C)
+class D {
+    quot: CSize
+    rem: CSize
+}
+
+extern "C" {
+    fun lldiv(numer: CSize, denom: CSize) -> D
+}
+
+fun main() {
+    let r = lldiv(17, 5)
+    print(r.quot)
+    print(r.rem)
+}

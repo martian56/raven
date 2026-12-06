@@ -13,7 +13,8 @@ Download the installer or archive for your platform from the
 [releases page](https://github.com/martian56/raven/releases): `.deb`,
 `.rpm`, or `.tar.gz` for Linux, and `.msi` or `.zip` for Windows. Each
 installs the `raven` compiler and the `rvpm` package manager and adds them
-to your `PATH`.
+to your `PATH`. The Linux builds need glibc 2.34 or newer (Ubuntu 22.04,
+Debian 12, RHEL 9, or later).
 
 Compiling a program also needs a C linker on your machine: the MSVC build
 tools on Windows, or `cc`/`clang` on Linux. The compiler uses it to link
