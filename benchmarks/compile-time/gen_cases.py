@@ -1,0 +1,42 @@
+"""Generate the scaling cases for the compile-time gate.
+
+    gen_cases.py diamond LAYERS OUT_DIR    layered import graph, 2 modules per
+                                           layer, each importing both modules
+                                           of the layer below
+    gen_cases.py samename CLASSES OUT_DIR  generic classes that all define a
+                                           method with the same name
+"""
+import os
+import sys
+
+
+def diamond(k, d):
+    for layer in range(k):
+        for side in "ab":
+            imps = "" if layer == 0 else f'import "./l{layer-1}a"\nimport "./l{layer-1}b"\n'
+            body = f"fun f{layer}{side}() -> int {{\n    return {layer}\n}}\n"
+            with open(f"{d}/l{layer}{side}.rv", "w", newline="\n") as f:
+                f.write(imps + "\n" + body)
+    with open(f"{d}/main.rv", "w", newline="\n") as f:
+        f.write(f'import "./l{k-1}a"\nimport "./l{k-1}b"\n\nfun main() {{\n    print(1)\n}}\n')
+
+
+def samename(n, d):
+    out = []
+    for i in range(n):
+        out.append(f"class Box{i}[T] {{\n    v: T\n\n    fun get(self) -> T = self.v\n}}\n")
+        calls = "".join("    s += b.get()\n" for _ in range(5))
+        out.append(f"fun use{i}() -> int {{\n    let b = Box{i}({i})\n    var s = 0\n{calls}    return s\n}}\n")
+    total = "".join(f"    t += use{i}()\n" for i in range(n))
+    out.append(f"fun main() {{\n    var t = 0\n{total}    print(t)\n}}\n")
+    with open(f"{d}/main.rv", "w", newline="\n") as f:
+        f.write("\n".join(out))
+
+
+def main():
+    kind, n, d = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+    os.makedirs(d, exist_ok=True)
+    {"diamond": diamond, "samename": samename}[kind](n, d)
+
+
+main()
