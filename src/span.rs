@@ -21,10 +21,19 @@ const COPY_SHIFT: u32 = 40;
 /// A fresh id for a compiler-made copy of source nodes.
 /// Copy id of the `x[i] op v` value that `x[i] op= v` on a class builds. It
 /// is fixed so the type checker and HIR lowering derive the same span.
-pub const COMPOUND_INDEX_COPY: usize = (1 << 23) + 1;
+/// It is the largest id that fits above `COPY_SHIFT`, which the counter
+/// never hands out.
+pub const COMPOUND_INDEX_COPY: usize = (1 << (usize::BITS - COPY_SHIFT)) - 1;
 
 pub fn next_copy_id() -> usize {
-    NEXT_COPY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    let id = NEXT_COPY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // Ids share a span's high bits; past this they would wrap and alias
+    // other copies, so stop instead of producing wrong code.
+    assert!(
+        id < COMPOUND_INDEX_COPY,
+        "compiler copy ids exhausted in this process"
+    );
+    id
 }
 
 impl Span {

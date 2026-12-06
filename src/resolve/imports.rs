@@ -270,10 +270,11 @@ impl GithubPath {
         let repo = parts.next()?.to_string();
         let subpath: Vec<String> = parts.map(|s| s.to_string()).collect();
         // Every segment becomes a directory name under the cache, so each must
-        // be a single, in-tree path component (no separator, `..`, drive colon,
-        // or control character) that cannot escape the cache root.
-        if !crate::pkg::is_safe_cache_component(&user)
-            || !crate::pkg::is_safe_cache_component(&repo)
+        // be a single, in-tree path component that cannot escape the cache
+        // root. The user and repo also reach URLs and git, so they are held to
+        // the characters GitHub allows.
+        if !crate::pkg::is_valid_repo_name(&user)
+            || !crate::pkg::is_valid_repo_name(&repo)
             || !subpath
                 .iter()
                 .all(|s| crate::pkg::is_safe_cache_component(s))

@@ -108,15 +108,21 @@ impl Logger {
         return l
     }
 
-    fun with_level(self, level: int) -> Logger {
-        self.level = level
-        return self
-    }
+    // A copy at another minimum level. The receiver is unchanged.
+    fun with_level(self, level: int) -> Logger = Logger(
+        name: self.name,
+        level: level,
+        json: self.json,
+        fields: self.fields,
+    )
 
-    fun with_json(self, on: bool) -> Logger {
-        self.json = on
-        return self
-    }
+    // A copy that writes JSON lines (or text when `on` is false).
+    fun with_json(self, on: bool) -> Logger = Logger(
+        name: self.name,
+        level: self.level,
+        json: on,
+        fields: self.fields,
+    )
 
     // A child logger that adds `key=value` to every line. The parent is
     // unchanged.

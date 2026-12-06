@@ -10,7 +10,7 @@ from std.env import get_env_or, os_name
 fun main() {
     let level = get_env_or("LOG_LEVEL", "info")
     print(level) // info, unless LOG_LEVEL is set
-    print(os_name()) // windows, linux, or macos
+    print(os_name()) // windows or linux
 }
 ```
 
@@ -143,7 +143,8 @@ fun main() {
 
 ### `os_name() -> str`
 
-The target operating system: `"windows"`, `"linux"`, or `"macos"`.
+The target operating system: `"windows"` or `"linux"` on the release targets.
+A source build for another system returns `"unknown"`.
 
 ### `arch() -> str`
 

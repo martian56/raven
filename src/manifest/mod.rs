@@ -774,8 +774,23 @@ impl Manifest {
             None => DEFAULT_EDITION.to_string(),
         };
 
-        let mut dependencies = Vec::with_capacity(raw.dependencies.len());
+        let mut dependencies: Vec<Dependency> = Vec::with_capacity(raw.dependencies.len());
         for (key, constraint) in raw.dependencies {
+            // GitHub paths ignore case, so two spellings would fetch one
+            // repository twice under different identities.
+            if let Some(other) = dependencies
+                .iter()
+                .find(|d| d.path.eq_ignore_ascii_case(&key))
+            {
+                return Err(ManifestError::InvalidValue {
+                    section: "dependencies".to_string(),
+                    field: key.clone(),
+                    message: format!(
+                        "duplicates '{}' (GitHub paths ignore case); keep one spelling",
+                        other.path
+                    ),
+                });
+            }
             let github = GithubPath::parse(&key)
                 .ok_or_else(|| ManifestError::InvalidDependencyKey { key: key.clone() })?;
             // A dependency identifies a whole repository, so its key must be a
@@ -1043,6 +1058,22 @@ version = "0.0.1"
         let m = Manifest::from_toml_str(in_bounds).expect("in-bounds widths parse");
         assert_eq!(m.fmt.indent_width, 16);
         assert_eq!(m.fmt.wrap_width, 200);
+    }
+
+    #[test]
+    fn case_variant_dependency_keys_are_rejected() {
+        let src = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"github.com/martian56/perch\" = \"v0.5.0\"\n\"github.com/Martian56/Perch\" = \"v0.5.0\"\n";
+        let err = Manifest::from_toml_str(src).unwrap_err();
+        assert!(err.to_string().contains("ignore case"), "{err}");
+    }
+
+    #[test]
+    fn dependency_key_with_unsafe_characters_is_rejected() {
+        let src = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"github.com/martian56/wingspan@v0.2.0\" = \"v0.2.0\"\n";
+        assert!(matches!(
+            Manifest::from_toml_str(src),
+            Err(ManifestError::InvalidDependencyKey { .. })
+        ));
     }
 
     #[test]

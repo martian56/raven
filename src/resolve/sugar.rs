@@ -83,6 +83,11 @@ struct Visible {
     imports: HashMap<FileKey, HashMap<String, String>>,
     /// Every top-level name each file declares.
     declared: HashMap<FileKey, std::collections::HashSet<String>>,
+    /// Method parameters (without `self`) by method name, over every impl in
+    /// the program. Methods are called on values whose type is not known
+    /// here, so defaults and named arguments apply only when every method of
+    /// that name agrees.
+    methods: HashMap<String, Vec<Vec<Param>>>,
 }
 
 impl Visible {
@@ -93,6 +98,7 @@ impl Visible {
             variants: HashMap::new(),
             imports: HashMap::new(),
             declared: HashMap::new(),
+            methods: HashMap::new(),
         };
         for d in items {
             let name = match &d.kind {
@@ -147,6 +153,17 @@ impl Visible {
                             .push((d.span.file.clone(), named));
                     }
                 }
+                DeclKind::Impl(im) => {
+                    for f in &im.items {
+                        let params: Vec<Param> = f
+                            .params
+                            .iter()
+                            .filter(|p| p.name != "self")
+                            .cloned()
+                            .collect();
+                        v.methods.entry(f.name.clone()).or_default().push(params);
+                    }
+                }
                 DeclKind::Import(im) => {
                     let m = v.imports.entry(d.span.file.clone()).or_default();
                     for sel in &im.selectors {
@@ -158,6 +175,29 @@ impl Visible {
             }
         }
         v
+    }
+
+    /// The parameters to order `args` against for a call to method `name`,
+    /// when the call needs it (named arguments, or fewer arguments than
+    /// parameters with defaults) and every method of that name has the same
+    /// parameter names and defaults.
+    fn method_params(&self, name: &str, args: &[Expr]) -> Option<&Vec<Param>> {
+        let sigs = self.methods.get(name)?;
+        let first = sigs.first()?;
+        let named = args
+            .iter()
+            .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
+        let short = args.len() < first.len() && first.iter().any(|p| p.default.is_some());
+        if !named && !short {
+            return None;
+        }
+        let same = sigs.iter().all(|s| {
+            s.len() == first.len()
+                && s.iter()
+                    .zip(first)
+                    .all(|(a, b)| a.name == b.name && a.default == b.default)
+        });
+        same.then_some(first)
     }
 
     fn lookup<'a, T>(
@@ -462,6 +502,24 @@ fn rewrite(
             args,
             ..
         } => {
+            // `dep.Class.method()`: name the class directly so the call is an
+            // ordinary static method call on it.
+            if let ExprKind::Field {
+                receiver: inner,
+                name: class,
+            } = &receiver.kind
+            {
+                if let ExprKind::Ident { name: owner, .. } = &inner.kind {
+                    if !locals.contains(owner) {
+                        if let Some((key, _)) = qualified_class_fields(scope, class, file) {
+                            receiver.kind = ExprKind::Ident {
+                                name: key.clone(),
+                                generics: Vec::new(),
+                            };
+                        }
+                    }
+                }
+            }
             if let ExprKind::Ident { name: owner, .. } = &receiver.kind {
                 let key = format!("{owner}.{name}");
                 if !locals.contains(owner) {
@@ -473,10 +531,32 @@ fn rewrite(
                         *args = order_args(&key, args, &params, &e.span)?;
                         return Ok(());
                     }
+                    // `dep.Point(x: 1)` through a whole-module alias: the
+                    // class keeps its own name, so match on that and pass the
+                    // fields in order. The alias rewrite runs later.
+                    if let Some((class, fields)) = qualified_class_fields(scope, name, file) {
+                        let lit = construct(class.clone(), Vec::new(), args, fields, &e.span)?;
+                        *e = lit;
+                        return Ok(());
+                    }
                 }
             }
             if strict {
-                check_no_named(args)
+                if let Some(params) = scope.method_params(name, args) {
+                    let ordered = order_args(name, args, params, &e.span)?;
+                    *args = ordered;
+                    return Ok(());
+                }
+                check_no_named(args).map_err(|err| match scope.methods.get(name.as_str()) {
+                    Some(sigs) if sigs.len() > 1 => bad(
+                        format!(
+                            "named arguments on `.{name}()` need one meaning, but {} methods are called `{name}`",
+                            sigs.len()
+                        ),
+                        err.span(),
+                    ),
+                    _ => err,
+                })
             } else {
                 Ok(())
             }
@@ -499,6 +579,29 @@ fn rewrite(
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+/// The fields of class `name` declared in another file, when exactly one
+/// such class exists and its name is capitalized like a type.
+fn qualified_class_fields<'a>(
+    scope: &'a Visible,
+    name: &str,
+    file: &FileKey,
+) -> Option<(&'a String, &'a Vec<StructField>)> {
+    if !name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        return None;
+    }
+    // Classes merged from another module are keyed by their namespaced name.
+    let mut others = scope
+        .structs
+        .iter()
+        .filter(|(k, _)| k.rsplit('.').next() == Some(name))
+        .flat_map(|(k, v)| v.iter().map(move |(f, fields)| (k, f, fields)))
+        .filter(|(_, f, _)| *f != file);
+    match (others.next(), others.next()) {
+        (Some((k, _, fields)), None) => Some((k, fields)),
+        _ => None,
     }
 }
 
@@ -576,7 +679,7 @@ fn construct(
     }
     let base_var = base
         .as_ref()
-        .map(|_| format!("__base{}", crate::span::next_copy_id()));
+        .map(|_| format!("__base${}", crate::span::next_copy_id()));
     for f in fields {
         if inits.iter().any(|i| i.name == f.name) {
             continue;

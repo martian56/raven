@@ -3,6 +3,7 @@
 // modules.
 from std.io import println
 import std.string
+import std.time
 from "./import_aliasing_lib" import parse as decode, Wrapper as Box
 import "./import_aliasing_lib" as lib
 
@@ -11,4 +12,10 @@ fun main() {
     println(lib.shout("loud"))
     let b = Box(value: 7)
     println(b.value.to_string())
+    // A class reached through a module alias: constructor with named
+    // arguments and defaults, and a static method.
+    let c = lib.Wrapper(value: 8)
+    println("${c.value} ${c.label}")
+    println(lib.Wrapper.of(9).value.to_string())
+    println(time.DateTime.of(2024, 1, 2, 3, 4, 5).to_string())
 }

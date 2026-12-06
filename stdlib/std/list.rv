@@ -3,76 +3,20 @@
 // build a new list return a fresh one; they never mutate their input.
 
 // True when `xs` contains a value equal to `x`.
-fun contains[T: Eq](xs: list[T], x: T) -> bool {
-    var i = 0
-    while i < xs.len() {
-        if xs.get(i).equals(x) {
-            return true
-        }
-        i = i + 1
-    }
-    return false
-}
+fun contains[T: Eq](xs: list[T], x: T) -> bool = xs.contains(x)
 
-// The index of the first element equal to `x`, or -1 when absent.
-fun index_of[T: Eq](xs: list[T], x: T) -> int {
-    var i = 0
-    while i < xs.len() {
-        if xs.get(i).equals(x) {
-            return i
-        }
-        i = i + 1
-    }
-    return -1
-}
+// The index of the first element equal to `x`, or None when absent.
+fun index_of[T: Eq](xs: list[T], x: T) -> Option[int] = xs.index_of(x)
 
 // A new list with the elements of `xs` in reverse order.
-fun reverse[T](xs: list[T]) -> list[T] {
-    let out: list[T] = []
-    var i = xs.len() - 1
-    while i >= 0 {
-        out.push(xs.get(i))
-        i = i - 1
-    }
-    return out
-}
+fun reverse[T](xs: list[T]) -> list[T] = xs.reversed()
 
-// The half-open range `[start, end)` of `xs` as a new list, clamped to the
-// `list` bounds.
-fun slice[T](xs: list[T], start: int, end: int) -> list[T] {
-    let n = xs.len()
-    var lo = start
-    if lo < 0 {
-        lo = 0
-    }
-    var hi = end
-    if hi > n {
-        hi = n
-    }
-    let out: list[T] = []
-    var i = lo
-    while i < hi {
-        out.push(xs.get(i))
-        i = i + 1
-    }
-    return out
-}
+// The half-open range `[start, end)` of `xs` as a new list. Negative bounds
+// count from the end and out of range bounds clamp, as with `xs.slice`.
+fun slice[T](xs: list[T], start: int, end: int) -> list[T] = xs.slice(start, end)
 
 // The elements of `a` followed by the elements of `b`, as a new list.
-fun concat[T](a: list[T], b: list[T]) -> list[T] {
-    let out: list[T] = []
-    var i = 0
-    while i < a.len() {
-        out.push(a.get(i))
-        i = i + 1
-    }
-    var j = 0
-    while j < b.len() {
-        out.push(b.get(j))
-        j = j + 1
-    }
-    return out
-}
+fun concat[T](a: list[T], b: list[T]) -> list[T] = a.concat(b)
 
 // Flatten a list of lists into a single list, preserving order.
 fun flatten[T](xss: list[list[T]]) -> list[T] {
@@ -91,57 +35,26 @@ fun flatten[T](xss: list[list[T]]) -> list[T] {
 }
 
 // The first element, or `None` for an empty list.
-fun first[T](xs: list[T]) -> Option[T] {
-    if xs.len() == 0 {
-        return None
-    }
-    return Some(xs.get(0))
-}
+fun first[T](xs: list[T]) -> Option[T] = xs.first()
 
 // The last element, or `None` for an empty list.
-fun last[T](xs: list[T]) -> Option[T] {
-    let n = xs.len()
-    if n == 0 {
-        return None
-    }
-    return Some(xs.get(n - 1))
-}
+fun last[T](xs: list[T]) -> Option[T] = xs.last()
 
-// A new list with `x` inserted at index `i` (clamped to `[0, len]`).
+// A new list with `x` inserted before index `i`. A negative `i` counts from
+// the end and an index past either end clamps, as with `xs.insert`.
 fun insert[T](xs: list[T], i: int, x: T) -> list[T] {
-    let n = xs.len()
-    var at = i
-    if at < 0 {
-        at = 0
-    }
-    if at > n {
-        at = n
-    }
-    let out: list[T] = []
-    var k = 0
-    while k < n {
-        if k == at {
-            out.push(x)
-        }
-        out.push(xs.get(k))
-        k = k + 1
-    }
-    if at == n {
-        out.push(x)
-    }
+    let out = xs.copy()
+    out.insert(i, x)
     return out
 }
 
-// A new list with the element at index `i` removed. An out-of-range index
-// leaves the list unchanged.
+// A new list without the element at index `i`; a negative `i` counts from
+// the end. An out-of-range index leaves the list unchanged.
 fun remove_at[T](xs: list[T], i: int) -> list[T] {
-    let out: list[T] = []
-    var k = 0
-    while k < xs.len() {
-        if k != i {
-            out.push(xs.get(k))
-        }
-        k = k + 1
+    let out = xs.copy()
+    let at = i + xs.len() if i < 0 else i
+    if at >= 0 and at < xs.len() {
+        let _ = out.remove_at(at)
     }
     return out
 }

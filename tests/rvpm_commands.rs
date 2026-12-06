@@ -34,6 +34,7 @@ fn rvpm(project: &Path, cache_root: &Path, args: &[&str]) -> std::process::Outpu
         .args(args)
         .current_dir(project)
         .env("RVPM_CACHE_DIR", cache_root)
+        .env("RVPM_OFFLINE", "1")
         .output()
         .expect("run rvpm")
 }
@@ -133,23 +134,39 @@ fn add_install_update_via_cli() {
 }
 
 #[test]
-fn add_without_version_records_placeholder() {
+fn add_without_version_that_cannot_resolve_leaves_rv_toml_alone() {
+    let root = workdir();
+    let project = root.join("project");
+    let cache = root.join("cache");
+    std::fs::create_dir_all(&project).unwrap();
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+    std::fs::write(project.join("rv.toml"), manifest).unwrap();
+    // Offline, the newest tag cannot be looked up, so the add fails without
+    // writing a constraint that later builds would trip over.
+    let out = rvpm(&project, &cache, &["add", "github.com/acme/foo"]);
+    assert!(!out.status.success(), "add without a resolvable tag fails");
+    let manifest_text = std::fs::read_to_string(project.join("rv.toml")).unwrap();
+    assert_eq!(manifest_text, manifest);
+    assert!(!project.join(LOCK_FILE_NAME).exists());
+    cleanup(&root);
+}
+
+#[test]
+fn locked_install_fails_without_a_lock() {
     let root = workdir();
     let project = root.join("project");
     let cache = root.join("cache");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(
         project.join("rv.toml"),
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"github.com/acme/foo\" = \"v1.0.0\"\n",
     )
     .unwrap();
-    // No cache entry seeded for the placeholder ref, so resolution fails
-    // and the command exits non-zero, but the manifest edit must persist.
-    let out = rvpm(&project, &cache, &["add", "github.com/acme/foo"]);
-    assert!(!out.status.success(), "placeholder add cannot resolve");
-    let manifest_text = std::fs::read_to_string(project.join("rv.toml")).unwrap();
-    assert!(manifest_text.contains("github.com/acme/foo"));
-    assert!(manifest_text.contains("latest"), "placeholder recorded");
+    let out = rvpm(&project, &cache, &["install", "--locked"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("rv.lock is missing"), "stderr: {}", stderr);
+    assert!(!project.join(LOCK_FILE_NAME).exists());
     cleanup(&root);
 }
 

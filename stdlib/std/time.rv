@@ -84,9 +84,10 @@ fun format_timestamp(ts: int, pattern: str) -> str {
     return raven_time_format(ts, pattern)
 }
 
-// Parse a UTC datetime `text` by a chrono strftime `pattern`, returning
-// the Unix timestamp in seconds. On a parse failure returns an Error
-// tagged with kind "time".
+// Parse `text` by a chrono strftime `pattern`, returning the Unix timestamp
+// in seconds. A `%z` offset in the pattern is applied; without one the text
+// is UTC, and a date-only pattern gives midnight. On a parse failure returns
+// an Error tagged with kind "time".
 fun parse_timestamp(text: str, pattern: str) -> Result[int, Error] {
     let ts = raven_time_parse(text, pattern)
     if raven_time_last_error().length() > 0 {
@@ -232,8 +233,40 @@ fun _days_from_civil(year: int, month: int, day: int) -> int {
     return era * 146097 + doe - 719468
 }
 
-// Unix seconds at midnight UTC on a calendar date.
-fun date_to_timestamp(year: int, month: int, day: int) -> int = _days_from_civil(year, month, day) * 86400
+// Unix seconds at midnight UTC on a calendar date. Panics on a month or day
+// out of range.
+fun date_to_timestamp(year: int, month: int, day: int) -> int {
+    let problem = _date_problem(year, month, day)
+    if problem.length() > 0 {
+        panic(problem)
+    }
+    return _days_from_civil(year, month, day) * 86400
+}
+
+fun _date_problem(year: int, month: int, day: int) -> str {
+    if month < 1 or month > 12 {
+        return "month ${month} is out of range 1..12"
+    }
+    let limit = days_in_month(year, month)
+    if day < 1 or day > limit {
+        return "day ${day} is out of range 1..${limit} for ${year}-${pad2(month)}"
+    }
+    return ""
+}
+
+fun _time_problem(hour: int, minute: int, second: int) -> str {
+    if hour < 0 or hour > 23 {
+        return "hour ${hour} is out of range 0..23"
+    }
+    if minute < 0 or minute > 59 {
+        return "minute ${minute} is out of range 0..59"
+    }
+    if second < 0 or second > 59 {
+        return "second ${second} is out of range 0..59"
+    }
+    return ""
+}
+
 // A span of time with nanosecond resolution.
 class Duration {
     nanos: int
@@ -267,7 +300,7 @@ impl Duration {
 }
 
 // The largest whole unit, with up to three decimals: "1.5s", "250ms",
-// "12.003µs", "2m5s", "1h0m0s".
+// "12.003µs", "2m5s", "1m30.5s", "1h0m0s".
 impl ToString for Duration {
     fun to_string(self) -> str {
         let n = self.nanos
@@ -278,11 +311,11 @@ impl ToString for Duration {
             let total = n / 1000000000
             let h = total / 3600
             let m = (total % 3600) / 60
-            let s = total % 60
+            let s = _scaled(n % 60000000000, 1000000000, "s")
             if h > 0 {
-                return "${h}h${m}m${s}s"
+                return "${h}h${m}m${s}"
             }
-            return "${m}m${s}s"
+            return "${m}m${s}"
         }
         if n >= 1000000000 {
             return _scaled(n, 1000000000, "s")
@@ -360,11 +393,35 @@ impl DateTime {
 
     fun from_seconds(ts: int) -> DateTime = _at(ts * 1000, 0)
 
-    // A calendar date and time in UTC.
+    // A calendar date and time in UTC. Panics when a field is out of range;
+    // `try_of` returns an error instead.
     fun of(year: int, month: int, day: int, hour: int, minute: int, second: int) -> DateTime {
-        return _at(
-            (date_to_timestamp(year, month, day) + hour * 3600 + minute * 60 + second) * 1000,
-            0,
+        return match DateTime.try_of(year, month, day, hour, minute, second) {
+            case Ok(dt) { dt }
+            case Err(e) { __panic(e.message()) }
+        }
+    }
+
+    fun try_of(
+        year: int,
+        month: int,
+        day: int,
+        hour: int,
+        minute: int,
+        second: int,
+    ) -> Result[DateTime, Error] {
+        var problem = _date_problem(year, month, day)
+        if problem.length() == 0 {
+            problem = _time_problem(hour, minute, second)
+        }
+        if problem.length() > 0 {
+            return Err(error_kind("time", problem))
+        }
+        return Ok(
+            _at(
+                (_days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second) * 1000,
+                0,
+            ),
         )
     }
 

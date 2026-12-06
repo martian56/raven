@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use raven::format::format_source_with_opts;
-use raven::lock::{self, LockFile, LOCK_FILE_NAME};
+use raven::lock::{self, LOCK_FILE_NAME};
 use raven::manifest::init::{init_project, name_from_dir, InitError, ProjectKind};
 use raven::manifest::Manifest;
 use raven::ops;
@@ -374,43 +374,53 @@ fn cmd_fetch(args: &[String]) -> Result<(), String> {
         .rsplit_once('@')
         .ok_or_else(|| format!("'{}' is missing an '@<version>' suffix", spec))?;
     let gh = GithubPath::parse(path)
+        .filter(|gh| gh.subpath.is_empty())
         .ok_or_else(|| format!("'{}' is not a 'github.com/<user>/<repo>' path", path))?;
+    if !pkg::is_safe_ref(version) {
+        return Err(format!(
+            "'{}' is not a valid git tag or branch name",
+            version
+        ));
+    }
     let fetched = pkg::fetch(&gh.host, &gh.user, &gh.repo, version).map_err(|e| e.to_string())?;
     println!("{}", fetched.dir.display());
     Ok(())
 }
 
-/// Generate or validate `rv.lock` for the package in the current
-/// directory. Generates when the lock is absent or does not cover every
-/// dependency in `rv.toml`; otherwise validates the existing lock against
-/// the cache. The full install/build UX lands in later releases; this is a
-/// way to exercise resolution and validation directly.
+/// Generate, complete, or verify `rv.lock` for the current package. An
+/// existing lock that holds the whole dependency graph is verified against the
+/// cache and stripped of entries rv.toml no longer reaches; otherwise the
+/// graph is resolved and the lock rewritten. `--locked` only verifies.
 fn cmd_lock(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{}", lock_usage());
         return Ok(());
     }
-    reject_extra_args(args, "lock", &["--help", "-h"], 0)?;
-    let manifest = Manifest::load("rv.toml").map_err(|e| e.to_string())?;
-    let lock_path = std::path::Path::new(LOCK_FILE_NAME);
-
-    if lock_path.exists() {
-        let existing = LockFile::load(lock_path).map_err(|e| e.to_string())?;
-        if existing.covers(&manifest) {
-            lock::validate_lock(&existing).map_err(|e| e.to_string())?;
+    reject_extra_args(args, "lock", &["--help", "-h", "--locked"], 0)?;
+    ops::set_locked(args.iter().any(|a| a == "--locked"));
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let (outcome, report) =
+        with_fetch_progress(|| ops::install(&cwd)).map_err(|e| e.to_string())?;
+    match outcome {
+        ops::InstallOutcome::Validated => {
             println!("rv.lock is up to date and verified");
-            return Ok(());
+            for line in report.outcome_lines.iter().skip(1) {
+                println!("{}", line);
+            }
         }
+        ops::InstallOutcome::Resolved => println!(
+            "Wrote {} with {} package(s)",
+            LOCK_FILE_NAME, report.package_count
+        ),
     }
-
-    let lock = lock::resolve_and_lock(&manifest).map_err(|e| e.to_string())?;
-    lock.write(lock_path).map_err(|e| e.to_string())?;
-    println!(
-        "Wrote {} with {} package(s)",
-        LOCK_FILE_NAME,
-        lock.packages.len()
-    );
     Ok(())
+}
+
+/// Strip a `--locked` flag from `args`, turning on locked mode when present.
+fn take_locked_flag(args: &[String]) -> Vec<String> {
+    let locked = args.iter().any(|a| a == "--locked");
+    ops::set_locked(locked);
+    args.iter().filter(|a| *a != "--locked").cloned().collect()
 }
 
 /// Print a command's outcome lines, mapping its error to a non-zero exit.
@@ -429,9 +439,6 @@ fn run(result: Result<Vec<String>, String>) -> ExitCode {
     }
 }
 
-/// Append (or update) a dependency in rv.toml, then resolve and write
-/// rv.lock. Accepts `github.com/<user>/<repo>` with an optional
-/// `@<version>`; without a version a placeholder constraint is recorded.
 /// Run `f` with a fetch observer installed, printing a live line per package
 /// as it is fetched (downloaded or served from cache) and a one-line summary
 /// afterward. Used by the commands that resolve or validate dependencies.
@@ -544,7 +551,8 @@ fn cmd_install(args: &[String]) -> Result<Vec<String>, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return Ok(vec![install_usage()]);
     }
-    reject_extra_args(args, "install", &["--help", "-h"], 0)?;
+    reject_extra_args(args, "install", &["--help", "-h", "--locked"], 0)?;
+    take_locked_flag(args);
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let (_outcome, report) =
         with_fetch_progress(|| ops::install(&cwd)).map_err(|e| e.to_string())?;
@@ -569,7 +577,8 @@ fn cmd_build(args: &[String]) -> Result<Vec<String>, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return Ok(vec![build_usage()]);
     }
-    let selection = parse_package_selection(args, "build", true)?;
+    let args = take_locked_flag(args);
+    let selection = parse_package_selection(&args, "build", true)?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     if selection.all {
         let workspace = Workspace::discover(&cwd)
@@ -647,6 +656,11 @@ fn cmd_run(args: &[String]) -> ExitCode {
     let sep = args.iter().position(|a| a == "--");
     let before = sep.map(|i| &args[..i]).unwrap_or(args);
     let after = sep.map(|i| &args[i + 1..]);
+    // `--locked` is rvpm's only while it leads the arguments; after the
+    // package selection or a program argument it belongs to the program.
+    let locked_flag = before.first().map(String::as_str) == Some("--locked");
+    ops::set_locked(locked_flag);
+    let before = if locked_flag { &before[1..] } else { before };
     let rvpm_wants_help = before
         .first()
         .map(|arg| arg == "--help" || arg == "-h")
@@ -749,6 +763,8 @@ fn cmd_test(args: &[String]) -> ExitCode {
         println!("{}", test_usage());
         return ExitCode::SUCCESS;
     }
+    let owned = take_locked_flag(args);
+    let args = &owned[..];
     let mut filter: Option<String> = None;
     let mut rest: Vec<String> = Vec::new();
     let mut i = 0;
@@ -1117,7 +1133,7 @@ fn fetch_usage() -> String {
 }
 
 fn lock_usage() -> String {
-    "Usage: rvpm lock".to_string()
+    "Usage: rvpm lock [--locked]".to_string()
 }
 
 fn new_usage() -> String {
@@ -1133,7 +1149,7 @@ fn fmt_usage() -> String {
 }
 
 fn build_usage() -> String {
-    "Usage: rvpm build [-p <package> | --workspace]".to_string()
+    "Usage: rvpm build [--locked] [-p <package> | --workspace]".to_string()
 }
 
 fn dist_usage() -> String {
@@ -1152,11 +1168,11 @@ fn dist_usage() -> String {
 }
 
 fn run_usage() -> String {
-    "Usage: rvpm run [-p <package>] [command | program arguments]".to_string()
+    "Usage: rvpm run [--locked] [-p <package>] [command | program arguments]".to_string()
 }
 
 fn test_usage() -> String {
-    "Usage: rvpm test [NAME] [-p <package> | --workspace]
+    "Usage: rvpm test [NAME] [--locked] [-p <package> | --workspace]
 
 Runs `fun test_*` functions in `*_test.rv` files; with NAME, only tests whose name contains it."
         .to_string()
@@ -1175,7 +1191,7 @@ fn add_usage() -> String {
 }
 
 fn install_usage() -> String {
-    "Usage: rvpm install".to_string()
+    "Usage: rvpm install [--locked]".to_string()
 }
 
 fn update_usage() -> String {
@@ -1209,7 +1225,9 @@ fn print_usage() {
     println!();
     println!("Package arguments use the 'github.com/<user>/<repo>' form.");
     println!("For 'add', append '@<version>' to pin a git tag or branch; without it");
-    println!("a placeholder constraint is recorded.");
+    println!("the newest semver release tag is used.");
+    println!("install, build, run, test, and lock accept --locked: fail instead of");
+    println!("changing rv.lock (for CI).");
 }
 
 #[cfg(test)]

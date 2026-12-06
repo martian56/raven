@@ -1,0 +1,65 @@
+fun main() {
+    if true { // after an opening brace
+        print(1)
+    }
+    // explains print 2
+    print(2)
+    match 3 { // after match
+        case 3 { print(3) }
+        case _ { // inside an arm
+            print(0)
+        }
+    }
+    let xs = [1, // one
+        2, /* two */ 3]
+    print(add(1, /* inline */ 2))
+    if xs.len() > 0 {
+        print(4)
+    } // after if
+    else {
+        print(5)
+    }
+    let f = (x: int) => { // lambda
+        x + 1
+    }
+    let g = (x: int) => x * 2 // trailing lambda
+    let k = - -3
+    print(f(1) + g(k)) /* block */ // and line
+}
+
+// Doc for helper.
+fun helper() -> int {
+    // body note
+    return 1
+}
+
+fun add(a: int, b: int) -> int { /* sum */
+    return a + b
+    // last note
+}
+
+fun empty() { // nothing here
+}
+
+fun more() {
+    let m = {"a": 1, // first key
+        "b": 2}
+    add( // open paren
+        1, 2)
+    while false { /* never */ }
+    let r = 1 + /* mid */ 2
+    print(r)
+}
+
+enum E { // kinds
+    A, // first
+    B
+}
+
+class P { // a point
+    x: int
+    // closing note
+}
+/* a
+       b */
+/* t */

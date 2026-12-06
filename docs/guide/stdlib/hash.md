@@ -54,7 +54,7 @@ that does not matter for a non-cryptographic hash.
 |---|---|---|
 | `fnv1a(s: str)` | `int` | FNV-1a over the bytes of `s`, 64-bit variant |
 | `djb2(s: str)` | `int` | classic djb2 string hash (`hash * 33 + byte`, seed 5381) |
-| `hash_int(n: int)` | `int` | splitmix64-style bit-mix so sequential ints scatter |
+| `hash_int(n: int)` | `int` | splitmix64 finalizer so sequential ints scatter; a bijection, so distinct ints never collide |
 | `combine(seed: int, value: int)` | `int` | fold two hashes into one (boost `hash_combine`) |
 | `crc32(s: str)` | `int` | CRC-32 IEEE checksum, in `[0, 2^32)` |
 | `checksum(s: str)` | `int` | additive byte checksum; cheap and weak, change detection only |
