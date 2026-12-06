@@ -4,7 +4,7 @@
 
 use crate::ast::visit;
 use crate::ast::{
-    BinaryOp, Block, Decl, DeclKind, ElseBranch, Expr, ExprKind, File, GenericParam, Impl,
+    Arg, BinaryOp, Block, Decl, DeclKind, ElseBranch, Expr, ExprKind, File, GenericParam, Impl,
     MatchArm, Pattern, PatternKind, Stmt, StmtKind, Type, TypeKind, TypePath, TypePathSegment,
     VariantPayload,
 };
@@ -1086,17 +1086,17 @@ fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) {
         let mut end = None;
         let mut values = Vec::new();
         for a in std::mem::take(args) {
-            match a.into_named_arg() {
-                Ok((name, value, _)) if name == "sep" => sep = Some(value),
-                Ok((name, value, _)) if name == "end" => end = Some(value),
-                Ok((name, value, span)) => values.push(Expr {
+            match a.into_arg() {
+                Arg::Named(name, value, _) if name == "sep" => sep = Some(value),
+                Arg::Named(name, value, _) if name == "end" => end = Some(value),
+                Arg::Named(name, value, span) => values.push(Expr {
                     kind: ExprKind::NamedArg {
                         name,
                         value: Box::new(value),
                     },
                     span,
                 }),
-                Err(a) => values.push(a),
+                Arg::Positional(a) => values.push(a),
             }
         }
         let lit = |t: &str| Expr {

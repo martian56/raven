@@ -43,18 +43,24 @@ impl Expr {
         std::mem::replace(&mut self.kind, ExprKind::Bool(false))
     }
 
-    /// The name, value and span of a `name: value` argument; any other
-    /// expression comes back unchanged.
-    pub fn into_named_arg(self) -> Result<(String, Expr, Span), Expr> {
+    /// This expression as a call argument.
+    pub fn into_arg(self) -> Arg {
         if !matches!(self.kind, ExprKind::NamedArg { .. }) {
-            return Err(self);
+            return Arg::Positional(self);
         }
         let span = self.span.clone();
         match self.into_kind() {
-            ExprKind::NamedArg { name, value } => Ok((name, *value, span)),
+            ExprKind::NamedArg { name, value } => Arg::Named(name, *value, span),
             _ => unreachable!(),
         }
     }
+}
+
+/// A call argument: `name: value` with the argument's span, or a plain
+/// expression.
+pub enum Arg {
+    Named(String, Expr, Span),
+    Positional(Expr),
 }
 
 impl PartialEq for Expr {

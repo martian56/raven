@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use crate::ast::respan::Respan;
 use crate::ast::visit;
 use crate::ast::{
-    Block, Decl, DeclKind, Expr, ExprKind, FieldInit, Function, ImportSource, Param, Stmt,
+    Arg, Block, Decl, DeclKind, Expr, ExprKind, FieldInit, Function, ImportSource, Param, Stmt,
     StmtKind, StructField,
 };
 use crate::error::{RavenError, ResolveError};
@@ -675,9 +675,9 @@ fn construct(
     let mut base: Option<Expr> = None;
     let mut positional = 0usize;
     for a in args.drain(..) {
-        match a.into_named_arg() {
-            Ok((n, value, _)) if n == ".." => base = Some(value),
-            Ok((n, value, at)) => {
+        match a.into_arg() {
+            Arg::Named(n, value, _) if n == ".." => base = Some(value),
+            Arg::Named(n, value, at) => {
                 if !fields.iter().any(|f| f.name == n) {
                     return Err(bad(format!("`{name}` has no field `{n}`"), &at));
                 }
@@ -690,7 +690,7 @@ fn construct(
                     span: at,
                 });
             }
-            Err(a) => {
+            Arg::Positional(a) => {
                 let Some(f) = fields.get(positional) else {
                     return Err(bad(
                         format!(
@@ -788,8 +788,8 @@ fn order_args(
     let mut slots: Vec<Option<Expr>> = vec![None; params.len()];
     let mut positional = 0usize;
     for a in args.drain(..) {
-        match a.into_named_arg() {
-            Ok((name, value, at)) => {
+        match a.into_arg() {
+            Arg::Named(name, value, at) => {
                 let Some(i) = params.iter().position(|p| p.name == name) else {
                     return Err(bad(format!("`{fname}` has no parameter `{name}`"), &at));
                 };
@@ -798,7 +798,7 @@ fn order_args(
                 }
                 slots[i] = Some(value);
             }
-            Err(a) => {
+            Arg::Positional(a) => {
                 if slots.get(positional).is_some_and(|s| s.is_some()) {
                     return Err(bad(
                         format!(
