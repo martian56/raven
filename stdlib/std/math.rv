@@ -239,3 +239,38 @@ fun to_radians(deg: float) -> float {
 fun to_degrees(rad: float) -> float {
     return rad * 180.0 / pi()
 }
+
+// True when `x` is neither NaN nor infinite.
+fun is_finite(x: float) -> bool = not is_nan(x) and not is_inf(x)
+
+// Whether `a` and `b` are equal within a relative or an absolute tolerance,
+// as Python's `math.isclose`.
+fun isclose(a: float, b: float, rel_tol: float = 0.000000001, abs_tol: float = 0.0) -> bool {
+    if a == b {
+        return true
+    }
+    if not is_finite(a) or not is_finite(b) {
+        return false
+    }
+    let diff = fabs(a - b)
+    let scale = max(fabs(a), fabs(b))
+    return diff <= rel_tol * scale or diff <= abs_tol
+}
+
+// `n!` for `n` from 0 to 20; panics outside that range, where it would
+// overflow.
+fun factorial(n: int) -> int {
+    if n < 0 or n > 20 {
+        panic("factorial needs n in 0..20, got ${n}")
+    }
+    var out = 1
+    var i = 2
+    while i <= n {
+        out *= i
+        i += 1
+    }
+    return out
+}
+
+// The logarithm of `x` in `base`: `log_base(8.0, 2.0)` is 3.
+fun log_base(x: float, base: float) -> float = log(x) / log(base)

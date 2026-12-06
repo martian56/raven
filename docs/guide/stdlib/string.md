@@ -113,8 +113,26 @@ fun main() {
 
 ### `to_upper(self) -> str` and `to_lower(self) -> str`
 
-ASCII case mapping. Bytes `a`-`z` and `A`-`Z` are mapped; every other byte
-is left as is.
+Case mapping. ASCII text maps `a`-`z` and `A`-`Z` and leaves other bytes;
+text with any non-ASCII character uses the Unicode rules, so
+`"straße".to_upper()` is `"STRASSE"` and `"ÉCOLE".to_lower()` is `"école"`.
+
+### `capitalize(self) -> str` and `title(self) -> str`
+
+`capitalize` upper-cases the first character and lower-cases the rest.
+`title` does that for every word, where a word starts after any character
+that is not a letter: `"hello big-world".title()` is `"Hello Big-World"`.
+
+### `is_digit`, `is_alpha`, `is_alnum`, `is_ascii`
+
+`is_digit`, `is_alpha`, and `is_alnum` are true when the string is non-empty
+and every character is an ASCII digit, ASCII letter, or either.
+`is_ascii` is true when every byte is below 128, the empty string included.
+
+### `char_count(self) -> int`
+
+The number of characters (Unicode code points). `length` and `len` count
+bytes: `"héllo".len()` is 6 and `"héllo".char_count()` is 5.
 
 ### `trim(self) -> str`
 
@@ -170,6 +188,19 @@ fun main() {
 ```
 
 ## Searching
+
+### `find(self, needle: str) -> Option[int]` and `rfind(self, needle: str) -> Option[int]`
+
+The byte index of the first (or last) occurrence of `needle`, or `None` when
+it is absent. These are `index_of` and `last_index_of` with an `Option`
+instead of `-1`.
+
+```rust
+fun main() {
+    print("key=value".find("=")) // Some(3)
+    print("key=value".find("#")) // None
+}
+```
 
 ### `index_of(self, needle: str) -> int`
 
@@ -256,6 +287,34 @@ fun main() {
     for p in "a,b,c".split(",") {
         print(p) // a, then b, c
     }
+}
+```
+
+### `splitn(self, sep: str, limit: int) -> list[str]` and `rsplit(self, sep: str, limit: int) -> list[str]`
+
+Split into at most `limit` pieces, the last piece keeping the rest. `splitn`
+works from the left and `rsplit` from the right. A `limit` below 1 splits on
+every separator, like `split`.
+
+### `partition(self, sep: str) -> (str, str, str)` and `rpartition(self, sep: str) -> (str, str, str)`
+
+Split at the first (or last) `sep` into `(before, sep, after)`, as in Python.
+When `sep` is absent, `partition` returns `(self, "", "")` and `rpartition`
+returns `("", "", self)`.
+
+### `strip_prefix`, `strip_suffix`, `remove_prefix`, `remove_suffix`
+
+`strip_prefix(p)` is the rest after `p`, or `None` when the string does not
+start with `p`; `strip_suffix` is the same at the end. `remove_prefix` and
+`remove_suffix` return the string unchanged instead of `None`.
+
+```rust
+fun main() {
+    print("a.b.c".splitn(".", 2)) // ["a", "b.c"]
+    print("a.b.c".rsplit(".", 2)) // ["a.b", "c"]
+    print("k=v=w".partition("=")) // ("k", "=", "v=w")
+    print("v1.2".strip_prefix("v")) // Some("1.2")
+    print("a.rv".remove_suffix(".py")) // a.rv
 }
 ```
 

@@ -1630,6 +1630,42 @@ pub extern "C" fn raven_str_first_char(s: *const object::String) -> u32 {
         .map_or(0, |c| c as u32)
 }
 
+/// `s` in upper case by the Unicode case rules.
+#[no_mangle]
+pub extern "C" fn raven_str_to_upper(s: *const object::String) -> *mut object::String {
+    let out = env_name(s).map(str::to_uppercase).unwrap_or_default();
+    object::raven_string_from_bytes(out.as_ptr(), out.len())
+}
+
+/// `s` in lower case by the Unicode case rules.
+#[no_mangle]
+pub extern "C" fn raven_str_to_lower(s: *const object::String) -> *mut object::String {
+    let out = env_name(s).map(str::to_lowercase).unwrap_or_default();
+    object::raven_string_from_bytes(out.as_ptr(), out.len())
+}
+
+/// The IEEE 754 bits of `x` as a 64-bit double.
+#[no_mangle]
+pub extern "C" fn raven_f64_to_bits(x: f64) -> i64 {
+    x.to_bits() as i64
+}
+
+#[no_mangle]
+pub extern "C" fn raven_f64_from_bits(bits: i64) -> f64 {
+    f64::from_bits(bits as u64)
+}
+
+/// The IEEE 754 bits of `x` rounded to a 32-bit float.
+#[no_mangle]
+pub extern "C" fn raven_f32_to_bits(x: f64) -> i64 {
+    (x as f32).to_bits() as i64
+}
+
+#[no_mangle]
+pub extern "C" fn raven_f32_from_bits(bits: i64) -> f64 {
+    f32::from_bits(bits as u32) as f64
+}
+
 /// Sleep the current thread for `ms` milliseconds. A negative value is
 /// treated as zero.
 #[no_mangle]
@@ -2630,6 +2666,33 @@ fn encode_bytes_list<'a>(elems: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
         out.extend_from_slice(e);
     }
     out
+}
+
+/// The byte span of the first match at or after byte `from`, packed as
+/// `start << 32 | end`, or -1 when there is none.
+#[no_mangle]
+pub extern "C" fn raven_regex_find_span(id: i64, text: *const object::String, from: i64) -> i64 {
+    let text = string_bytes(text);
+    let from = (from.max(0) as usize).min(text.len());
+    let registry = regex_registry().lock().unwrap();
+    registry
+        .get(&id)
+        .and_then(|re| re.find_at(text, from))
+        .map_or(-1, |m| ((m.start() as i64) << 32) | m.end() as i64)
+}
+
+/// The names of the pattern's capture groups in group order, encoded like
+/// `raven_regex_captures`. An unnamed group has the empty name.
+#[no_mangle]
+pub extern "C" fn raven_regex_capture_names(id: i64) -> *mut object::String {
+    let value: Vec<u8> = {
+        let registry = regex_registry().lock().unwrap();
+        registry
+            .get(&id)
+            .map(|re| encode_bytes_list(re.capture_names().map(|n| n.unwrap_or("").as_bytes())))
+            .unwrap_or_default()
+    };
+    object::raven_string_from_bytes(value.as_ptr(), value.len())
 }
 
 /// The capture groups of the first match of the compiled pattern `id` in

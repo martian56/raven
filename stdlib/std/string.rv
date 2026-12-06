@@ -16,6 +16,8 @@ fun digit_to_float(d: int) -> float {
 
 extern "C" {
     fun raven_float_fixed(x: float, places: int) -> str
+    fun raven_str_to_upper(s: str) -> str
+    fun raven_str_to_lower(s: str) -> str
 }
 
 // `"${x:.2}"`: `x` with exactly `places` decimals.
@@ -146,7 +148,12 @@ impl str {
 
     fun strip(self) -> str = self.trim()
 
+    // Upper case. ASCII text is mapped here; other text uses the Unicode
+    // rules, so "straße" becomes "STRASSE".
     fun to_upper(self) -> str {
+        if not self.is_ascii() {
+            return raven_str_to_upper(self)
+        }
         let n = __str_len(self)
         let out: list[str] = []
         var i = 0
@@ -167,6 +174,9 @@ impl str {
     }
 
     fun to_lower(self) -> str {
+        if not self.is_ascii() {
+            return raven_str_to_lower(self)
+        }
         let n = __str_len(self)
         let out: list[str] = []
         var i = 0
@@ -182,6 +192,194 @@ impl str {
                 out.push(__str_from_byte(b))
             }
             i = i + 1
+        }
+        return "".join(out)
+    }
+
+    // True when every byte is ASCII (the empty string included).
+    fun is_ascii(self) -> bool {
+        let n = __str_len(self)
+        var i = 0
+        while i < n {
+            if __str_byte_at(self, i) >= 128 {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    // Byte index of the first occurrence of `needle`, or None when absent.
+    // `index_of` is the same but returns -1.
+    fun find(self, needle: str) -> Option[int] {
+        let i = self.index_of(needle)
+        return Some(i) if i >= 0 else None
+    }
+
+    // Byte index of the last occurrence of `needle`, or None when absent.
+    fun rfind(self, needle: str) -> Option[int] {
+        let i = self.last_index_of(needle)
+        return Some(i) if i >= 0 else None
+    }
+
+    // Split on `sep` at most `limit - 1` times from the left, so there are at
+    // most `limit` pieces; the last piece keeps the rest. A `limit` below 1
+    // means no limit.
+    fun splitn(self, sep: str, limit: int) -> list[str] {
+        if limit < 1 or __str_len(sep) == 0 {
+            return self.split(sep)
+        }
+        let out: list[str] = []
+        var rest = self
+        while out.len() < limit - 1 {
+            let i = rest.index_of(sep)
+            if i < 0 {
+                break
+            }
+            out.push(__str_substring(rest, 0, i))
+            rest = __str_substring(rest, i + __str_len(sep), __str_len(rest))
+        }
+        out.push(rest)
+        return out
+    }
+
+    // Like `splitn`, splitting from the right: `"a.b.c".rsplit(".", 2)` is
+    // `["a.b", "c"]`.
+    fun rsplit(self, sep: str, limit: int) -> list[str] {
+        if limit < 1 or __str_len(sep) == 0 {
+            return self.split(sep)
+        }
+        let out: list[str] = []
+        var rest = self
+        while out.len() < limit - 1 {
+            let i = rest.last_index_of(sep)
+            if i < 0 {
+                break
+            }
+            out.push(__str_substring(rest, i + __str_len(sep), __str_len(rest)))
+            rest = __str_substring(rest, 0, i)
+        }
+        out.push(rest)
+        out.reverse()
+        return out
+    }
+
+    // Split at the first `sep`: (before, sep, after), or (self, "", "") when
+    // `sep` is absent, as in Python.
+    fun partition(self, sep: str) -> (str, str, str) {
+        let i = self.index_of(sep)
+        if i < 0 or __str_len(sep) == 0 {
+            return (self, "", "")
+        }
+        let after = __str_substring(self, i + __str_len(sep), __str_len(self))
+        return (__str_substring(self, 0, i), sep, after)
+    }
+
+    // Split at the last `sep`: (before, sep, after), or ("", "", self).
+    fun rpartition(self, sep: str) -> (str, str, str) {
+        let i = self.last_index_of(sep)
+        if i < 0 or __str_len(sep) == 0 {
+            return ("", "", self)
+        }
+        let after = __str_substring(self, i + __str_len(sep), __str_len(self))
+        return (__str_substring(self, 0, i), sep, after)
+    }
+
+    // The rest after `prefix`, or None when the string does not start with it.
+    fun strip_prefix(self, prefix: str) -> Option[str] {
+        if self.starts_with(prefix) {
+            return Some(__str_substring(self, __str_len(prefix), __str_len(self)))
+        }
+        return None
+    }
+
+    // The part before `suffix`, or None when the string does not end with it.
+    fun strip_suffix(self, suffix: str) -> Option[str] {
+        if self.ends_with(suffix) {
+            return Some(__str_substring(self, 0, __str_len(self) - __str_len(suffix)))
+        }
+        return None
+    }
+
+    // Python's `removeprefix`: the string without `prefix`, or unchanged.
+    fun remove_prefix(self, prefix: str) -> str = self.strip_prefix(prefix).unwrap_or(self)
+
+    fun remove_suffix(self, suffix: str) -> str = self.strip_suffix(suffix).unwrap_or(self)
+
+    // True when the string is non-empty and every character is an ASCII digit.
+    fun is_digit(self) -> bool = self._all_bytes(48, 57, 48, 57)
+
+    // True when the string is non-empty and every character is an ASCII letter.
+    fun is_alpha(self) -> bool = self._all_bytes(65, 90, 97, 122)
+
+    // True when the string is non-empty and every character is an ASCII
+    // letter or digit.
+    fun is_alnum(self) -> bool {
+        let n = __str_len(self)
+        if n == 0 {
+            return false
+        }
+        var i = 0
+        while i < n {
+            let b = __str_byte_at(self, i)
+            if not ((b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    fun _all_bytes(self, lo1: int, hi1: int, lo2: int, hi2: int) -> bool {
+        let n = __str_len(self)
+        if n == 0 {
+            return false
+        }
+        var i = 0
+        while i < n {
+            let b = __str_byte_at(self, i)
+            if not ((b >= lo1 and b <= hi1) or (b >= lo2 and b <= hi2)) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    // The number of characters (Unicode code points); `len` counts bytes.
+    fun char_count(self) -> int {
+        let n = __str_len(self)
+        var count = 0
+        var i = 0
+        while i < n {
+            if (__str_byte_at(self, i) & 192) != 128 {
+                count += 1
+            }
+            i += 1
+        }
+        return count
+    }
+
+    // The first character upper case and the rest lower case.
+    fun capitalize(self) -> str {
+        let cs = self.chars()
+        if cs.len() == 0 {
+            return ""
+        }
+        return cs[0].to_upper() + "".join(cs.slice(1, cs.len())).to_lower()
+    }
+
+    // Each word's first letter upper case and its other letters lower case. A
+    // word starts after any character that is not a letter.
+    fun title(self) -> str {
+        let out: list[str] = []
+        var in_word = false
+        for c in self.chars() {
+            let up = c.to_upper()
+            let low = c.to_lower()
+            let letter = up != low
+            out.push(low if in_word else up)
+            in_word = letter
         }
         return "".join(out)
     }

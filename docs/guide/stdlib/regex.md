@@ -157,6 +157,40 @@ fun main() {
 }
 ```
 
+### `capture_names(self) -> list[str]` and `named_captures(self, text: str) -> dict[str, str]`
+
+`capture_names` lists each group's name in order, `""` for group 0 and for an
+unnamed group. `named_captures` maps each named group of the first match to
+its text (`""` when an optional group did not match); no match gives an empty
+dict.
+
+```rust
+from std.regex import compile
+
+fun main() {
+    let re = compile("(?P<key>[a-z]+)=(?P<val>[0-9]+)").unwrap()
+    print(re.named_captures("cost=42")) // {"key": "cost", "val": "42"}
+    re.free()
+}
+```
+
+## Match positions
+
+`find_span(text)` returns the byte range `(start, end)` of the first match, or
+`None`. `find_span_at(text, from)` starts looking at byte `from`, and
+`find_all_spans(text)` returns the range of every non-overlapping match.
+
+```rust
+from std.regex import compile
+
+fun main() {
+    let re = compile("[0-9]+").unwrap()
+    print(re.find_span("ab 12 c")) // Some((3, 5))
+    print(re.find_all_spans("1 22 333")) // [(0, 1), (2, 4), (5, 8)]
+    re.free()
+}
+```
+
 ## Replacing
 
 ### `replace_all(self, text: str, repl: str) -> str`
