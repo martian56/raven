@@ -423,10 +423,7 @@ fn walk_expr_inner(
                     walk_type(g, scope, map)?;
                 }
             } else {
-                return Err(RavenError::resolve(
-                    ResolveError::UnresolvedName(name.clone()),
-                    expr.span.clone(),
-                ));
+                return Err(unresolved(name, &expr.span, false));
             }
         }
         ExprKind::StructLit {
@@ -697,12 +694,9 @@ fn walk_type_path(
         return Ok(());
     }
 
-    let entry = scope.lookup(&head.name).ok_or_else(|| {
-        RavenError::resolve(
-            ResolveError::UnresolvedName(head.name.clone()),
-            head.span.clone(),
-        )
-    })?;
+    let entry = scope
+        .lookup(&head.name)
+        .ok_or_else(|| unresolved(&head.name, &head.span, true))?;
     let binding = entry.binding.clone();
     // A module-qualified type name (`net.TcpStream`) is not supported: a module
     // alias names no type. Report it here with a pointer to the selector import,
@@ -732,6 +726,33 @@ fn walk_type_path(
 
 /// Builtin type names known to the resolver. These bypass scope
 /// lookup; the type checker assigns them their concrete meaning.
+/// `cannot find name`, with a hint when `name` is a Python spelling.
+fn unresolved(name: &str, span: &crate::span::Span, in_type: bool) -> RavenError {
+    let err = RavenError::resolve(ResolveError::UnresolvedName(name.to_string()), span.clone());
+    match foreign_hint(name, in_type) {
+        Some(h) => err.with_hint(h),
+        None => err,
+    }
+}
+
+/// Canned hints for names Python programmers reach for.
+fn foreign_hint(name: &str, in_type: bool) -> Option<&'static str> {
+    Some(match name {
+        "None" if in_type => "leave out `-> None`: a function without `->` returns nothing",
+        "nil" | "null" | "NULL" => "Raven writes the empty option as `None`",
+        "pass" => "an empty block is just `{}`; `pass` is not needed",
+        "global" | "nonlocal" => {
+            "not needed in Raven: a function can assign a module-level `var` directly"
+        }
+        "del" => "Raven has no `del`; remove an item with the collection's `remove` method",
+        "try" | "except" | "finally" | "raise" => {
+            "Raven has no exceptions: return a `Result` and handle it with `?` or `match`"
+        }
+        "await" => "Raven has no `async`; run work concurrently with `spawn` and channels",
+        _ => return None,
+    })
+}
+
 fn is_builtin_type_name(name: &str) -> bool {
     matches!(
         name,

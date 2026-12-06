@@ -800,12 +800,26 @@ impl Lexer {
                     self.make_span(start, line, col),
                 ))
             }
-            Some(_) => Err(self.err(
-                LexError::InvalidCharLit("must contain exactly one character".into()),
-                start,
-                line,
-                col,
-            )),
+            Some(_) => {
+                let rest: String = self.source[self.pos..]
+                    .chars()
+                    .take_while(|c| *c != '\'' && *c != '\n')
+                    .collect();
+                let closed = self.source[self.pos + rest.len()..].starts_with('\'');
+                let e = self.err(
+                    LexError::InvalidCharLit("must contain exactly one character".into()),
+                    start,
+                    line,
+                    col,
+                );
+                Err(if closed {
+                    e.with_hint(format!(
+                        "strings use double quotes in Raven: \"{value}{rest}\""
+                    ))
+                } else {
+                    e
+                })
+            }
             None => Err(self.err(
                 LexError::InvalidCharLit("unterminated".into()),
                 start,
@@ -1160,7 +1174,12 @@ impl Lexer {
             }
             other => {
                 self.bump();
-                Err(self.err(LexError::UnexpectedChar(other), start, line, col))
+                let e = self.err(LexError::UnexpectedChar(other), start, line, col);
+                Err(if other == '#' {
+                    e.with_hint("comments start with `//` in Raven")
+                } else {
+                    e
+                })
             }
         }
     }

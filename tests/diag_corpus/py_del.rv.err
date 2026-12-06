@@ -1,0 +1,7 @@
+error: cannot find `del` in scope
+  ┌─ py_del.rv:3:5
+  │
+3 │     del d["a"]
+  │     ^^^
+  │
+  help: Raven has no `del`; remove an item with the collection's `remove` method

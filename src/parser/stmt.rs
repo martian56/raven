@@ -23,6 +23,12 @@ impl Parser {
             }
             TokenKind::Const => Err(self.legacy("`const`", "declare it with `let`")),
             TokenKind::Identifier(w)
+                if w == "try"
+                    && matches!(self.peek_kind_at(1), TokenKind::LBrace | TokenKind::Colon) =>
+            {
+                Err(self.try_block_error())
+            }
+            TokenKind::Identifier(w)
                 if w == "assert"
                     && !matches!(
                         self.peek_kind_at(1),
@@ -310,8 +316,19 @@ impl Parser {
         }
     }
 
+    /// `try { } except { }`. Recovery skips the `try` block; an `except`
+    /// clause after it parses as a name and a block, so it adds no error.
+    fn try_block_error(&self) -> RavenError {
+        self.custom("Raven has no exceptions: return a `Result` and handle it with `?` or `match`")
+    }
+
     fn parse_expr_or_assign_stmt(&mut self) -> ParseResult<Stmt> {
         let expr = self.parse_expr()?;
+        if matches!(self.peek_kind(), TokenKind::Comma) && self.eq_later_on_line() {
+            return Err(self.custom(
+                "Raven unpacks with a tuple: `let (a, b) = ...` for new names, or `(a, b) = ...` to assign",
+            ));
+        }
         let op = match self.peek_kind() {
             TokenKind::Eq => Some(AssignOp::Assign),
             TokenKind::PlusEq => Some(AssignOp::Add),
@@ -343,6 +360,11 @@ impl Parser {
         self.advance();
         self.skip_newlines();
         let value = self.parse_expr()?;
+        if matches!(self.peek_kind(), TokenKind::Eq) {
+            return Err(
+                self.custom("assignments do not chain in Raven; assign each name on its own line")
+            );
+        }
         let span = merge_spans(&expr.span, &value.span);
         Ok(Stmt {
             kind: StmtKind::Assign {
@@ -352,6 +374,29 @@ impl Parser {
             },
             span,
         })
+    }
+}
+
+impl Parser {
+    /// An `=` ahead on this line outside any brackets.
+    fn eq_later_on_line(&self) -> bool {
+        let mut depth = 0i32;
+        let mut i = 0;
+        loop {
+            match self.peek_kind_at(i) {
+                TokenKind::Newline | TokenKind::Semi | TokenKind::Eof => return false,
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return false;
+                    }
+                }
+                TokenKind::Eq if depth == 0 => return true,
+                _ => {}
+            }
+            i += 1;
+        }
     }
 }
 

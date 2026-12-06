@@ -1,0 +1,4 @@
+@cache
+fun f() -> int = 1
+
+fun main() {}

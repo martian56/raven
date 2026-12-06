@@ -1,0 +1,5 @@
+fun f() -> int? {
+    return nil
+}
+
+fun main() {}

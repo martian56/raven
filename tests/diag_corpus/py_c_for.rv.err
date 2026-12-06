@@ -1,0 +1,5 @@
+error: Raven has no C-style `for`; write `for i in range(0, n) { ... }`
+  ┌─ py_c_for.rv:2:5
+  │
+2 │     for (i = 0; i < 3; i++) {
+  │     ^^^

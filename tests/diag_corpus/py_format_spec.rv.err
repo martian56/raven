@@ -1,0 +1,5 @@
+error: `${n:,}` uses a format spec Raven does not support; specs set fill, alignment, width and precision, as in `${x:>8}` or `${x:.2}`
+  ┌─ py_format_spec.rv:3:11
+  │
+3 │     print("${n:,}")
+  │           ^^^^^^^^

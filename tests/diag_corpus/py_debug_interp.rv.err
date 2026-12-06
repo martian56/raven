@@ -1,0 +1,5 @@
+error: `${n=}` is Python's debug form; write `n=${n}`
+  ┌─ py_debug_interp.rv:3:11
+  │
+3 │     print("${n=}")
+  │           ^^^^^^^

@@ -1,0 +1,7 @@
+error: cannot find `global` in scope
+  ┌─ py_global.rv:4:5
+  │
+4 │     global counter
+  │     ^^^^^^
+  │
+  help: not needed in Raven: a function can assign a module-level `var` directly

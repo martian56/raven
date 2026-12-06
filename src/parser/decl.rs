@@ -59,6 +59,26 @@ impl Parser {
         {
             self.advance();
         }
+        if self.peek_word("def") && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) {
+            return Err(self.python_form("`def`", "write `fun`"));
+        }
+        if self.peek_word("async") {
+            return Err(self
+                .custom("Raven has no `async`; run work concurrently with `spawn` and channels"));
+        }
+        if matches!(self.peek_kind(), TokenKind::Identifier(_))
+            && matches!(
+                self.peek_kind_at(1),
+                TokenKind::LParen | TokenKind::Dot | TokenKind::Eq
+            )
+        {
+            let hint = if matches!(self.peek_kind_at(1), TokenKind::Eq) {
+                "declare a module variable with `let name = ...` or `var name = ...`"
+            } else {
+                "statements run inside a function: put this in `fun main() { ... }`"
+            };
+            return Err(self.unexpected("top level item").with_hint(hint));
+        }
         if self.peek_word("class") && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) {
             return self.parse_class_decl(derives, repr_c);
         }
@@ -132,7 +152,8 @@ impl Parser {
                     "unknown attribute `@{other}`, expected `@derive` or `@repr`"
                 )),
                 name_span,
-            )),
+            )
+            .with_hint("Raven has no decorators; call the wrapping function directly")),
         }
     }
 
@@ -197,6 +218,7 @@ impl Parser {
                 let s = self.peek().span.clone();
                 (FunctionBody::None, s)
             }
+            TokenKind::Colon => return Err(self.colon_block(&format!("fun {name}() {{ ... }}"))),
             _ => return Err(self.unexpected("function body")),
         };
 
@@ -286,6 +308,15 @@ impl Parser {
         loop {
             self.skip_newlines();
             let (name, name_span) = self.expect_ident("parameter name")?;
+            if matches!(
+                self.peek_kind(),
+                TokenKind::RParen | TokenKind::Comma | TokenKind::Eq
+            ) {
+                return Err(RavenError::parse(
+                    ParseError::Custom(format!("parameter `{name}` needs a type: `{name}: int`")),
+                    name_span,
+                ));
+            }
             self.expect(&TokenKind::Colon, "`:`")?;
             let ty = self.parse_type()?;
             let span = merge_spans(&name_span, &ty.span);
@@ -635,7 +666,16 @@ impl Parser {
                 }
                 Ok((ImportSource::Std(parts), span))
             }
-            _ => Err(self.unexpected("import path")),
+            TokenKind::Identifier(ref n)
+                if crate::resolve::STDLIB_MODULES.contains(&n.as_str()) =>
+            {
+                Err(self.custom(format!(
+                    "standard library modules live under `std`: write `std.{n}`"
+                )))
+            }
+            _ => Err(self.unexpected("import path").with_hint(
+                "import a standard module as `std.name`, or a local file as \"./name\"",
+            )),
         }
     }
 
@@ -647,6 +687,18 @@ impl Parser {
         let start = self.advance().span;
         let (name, name_span) = self.expect_ident("class name")?;
         let generics = self.parse_generic_params_opt()?;
+        if matches!(self.peek_kind(), TokenKind::LParen) {
+            let base = match self.peek_kind_at(1) {
+                TokenKind::Identifier(b) => b.clone(),
+                _ => "Base".into(),
+            };
+            return Err(self.python_form(
+                &format!("`class {name}({base})`"),
+                &format!(
+                    "a class lists what it extends after a colon: `class {name}: {base} {{ ... }}`"
+                ),
+            ));
+        }
         let mut traits = Vec::new();
         if self.eat(&TokenKind::Colon) {
             loop {
@@ -663,6 +715,9 @@ impl Parser {
         while !matches!(self.peek_kind(), TokenKind::RBrace) {
             if self.peek_word("pub") {
                 self.advance();
+            }
+            if self.peek_word("def") && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) {
+                return Err(self.python_form("`def`", "write `fun`"));
             }
             if matches!(self.peek_kind(), TokenKind::Fun) {
                 methods.push(self.parse_function(false)?);

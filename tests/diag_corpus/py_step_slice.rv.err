@@ -1,0 +1,5 @@
+error: Raven slices have no step; reverse a list with `xs.reversed()`
+  ┌─ py_step_slice.rv:3:14
+  │
+3 │     print(xs[::-1])
+  │              ^^

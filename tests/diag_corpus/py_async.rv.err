@@ -1,0 +1,5 @@
+error: Raven has no `async`; run work concurrently with `spawn` and channels
+  ┌─ py_async.rv:1:1
+  │
+1 │ async fun f() {}
+  │ ^^^^^

@@ -1,0 +1,7 @@
+error: unknown attribute `@cache`, expected `@derive` or `@repr`
+  ┌─ py_decorator.rv:1:2
+  │
+1 │ @cache
+  │  ^^^^^
+  │
+  help: Raven has no decorators; call the wrapping function directly

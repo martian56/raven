@@ -619,6 +619,21 @@ impl Parser {
         )
     }
 
+    /// A `:` where a Python block would start.
+    pub(crate) fn colon_block(&self, example: &str) -> RavenError {
+        RavenError::parse(
+            ParseError::Custom(format!(
+                "Raven blocks use braces, not `:` and indentation: write `{example}`"
+            )),
+            self.peek().span.clone(),
+        )
+    }
+
+    /// An error at the current token with a plain message.
+    pub(crate) fn custom(&self, msg: impl Into<String>) -> RavenError {
+        RavenError::parse(ParseError::Custom(msg.into()), self.peek().span.clone())
+    }
+
     /// A Python spelling Raven writes differently: name both.
     pub(crate) fn python_form(&self, python: &str, raven: &str) -> RavenError {
         RavenError::parse(

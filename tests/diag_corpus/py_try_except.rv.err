@@ -1,0 +1,5 @@
+error: Raven has no exceptions: return a `Result` and handle it with `?` or `match`
+  ┌─ py_try_except.rv:2:5
+  │
+2 │     try {
+  │     ^^^

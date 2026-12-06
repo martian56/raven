@@ -1,0 +1,11 @@
+error: named arguments use `:` in Raven: write `end: ""`
+  ┌─ py_keyword_args.rv:6:19
+  │
+6 │     print("x", end="")
+  │                   ^
+
+error: named arguments use `:` in Raven: write `greeting: "yo"`
+  ┌─ py_keyword_args.rv:7:24
+  │
+7 │     greet("a", greeting="yo")
+  │                        ^

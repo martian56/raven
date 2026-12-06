@@ -1,0 +1,5 @@
+error: `is` is Python; in Raven compare with `==`, or test an option with `x.is_none()`
+  ┌─ py_is_none.rv:3:10
+  │
+3 │     if x is None {
+  │          ^^

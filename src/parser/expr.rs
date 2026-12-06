@@ -283,6 +283,17 @@ impl Parser {
 
     fn parse_comparison(&mut self) -> ParseResult<Expr> {
         let lhs = self.parse_bit_or()?;
+        if self.peek_word("is")
+            && matches!(
+                self.peek_kind_at(1),
+                TokenKind::Identifier(_) | TokenKind::True | TokenKind::False
+            )
+        {
+            return Err(self.python_form(
+                "`is`",
+                "compare with `==`, or test an option with `x.is_none()`",
+            ));
+        }
         self.skip_newlines_at_continuation();
         let member = if matches!(self.peek_kind(), TokenKind::In) {
             Some(BinaryOp::In)
@@ -678,6 +689,11 @@ impl Parser {
                     if matches!(self.peek_kind(), TokenKind::Colon) {
                         return Err(self.python_form("a `[:b]` slice", "write `xs[..b]`"));
                     }
+                    if matches!(self.peek_kind(), TokenKind::ColonColon) {
+                        return Err(self.custom(
+                            "Raven slices have no step; reverse a list with `xs.reversed()`",
+                        ));
+                    }
                     let index = self.parse_expr()?;
                     self.skip_newlines();
                     if matches!(self.peek_kind(), TokenKind::Colon) {
@@ -739,6 +755,10 @@ impl Parser {
                         span,
                     });
                 } else if matches!(self.peek_kind(), TokenKind::Identifier(_))
+                    && matches!(self.peek_kind_at(1), TokenKind::Eq)
+                {
+                    return Err(self.keyword_arg_error());
+                } else if matches!(self.peek_kind(), TokenKind::Identifier(_))
                     && matches!(self.peek_kind_at(1), TokenKind::Colon)
                 {
                     let (name, start) = self.expect_ident("argument name")?;
@@ -768,6 +788,30 @@ impl Parser {
         }
         let rparen = self.expect(&TokenKind::RParen, "`)`")?;
         Ok((args, rparen.span))
+    }
+
+    /// `name=value` in a call: Raven spells keyword arguments `name: value`.
+    fn keyword_arg_error(&mut self) -> RavenError {
+        let TokenKind::Identifier(name) = self.peek_kind().clone() else {
+            unreachable!()
+        };
+        let value = match self.peek_kind_at(2) {
+            TokenKind::StringLit(s) if !s.contains(['"', '\\', '$']) => format!("\"{s}\""),
+            TokenKind::IntLit(n) => n.to_string(),
+            TokenKind::True => "true".into(),
+            TokenKind::False => "false".into(),
+            TokenKind::Identifier(v) => v.clone(),
+            _ => "...".into(),
+        };
+        let value = if matches!(self.peek_kind_at(3), TokenKind::Comma | TokenKind::RParen) {
+            value
+        } else {
+            "...".into()
+        };
+        self.advance();
+        self.custom(format!(
+            "named arguments use `:` in Raven: write `{name}: {value}`"
+        ))
     }
 
     fn parse_primary(&mut self) -> ParseResult<Expr> {
@@ -815,6 +859,11 @@ impl Parser {
             }
             TokenKind::StringLit(s) => {
                 self.advance();
+                if matches!(self.peek_kind(), TokenKind::StringLit(_)) {
+                    return Err(self.custom(
+                        "adjacent strings do not join in Raven; combine them with `+` or write one literal",
+                    ));
+                }
                 self.string_literal_expr(s, tok.span)
             }
             TokenKind::BlockStringLit(s) => {
@@ -879,6 +928,38 @@ impl Parser {
                     "an `f\"...\"` string",
                     "every string interpolates: write \"${x}\"",
                 ))
+            }
+            TokenKind::Identifier(w)
+                if matches!(w.as_str(), "r" | "b" | "rb" | "br")
+                    && matches!(self.peek_kind_at(1), TokenKind::StringLit(_))
+                    && self.peek_at(1).span.start == tok.span.end =>
+            {
+                Err(self.custom(format!(
+                    "Raven has no `{w}\"...\"` strings; a block string `\"\"\"...\"\"\"` keeps backslashes as written"
+                )))
+            }
+            TokenKind::Identifier(w)
+                if w == "lambda"
+                    && matches!(
+                        self.peek_kind_at(1),
+                        TokenKind::Identifier(_) | TokenKind::Colon
+                    ) =>
+            {
+                let mut params = Vec::new();
+                let mut i = 1;
+                while let TokenKind::Identifier(p) = self.peek_kind_at(i) {
+                    params.push(p.clone());
+                    i += 1;
+                    if !matches!(self.peek_kind_at(i), TokenKind::Comma) {
+                        break;
+                    }
+                    i += 1;
+                }
+                let head = match params.len() {
+                    1 => params[0].clone(),
+                    _ => format!("({})", params.join(", ")),
+                };
+                Err(self.python_form("`lambda`", &format!("write `{head} => ...`")))
             }
             TokenKind::Identifier(_) => self.parse_ident_primary(),
             _ => Err(self.unexpected("expression")),
@@ -1681,6 +1762,11 @@ impl Parser {
     }
 
     fn parse_for(&mut self) -> ParseResult<Expr> {
+        if self.is_c_style_for() {
+            return Err(
+                self.custom("Raven has no C-style `for`; write `for i in range(0, n) { ... }`")
+            );
+        }
         let f = self.advance();
         let mut pattern = self.parse_pattern()?;
         // `for i, x in ...` without parentheses, as in Python.
@@ -1714,6 +1800,30 @@ impl Parser {
 
     // ----- blocks -----
 
+    /// `for (init; cond; step)`: a `;` inside the parentheses after `for`.
+    fn is_c_style_for(&self) -> bool {
+        if !matches!(self.peek_kind_at(1), TokenKind::LParen) {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut i = 1;
+        loop {
+            match self.peek_kind_at(i) {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return false;
+                    }
+                }
+                TokenKind::Semi if depth == 1 => return true,
+                TokenKind::Eof | TokenKind::LBrace => return false,
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
     /// Parse a `{...}` block expression.
     pub(crate) fn parse_block(&mut self) -> ParseResult<Block> {
         let saved = std::mem::replace(&mut self.group_depth, 0);
@@ -1723,6 +1833,9 @@ impl Parser {
     }
 
     fn parse_block_inner(&mut self) -> ParseResult<Block> {
+        if matches!(self.peek_kind(), TokenKind::Colon) {
+            return Err(self.colon_block("{ ... }"));
+        }
         let lb = self.expect(&TokenKind::LBrace, "`{`")?;
         self.skip_separators();
         let (stmts, trailing) = self.parse_block_body_until_rbrace()?;
@@ -2151,13 +2264,19 @@ fn parse_interpolation_snippet(
     let expr = parser.parse_expr().map_err(|e| reanchor(e, span))?;
     parser.skip_newlines();
     if !parser.is_at_end() {
-        return Err(RavenError::parse(
-            ParseError::Custom(format!(
-                "`${{{}}}` interpolation must contain a single expression",
-                snippet.trim()
-            )),
-            span.clone(),
-        ));
+        let snippet = snippet.trim();
+        let msg = match parser.peek_kind() {
+            TokenKind::Colon => format!(
+                "`${{{snippet}}}` uses a format spec Raven does not support; \
+                 specs set fill, alignment, width and precision, as in `${{x:>8}}` or `${{x:.2}}`"
+            ),
+            TokenKind::Eq if matches!(parser.peek_kind_at(1), TokenKind::Eof) => {
+                let name = snippet.trim_end_matches('=').trim();
+                format!("`${{{snippet}}}` is Python's debug form; write `{name}=${{{name}}}`")
+            }
+            _ => format!("`${{{snippet}}}` interpolation must contain a single expression"),
+        };
+        return Err(RavenError::parse(ParseError::Custom(msg), span.clone()));
     }
     // A fragment can itself hold a nested interpolation, so fold in the def-sites
     // the inner parser collected as well.
