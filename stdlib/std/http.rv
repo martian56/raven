@@ -80,7 +80,7 @@ fun _collect(id: int, ctx: str) -> Result[HttpResponse, Error] {
     if id == 0 {
         return Err(http_error(ctx))
     }
-    if raven_http_last_error().length() > 0 {
+    if raven_http_last_error().byte_len() > 0 {
         return Err(http_error(ctx))
     }
     let resp = HttpResponse(
@@ -152,7 +152,7 @@ fun stream(
     if id == 0 {
         return Err(http_error(method))
     }
-    if raven_http_last_error().length() > 0 {
+    if raven_http_last_error().byte_len() > 0 {
         return Err(http_error(method))
     }
     return Ok(
@@ -171,7 +171,7 @@ impl HttpStream {
     // is an Err. One read at a time per stream.
     fun read_chunk(self) -> Result[str, Error] {
         let chunk = raven_http_stream_read(self.id)
-        if chunk.length() == 0 and raven_http_last_error().length() > 0 {
+        if chunk.byte_len() == 0 and raven_http_last_error().byte_len() > 0 {
             return Err(http_error("stream read"))
         }
         return Ok(chunk)
@@ -304,11 +304,11 @@ impl Request {
     fun query_all(self, name: str) -> list[str] {
         let out: list[str] = []
         for pair in self.query_string().split("&") {
-            if pair.length() > 0 {
-                let eq = pair.index_of("=")
-                let key = decode_query_part(pair if eq < 0 else pair.substring(0, eq))
+            if pair.byte_len() > 0 {
+                let eq = pair.byte_index_of("=")
+                let key = decode_query_part(pair if eq < 0 else pair.byte_slice(0, eq))
                 if key == name {
-                    out.push("" if eq < 0 else decode_query_part(pair.substring(eq + 1, pair.length())))
+                    out.push("" if eq < 0 else decode_query_part(pair.byte_slice(eq + 1, pair.byte_len())))
                 }
             }
         }
@@ -317,8 +317,8 @@ impl Request {
 
     // The raw query string after `?`, or "".
     fun query_string(self) -> str {
-        let q = self.target.index_of("?")
-        return "" if q < 0 else self.target.substring(q + 1, self.target.length())
+        let q = self.target.byte_index_of("?")
+        return "" if q < 0 else self.target.byte_slice(q + 1, self.target.byte_len())
     }
 
     // The body decoded as an `application/x-www-form-urlencoded` form. Empty
@@ -599,7 +599,7 @@ fun _mounted(prefix: str, router: Router, route: Route) -> Route {
 fun _join_paths(prefix: str, pattern: str) -> str {
     var p = prefix
     while p.ends_with("/") {
-        p = p.substring(0, p.length() - 1)
+        p = p.byte_slice(0, p.byte_len() - 1)
     }
     if pattern == "" or pattern == "/" {
         return "/" if p == "" else p
@@ -1215,7 +1215,7 @@ fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
                             // handler value.
                             let code = sanitize_status(resp.status)
                             let ms = _now_ms() - started
-                            eprintln("${_method_name(req.method)} ${req.target} ${code} ${resp.body.length()}B ${ms}ms")
+                            eprintln("${_method_name(req.method)} ${req.target} ${code} ${resp.body.byte_len()}B ${ms}ms")
                         }
                         if not keep {
                             open = false
@@ -1353,10 +1353,10 @@ fun _drain(stream: TcpStream) {
     while total < 67108864 {
         match stream.read(65536) {
             case Ok(chunk) {
-                if chunk.length() == 0 {
+                if chunk.byte_len() == 0 {
                     return
                 }
-                total += chunk.length()
+                total += chunk.byte_len()
             }
             case Err(_) {
                 return
@@ -1398,16 +1398,16 @@ fun _split_host_port(addr: str) -> Listening {
     var host = addr
     var port_text = ""
     if addr.starts_with("[") {
-        let close = addr.index_of("]")
+        let close = addr.byte_index_of("]")
         if close > 0 {
-            host = addr.substring(1, close)
-            port_text = addr.substring(close + 2, addr.length())
+            host = addr.byte_slice(1, close)
+            port_text = addr.byte_slice(close + 2, addr.byte_len())
         }
     } else {
-        let colon = addr.last_index_of(":")
+        let colon = addr.byte_last_index_of(":")
         if colon >= 0 {
-            host = addr.substring(0, colon)
-            port_text = addr.substring(colon + 1, addr.length())
+            host = addr.byte_slice(0, colon)
+            port_text = addr.byte_slice(colon + 1, addr.byte_len())
         }
     }
     return Listening(host: host, port: port_text.parse_int().unwrap_or(0))
@@ -1507,11 +1507,11 @@ fun match_path(pattern: str, path: str) -> Option[dict[str, str]] {
                 rest.push(url_decode(got[j]))
                 j += 1
             }
-            params.set(p.substring(1, p.length()), "/".join(rest))
+            params.set(p.byte_slice(1, p.byte_len()), "/".join(rest))
             return Some(params)
         }
         if p.starts_with(":") {
-            params.set(p.substring(1, p.length()), url_decode(g))
+            params.set(p.byte_slice(1, p.byte_len()), url_decode(g))
         } else if p != g and p != url_decode(g) {
             return None
         }
@@ -1526,7 +1526,7 @@ fun path_segments(path: str) -> list[str] {
     var out: list[str] = []
     var i = 0
     while i < raw.len() {
-        if raw[i].length() > 0 {
+        if raw[i].byte_len() > 0 {
             out.push(raw[i])
         }
         i += 1
@@ -1571,23 +1571,23 @@ fun _decode_chunked(conn: _Conn, initial: str, max_body: int) -> Result[ChunkedB
     var done = false
     while not done {
         // Read up to the end of the chunk-size line.
-        var nl = buf.index_of("\r\n")
+        var nl = buf.byte_index_of("\r\n")
         while nl < 0 {
-            if buf.length() > max_frame {
+            if buf.byte_len() > max_frame {
                 return Err(error_kind("http", "chunk size line too large"))
             }
             let chunk = conn.read(4096)?
-            if chunk.length() == 0 {
+            if chunk.byte_len() == 0 {
                 return Err(error_kind("http", "connection closed in chunk size"))
             }
             buf = buf.concat(chunk)
-            nl = buf.index_of("\r\n")
+            nl = buf.byte_index_of("\r\n")
         }
-        var size_line = buf.substring(0, nl)
+        var size_line = buf.byte_slice(0, nl)
         // A chunk extension follows the size after a `;`; ignore it.
-        let semi = size_line.index_of(";")
+        let semi = size_line.byte_index_of(";")
         if semi >= 0 {
-            size_line = size_line.substring(0, semi)
+            size_line = size_line.byte_slice(0, semi)
         }
         // A chunk size is one or more hex digits, nothing else: reject a leading
         // sign or any surrounding whitespace (`+a`, ` a`, `a `) rather than
@@ -1607,26 +1607,26 @@ fun _decode_chunked(conn: _Conn, initial: str, max_body: int) -> Result[ChunkedB
         if size < 0 {
             return Err(error_kind("http", "negative chunk size"))
         }
-        buf = buf.substring(nl + 2, buf.length())
+        buf = buf.byte_slice(nl + 2, buf.byte_len())
         if size == 0 {
             // Final chunk: consume any trailer lines up to the blank line.
             done = true
             var stop = false
             while not stop {
-                let tnl = buf.index_of("\r\n")
+                let tnl = buf.byte_index_of("\r\n")
                 if tnl == 0 {
-                    buf = buf.substring(2, buf.length())
+                    buf = buf.byte_slice(2, buf.byte_len())
                     stop = true
                 } else if tnl > 0 {
-                    buf = buf.substring(tnl + 2, buf.length())
+                    buf = buf.byte_slice(tnl + 2, buf.byte_len())
                 } else {
-                    if buf.length() > max_frame {
+                    if buf.byte_len() > max_frame {
                         return Err(error_kind("http", "chunk trailer too large"))
                     }
                     let chunk = conn.read(4096)?
                     // EOF before the terminating blank line is a truncated body,
                     // not a complete one.
-                    if chunk.length() == 0 {
+                    if chunk.byte_len() == 0 {
                         return Err(error_kind("http", "connection closed in chunk trailer"))
                     }
                     buf = buf.concat(chunk)
@@ -1638,20 +1638,20 @@ fun _decode_chunked(conn: _Conn, initial: str, max_body: int) -> Result[ChunkedB
                 return Err(error_kind("http", "chunked body too large"))
             }
             // Read the chunk data plus its trailing CRLF.
-            while buf.length() < size + 2 {
+            while buf.byte_len() < size + 2 {
                 let chunk = conn.read(4096)?
-                if chunk.length() == 0 {
+                if chunk.byte_len() == 0 {
                     return Err(error_kind("http", "connection closed in chunk data"))
                 }
                 buf = buf.concat(chunk)
             }
             // The two bytes after the data must be the CRLF that terminates the
             // chunk, not arbitrary bytes from a malformed body.
-            if buf.substring(size, size + 2) != "\r\n" {
+            if buf.byte_slice(size, size + 2) != "\r\n" {
                 return Err(error_kind("http", "malformed chunk terminator"))
             }
-            decoded = decoded.concat(buf.substring(0, size))
-            buf = buf.substring(size + 2, buf.length())
+            decoded = decoded.concat(buf.byte_slice(0, size))
+            buf = buf.byte_slice(size + 2, buf.byte_len())
         }
     }
     return Ok(ChunkedBody(body: decoded, rest: buf))
@@ -1665,21 +1665,21 @@ fun _decode_chunked(conn: _Conn, initial: str, max_body: int) -> Result[ChunkedB
 // 400, so a read timeout is never mistaken for a malformed request.
 fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[ReadResult], Error] {
     var buf = initial
-    var split = buf.index_of("\r\n\r\n")
+    var split = buf.byte_index_of("\r\n\r\n")
     while split < 0 {
         match conn.read(4096) {
             case Ok(chunk) {
-                if chunk.length() == 0 {
+                if chunk.byte_len() == 0 {
                     // No bytes buffered and the peer closed: an idle keep-alive
                     // hang-up, not a request. With bytes buffered it is truncated.
-                    if buf.length() == 0 {
+                    if buf.byte_len() == 0 {
                         return Ok(None)
                     }
                     return Err(error_kind("http", "connection closed before headers"))
                 }
                 buf = buf.concat(chunk)
-                split = buf.index_of("\r\n\r\n")
-                if buf.length() > 65536 {
+                split = buf.byte_index_of("\r\n\r\n")
+                if buf.byte_len() > 65536 {
                     return Err(error_kind("http", "request headers too large"))
                 }
             }
@@ -1691,8 +1691,8 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[Rea
             }
         }
     }
-    let head_text = buf.substring(0, split)
-    var body = buf.substring(split + 4, buf.length())
+    let head_text = buf.byte_slice(0, split)
+    var body = buf.byte_slice(split + 4, buf.byte_len())
 
     let lines = head_text.split("\r\n")
     if lines.len() == 0 {
@@ -1725,7 +1725,7 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[Rea
     var i = 1
     while i < lines.len() {
         let line = lines[i]
-        if line.length() == 0 {
+        if line.byte_len() == 0 {
             i += 1
             continue
         }
@@ -1735,7 +1735,7 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[Rea
             return Err(error_kind("http", "obsolete header line folding"))
         }
         // Every header is `name: value`; a line with no colon is malformed.
-        let colon = line.index_of(":")
+        let colon = line.byte_index_of(":")
         if colon <= 0 {
             return Err(error_kind("http", "malformed header line"))
         }
@@ -1743,7 +1743,7 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[Rea
         // character, with no surrounding whitespace (a space or tab inside or
         // before the name, like `X Foo:` or `Host :`, is malformed). Validate the
         // raw name before lowercasing it for the lookup key.
-        let raw_name = line.substring(0, colon)
+        let raw_name = line.byte_slice(0, colon)
         if not is_valid_field_name(raw_name) {
             return Err(error_kind("http", "invalid header field name"))
         }
@@ -1753,12 +1753,12 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[Rea
         if key == "host" and headers.has("host") {
             return Err(error_kind("http", "duplicate Host header"))
         }
-        var value = line.substring(colon + 1, line.length()).trim()
+        var value = line.byte_slice(colon + 1, line.byte_len()).trim()
         // Two Content-Length headers with different values are a request
         // smuggling vector; reject the conflict rather than trusting one.
         if key == "content-length" {
             let existing = headers.get_or("content-length", "")
-            if existing.length() > 0 and existing != value {
+            if existing.byte_len() > 0 and existing != value {
                 return Err(error_kind("http", "conflicting Content-Length"))
             }
         }
@@ -1776,14 +1776,14 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[Rea
     }
 
     // HTTP/1.1 requires a Host header (RFC 7230 5.4); its absence is malformed.
-    if version == "HTTP/1.1" and headers.get_or("host", "").length() == 0 {
+    if version == "HTTP/1.1" and headers.get_or("host", "").byte_len() == 0 {
         return Err(error_kind("http", "missing Host header"))
     }
 
     var actual_body = ""
     var rest = ""
     let te = headers.get_or("transfer-encoding", "").trim()
-    if te.length() > 0 {
+    if te.byte_len() > 0 {
         // The server implements only a sole `chunked` coding. Reject any other
         // coding list (`gzip, chunked`, an unknown coding) rather than routing
         // the request with the wrong or an empty body.
@@ -1792,7 +1792,7 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[Rea
         }
         // RFC 7230 3.3.3: Content-Length together with chunked framing is a
         // request-smuggling vector; reject it rather than guessing.
-        if headers.get_or("content-length", "").length() > 0 {
+        if headers.get_or("content-length", "").byte_len() > 0 {
             return Err(error_kind("http", "Content-Length with chunked encoding"))
         }
         _send_continue(conn, headers, version, body)
@@ -1802,7 +1802,7 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[Rea
     } else {
         var want = 0
         let clen = headers.get_or("content-length", "")
-        if clen.length() > 0 {
+        if clen.byte_len() > 0 {
             // Content-Length is one or more decimal digits, nothing else: reject a
             // leading sign (`+5`, `-5`) or any surrounding whitespace rather than
             // letting a lenient integer parse accept it.
@@ -1829,12 +1829,12 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[Rea
         if want > max_body {
             return Err(error_kind("http", "request body too large"))
         }
-        if want > body.length() {
+        if want > body.byte_len() {
             _send_continue(conn, headers, version, body)
         }
-        while body.length() < want {
+        while body.byte_len() < want {
             let chunk = conn.read(4096)?
-            if chunk.length() == 0 {
+            if chunk.byte_len() == 0 {
                 return Err(error_kind("http", "connection closed before body complete"))
             }
             body = body.concat(chunk)
@@ -1842,16 +1842,16 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[Rea
         // Keep exactly `want` bytes as this request's body; anything already
         // read past it is the start of the next pipelined request, carried over
         // so it is not lost when the keep-alive loop reads again.
-        actual_body = body.substring(0, want)
-        rest = body.substring(want, body.length())
+        actual_body = body.byte_slice(0, want)
+        rest = body.byte_slice(want, body.byte_len())
     }
 
     var path = target
     let query: dict[str, str] = Map.new()
-    let q = target.index_of("?")
+    let q = target.byte_index_of("?")
     if q >= 0 {
-        path = target.substring(0, q)
-        parse_query(target.substring(q + 1, target.length()), query)
+        path = target.byte_slice(0, q)
+        parse_query(target.byte_slice(q + 1, target.byte_len()), query)
     }
 
     let params: dict[str, str] = Map.new()
@@ -1880,7 +1880,7 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[Rea
 // Answer `Expect: 100-continue` before reading a body the client is holding
 // back, so it sends the body at once instead of waiting out its own timer.
 fun _send_continue(conn: _Conn, headers: dict[str, str], version: str, body: str) {
-    if version != "HTTP/1.1" or body.length() > 0 {
+    if version != "HTTP/1.1" or body.byte_len() > 0 {
         return
     }
     if headers.get_or("expect", "").to_lower() == "100-continue" {
@@ -1895,14 +1895,14 @@ fun _origin_form(target: str) -> str {
     if not lower.starts_with("http://") and not lower.starts_with("https://") {
         return target
     }
-    let rest = target.substring(target.index_of("://") + 3, target.length())
-    let slash = rest.index_of("/")
-    let q = rest.index_of("?")
+    let rest = target.byte_slice(target.byte_index_of("://") + 3, target.byte_len())
+    let slash = rest.byte_index_of("/")
+    let q = rest.byte_index_of("?")
     if slash >= 0 and (q < 0 or slash < q) {
-        return rest.substring(slash, rest.length())
+        return rest.byte_slice(slash, rest.byte_len())
     }
     if q >= 0 {
-        return "/".concat(rest.substring(q, rest.length()))
+        return "/".concat(rest.byte_slice(q, rest.byte_len()))
     }
     return "/"
 }
@@ -1914,11 +1914,11 @@ fun parse_query(qs: str, out: dict[str, str]) {
     var i = 0
     while i < pairs.len() {
         let pair = pairs[i]
-        if pair.length() > 0 {
-            let eq = pair.index_of("=")
+        if pair.byte_len() > 0 {
+            let eq = pair.byte_index_of("=")
             if eq >= 0 {
-                let k = decode_query_part(pair.substring(0, eq))
-                let v = decode_query_part(pair.substring(eq + 1, pair.length()))
+                let k = decode_query_part(pair.byte_slice(0, eq))
+                let v = decode_query_part(pair.byte_slice(eq + 1, pair.byte_len()))
                 out.set(k, v)
             } else {
                 out.set(decode_query_part(pair), "")
@@ -1980,11 +1980,11 @@ fun is_tchar(b: int) -> bool {
 // Non-empty and every byte an ASCII decimal digit. Used to validate a numeric
 // header field (Content-Length) strictly, with no sign or whitespace.
 fun is_all_digits(s: str) -> bool {
-    if s.length() == 0 {
+    if s.byte_len() == 0 {
         return false
     }
     var i = 0
-    while i < s.length() {
+    while i < s.byte_len() {
         let b = __str_byte_at(s, i)
         if b < 48 or b > 57 {
             return false
@@ -1997,11 +1997,11 @@ fun is_all_digits(s: str) -> bool {
 // Non-empty and every byte an ASCII hex digit (`0-9`, `a-f`, `A-F`). Used to
 // validate a chunk size strictly, with no sign or surrounding whitespace.
 fun is_hex_digits(s: str) -> bool {
-    if s.length() == 0 {
+    if s.byte_len() == 0 {
         return false
     }
     var i = 0
-    while i < s.length() {
+    while i < s.byte_len() {
         let b = __str_byte_at(s, i)
         let digit = b >= 48 and b <= 57
         let lower = b >= 97 and b <= 102
@@ -2016,11 +2016,11 @@ fun is_hex_digits(s: str) -> bool {
 
 // A field name is valid when it is non-empty and every byte is a token character.
 fun is_valid_field_name(name: str) -> bool {
-    if name.length() == 0 {
+    if name.byte_len() == 0 {
         return false
     }
     var i = 0
-    while i < name.length() {
+    while i < name.byte_len() {
         if not is_tchar(__str_byte_at(name, i)) {
             return false
         }
@@ -2035,11 +2035,11 @@ fun is_valid_field_name(name: str) -> bool {
 fun sanitize_field_value(value: str) -> str {
     let out: list[str] = []
     var i = 0
-    while i < value.length() {
+    while i < value.byte_len() {
         let b = __str_byte_at(value, i)
         let forbidden = (b < 32 and b != 9) or b == 127
         if not forbidden {
-            out.push(value.substring(i, i + 1))
+            out.push(value.byte_slice(i, i + 1))
         }
         i += 1
     }
@@ -2073,7 +2073,7 @@ fun write_response(stream: TcpStream, resp: Response, keep_alive: bool, is_head:
     remove_header_ci(resp.headers, "transfer-encoding")
     if not status_forbids_content_length(code) {
         // Content-Length always reports what a GET would return, even for HEAD.
-        resp.headers.set("Content-Length", resp.body.length().to_string())
+        resp.headers.set("Content-Length", resp.body.byte_len().to_string())
     }
     remove_header_ci(resp.headers, "connection")
     if keep_alive {
@@ -2240,7 +2240,7 @@ fun _serve_static(server: Server, dir: str, max_age: int, req: Request) -> Respo
         return missing(req)
     }
     var path = dir
-    if name.length() > 0 {
+    if name.byte_len() > 0 {
         for segment in name.split("/") {
             if segment == "" or segment == "." {
                 return missing(req)
@@ -2293,11 +2293,11 @@ let _HTTP_DATE = "%a, %d %b %Y %H:%M:%S GMT"
 
 // A `Content-Type` for a file path, chosen from its extension (any case).
 fun content_type_for(path: str) -> str {
-    let dot = path.last_index_of(".")
-    if dot < 0 or path.last_index_of("/") > dot {
+    let dot = path.byte_last_index_of(".")
+    if dot < 0 or path.byte_last_index_of("/") > dot {
         return "application/octet-stream"
     }
-    let ext = path.substring(dot + 1, path.length()).to_lower()
+    let ext = path.byte_slice(dot + 1, path.byte_len()).to_lower()
     let text = {
         "html": "text/html",
         "htm": "text/html",
@@ -2417,7 +2417,7 @@ fun _header_ci(headers: dict[str, str], name: str) -> str {
 }
 
 fun _maybe_gzip(req: Request, resp: Response) -> Response {
-    if resp.body.length() < 1024 or _header_ci(resp.headers, "content-encoding") != "" {
+    if resp.body.byte_len() < 1024 or _header_ci(resp.headers, "content-encoding") != "" {
         return resp
     }
     if not _compressible(_header_ci(resp.headers, "content-type")) {
@@ -2427,7 +2427,7 @@ fun _maybe_gzip(req: Request, resp: Response) -> Response {
         return resp
     }
     let packed = raven_compress("gzip", resp.body, 6)
-    if packed.length() == 0 {
+    if packed.byte_len() == 0 {
         return resp
     }
     resp.body = packed
@@ -2457,7 +2457,7 @@ fun _accepts_coding(accept: str, coding: str) -> bool {
         var k = 1
         while k < parts.len() {
             let param = parts[k].trim()
-            if param.starts_with("q=") and _q_is_zero(param.substring(2, param.length())) {
+            if param.starts_with("q=") and _q_is_zero(param.byte_slice(2, param.byte_len())) {
                 ok = false
             }
             k += 1
@@ -2474,11 +2474,11 @@ fun _accepts_coding(accept: str, coding: str) -> bool {
 
 // Whether a quality value is zero (`0`, `0.0`, `0.000`).
 fun _q_is_zero(q: str) -> bool {
-    if q.length() == 0 or not q.starts_with("0") {
+    if q.byte_len() == 0 or not q.starts_with("0") {
         return false
     }
     var i = 0
-    while i < q.length() {
+    while i < q.byte_len() {
         let b = __str_byte_at(q, i)
         if b != 48 and b != 46 {
             return false
@@ -2587,17 +2587,17 @@ impl Cookie {
     }
 }
 
-fun _hex_digit(n: int) -> str = "0123456789ABCDEF".substring(n, n + 1)
+fun _hex_digit(n: int) -> str = "0123456789ABCDEF".byte_slice(n, n + 1)
 
 // Percent-encode the bytes outside RFC 6265's cookie-octet set, plus `%`.
 fun _cookie_encode(value: str) -> str {
     let out: list[str] = []
     var i = 0
-    while i < value.length() {
+    while i < value.byte_len() {
         let b = __str_byte_at(value, i)
         let plain = b == 33 or (b >= 35 and b <= 43 and b != 37) or (b >= 45 and b <= 58) or (b >= 60 and b <= 91) or (b >= 93 and b <= 126)
         if plain {
-            out.push(value.substring(i, i + 1))
+            out.push(value.byte_slice(i, i + 1))
         } else {
             out.push("%".concat(_hex_digit(b div 16)).concat(_hex_digit(b % 16)))
         }
@@ -2615,11 +2615,11 @@ impl Request {
     fun cookie(self, name: str) -> Option[str] {
         for part in self.header("cookie").split(";") {
             let kv = part.trim()
-            let eq = kv.index_of("=")
-            if eq > 0 and kv.substring(0, eq).trim() == name {
-                var v = kv.substring(eq + 1, kv.length()).trim()
-                if v.length() >= 2 and v.starts_with("\"") and v.ends_with("\"") {
-                    v = v.substring(1, v.length() - 1)
+            let eq = kv.byte_index_of("=")
+            if eq > 0 and kv.byte_slice(0, eq).trim() == name {
+                var v = kv.byte_slice(eq + 1, kv.byte_len()).trim()
+                if v.byte_len() >= 2 and v.starts_with("\"") and v.ends_with("\"") {
+                    v = v.byte_slice(1, v.byte_len() - 1)
                 }
                 return Some(url_decode(v))
             }
@@ -2643,8 +2643,8 @@ impl Request {
     // The bearer token from `Authorization: Bearer <token>`, or None.
     fun bearer_token(self) -> Option[str] {
         let auth = self.header("authorization")
-        if auth.length() > 7 and auth.substring(0, 7).to_lower() == "bearer " {
-            return Some(auth.substring(7, auth.length()).trim())
+        if auth.byte_len() > 7 and auth.byte_slice(0, 7).to_lower() == "bearer " {
+            return Some(auth.byte_slice(7, auth.byte_len()).trim())
         }
         return None
     }
@@ -2683,7 +2683,7 @@ impl Client {
         let headers: dict[str, str] = Map.new()
         var base = base_url
         while base.ends_with("/") {
-            base = base.substring(0, base.length() - 1)
+            base = base.byte_slice(0, base.byte_len() - 1)
         }
         return Client(base_url: base, headers: headers, timeout_ms: 30000)
     }

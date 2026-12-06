@@ -59,7 +59,7 @@ class Logger {
 
 fun _json_str(s: str) -> str {
     var out = "\""
-    for i in range(s.length()) {
+    for i in range(__str_len(s)) {
         let c = __str_byte_at(s, i)
         if c == 34 {
             out += "\\\""

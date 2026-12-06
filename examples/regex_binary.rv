@@ -16,9 +16,9 @@ fun main() {
             println("match ${re.is_match(text)}")
             // Replacing X with Y keeps the surrounding non-UTF-8 bytes.
             let out = re.replace_all(text, "Y")
-            println("len ${out.length()}")
+            println("len ${out.byte_len()}")
             var i = 0
-            while i < out.length() {
+            while i < out.byte_len() {
                 println("${__str_byte_at(out, i)}")
                 i = i + 1
             }

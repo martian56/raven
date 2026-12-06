@@ -8,7 +8,7 @@ import std.compress
 fun main() {
     let body = "hello " * 1000
     let packed = compress.gzip(body)
-    print(len(body), len(packed) < 100) // 6000 true
+    print(len(body), packed.byte_len() < 100) // 6000 true
     print(compress.gunzip(packed).unwrap() == body) // true
 }
 ```

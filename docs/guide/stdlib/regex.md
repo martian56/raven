@@ -176,8 +176,8 @@ fun main() {
 
 ## Match positions
 
-`find_span(text)` returns the byte range `(start, end)` of the first match, or
-`None`. `find_span_at(text, from)` starts looking at byte `from`, and
+`find_span(text)` returns the character range `(start, end)` of the first match, or
+`None`. `find_span_at(text, from)` starts looking at character `from`, and
 `find_all_spans(text)` returns the range of every non-overlapping match.
 
 ```rust

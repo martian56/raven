@@ -83,14 +83,14 @@ class Slugger {
         var out = ""
         var pending = false
         var i = 0
-        while i < lower.length() {
+        while i < lower.byte_len() {
             let b = lower.byte_at(i)
             if _is_alnum(b) {
                 if pending {
                     out = out.concat(self.separator)
                     pending = false
                 }
-                out = out.concat(lower.substring(i, i + 1))
+                out = out.concat(lower.byte_slice(i, i + 1))
             } else if out != "" {
                 pending = true
             }

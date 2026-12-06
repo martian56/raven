@@ -83,7 +83,7 @@ fun record() {
 | `int` | 64-bit signed integer |
 | `float` | 64-bit floating point |
 | `bool` | `true` or `false` |
-| `str` | heap-allocated byte string; literals are UTF-8 |
+| `str` | immutable UTF-8 text, indexed by character |
 | `char` | a single Unicode scalar value |
 | `list[T]` | growable list |
 | `dict[K, V]` | hash map (`K` must implement `Eq` and `Hash`) |
@@ -178,9 +178,12 @@ A format spec after `:` takes an optional fill and alignment (`<`, `>`, `^`),
 a `0` for zero padding, a width, and a precision: `${x:.2}`, `${s:<10}`,
 `${n:*^9}`.
 
-`+` joins strings, `+=` appends, and `"ab" * 3` repeats. `s[1..4]` slices by
-byte offset, `"ell" in s` tests for a substring, and `for c in s` (or
-`s.chars()`) visits each character. String methods (`len`, `split`, `strip`, `upper`, `lower`,
+`+` joins strings, `+=` appends, and `"ab" * 3` repeats. As in Python,
+`len(s)`, `s[i]` and `s[1..4]` count characters (`"héllo"[1]` is `"é"`),
+`"ell" in s` tests for a substring, and `for c in s` (or `s.chars()`) visits
+each character. `s.byte_len()`, `s.byte_at(i)` and `s.byte_slice(a, b)` work
+on the UTF-8 bytes. ASCII strings index in constant time; other strings walk
+from the start. String methods (`len`, `split`, `strip`, `upper`, `lower`,
 `replace`, `startswith`, `endswith`, `join`, `find`, `index_of`, `partition`,
 `parse_int`, and more) need no import; `" ".join(parts)` joins a list. Triple-quoted strings
 (`"""..."""`) are raw and keep newlines.
