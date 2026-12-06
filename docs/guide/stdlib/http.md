@@ -842,7 +842,11 @@ unrecognized token is `Unknown`). The enum derives `Eq` and
 ### A goroutine per connection
 
 `listen` hands each accepted connection to its own goroutine, so a slow handler
-only delays its own client. The goroutines run in parallel across the worker
+only delays its own client. A handler or middleware that panics (an index out
+of range, a failed `unwrap`) ends only its connection's goroutine: the client
+gets `500 Internal Server Error`, the connection closes, the panic is logged to
+stderr, and the server keeps serving. See `catch_panic` in
+[std.sync](sync.md) for what a panic leaves behind. The goroutines run in parallel across the worker
 pool, and a connection waiting on a read or write does not hold up the others.
 
 ## Middleware

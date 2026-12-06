@@ -377,6 +377,39 @@ fun main() {
 }
 ```
 
+## Catching a panic
+
+### `catch_panic(f: fun() -> Unit) -> Option[str]`
+
+Run `f` on a goroutine of its own and wait for it. It returns `None` when `f`
+finishes, or `Some(message)` when `f` panics: the panic runs that goroutine's
+pending `defer`s, then ends the goroutine instead of the whole program. Pass
+results out through an object the closure captures.
+
+```rust
+from std.sync import catch_panic
+
+class Slot {
+    value: int
+}
+
+fun main() {
+    let slot = Slot(value: 0)
+    let items = [1, 2, 3]
+    match catch_panic(() => {
+        slot.value = items[5]
+    }) {
+        case Some(msg) { print("recovered: ${msg}") } // list index out of bounds
+        case None { print("got ${slot.value}") }
+    }
+}
+```
+
+The goroutines `f` spawns are not covered: a panic in one of them still ends
+the program. A lock `f` holds when it panics stays locked unless a `defer`
+releases it, and any shared state it was changing is left as it was. A
+panicking main goroutine still ends the program.
+
 ## Deadlocks
 
 When every goroutine is blocked on a channel and nothing can wake them, the

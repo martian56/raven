@@ -357,6 +357,14 @@ pub extern "C" fn raven_defer_push(closure: *mut crate::object::Closure) {
     });
 }
 
+/// Run every open defer frame, innermost first, as a panic does before it ends
+/// a goroutine.
+pub(crate) fn run_all_defer_frames() {
+    while with_roots(|ctx| !ctx.defer_frames.is_empty()) {
+        raven_defer_run_frame();
+    }
+}
+
 /// Run and pop the current defer frame.
 ///
 /// Invokes the frame's parked thunks in last-in-first-out order, then

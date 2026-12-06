@@ -32,6 +32,36 @@ extern "C" {
     fun raven_atomic_swap(cell: int, value: int) -> int
     fun raven_atomic_free(cell: int)
     fun raven_waitgroup_free(id: int)
+    fun raven_panic_guard_new(wait_group: int) -> int
+    fun raven_panic_guard_arm(id: int)
+    fun raven_panic_guard_panicked(id: int) -> bool
+    fun raven_panic_guard_message(id: int) -> str
+    fun raven_panic_guard_free(id: int)
+}
+
+// Run `f` on its own goroutine and wait for it. Returns None when `f`
+// finished, or Some(message) when it panicked: the panic runs that goroutine's
+// pending defers and ends it, instead of the whole program. Goroutines `f`
+// spawns are not covered, and a lock `f` held without a `defer` to release it
+// stays held.
+fun catch_panic(f: fun() -> Unit) -> Option[str] {
+    let wg = raven_waitgroup_new()
+    raven_waitgroup_add(wg, 1)
+    let guard = raven_panic_guard_new(wg)
+    spawn {
+        raven_panic_guard_arm(guard)
+        f()
+        raven_waitgroup_add(wg, -1)
+    }
+    raven_waitgroup_wait(wg)
+    raven_waitgroup_free(wg)
+    let panicked = raven_panic_guard_panicked(guard)
+    let message = raven_panic_guard_message(guard)
+    raven_panic_guard_free(guard)
+    if panicked {
+        return Some(message)
+    }
+    return None
 }
 
 // A channel of `T` values. Items wait in a Raven list, so the collector sees
@@ -302,7 +332,11 @@ impl AtomicInt {
     fun swap(self, value: int) -> int = raven_atomic_swap(self.cell, value)
 
     // Set to `new` if the current value is `expected`; returns whether it was.
-    fun compare_and_swap(self, expected: int, new: int) -> bool = raven_atomic_cas(self.cell, expected, new)
+    fun compare_and_swap(self, expected: int, new: int) -> bool = raven_atomic_cas(
+        self.cell,
+        expected,
+        new,
+    )
 
     // Release the cell. It must not be used afterward.
     fun free(self) {

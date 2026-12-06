@@ -16,7 +16,7 @@ import std.collections
 from std.json import JsonValue, ToJson, FromJson, stringify, parse, decode
 from std.fs import is_symlink, is_dir, read, modified
 from std.time import format_timestamp, parse_timestamp
-from std.sync import wait_group, AtomicInt, sleep_millis
+from std.sync import wait_group, AtomicInt, sleep_millis, catch_panic
 from std.encoding import url_decode
 from std.io import eprintln
 
@@ -816,7 +816,7 @@ impl Server {
     }
 
     // Turn the server's own log lines on or off: the `listening on` line,
-    // accept errors, and failed handlers, all written to stderr. On by
+    // accept errors, and failed or panicking handlers, all written to stderr. On by
     // default. The access log is separate (see `with_access_log`).
     fun with_logging(self, on: bool) -> Server {
         self.logging = on
@@ -878,7 +878,7 @@ impl Server {
                     } else {
                         inflight.add(1)
                         spawn {
-                            _serve_connection(self, stream)
+                            _serve_guarded(self, stream)
                             inflight.done()
                         }
                     }
@@ -1085,11 +1085,36 @@ impl _Conn {
     }
 }
 
+// What a connection was doing, read after a panic ended its goroutine.
+class _ConnState {
+    in_handler: bool
+    request: str
+}
+
+// Serve `stream` on a goroutine of its own under catch_panic. A panic in a
+// handler or middleware ends only that goroutine: the client gets a 500 and
+// the connection closes, and the server keeps running.
+fun _serve_guarded(server: Server, stream: TcpStream) {
+    let state = _ConnState(in_handler: false, request: "")
+    match catch_panic(() => _serve_connection(server, stream, state)) {
+        case Some(msg) {
+            if state.in_handler {
+                write_response(stream, Response.server_error("Internal Server Error"), false, false)
+            }
+            if server.logging {
+                eprintln("http: ${state.request} panicked: ${msg}")
+            }
+            stream.close()
+        }
+        case None {}
+    }
+}
+
 // Serve one connection: read a request, route it, write the response, and
 // repeat while keep-alive is in effect, then close it. The connection stays
 // open for the next request unless the client asked to close it, the server is
 // shutting down, or the request could not be read.
-fun _serve_connection(server: Server, stream: TcpStream) {
+fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
     if server.read_timeout_ms > 0 {
         stream.set_read_timeout_ms(server.read_timeout_ms)
     }
@@ -1119,11 +1144,14 @@ fun _serve_connection(server: Server, stream: TcpStream) {
                             }
                         }
                         let started = _now_ms()
+                        state.request = "${_method_name(req.method)} ${req.path}"
+                        state.in_handler = true
                         var resp = _run_chain(server, 0, req)
+                        state.in_handler = false
+                        var keep = should_keep_alive(req)
                         if server.gzip {
                             resp = _maybe_gzip(req, resp)
                         }
-                        var keep = should_keep_alive(req)
                         if server.is_stopping() {
                             keep = false
                         }
