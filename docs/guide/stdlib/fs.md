@@ -3,7 +3,7 @@
 Filesystem access: read and write files, create and remove directories,
 list and size entries, query existence, and manipulate path strings. The
 fallible operations return `Result[T, Error]`; the queries return a plain
-`bool`; the path helpers are pure string work with no runtime call.
+`bool`; the path helpers are pure string work from std.path.
 
 ```rust
 from std.fs import write, read
@@ -316,11 +316,12 @@ fun dirname(p: str) -> str
 fun split(p: str) -> list[str]
 ```
 
-These are pure string operations with no runtime call and no `Result`. They
-use `/` as the separator. Forward slash works on Windows for these std ops,
-so the operating system separator is not detected. They overlap with
-[std.path](../../specs/std-path.md); std.fs duplicates them so the module is
-usable without a second import.
+These are pure string operations with no `Result`. They are the
+[std.path](path.md) functions of the same names (`split` is
+`path.components`), re-exported so std.fs is usable without a second import.
+`join` writes `/`; on Windows `\` also counts as a separator and drive
+letters and UNC shares are recognized, so `dirname("C:\\x\\y.txt")` is
+`C:\x` there.
 
 ### `join(a: str, b: str) -> str`
 
