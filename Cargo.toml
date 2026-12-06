@@ -83,7 +83,7 @@ target-lexicon = "0.13"
 serde = { version = "1", features = ["derive"] }
 toml = "1.2"
 # Format-preserving rv.toml edits for `rvpm add`.
-toml_edit = "0.22"
+toml_edit = "0.25"
 # Content (tree) hashing for the rvpm lock file (rv.lock).
 sha2 = "0.10"
 # Grows the stack for passes that recurse on expression nesting.
