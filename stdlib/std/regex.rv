@@ -30,6 +30,8 @@ extern "C" {
     fun raven_regex_free(id: int)
     fun raven_regex_find_span(id: int, text: str, from: int) -> int
     fun raven_regex_capture_names(id: int) -> str
+    fun raven_str_byte_to_char(s: str, byte: int) -> int
+    fun raven_str_char_to_byte(s: str, i: int) -> int
 }
 
 // Compile `pattern` into a reusable Regex. An invalid pattern is an Err
@@ -57,23 +59,30 @@ impl Regex {
         return None
     }
 
-    // The byte range `(start, end)` of the first match, or None.
+    // The character range `(start, end)` of the first match, or None, so
+    // `text[start..end]` is the match.
     fun find_span(self, text: str) -> Option[(int, int)] = self.find_span_at(text, 0)
 
-    // The first match starting at or after byte `from`.
+    // The first match starting at or after character `from`.
     fun find_span_at(self, text: str, from: int) -> Option[(int, int)] {
-        let packed = raven_regex_find_span(self.id, text, from)
+        let at = raven_str_char_to_byte(text, from)
+        if at < 0 {
+            return None
+        }
+        let packed = raven_regex_find_span(self.id, text, at)
         if packed < 0 {
             return None
         }
-        return Some((packed >> 32, packed & 4294967295))
+        let start = raven_str_byte_to_char(text, packed >> 32)
+        return Some((start, raven_str_byte_to_char(text, packed & 4294967295)))
     }
 
-    // The byte ranges of every non-overlapping match.
+    // The character ranges of every non-overlapping match.
     fun find_all_spans(self, text: str) -> list[(int, int)] {
         let out: list[(int, int)] = []
+        let n = len(text)
         var from = 0
-        while from <= __str_len(text) {
+        while from <= n {
             match self.find_span_at(text, from) {
                 case None {
                     break
@@ -163,7 +172,7 @@ fun decode_list(s: str) -> list[str] {
             len = len * 10 + (b - 48)
             i = i + 1
         }
-        out.push(s.substring(i, i + len))
+        out.push(__str_substring(s, i, i + len))
         i = i + len
     }
     return out

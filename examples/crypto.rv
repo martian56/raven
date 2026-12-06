@@ -17,7 +17,7 @@ fun main() {
     print(sha512_hex("abc").substring(0, 32))
     print(hmac_sha256_hex("Jefe", "what do ya want for nothing?"))
     print(to_hex(pbkdf2_sha256("password", "salt", 1, 32)))
-    print(len(random_bytes(32)))
+    print(random_bytes(32).byte_len())
     let a = random_hex(16)
     print(len(a), a != random_hex(16))
     print(constant_time_eq("token", "token"), constant_time_eq("token", "tokem"), constant_time_eq("a", "ab"))

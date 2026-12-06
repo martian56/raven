@@ -11,6 +11,18 @@
 /// Lowers to `raven_string_concat`.
 pub const STR_CONCAT: &str = "__raven_str_concat";
 
+/// Concatenate 3 to 8 heap `String` values with one allocation, indexed by
+/// argument count minus 3. An interpolation with several pieces lowers to
+/// these instead of a chain of pairwise concatenations.
+pub const STR_CONCAT_N: [&str; 6] = [
+    "__raven_str_concat3",
+    "__raven_str_concat4",
+    "__raven_str_concat5",
+    "__raven_str_concat6",
+    "__raven_str_concat7",
+    "__raven_str_concat8",
+];
+
 /// Compare two heap `String` values by content, yielding a `Bool`.
 /// Lowers to `raven_string_eq`. The `==` operator uses the result
 /// directly; `!=` negates it.

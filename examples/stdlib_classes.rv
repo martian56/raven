@@ -16,7 +16,7 @@ fun main() {
             "what do ya want for nothing?",
         ),
     )
-    print(len(Hasher.sha512().update("x").digest()))
+    print(Hasher.sha512().update("x").digest().byte_len())
 
     // DateTime.
     let t = DateTime.of(2024, 1, 31, 22, 30, 0)

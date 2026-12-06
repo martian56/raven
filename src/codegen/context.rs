@@ -14,6 +14,8 @@ use cranelift_codegen::Context;
 
 /// `TAG_STRING` in the runtime's object header.
 const STATIC_STRING_TAG: u32 = 0x01;
+/// The runtime's `ASCII` bit of a string header's `cap`.
+const STATIC_STRING_ASCII: u32 = 1 << 29;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectModule, ObjectProduct};
@@ -598,8 +600,15 @@ impl ModuleCx {
         let mut object = Vec::with_capacity(24);
         object.extend_from_slice(&STATIC_STRING_TAG.to_le_bytes());
         object.extend_from_slice(&0u32.to_le_bytes());
+        // `cap` carries the runtime's ASCII bit, so indexing an ASCII literal
+        // never scans it.
+        let cap = if bytes.is_ascii() {
+            len | STATIC_STRING_ASCII
+        } else {
+            len
+        };
         object.extend_from_slice(&len.to_le_bytes());
-        object.extend_from_slice(&len.to_le_bytes());
+        object.extend_from_slice(&cap.to_le_bytes());
         object.extend_from_slice(&0u64.to_le_bytes());
         let mut desc = DataDescription::new();
         desc.define(object.into_boxed_slice());
@@ -799,6 +808,10 @@ impl ModuleCx {
         // raven_string_concat(String ptr, String ptr) -> String ptr
         sig = self.make_sig(&[ptr, ptr], &[ptr]);
         self.declare_runtime(intrinsics::RUNTIME_STRING_CONCAT, &sig)?;
+        for (i, name) in intrinsics::RUNTIME_STRING_CONCAT_N.iter().enumerate() {
+            sig = self.make_sig(&vec![ptr; i + 3], &[ptr]);
+            self.declare_runtime(name, &sig)?;
+        }
 
         // raven_string_eq(String ptr, String ptr) -> i8 (Bool)
         sig = self.make_sig(&[ptr, ptr], &[types::I8]);

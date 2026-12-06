@@ -131,31 +131,29 @@ fn unary_address_of_is_rejected() {
     }
 }
 
+/// The `str.index` method std.string provides, which these tests do not load.
+const STR_INDEX: &str = "impl str {\n    fun index(self, i: int) -> str = self\n}\n";
+
 #[test]
-fn indexing_a_string_is_rejected() {
-    // `s[i]` used to type check as `Char` while the back end had no `String`
-    // case for index access, so the index lowered through the list layout and
-    // read the string header as a list header, segfaulting at run time
-    // (issue #894). It is a type error now, pointing at the byte accessors.
-    let err = check("fun main() {\n    let t = \"abc\"\n    let c = t[0]\n}\n").unwrap_err();
-    match err {
-        RavenError::Type(b, _, _) => assert!(
-            matches!(*b, TypeError::Custom(ref m) if m.contains("cannot index into a `str`")),
-            "got: {:?}",
-            b
-        ),
-        other => panic!("expected a type error, got {:?}", other),
-    }
+fn indexing_a_string_uses_str_index() {
+    // `s[i]` once lowered through the list layout and crashed (issue #894).
+    // It now goes through `str.index` and yields a one-character `str`.
+    check(&format!(
+        "{STR_INDEX}fun main() {{\n    let t = \"abc\"\n    let c: str = t[0]\n}}\n"
+    ))
+    .unwrap();
 }
 
 #[test]
 fn assigning_through_a_string_index_is_rejected() {
-    // The assignment target goes through the same check, so the write side of
-    // the crash in issue #894 is rejected too.
-    let err = check("fun main() {\n    let t = \"abc\"\n    t[0] = 'z'\n}\n").unwrap_err();
+    // A str is immutable, so the write side of issue #894 stays an error.
+    let err = check(&format!(
+        "{STR_INDEX}fun main() {{\n    var t = \"abc\"\n    t[0] = \"z\"\n}}\n"
+    ))
+    .unwrap_err();
     match err {
         RavenError::Type(b, _, _) => assert!(
-            matches!(*b, TypeError::Custom(ref m) if m.contains("cannot index into a `str`")),
+            matches!(*b, TypeError::Custom(ref m) if m.contains("cannot assign through an index into a `str`")),
             "got: {:?}",
             b
         ),

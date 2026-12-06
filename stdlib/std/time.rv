@@ -763,12 +763,13 @@ fun _rfc3339_offset(text: str) -> int {
 
 // A Duration is a JSON number of nanoseconds.
 impl ToJson for Duration {
-    fun to_json(self) -> JsonValue = JsonValue.Number(self.nanos.as_float())
+    fun to_json(self) -> JsonValue = JsonValue.Int(self.nanos)
 }
 
 impl FromJson for Duration {
     fun from_json(j: JsonValue) -> Result[Duration, Error] {
         return match j {
+            case Int(n) { Ok(Duration(nanos: n)) }
             case Number(n) { Ok(Duration(nanos: n.as_int())) }
             case _ { Err(Error(kind: "json", message: "expected a number of nanoseconds")) }
         }

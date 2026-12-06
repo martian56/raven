@@ -846,6 +846,7 @@ dependencies = [
  "flate2",
  "iana-time-zone",
  "libc",
+ "memchr",
  "mimalloc",
  "mio",
  "rcgen",

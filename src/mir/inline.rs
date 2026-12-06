@@ -4,7 +4,9 @@
 //! getters, `Int` hashing and equality, hash table probes) cost a full call
 //! and a GC root frame each. A callee qualifies when it is small, not
 //! recursive, and has no defers. A small recursive function is inlined into
-//! itself once.
+//! itself once. After each round, a closure call whose closure was created in
+//! the same function becomes a direct call (see `devirt`), which the next
+//! round can inline in turn.
 
 use std::collections::HashMap;
 
@@ -38,6 +40,7 @@ pub fn inline_small_functions(program: &mut MirProgram) {
         for f in &mut program.functions {
             changed |= inline_into(f, &candidates);
         }
+        changed |= super::devirt::devirtualize_closure_calls(program);
         if !changed {
             return;
         }
@@ -135,6 +138,7 @@ fn simple_rvalue(r: &MirRvalue, own: &str) -> bool {
                 | MirRvalue::Cast { .. }
                 | MirRvalue::IndexAccess { .. }
                 | MirRvalue::ListMethod { .. }
+                | MirRvalue::ClosureCall { .. }
         ),
     }
 }
@@ -285,44 +289,11 @@ fn map_statement(st: &MirStatement, f: &dyn Fn(MirLocal) -> MirLocal) -> MirStat
 }
 
 fn map_rvalue(r: &MirRvalue, f: &dyn Fn(MirLocal) -> MirLocal) -> MirRvalue {
-    match r {
-        MirRvalue::Use(op) => MirRvalue::Use(map_operand(op, f)),
-        MirRvalue::BinaryOp(op, a, b) => {
-            MirRvalue::BinaryOp(*op, map_operand(a, f), map_operand(b, f))
+    let mut r = r.clone();
+    super::visit::rvalue_operands_mut(&mut r, &mut |op| {
+        if let MirOperand::Copy(l) = op {
+            *l = f(*l);
         }
-        MirRvalue::UnaryOp(op, a) => MirRvalue::UnaryOp(*op, map_operand(a, f)),
-        MirRvalue::FieldAccess { base, index } => MirRvalue::FieldAccess {
-            base: map_operand(base, f),
-            index: *index,
-        },
-        MirRvalue::Call { callee, args } => MirRvalue::Call {
-            callee: callee.clone(),
-            args: args.iter().map(|a| map_operand(a, f)).collect(),
-        },
-        MirRvalue::IndexAccess {
-            base,
-            index,
-            checked,
-        } => MirRvalue::IndexAccess {
-            base: map_operand(base, f),
-            index: map_operand(index, f),
-            checked: *checked,
-        },
-        MirRvalue::ListMethod {
-            op,
-            receiver,
-            arg,
-            elem_ty,
-        } => MirRvalue::ListMethod {
-            op: *op,
-            receiver: map_operand(receiver, f),
-            arg: arg.as_ref().map(|a| map_operand(a, f)),
-            elem_ty: elem_ty.clone(),
-        },
-        MirRvalue::Cast { operand, target } => MirRvalue::Cast {
-            operand: map_operand(operand, f),
-            target: target.clone(),
-        },
-        other => other.clone(),
-    }
+    });
+    r
 }

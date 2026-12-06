@@ -83,7 +83,7 @@ fun record() {
 | `int` | 64-bit signed integer |
 | `float` | 64-bit floating point |
 | `bool` | `true` or `false` |
-| `str` | heap-allocated byte string; literals are UTF-8 |
+| `str` | immutable UTF-8 text, indexed by character |
 | `char` | a single Unicode scalar value |
 | `list[T]` | growable list |
 | `dict[K, V]` | hash map (`K` must implement `Eq` and `Hash`) |
@@ -178,9 +178,12 @@ A format spec after `:` takes an optional fill and alignment (`<`, `>`, `^`),
 a `0` for zero padding, a width, and a precision: `${x:.2}`, `${s:<10}`,
 `${n:*^9}`.
 
-`+` joins strings, `+=` appends, and `"ab" * 3` repeats. `s[1..4]` slices by
-byte offset, `"ell" in s` tests for a substring, and `for c in s` (or
-`s.chars()`) visits each character. String methods (`len`, `split`, `strip`, `upper`, `lower`,
+`+` joins strings, `+=` appends, and `"ab" * 3` repeats. As in Python,
+`len(s)`, `s[i]` and `s[1..4]` count characters (`"héllo"[1]` is `"é"`),
+`"ell" in s` tests for a substring, and `for c in s` (or `s.chars()`) visits
+each character. `s.byte_len()`, `s.byte_at(i)` and `s.byte_slice(a, b)` work
+on the UTF-8 bytes. ASCII strings index in constant time; other strings walk
+from the start. String methods (`len`, `split`, `strip`, `upper`, `lower`,
 `replace`, `startswith`, `endswith`, `join`, `find`, `index_of`, `partition`,
 `parse_int`, and more) need no import; `" ".join(parts)` joins a list. Triple-quoted strings
 (`"""..."""`) are raw and keep newlines.
@@ -207,8 +210,11 @@ are not covered by this: one supports `==` only where its module implements
 
 A class supports an operator by defining its method: `add`, `sub`, `mul`,
 `div` (for `/`), `floordiv` (for `div`), `mod`, and `neg` for arithmetic, `index` and `set_index` for `x[i]`
-and `x[i] = v`. Implementing `Ord` (its `compare` method) gives `<`, `<=`,
-`>`, and `>=`.
+and `x[i] = v`. `lt`, `le`, `gt` and `ge` give the comparisons, and
+`equals` (or `eq`, Python's `__eq__`) gives `==` and `!=`. Implementing `Ord`
+(its `compare` method) gives `<`, `<=`, `>`, and `>=`. A compound assignment
+uses the same method: `v += w` is `v = v + w`, also on a field (`b.pos += w`)
+or an item (`vs[0] += w`).
 
 ```rust
 class Vec2 {
@@ -534,7 +540,8 @@ let empty_dict: dict[str, int] = {}
 let empty_set: set[str] = set()
 ```
 
-`xs[-1]` is the last item and `xs[1..3]` a slice; `xs + ys` joins two lists
+`xs[-1]` is the last item (any negative index counts from the end, so
+`xs[-k]` and `xs[i][-1] = v` work too) and `xs[1..3]` a slice; `xs + ys` joins two lists
 and `[0] * n` repeats one. `d[k]` reads a dict (and panics on a missing key;
 `d.get(k)` returns an `Option`), and `d[k] = v` and `d[k] += 1` write it.
 `for (k, v) in d` visits a dict's pairs and `for x in s` a set's items, both

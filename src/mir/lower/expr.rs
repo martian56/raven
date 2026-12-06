@@ -1330,14 +1330,13 @@ fn lower_string_cmp(
     MirOperand::Copy(dst)
 }
 
-/// Desugar an interpolated string into a left-folded chain of runtime
-/// string concatenations. Each part is first turned into a heap `String`
+/// Desugar an interpolated string into runtime string concatenations. Each part is first turned into a heap `String`
 /// operand: a literal-text part is a string constant (codegen promotes
 /// it to a heap String), and an embedded-expression part is converted
 /// with the per-type `to_string` intrinsic selected from its static
-/// type (a `String` part needs no conversion). The parts are then folded
-/// with `__raven_str_concat` so
-/// `["a", x, "b"]` becomes `concat(concat("a", to_string(x)), "b")`.
+/// type (a `String` part needs no conversion). The parts then go to one
+/// n-ary concatenation, so `["a", x, "b"]` becomes
+/// `concat3("a", to_string(x), "b")`.
 ///
 /// An empty interpolation, or one with no parts, still yields a valid
 /// (empty) `String`.
@@ -1384,24 +1383,35 @@ fn lower_interpolate(cx: &mut LowerCx<'_>, parts: &[InterpolPart], ty: MirType) 
         return MirOperand::Copy(dst);
     }
 
-    // Left-fold: acc = concat(acc, next).
+    // Concatenate up to eight pieces per runtime call, each call allocating
+    // once; a longer interpolation carries the result into the next call.
+    let mut rest = operands.into_iter().skip(1);
     let mut acc = first;
-    for next in operands.into_iter().skip(1) {
+    loop {
+        let mut args = vec![acc];
+        args.extend(rest.by_ref().take(7));
+        if args.len() == 1 {
+            return args.pop().expect("one operand");
+        }
+        let mangled = if args.len() == 2 {
+            super::super::intrinsics::STR_CONCAT
+        } else {
+            super::super::intrinsics::STR_CONCAT_N[args.len() - 3]
+        };
         let dst = cx.builder.fresh_temp("concat", MirType::Str);
         cx.builder.assign(
             cx.current,
             dst,
             MirRvalue::Call {
                 callee: MirFnRef {
-                    mangled: super::super::intrinsics::STR_CONCAT.into(),
+                    mangled: mangled.into(),
                     origin: None,
                 },
-                args: vec![acc, next],
+                args,
             },
         );
         acc = MirOperand::Copy(dst);
     }
-    acc
 }
 
 /// Lower an embedded interpolation expression and convert it to a heap
@@ -2119,7 +2129,8 @@ fn queue_generic_method(
     args: &[HirExpr],
     result_ty: &crate::tycheck::Ty,
 ) -> Option<String> {
-    let entries = cx.decls.methods.get(name).cloned()?;
+    let decls = cx.decls;
+    let bucket = decls.methods.get(name)?;
     let recv = super::substitute(receiver_ty, cx.subst);
     let recv = recv.strip_self().clone();
     let concrete_result = super::substitute(result_ty, cx.subst);
@@ -2127,7 +2138,7 @@ fn queue_generic_method(
     // receiver. A concrete-receiver method is skipped: it is reached
     // through its own root. The structural match against the implementing
     // type both selects the entry and binds the impl's parameters.
-    for entry in entries.iter().filter(|e| e.generic) {
+    for entry in bucket.generic_candidates(&recv) {
         let mut subst: super::SubstMap = super::SubstMap::new();
         match_param(&entry.self_ty, &recv, &mut subst);
         // Also bind any method-level parameters from the concrete argument
@@ -2256,10 +2267,11 @@ fn str_has_user_method(cx: &LowerCx<'_>, name: &str) -> bool {
 /// Whether the program defines an `impl` method `name` whose receiver is the
 /// primitive type `ty`, so a built-in of the same name should defer to it.
 fn prim_has_user_method(cx: &LowerCx<'_>, name: &str, ty: &MirType) -> bool {
-    cx.decls
-        .methods
-        .get(name)
-        .is_some_and(|entries| entries.iter().any(|e| MirType::from_ty(&e.self_ty) == *ty))
+    cx.decls.methods.get(name).is_some_and(|b| {
+        b.entries()
+            .iter()
+            .any(|e| MirType::from_ty(&e.self_ty) == *ty)
+    })
 }
 
 fn map_unary(op: HirUnaryOp) -> MirUnOp {

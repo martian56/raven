@@ -35,8 +35,8 @@ from std.json import parse, stringify, JsonValue
 
 ## The value type
 
-A parsed JSON document is a `JsonValue`, a tagged union over the six JSON
-shapes:
+A parsed JSON document is a `JsonValue`, a tagged union over the JSON
+shapes, with integers and other numbers kept apart:
 
 ```rust
 enum JsonValue {
@@ -46,26 +46,44 @@ enum JsonValue {
     Str(str),
     Array(list[JsonValue]),
     Object(dict[str, JsonValue]),
+    Int(int),
 }
 ```
 
 Construct variants with the qualified form (`JsonValue.Null`,
-`JsonValue.Bool(true)`, `JsonValue.Number(1.0)`, `JsonValue.Str(s)`,
+`JsonValue.Bool(true)`, `JsonValue.Int(1)`, `JsonValue.Number(1.5)`, `JsonValue.Str(s)`,
 `JsonValue.Array(list)`, `JsonValue.Object(map)`). Match with the bare
 variant names (`Null`, `Bool(b)`, `Number(n)`, ...).
 
 `Object` holds a `std.collections` `dict[str, JsonValue]`. The serializer
 emits members in insertion order.
 
-### Numbers are Float
+### Integers and floats
 
-Every JSON number, integer or not, parses to `Number(float)`. Raven `float`
-is an IEEE 754 double, so integers beyond the 53-bit mantissa (roughly
-9.0e15) lose precision. There is no separate integer JSON type, so a
-whole-number value like `7` comes back as `Number(7.0)` and serializes again
-as `7`. Parsing is correctly rounded, so every float survives a round trip
-(`5e-324`, `1.7976931348623157e308`), and a number too large for a float
-parses to infinity.
+A number written without a fraction or an exponent (`7`, `-12`,
+`9007199254740993`) parses to `Int(int)` and keeps every digit, like
+Python's `json`. Any other number (`7.0`, `1.5`, `1e3`) parses to
+`Number(float)`. Parsing is correctly rounded, so every float survives a
+round trip (`5e-324`, `1.7976931348623157e308`), and a float too large
+for a double parses to infinity. An integer that does not fit in a 64-bit
+`int` is a parse error rather than a silently rounded float.
+
+`as_number()` accepts both variants and `as_int()` returns an `Int` exactly
+(and truncates a `Number`). `stringify` writes an `Int` as plain digits and
+a whole-number `Number` without a fraction (`Number(7.0)` prints as `7`).
+
+```rust
+import std.json
+
+fun main() {
+    let v = json.parse("[9007199254740993, 2.5]").unwrap()
+    print(json.stringify(v)) // [9007199254740993,2.5]
+    print(v.at(0).unwrap().as_int()) // Some(9007199254740993)
+}
+```
+
+Code written before `Int` existed that matches `case Number(n)` on a parsed
+integer now needs a `case Int(i)` arm too, or can call `as_number()`.
 
 ## Parsing
 
@@ -125,8 +143,7 @@ True only for the `Null` variant.
 
 ### `as_number(self) -> Option[float]`
 
-`Some(n)` for a `Number`, else `None`. Remember every JSON number is a
-`float`.
+`Some(n)` for a `Number` or an `Int` (converted to `float`), else `None`.
 
 ### `as_string(self) -> Option[str]`
 
@@ -134,9 +151,9 @@ True only for the `Null` variant.
 
 ### `as_int(self) -> Option[int]`
 
-`Some(i)` for a `Number`, truncated toward zero, else `None`. A number that
-is out of the `int` range (`1e30`, or an infinity) is also `None`. Use this
-when you want a whole-number field as an `int` rather than the raw `float`.
+`Some(i)` for an `Int`, exactly, or for a `Number` truncated toward zero,
+else `None`. A `Number` out of the `int` range (`1e30`, or an infinity) is
+also `None`.
 
 ```rust
 from std.json import parse
@@ -279,7 +296,7 @@ A `Number` from a `float`.
 
 ### `json_int(n: int) -> JsonValue`
 
-A `Number` from an `int`, widened to `float` (JSON has one number type).
+An `Int` from an `int`; it serializes exactly.
 
 ### `json_string(s: str) -> JsonValue`
 
@@ -342,9 +359,9 @@ field recursion bottoms out:
 | `DateTime` (`std.time`) | RFC 3339 string with its offset |
 | `Duration` (`std.time`) | number of nanoseconds |
 
-An `int` round-trips through `float` (JSON has one number type) and loses
-precision beyond 2^53; a number decodes back to `int` by truncation toward
-zero, and a number outside the `int` range is a decode error.
+An `int` serializes to a JSON integer and round-trips exactly. Decoding an
+`int` accepts a JSON integer or a whole-number float such as `3.0` or `1e3`;
+a fraction (`1.5`) or a number outside the `int` range is a decode error.
 
 Annotate a class or enum with `@derive(ToJson, FromJson)` to get these
 traits automatically: a class serializes to an object keyed by field name,

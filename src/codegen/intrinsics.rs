@@ -92,6 +92,16 @@ pub const RUNTIME_STRING_FROM_BYTE: &str = "raven_string_from_byte";
 /// Each MIR mangled name on the left dispatches to the runtime symbol on
 /// the right; see [`crate::mir::intrinsics`].
 pub const RUNTIME_STRING_CONCAT: &str = "raven_string_concat";
+/// Runtime symbols for the n-ary concatenations, in the same order as
+/// [`crate::mir::intrinsics::STR_CONCAT_N`].
+pub const RUNTIME_STRING_CONCAT_N: [&str; 6] = [
+    "raven_string_concat3",
+    "raven_string_concat4",
+    "raven_string_concat5",
+    "raven_string_concat6",
+    "raven_string_concat7",
+    "raven_string_concat8",
+];
 pub const RUNTIME_INT_TO_STRING: &str = "raven_int_to_string";
 pub const RUNTIME_BOOL_TO_STRING: &str = "raven_bool_to_string";
 pub const RUNTIME_FLOAT_TO_STRING: &str = "raven_float_to_string";
@@ -119,7 +129,10 @@ pub fn string_runtime_symbol(mangled: &str) -> Option<&'static str> {
         mir_intr::BOOL_TO_STRING => RUNTIME_BOOL_TO_STRING,
         mir_intr::FLOAT_TO_STRING => RUNTIME_FLOAT_TO_STRING,
         mir_intr::CHAR_TO_STRING => RUNTIME_CHAR_TO_STRING,
-        _ => return None,
+        _ => {
+            let i = mir_intr::STR_CONCAT_N.iter().position(|n| *n == mangled)?;
+            RUNTIME_STRING_CONCAT_N[i]
+        }
     })
 }
 

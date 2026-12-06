@@ -9,6 +9,7 @@
 pub mod bce;
 pub mod builder;
 pub mod copyprop;
+pub mod devirt;
 pub mod inline;
 pub mod intrinsics;
 pub mod ir;

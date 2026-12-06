@@ -1139,6 +1139,22 @@ impl<'a, 'b> Checker<'a, 'b> {
                     }
                 }
                 let target_ty = self.check_expr_recover(target);
+                if let ExprKind::Index { receiver, .. } = &target.kind {
+                    let recv = self
+                        .types
+                        .lookup(&receiver.span)
+                        .map(|t| self.infer.resolve(t));
+                    if matches!(recv.as_ref().map(|t| t.strip_self()), Some(Ty::Str)) {
+                        self.push_error(
+                            RavenError::ty(
+                                TypeError::Custom("cannot assign through an index into a `str`".into()),
+                                target.span.clone(),
+                            )
+                            .with_hint("a str is immutable; build a new one, for example with slices and `+`"),
+                        );
+                        return;
+                    }
+                }
                 let class_receiver = match &target.kind {
                     ExprKind::Index { receiver, .. } => self
                         .types
@@ -1158,6 +1174,42 @@ impl<'a, 'b> Checker<'a, 'b> {
                     }
                     self.types.record_operator(&stmt.span);
                     return;
+                }
+                // `v += w` on a class with `add` (and `s *= 3`, `xs += ys`)
+                // calls the operator method, like `v = v + w`.
+                // An item of a class receiver is only written through its
+                // `set_index` (handled above), never as list storage.
+                let list_or_place = match &target.kind {
+                    ExprKind::Index { receiver, .. } => self
+                        .types
+                        .lookup(&receiver.span)
+                        .map(|t| self.infer.resolve(t))
+                        .is_some_and(|t| matches!(t.strip_self(), Ty::List(_))),
+                    _ => true,
+                };
+                if *op != AssignOp::Assign && list_or_place {
+                    let bin = compound_binary_op(*op);
+                    let tr = self.infer.resolve(&target_ty);
+                    if let Some(name) = bin.method_name() {
+                        if operator_overloadable(tr.strip_self(), bin)
+                            && self.type_has_method(tr.strip_self(), name)
+                        {
+                            match self.check_method_call(
+                                target,
+                                name,
+                                &[],
+                                std::slice::from_ref(value),
+                                &stmt.span,
+                            ) {
+                                Ok(t) => {
+                                    self.unify_recover(&target_ty, &t, &stmt.span);
+                                    self.types.record_compound_method(&stmt.span, name);
+                                }
+                                Err(e) => self.push_error(e),
+                            }
+                            return;
+                        }
+                    }
                 }
                 let value_ty = self.check_expr_recover(value);
                 match op {
@@ -1265,21 +1317,9 @@ impl<'a, 'b> Checker<'a, 'b> {
                 let l = self.check_expr(lhs)?;
                 if let Some(name) = op.method_name() {
                     let lr = self.infer.resolve(&l);
-                    let overloadable = match lr.strip_self() {
-                        Ty::Struct { .. } | Ty::Enum { .. } => true,
-                        Ty::Str => *op == BinaryOp::Mul,
-                        Ty::List(_) => matches!(
-                            op,
-                            BinaryOp::Add
-                                | BinaryOp::Mul
-                                | BinaryOp::Lt
-                                | BinaryOp::Le
-                                | BinaryOp::Gt
-                                | BinaryOp::Ge
-                        ),
-                        _ => false,
-                    };
-                    if overloadable && self.type_has_method(lr.strip_self(), name) {
+                    if operator_overloadable(lr.strip_self(), *op)
+                        && self.type_has_method(lr.strip_self(), name)
+                    {
                         let t = self.check_method_call(
                             lhs,
                             name,
@@ -3588,8 +3628,12 @@ impl<'a, 'b> Checker<'a, 'b> {
     ) -> Result<Ty, RavenError> {
         let recv = self.check_expr(receiver)?;
         let rt = self.infer.resolve(&recv);
-        if matches!(rt.strip_self(), Ty::Struct { .. } | Ty::Enum { .. })
-            && self.type_has_method(rt.strip_self(), "index")
+        // `s[i]` on a `str` is the `index` method from std.string, which
+        // counts characters.
+        if matches!(
+            rt.strip_self(),
+            Ty::Struct { .. } | Ty::Enum { .. } | Ty::Str
+        ) && self.type_has_method(rt.strip_self(), "index")
         {
             let t =
                 self.check_method_call(receiver, "index", &[], std::slice::from_ref(index), span)?;
@@ -3601,23 +3645,11 @@ impl<'a, 'b> Checker<'a, 'b> {
         let recv_resolved = self.infer.resolve(&recv);
         match recv_resolved.strip_self() {
             Ty::List(t) => Ok(*t.clone()),
-            // A `String` is a byte string, so `s[i]` has no well defined
-            // element type: `length()` counts bytes and `char_at` is a byte
-            // offset, but `Char` is a Unicode scalar, and one byte of a
-            // multi-byte encoding is not one. Indexing used to type check as
-            // `Char` here while the back end had no `String` case, so the
-            // index lowered through the list layout and read the string
-            // header as a list header, segfaulting at run time. Point at the
-            // byte-oriented accessors, which are unambiguous.
             Ty::Str => Err(RavenError::ty(
                 TypeError::Custom("cannot index into a `str`".to_string()),
                 span.clone(),
             )
-            .with_hint(
-                "a str is a byte string: use `char_at(i)` for the one-byte \
-                 substring at byte offset `i`, or `byte_at(i)` for that byte \
-                 as an `int`; both come from `std/string`",
-            )),
+            .with_hint("`s[i]` needs std.string, which provides `str.index`")),
             Ty::Error => Ok(Ty::Error),
             Ty::Var(_) => {
                 // Unify the receiver with a list of fresh element type.
@@ -4245,6 +4277,24 @@ fn user_type_operator_hint(op: BinaryOp, ty: &Ty) -> String {
             )
         }
         _ => format!("`{}` does not support `{}`", ty, op.symbol()),
+    }
+}
+
+/// Whether `op` on a value of type `t` may call an operator method.
+fn operator_overloadable(t: &Ty, op: BinaryOp) -> bool {
+    match t {
+        Ty::Struct { .. } | Ty::Enum { .. } => true,
+        Ty::Str => op == BinaryOp::Mul,
+        Ty::List(_) => matches!(
+            op,
+            BinaryOp::Add
+                | BinaryOp::Mul
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+        ),
+        _ => false,
     }
 }
 

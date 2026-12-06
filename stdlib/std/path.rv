@@ -1,172 +1,238 @@
-// std.path: POSIX-style path manipulation on `/` separators. Built on the
-// `str` methods from std.string. Windows `\` handling is out of scope.
+// std.path: path string manipulation. `/` is a separator everywhere; on
+// Windows `\` is one too, and a path may start with a drive (`C:`) or a UNC
+// share (`\\server\share`). `join` and `normalize` always write `/`, which
+// Windows accepts. Indices are byte offsets.
 
 import std.string
 
-// Byte index of the last `/`, or -1 when none.
-fun last_slash(p: str) -> int {
-    var i = p.length() - 1
-    while i >= 0 {
-        if p.char_at(i).starts_with("/") {
+extern "C" {
+    fun raven_env_os_name() -> str
+}
+
+fun _win() -> bool = raven_env_os_name() == "windows"
+
+// The native separator: `\` on Windows, `/` elsewhere.
+fun sep() -> str = "\\" if _win() else "/"
+
+fun _is_sep(b: int, win: bool) -> bool = b == 47 or (win and b == 92)
+
+// Byte length of the drive (`C:`) or UNC share (`\\server\share`) at the
+// start of `p`, or 0. Always 0 off Windows.
+fun _drive_len(p: str, win: bool) -> int {
+    if not win {
+        return 0
+    }
+    let n = __str_len(p)
+    if n < 2 {
+        return 0
+    }
+    let b0 = __str_byte_at(p, 0)
+    let b1 = __str_byte_at(p, 1)
+    if b1 == 58 and ((b0 >= 65 and b0 <= 90) or (b0 >= 97 and b0 <= 122)) {
+        return 2
+    }
+    if not (_is_sep(b0, true) and _is_sep(b1, true)) {
+        return 0
+    }
+    if n == 2 or _is_sep(__str_byte_at(p, 2), true) {
+        return 0
+    }
+    var i = 2
+    while i < n and not _is_sep(__str_byte_at(p, i), true) {
+        i += 1
+    }
+    if i >= n {
+        return n
+    }
+    i += 1
+    while i < n and not _is_sep(__str_byte_at(p, i), true) {
+        i += 1
+    }
+    return i
+}
+
+fun _last_sep(p: str, win: bool) -> int {
+    let d = _drive_len(p, win)
+    var i = __str_len(p) - 1
+    while i >= d {
+        if _is_sep(__str_byte_at(p, i), win) {
             return i
         }
-        i = i - 1
+        i -= 1
     }
     return -1
 }
 
+// Byte index of the last separator, or -1 when none.
+fun last_slash(p: str) -> int = _last_sep(p, _win())
+
 fun join(a: str, b: str) -> str {
-    if a.length() == 0 {
+    let win = _win()
+    let na = __str_len(a)
+    let nb = __str_len(b)
+    if na == 0 {
         return b
     }
-    if b.length() == 0 {
+    if nb == 0 {
         return a
     }
-    let a_slash = a.ends_with("/")
-    let b_slash = b.starts_with("/")
-    if a_slash {
-        if b_slash {
-            return a.concat(b.substring(1, b.length()))
-        }
-        return a.concat(b)
+    let a_sep = _is_sep(__str_byte_at(a, na - 1), win)
+    let b_sep = _is_sep(__str_byte_at(b, 0), win)
+    if a_sep and b_sep {
+        return a + __str_substring(b, 1, nb)
     }
-    if b_slash {
-        return a.concat(b)
+    if a_sep or b_sep {
+        return a + b
     }
-    return a.concat("/").concat(b)
+    return a + "/" + b
 }
 
 fun basename(p: str) -> str {
-    var i = last_slash(p)
+    let win = _win()
+    let i = _last_sep(p, win)
     if i < 0 {
-        return p
+        return __str_substring(p, _drive_len(p, win), __str_len(p))
     }
-    return p.substring(i + 1, p.length())
+    return __str_substring(p, i + 1, __str_len(p))
 }
 
 fun dirname(p: str) -> str {
-    var i = last_slash(p)
+    let win = _win()
+    let d = _drive_len(p, win)
+    let i = _last_sep(p, win)
     if i < 0 {
-        return "."
+        return __str_substring(p, 0, d) if d > 0 else "."
     }
-    if i == 0 {
-        return "/"
+    if i == d {
+        return __str_substring(p, 0, d + 1)
     }
-    return p.substring(0, i)
+    return __str_substring(p, 0, i)
 }
 
-// Substring after the last `.` in the basename, or "" when none. A leading
-// dot (a dotfile such as ".gitignore") is not an extension.
+// Byte index of the extension's dot in `base`, or -1. A leading dot (a
+// dotfile such as ".gitignore") does not start an extension.
+fun _ext_dot(base: str) -> int {
+    var i = __str_len(base) - 1
+    while i > 0 {
+        if __str_byte_at(base, i) == 46 {
+            return i
+        }
+        i -= 1
+    }
+    return -1
+}
+
+// Substring after the last `.` in the basename, or "" when none.
 fun extension(p: str) -> str {
     let base = basename(p)
-    let n = base.length()
-    var i = n - 1
-    while i > 0 {
-        if base.char_at(i).starts_with(".") {
-            return base.substring(i + 1, n)
-        }
-        i = i - 1
-    }
-    return ""
+    let i = _ext_dot(base)
+    return __str_substring(base, i + 1, __str_len(base)) if i > 0 else ""
 }
 
 fun stem(p: str) -> str {
     let base = basename(p)
-    let n = base.length()
-    var i = n - 1
-    while i > 0 {
-        if base.char_at(i).starts_with(".") {
-            return base.substring(0, i)
-        }
-        i = i - 1
-    }
-    return base
+    let i = _ext_dot(base)
+    return __str_substring(base, 0, i) if i > 0 else base
 }
 
+// True for `/x`, and on Windows also for `\x`, `C:\x`, `C:/x`, and
+// `\\server\share`.
 fun is_absolute(p: str) -> bool {
-    return p.starts_with("/")
+    let win = _win()
+    let d = _drive_len(p, win)
+    if d > 2 {
+        return true
+    }
+    return d < __str_len(p) and _is_sep(__str_byte_at(p, d), win)
 }
 
 fun is_relative(p: str) -> bool {
     return is_absolute(p) == false
 }
 
-// The non-empty path segments, in order. Leading, trailing, and repeated
-// slashes produce no empty components.
-fun components(p: str) -> list[str] {
+// The pieces between separators, skipping empty ones.
+fun _segments(p: str, start: int, win: bool) -> list[str] {
     let out: list[str] = []
-    for seg in p.split("/") {
-        if seg.length() > 0 {
-            out.push(seg)
+    let n = __str_len(p)
+    var from = start
+    var i = start
+    while i < n {
+        if _is_sep(__str_byte_at(p, i), win) {
+            if i > from {
+                out.push(__str_substring(p, from, i))
+            }
+            from = i + 1
         }
+        i += 1
+    }
+    if n > from {
+        out.push(__str_substring(p, from, n))
     }
     return out
 }
 
-// Collapse `.` and `..` segments and redundant slashes. An absolute path
-// keeps its leading `/`; an empty relative result becomes ".".
+// The non-empty path segments, in order. Leading, trailing, and repeated
+// separators produce no empty components. A Windows drive or share is the
+// first component.
+fun components(p: str) -> list[str] {
+    let win = _win()
+    let d = _drive_len(p, win)
+    let out: list[str] = []
+    if d > 0 {
+        out.push(__str_substring(p, 0, d))
+    }
+    for seg in _segments(p, d, win) {
+        out.push(seg)
+    }
+    return out
+}
+
+// Collapse `.` and `..` segments and redundant separators. An absolute path
+// keeps its root and drive; an empty relative result becomes ".". Segments
+// are joined with `/`.
 fun normalize(p: str) -> str {
-    let abs = is_absolute(p)
+    let win = _win()
+    let d = _drive_len(p, win)
+    let drive = __str_substring(p, 0, d)
+    let rooted = d > 2 or (d < __str_len(p) and _is_sep(__str_byte_at(p, d), win))
     let stack: list[str] = []
-    for seg in p.split("/") {
-        if seg.length() == 0 {
-            continue
-        }
+    for seg in _segments(p, d, win) {
         if seg == "." {
             continue
         }
-        if stack.len() > 0 {
-            let top = stack.get(stack.len() - 1)
-            if top == ".." {
-                stack.push(seg)
-            } else {
+        if seg == ".." {
+            if stack.len() > 0 and stack[stack.len() - 1] != ".." {
                 let _popped = stack.pop()
-            }
-        } else {
-            if abs == false {
+            } else if not rooted {
                 stack.push(seg)
             }
-        } if seg == ".." else stack.push(seg)
-    }
-    var result = ""
-    var i = 0
-    while i < stack.len() {
-        if i > 0 {
-            result = result.concat("/")
+            continue
         }
-        result = result.concat(stack.get(i))
-        i = i + 1
+        stack.push(seg)
     }
-    if abs {
-        return "/".concat(result)
+    let body = "/".join(stack)
+    if rooted {
+        return drive + "/" + body
     }
-    if result.length() == 0 {
-        return "."
+    if __str_len(body) == 0 {
+        return drive if d > 0 else "."
     }
-    return result
+    return drive + body
 }
 
 // Replace the path's extension with `ext` (no leading dot). An empty `ext`
 // removes the extension.
 fun with_extension(p: str, ext: str) -> str {
     let base = basename(p)
-    let n = base.length()
-    let prefix = p.length() - n
-    var i = n - 1
-    while i > 0 {
-        if base.char_at(i).starts_with(".") {
-            let without = p.substring(0, prefix + i)
-            if ext.length() == 0 {
-                return without
-            }
-            return without.concat(".").concat(ext)
-        }
-        i = i - 1
+    let i = _ext_dot(base)
+    var without = p
+    if i > 0 {
+        without = __str_substring(p, 0, __str_len(p) - __str_len(base) + i)
     }
-    if ext.length() == 0 {
-        return p
+    if __str_len(ext) == 0 {
+        return without
     }
-    return p.concat(".").concat(ext)
+    return without + "." + ext
 }
 
 // A path as a value, like Python's pathlib.Path: `Path.new("data").join("a.txt")`.

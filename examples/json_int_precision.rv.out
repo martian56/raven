@@ -1,0 +1,34 @@
+Some(9007199254740993)
+error: integer 12345678901234567890 does not fit in an int
+-9223372036854775808
+[1,1,100,0,2.5,1.7976931348623157e+308,5e-324]
+int 7
+float 7.5
+Some(7.0) Some(7)
+1311768467294899695 3.0 {"id":1311768467294899695,"score":3}
+true
+2
+{"a":"x\nyé😀","b":[true,false,null,{},[]]}
+{
+  "a": [
+    1,
+    {
+      "b": null
+    }
+  ],
+  "c": {}
+}
+error: unexpected byte at offset 3
+error: number has a leading zero
+error: unterminated string
+error: expected : in object
+error: trailing content at offset 2
+error: invalid token
+error: expected , or ] in array
+error: expected string key in object
+error: bad escape
+error: unpaired high surrogate in \u escape
+error: invalid number
+error: invalid fraction
+error: invalid exponent
+error: unexpected byte at offset 0

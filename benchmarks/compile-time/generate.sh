@@ -6,11 +6,11 @@
 # byte the committed .rv files under corpus/. Re-run after changing the
 # shape or count of modules, then commit the regenerated output.
 #
-# Usage: [RAVEN=path/to/raven] benchmarks/compile-time/generate.sh [module_count]
+# Usage: [RAVEN=path/to/raven] [RAVEN_CORPUS_DIR=out/dir] benchmarks/compile-time/generate.sh [module_count]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CORPUS_DIR="$SCRIPT_DIR/corpus"
+CORPUS_DIR="${RAVEN_CORPUS_DIR:-$SCRIPT_DIR/corpus}"
 MODULES_DIR="$CORPUS_DIR/modules"
 COUNT="${1:-62}"
 

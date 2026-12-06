@@ -1,0 +1,23 @@
+from std.json import FromJson, ToJson, decode, stringify
+
+@derive(FromJson, ToJson)
+class Item {
+    id: int
+    name: str
+    price: float
+    tags: list[str]
+}
+
+fun main() {
+    var items: list[Item] = []
+    for i in range(200000) {
+        items.append(Item(i, "item number ${i}", float(i) * 1.5, ["a", "b${i % 10}"]))
+    }
+    var total = 0
+    for r in range(3) {
+        let text = stringify(items.to_json())
+        let back: list[Item] = decode(text).unwrap()
+        total += len(text) + len(back)
+    }
+    print(total)
+}

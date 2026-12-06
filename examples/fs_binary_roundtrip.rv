@@ -14,15 +14,15 @@ fun main() {
         __str_from_byte(254),
     )
     match write("fs_binary_roundtrip.dat", data) {
-        case Ok(_) { println("wrote ${data.length()}") }
+        case Ok(_) { println("wrote ${data.byte_len()}") }
         case Err(e) { println("write err ${e.message()}") }
     }
     match read("fs_binary_roundtrip.dat") {
         case Ok(s) {
-            println("read ${s.length()}")
+            println("read ${s.byte_len()}")
             var i = 0
             var line = ""
-            while i < s.length() {
+            while i < s.byte_len() {
                 if i > 0 {
                     line = line.concat(" ")
                 }

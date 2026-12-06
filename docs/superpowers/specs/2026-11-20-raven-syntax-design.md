@@ -38,7 +38,7 @@ new form.
 | Errors | `Result[T, E]` with `?`; in `main` a failing `?` stops the program with the error. `panic(msg)` aborts; `assert cond, msg` checks. |
 | Absence | `Option[T]` with `Some(x)` / `None`. |
 | Modules | `import std.fs`, `from std.json import parse, stringify`, `from "./models" import User`. `pub` is accepted on declarations; visibility is not enforced in 3.0, so every top-level item is importable. |
-| Operators | Classes overload operators through methods: `add sub mul div mod neg eq lt le gt ge index`. |
+| Operators | Classes overload operators through methods: `add sub mul div mod neg eq lt le gt ge index`; `eq` is an alias for `equals` (the `Eq` trait), and `op=` calls the same method. |
 | Equality etc. | Classes and enums whose fields allow it get `==`, hashing, and printing automatically. `@derive(Ord, Debug, ToJson, FromJson)` for the rest. |
 | Concurrency | `spawn { ... }` returns a handle; `Channel[T]` carries any type. |
 

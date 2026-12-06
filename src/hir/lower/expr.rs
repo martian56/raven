@@ -1955,6 +1955,7 @@ pub(crate) fn lower_compound_assign(
     span: &Span,
     cx: &LowerCtx<'_>,
 ) -> Result<Vec<HirStmt>, RavenError> {
+    let method = cx.typed.types.compound_method(span);
     let target_ty = cx.ty_at(&target.span);
     let value_lowered = lower_expr(value, &target_ty, cx)?;
     match &target.kind {
@@ -1986,11 +1987,7 @@ pub(crate) fn lower_compound_assign(
             };
             let load = make_expr(load_kind, target_ty.clone(), target.span.clone());
             let combined = make_expr(
-                HirExprKind::Binary {
-                    op,
-                    lhs: Box::new(load),
-                    rhs: Box::new(value_lowered),
-                },
+                combine_compound(op, method, load, value_lowered),
                 target_ty,
                 span.clone(),
             );
@@ -2018,11 +2015,7 @@ pub(crate) fn lower_compound_assign(
                 target.span.clone(),
             );
             let combined = make_expr(
-                HirExprKind::Binary {
-                    op,
-                    lhs: Box::new(load),
-                    rhs: Box::new(value_lowered),
-                },
+                combine_compound(op, method, load, value_lowered),
                 target_ty,
                 span.clone(),
             );
@@ -2064,11 +2057,7 @@ pub(crate) fn lower_compound_assign(
                 target.span.clone(),
             );
             let combined = make_expr(
-                HirExprKind::Binary {
-                    op,
-                    lhs: Box::new(load),
-                    rhs: Box::new(value_lowered),
-                },
+                combine_compound(op, method, load, value_lowered),
                 target_ty,
                 span.clone(),
             );
@@ -2086,6 +2075,28 @@ pub(crate) fn lower_compound_assign(
             "invalid left-hand side in compound assignment",
             &target.span,
         )),
+    }
+}
+
+/// `load op value`, or `load.method(value)` when the operator calls the
+/// target type's operator method.
+fn combine_compound(
+    op: HirBinaryOp,
+    method: Option<&str>,
+    load: HirExpr,
+    value: HirExpr,
+) -> HirExprKind {
+    match method {
+        Some(name) => HirExprKind::MethodCall {
+            receiver: Box::new(load),
+            name: name.to_string(),
+            args: vec![value],
+        },
+        None => HirExprKind::Binary {
+            op,
+            lhs: Box::new(load),
+            rhs: Box::new(value),
+        },
     }
 }
 

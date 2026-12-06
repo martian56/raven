@@ -91,7 +91,70 @@ pub struct MethodEntry {
 /// impls may define a method of the same name on different types, so the
 /// call site picks the entry whose `self_ty` matches the concrete
 /// receiver. Built once by the monomorphization driver.
-pub type MethodIndex = HashMap<String, Vec<MethodEntry>>;
+pub type MethodIndex = HashMap<String, MethodBucket>;
+
+/// The impl methods sharing one name. Generic entries are also indexed by
+/// the struct or enum name of their implementing type, so a call site only
+/// tries the impls that can match its receiver instead of every type that
+/// defines a method of this name.
+#[derive(Clone, Default)]
+pub struct MethodBucket {
+    entries: Vec<MethodEntry>,
+    by_head: HashMap<String, Vec<usize>>,
+    /// Generic entries whose implementing type has no struct or enum head
+    /// (a blanket impl, a builtin type); they are candidates for any receiver.
+    open: Vec<usize>,
+}
+
+impl MethodBucket {
+    pub fn push(&mut self, entry: MethodEntry) {
+        let idx = self.entries.len();
+        if entry.generic {
+            match ty_head(&entry.self_ty) {
+                Some(head) => self.by_head.entry(head.to_string()).or_default().push(idx),
+                None => self.open.push(idx),
+            }
+        }
+        self.entries.push(entry);
+    }
+
+    pub fn entries(&self) -> &[MethodEntry] {
+        &self.entries
+    }
+
+    /// The generic entries that may implement the method for `recv`, in
+    /// declaration order.
+    pub fn generic_candidates(&self, recv: &Ty) -> Vec<&MethodEntry> {
+        let Some(head) = ty_head(recv) else {
+            return self.entries.iter().filter(|e| e.generic).collect();
+        };
+        let headed = self.by_head.get(head).map(Vec::as_slice).unwrap_or(&[]);
+        let (mut i, mut j) = (0, 0);
+        let mut out = Vec::with_capacity(headed.len() + self.open.len());
+        while i < headed.len() || j < self.open.len() {
+            let take_headed =
+                j >= self.open.len() || (i < headed.len() && headed[i] < self.open[j]);
+            if take_headed {
+                out.push(&self.entries[headed[i]]);
+                i += 1;
+            } else {
+                out.push(&self.entries[self.open[j]]);
+                j += 1;
+            }
+        }
+        out
+    }
+}
+
+/// The struct or enum name at the head of `ty`. Two types with different
+/// heads never lower to the same `MirType`, so the head selects candidates.
+fn ty_head(ty: &Ty) -> Option<&str> {
+    match ty {
+        Ty::Struct { name, .. } | Ty::Enum { name, .. } => Some(name),
+        Ty::SelfTy(inner) => ty_head(inner),
+        _ => None,
+    }
+}
 
 /// Declaration tables the expression lowering consults to resolve
 /// struct field offsets and enum variant payloads. Keyed by the source

@@ -1,15 +1,17 @@
 # std.path Spec
 
-Path string manipulation on the POSIX `/` separator. Every function is
+Path string manipulation. Every function is
 pure string work: no filesystem access, no allocation beyond the returned
 `str`. The functions are written in Raven on the `str` methods.
 
 ## Model
 
-A path is a `str` whose components are separated by `/`. This is the
-only separator the module understands. Windows backslash (`\`) paths and
-drive letters are not handled; a `\` is treated as an ordinary path
-byte.
+A path is a `str` whose components are separated by `/`. On Windows `\`
+is a separator too, and a leading drive (`C:`) or UNC share
+(`\\server\share`) is kept as a prefix that `dirname`, `basename`,
+`components`, `normalize`, and `is_absolute` never split. Elsewhere `\` is
+an ordinary path byte. `join` and `normalize` write `/` on every platform;
+`sep()` is the native separator.
 
 ## Import
 
@@ -37,8 +39,9 @@ fun main() {
 | `extension(p)` | `str` | substring after the last `.` in the basename, or `""` when none. A leading dot (a dotfile such as `.gitignore`) is not an extension. |
 | `stem(p)` | `str` | basename without its extension. |
 | `with_extension(p, ext)` | `str` | replace the extension with `ext` (no leading dot); an empty `ext` removes it. A trailing dot counts as the separator, matching `stem`. |
-| `is_absolute(p)` | `bool` | whether `p` starts with `/`. The empty string is relative. |
+| `is_absolute(p)` | `bool` | whether `p` starts with a separator, or on Windows with a drive and a separator or a UNC share. The empty string is relative. |
 | `is_relative(p)` | `bool` | the negation of `is_absolute`. |
+| `sep()` | `str` | the native separator. |
 | `components(p)` | `list[str]` | the non-empty `/`-separated segments, in order; leading, trailing, and repeated separators drop out. |
 | `normalize(p)` | `str` | resolve `.` and `..` segments and collapse repeated separators, keeping a leading `/` for an absolute path. An empty relative result is `"."`. A `..` that would escape a relative root is kept; one at an absolute root is dropped. |
 
@@ -48,6 +51,5 @@ single-byte ASCII forms.
 
 ## Out of scope
 
-- Windows `\` separators, drive letters, and UNC paths.
 - Filesystem queries (existence, canonicalization); those belong to
   `std.fs`.

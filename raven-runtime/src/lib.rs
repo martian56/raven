@@ -17,12 +17,14 @@
 pub mod crypto;
 pub mod ffi_test;
 pub mod gc;
+pub(crate) mod json;
 pub mod netpoll;
 pub mod object;
 pub mod reflect;
 pub mod roots;
 pub mod sched;
 pub mod stw;
+pub mod text;
 pub mod tls;
 pub mod tz;
 

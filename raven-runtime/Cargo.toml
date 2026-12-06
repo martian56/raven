@@ -18,6 +18,7 @@ chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 iana-time-zone = "0.1"
 corosensei = "0.3.4"
 mio = { version = "1", features = ["os-poll", "net"] }
+memchr = "2"
 regex = "1"
 ring = "0.17"
 flate2 = "1"

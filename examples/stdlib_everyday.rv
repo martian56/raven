@@ -18,7 +18,7 @@ fun main() {
     print("v1.2".strip_prefix("v"), "v1.2".strip_prefix("x"), "a.rv".strip_suffix(".rv"))
     print("v1.2".remove_prefix("v"), "a.rv".remove_suffix(".py"))
     print("123".is_digit(), "12a".is_digit(), "".is_digit(), "abC".is_alpha(), "a1".is_alnum())
-    print("héllo".len(), "héllo".char_count(), "héllo".is_ascii())
+    print("héllo".byte_len(), "héllo".char_count(), "héllo".is_ascii())
     print("hELLO wORLD".capitalize(), "hello big-world 2x".title())
     print("straße".to_upper(), "ÉCOLE".to_lower(), "MiXeD".to_lower())
 
