@@ -360,7 +360,10 @@ pub extern "C" fn raven_defer_push(closure: *mut crate::object::Closure) {
 /// Run every open defer frame, innermost first, as a panic does before it ends
 /// a goroutine.
 pub(crate) fn run_all_defer_frames() {
-    while with_roots(|ctx| !ctx.defer_frames.is_empty()) {
+    // `defer_frame_open` is out of line: a deferred call may park and resume
+    // on another worker, and an inlined check would keep reading the old
+    // worker's roots.
+    while defer_frame_open() {
         raven_defer_run_frame();
     }
 }
@@ -374,16 +377,18 @@ pub(crate) fn run_all_defer_frames() {
 /// with no open frame is a no-op.
 #[no_mangle]
 pub extern "C" fn raven_defer_run_frame() {
-    // The frame stays on the goroutine's defer stack while it drains, so the
-    // running closure stays rooted and a defer scheduled by a thunk lands in
-    // it and runs too. A thunk may park and resume on another worker, so
-    // every thread-local access after it goes through an out-of-line helper
-    // that looks up the current thread's roots afresh.
+    // The frame stays on the goroutine's defer stack while it drains, so a
+    // defer scheduled by a thunk lands in it and runs too. The running closure
+    // leaves its entry (a panic while it runs must not run it again) and is
+    // rooted through `slot` instead. A thunk may park and resume on another
+    // worker, so every thread-local access after it goes through an
+    // out-of-line helper that looks up the current thread's roots afresh.
     if !defer_frame_open() {
         return;
     }
-    while let Some((index, closure)) = defer_frame_last() {
-        let closure = closure as *mut crate::object::Closure;
+    let mut slot: *mut u8 = std::ptr::null_mut();
+    while let Some(index) = defer_frame_take(&mut slot) {
+        let closure = slot as *mut crate::object::Closure;
         // SAFETY: a parked closure is a live Closure; its lifted body is a
         // `fn(env)` and its capture buffer is the env argument.
         unsafe {
@@ -394,7 +399,7 @@ pub extern "C" fn raven_defer_run_frame() {
                 thunk(env);
             }
         }
-        defer_frame_remove(index);
+        defer_frame_done(index);
     }
     defer_frame_close();
 }
@@ -404,33 +409,46 @@ fn defer_frame_open() -> bool {
     with_roots(|ctx| !ctx.defer_frames.is_empty())
 }
 
-/// The last non-null closure of the top defer frame and its index, dropping
-/// any null entries above it.
+/// Take the last closure of the top defer frame into `slot`, leaving a null
+/// entry in its place, and root `slot`. Trailing null entries are dropped.
+/// Returns the entry's index.
 #[inline(never)]
-fn defer_frame_last() -> Option<(usize, *mut u8)> {
-    with_roots(|ctx| {
+fn defer_frame_take(slot: *mut *mut u8) -> Option<usize> {
+    shadow_guard_enter();
+    let index = with_roots(|ctx| {
         let top = ctx.defer_frames.last_mut()?;
         while let Some(&closure) = top.last() {
             if !closure.is_null() {
-                return Some((top.len() - 1, closure));
+                let index = top.len() - 1;
+                top[index] = std::ptr::null_mut();
+                // SAFETY: `slot` is the caller's local, live until
+                // `defer_frame_done` unroots it.
+                unsafe { *slot = closure };
+                ctx.roots.push(slot);
+                return Some(index);
             }
             top.pop();
         }
         None
-    })
+    });
+    shadow_guard_exit();
+    index
 }
 
-/// Remove the entry at `index` of the top frame once its thunk has run.
-/// Defers the thunk scheduled sit after it and keep their order.
+/// Unroot the closure taken by `defer_frame_take` and drop its entry. Defers
+/// the thunk scheduled sit after it and keep their order.
 #[inline(never)]
-fn defer_frame_remove(index: usize) {
+fn defer_frame_done(index: usize) {
+    shadow_guard_enter();
     with_roots(|ctx| {
+        ctx.roots.pop();
         if let Some(top) = ctx.defer_frames.last_mut() {
-            if index < top.len() {
+            if index < top.len() && top[index].is_null() {
                 top.remove(index);
             }
         }
     });
+    shadow_guard_exit();
 }
 
 #[inline(never)]

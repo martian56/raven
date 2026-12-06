@@ -820,6 +820,9 @@ pub(crate) fn wake_io_batch(ids: &[usize]) {
 struct PanicGuard {
     wait_group: i64,
     message: Option<std::string::String>,
+    /// Set once the wait group is released, so a panic raised by a deferred
+    /// call while an earlier panic unwinds does not release it twice.
+    released: bool,
 }
 
 static PANIC_GUARDS: LazyLock<Mutex<(i64, HashMap<i64, PanicGuard>)>> =
@@ -837,6 +840,7 @@ pub extern "C" fn raven_panic_guard_new(wait_group: i64) -> i64 {
         PanicGuard {
             wait_group,
             message: None,
+            released: false,
         },
     );
     id
@@ -895,8 +899,8 @@ pub extern "C" fn raven_panic_guard_free(id: i64) {
 /// The goroutine's open defers run first (so a `defer mu.unlock()` still
 /// releases its lock), then the message is recorded, the guard's wait group is
 /// released, and the coroutine suspends for good; the worker drops its stack
-/// without unwinding. A panic inside one of those defers skips the remaining
-/// defers and keeps the first message.
+/// without unwinding. A panic inside one of those defers replaces the message,
+/// as in Go, and the defers not yet run still run.
 ///
 /// Sound because `raven_panic` is only called from compiled Raven code, which
 /// keeps no Rust values with destructors on the stack. The runtime frames that
@@ -915,19 +919,32 @@ pub(crate) fn isolate_panic(msg: &str) {
     }
     // Copy the message before the defers run: it may live in a GC string that
     // their allocations could collect.
+    {
+        let mut guards = PANIC_GUARDS.lock().unwrap();
+        match guards.1.get_mut(&guard) {
+            Some(g) => g.message = Some(msg.to_string()),
+            None => return,
+        }
+    }
+    // A deferred call may park and resume on another worker, so nothing after
+    // this point may reuse a thread-local address computed above.
+    crate::gc::run_all_defer_frames();
+    finish_panic(guard);
+}
+
+#[inline(never)]
+fn finish_panic(guard: i64) {
     let wait_group = {
         let mut guards = PANIC_GUARDS.lock().unwrap();
         match guards.1.get_mut(&guard) {
-            Some(g) if g.message.is_none() => {
-                g.message = Some(msg.to_string());
+            Some(g) if !g.released => {
+                g.released = true;
                 g.wait_group
             }
-            Some(_) => 0,
-            None => return,
+            _ => 0,
         }
     };
     if wait_group != 0 {
-        crate::gc::run_all_defer_frames();
         raven_waitgroup_add(wait_group, -1);
     }
     suspend_current(Suspend::Panicked);
