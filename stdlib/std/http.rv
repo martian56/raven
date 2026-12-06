@@ -14,7 +14,8 @@ import std.string
 from std.fmt import from_radix
 import std.collections
 from std.json import JsonValue, ToJson, FromJson, stringify, parse, decode
-from std.fs import is_symlink, read
+from std.fs import is_symlink, is_dir, read, modified
+from std.time import format_timestamp, parse_timestamp
 from std.sync import wait_group, AtomicInt, sleep_millis
 from std.encoding import url_decode
 from std.io import eprintln
@@ -247,7 +248,7 @@ fun parse_method(s: str) -> Method {
 
 // One parsed HTTP request. `headers` keys are lowercased; `params` holds the
 // path captures matched from the route pattern; `query` holds the decoded
-// query-string pairs.
+// query-string pairs (the last value of a repeated key; see `query_all`).
 class Request {
     method: Method
     path: str
@@ -259,6 +260,10 @@ class Request {
     // Values middleware attaches for later handlers, such as the signed-in
     // user's id or a request id.
     context: dict[str, str]
+    // The request target as sent, path and query string together.
+    target: str
+    // The client's IP address (see `Server.with_trust_proxy`).
+    ip: str
 }
 
 impl Request {
@@ -275,6 +280,55 @@ impl Request {
     // A query-string value by name, or "" if absent.
     fun query_value(self, name: str) -> str {
         return self.query.get_or(name, "")
+    }
+
+    // A query-string value by name, or None if absent.
+    fun query_opt(self, name: str) -> Option[str] {
+        if self.query.has(name) {
+            return Some(self.query.get_or(name, ""))
+        }
+        return None
+    }
+
+    // A query-string value parsed as an int, or None if absent or not a number.
+    fun query_int(self, name: str) -> Option[int] {
+        return self.query_value(name).trim().parse_int()
+    }
+
+    // A path capture parsed as an int, or None if absent or not a number.
+    fun param_int(self, name: str) -> Option[int] {
+        return self.param(name).trim().parse_int()
+    }
+
+    // Every value of a repeated query key, in order (`?tag=a&tag=b`).
+    fun query_all(self, name: str) -> list[str] {
+        let out: list[str] = []
+        for pair in self.query_string().split("&") {
+            if pair.length() > 0 {
+                let eq = pair.index_of("=")
+                let key = decode_query_part(pair if eq < 0 else pair.substring(0, eq))
+                if key == name {
+                    out.push("" if eq < 0 else decode_query_part(pair.substring(eq + 1, pair.length())))
+                }
+            }
+        }
+        return out
+    }
+
+    // The raw query string after `?`, or "".
+    fun query_string(self) -> str {
+        let q = self.target.index_of("?")
+        return "" if q < 0 else self.target.substring(q + 1, self.target.length())
+    }
+
+    // The body decoded as an `application/x-www-form-urlencoded` form. Empty
+    // when the request has another content type.
+    fun form(self) -> dict[str, str] {
+        let out: dict[str, str] = Map.new()
+        if self.header("content-type").to_lower().starts_with("application/x-www-form-urlencoded") {
+            parse_query(self.body, out)
+        }
+        return out
     }
 
     // Decode the request body into a `T` via its `FromJson` impl, for example
@@ -375,6 +429,59 @@ impl Response {
         return Response.with_body(302, "").header("Location", location)
     }
 
+    // A redirect with an explicit status: 301, 303, 307, or 308.
+    fun redirect_with(code: int, location: str) -> Response {
+        return Response.with_body(code, "").header("Location", location)
+    }
+
+    // An empty response with status `code`, to finish with `json_body` or
+    // `text_body`: `Response.status(201).json_body(user)`.
+    fun status(code: int) -> Response {
+        return Response.with_body(code, "")
+    }
+
+    // 201 Created with `value` serialized to JSON.
+    fun created_json[T: ToJson](value: T) -> Response {
+        return Response.json(value).status_code(201)
+    }
+
+    // 401 Unauthorized with `msg` as the body.
+    fun unauthorized(msg: str) -> Response = Response.status(401).text_body(msg)
+
+    // 403 Forbidden with `msg` as the body.
+    fun forbidden(msg: str) -> Response = Response.status(403).text_body(msg)
+
+    // 409 Conflict with `msg` as the body.
+    fun conflict(msg: str) -> Response = Response.status(409).text_body(msg)
+
+    // 422 Unprocessable Entity with `msg` as the body.
+    fun unprocessable(msg: str) -> Response = Response.status(422).text_body(msg)
+
+    // 429 Too Many Requests with `msg` as the body.
+    fun too_many_requests(msg: str) -> Response = Response.status(429).text_body(msg)
+
+    // Replace the body with `value` serialized to JSON, keeping the status.
+    fun json_body[T: ToJson](self, value: T) -> Response {
+        self.body = stringify(value.to_json())
+        return self.content_type("application/json")
+    }
+
+    // Replace the body with plain text, keeping the status.
+    fun text_body(self, text: str) -> Response {
+        self.body = text
+        return self.content_type("text/plain; charset=utf-8")
+    }
+
+    // Add a value to a header, joining it to an existing one with ", " (a
+    // second Set-Cookie should go through `set_cookie`).
+    fun append_header(self, name: str, value: str) -> Response {
+        let existing = _header_ci(self.headers, name.to_lower())
+        if existing == "" {
+            return self.header(name, value)
+        }
+        return self.header(name, existing.concat(", ").concat(value))
+    }
+
     // Set a response header, returning self so calls chain. Names compare
     // case-insensitively, so this replaces an earlier value set under any
     // casing. A name that is not a valid HTTP field token (it has a space,
@@ -403,11 +510,170 @@ impl Response {
 }
 
 // One registered route: a method, a path pattern (with optional `:name`
-// captures), and the handler to run on a match.
+// captures), and the handler to run on a match. `any` routes match every
+// method.
 class Route {
     method: Method
+    any: bool
     pattern: str
     handler: fun(Request) -> Response
+}
+
+// A group of routes with its own middleware, attached to a server under a
+// path prefix with `Server.mount`. Router middleware runs after routing, so
+// `req.params` is filled in, and only for the router's routes.
+class Router {
+    routes: list[Route]
+    middleware: list[fun(Request, fun(Request) -> Response) -> Response]
+}
+
+impl Router {
+    fun new() -> Router {
+        let r: list[Route] = []
+        return Router(routes: r, middleware: [])
+    }
+
+    // Register `handler` for `method` requests matching `pattern`.
+    fun route(self, method: Method, pattern: str, handler: fun(Request) -> Response) {
+        self.routes.push(Route(method: method, any: false, pattern: pattern, handler: handler))
+    }
+
+    fun get(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Get, pattern, handler)
+    }
+
+    fun post(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Post, pattern, handler)
+    }
+
+    fun put(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Put, pattern, handler)
+    }
+
+    fun delete(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Delete, pattern, handler)
+    }
+
+    fun patch(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Patch, pattern, handler)
+    }
+
+    fun head(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Head, pattern, handler)
+    }
+
+    fun options(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Options, pattern, handler)
+    }
+
+    // Register `handler` for every method on `pattern`.
+    fun all(self, pattern: str, handler: fun(Request) -> Response) {
+        self.routes.push(Route(method: Method.Get, any: true, pattern: pattern, handler: handler))
+    }
+
+    // Run `mw` around this router's handlers.
+    fun use(self, mw: fun(Request, fun(Request) -> Response) -> Response) {
+        self.middleware.push(mw)
+    }
+
+    // Nest `router` under `prefix`. Its routes are copied in now, so add them
+    // before mounting; its middleware is read per request.
+    fun mount(self, prefix: str, router: Router) {
+        for r in router.routes {
+            self.routes.push(_mounted(prefix, router, r))
+        }
+    }
+}
+
+// `route` under `prefix`, its handler wrapped in `router`'s middleware.
+fun _mounted(prefix: str, router: Router, route: Route) -> Route {
+    let handler = route.handler
+    return Route(
+        method: route.method,
+        any: route.any,
+        pattern: _join_paths(prefix, route.pattern),
+        handler: (req: Request) -> Response => _run_list(router.middleware, 0, req, handler),
+    )
+}
+
+fun _join_paths(prefix: str, pattern: str) -> str {
+    var p = prefix
+    while p.ends_with("/") {
+        p = p.substring(0, p.length() - 1)
+    }
+    if pattern == "" or pattern == "/" {
+        return "/" if p == "" else p
+    }
+    return p.concat("/" if not pattern.starts_with("/") else "").concat(pattern)
+}
+
+fun _run_list(
+    mws: list[fun(Request, fun(Request) -> Response) -> Response],
+    i: int,
+    req: Request,
+    handler: fun(Request) -> Response,
+) -> Response {
+    if i >= mws.len() {
+        return handler(req)
+    }
+    let mw = mws[i]
+    return mw(req, (r: Request) -> Response => _run_list(mws, i + 1, r, handler))
+}
+
+// Wrap one handler in a middleware: `app.get("/admin", wrap(require_admin,
+// dashboard))`. Unlike `Server.use`, it runs after routing.
+fun wrap(
+    mw: fun(Request, fun(Request) -> Response) -> Response,
+    handler: fun(Request) -> Response,
+) -> fun(Request) -> Response {
+    return (req: Request) -> Response => mw(req, handler)
+}
+
+// Middleware answering CORS for `origin`: "*" for any origin, or one origin
+// or a comma-separated list (`"https://a.example, https://b.example"`). A
+// preflight (OPTIONS with Access-Control-Request-Method) is answered with 204
+// before routing; other responses gain Access-Control-Allow-Origin and
+// `Vary: Origin`. A request from an origin not listed passes through without
+// CORS headers, so the browser blocks it.
+fun cors(origin: str) -> fun(Request, fun(Request) -> Response) -> Response {
+    return (req: Request, next: fun(Request) -> Response) -> Response => _cors(origin, req, next)
+}
+
+fun _cors_allowed(origin: str, request_origin: str) -> str {
+    if origin.trim() == "*" {
+        return "*"
+    }
+    for o in origin.split(",") {
+        if o.trim() == request_origin {
+            return request_origin
+        }
+    }
+    return ""
+}
+
+fun _cors(origin: str, req: Request, next: fun(Request) -> Response) -> Response {
+    let from = req.header("origin")
+    let allow = "" if from == "" else _cors_allowed(origin, from)
+    let preflight = req.method == Method.Options and req.header("access-control-request-method") != ""
+    if preflight and allow != "" {
+        var resp = Response.no_content().header("Access-Control-Allow-Origin", allow)
+        resp = resp.header("Access-Control-Allow-Methods", "GET, HEAD, PUT, PATCH, POST, DELETE")
+        let wanted = req.header("access-control-request-headers")
+        if wanted != "" {
+            resp = resp.header("Access-Control-Allow-Headers", wanted)
+        }
+        resp = resp.header("Access-Control-Max-Age", "86400")
+        _add_vary(resp, "Origin")
+        return resp
+    }
+    var resp = next(req)
+    if allow != "" {
+        let _ = resp.header("Access-Control-Allow-Origin", allow)
+    }
+    if origin.trim() != "*" {
+        _add_vary(resp, "Origin")
+    }
+    return resp
 }
 
 // Where a server is listening: the bound host and the real port (the one the
@@ -450,6 +716,9 @@ class Server {
     middleware: list[fun(Request, fun(Request) -> Response) -> Response]
     max_body: int
     gzip: bool
+    trust_proxy: bool
+    fallback: fun(Request) -> Response
+    error_handler: fun(Request, Error) -> Response
 }
 
 impl Server {
@@ -473,6 +742,56 @@ impl Server {
             middleware: [],
             max_body: 10485760,
             gzip: false,
+            trust_proxy: false,
+            fallback: _default_not_found,
+            error_handler: _default_error,
+        )
+    }
+
+    // Take `req.ip` from the first `X-Forwarded-For` entry instead of the
+    // socket. Only for a server behind a proxy you control, which sets it.
+    fun with_trust_proxy(self) -> Server {
+        self.trust_proxy = true
+        return self
+    }
+
+    // Answer requests no route matches with `handler` instead of a plain 404.
+    fun not_found(self, handler: fun(Request) -> Response) {
+        self.fallback = handler
+    }
+
+    // Turn the errors of `handle`d handlers into responses. The default
+    // answers kind "json" and "bad_request" with 400, "unauthorized" 401,
+    // "forbidden" 403, "not_found" 404, "conflict" 409, and anything else with
+    // a logged 500.
+    fun on_error(self, handler: fun(Request, Error) -> Response) {
+        self.error_handler = handler
+    }
+
+    // Adapt a handler that returns `Result[Response, Error]`, so it can use
+    // `?`: `app.post("/users", app.handle(create_user))`. An Err goes to the
+    // `on_error` handler.
+    fun handle(self, f: fun(Request) -> Result[Response, Error]) -> fun(Request) -> Response {
+        return (req: Request) -> Response => _handle_result(self, req, f(req))
+    }
+
+    // Attach `router`'s routes under `prefix` (see `Router.mount`).
+    fun mount(self, prefix: str, router: Router) {
+        for r in router.routes {
+            self.routes.push(_mounted(prefix, router, r))
+        }
+    }
+
+    // Like `use`, but only for paths under `prefix` (`/api` covers `/api` and
+    // `/api/users`, not `/apis`). Runs before routing, like `use`.
+    fun use_at(self, prefix: str, mw: fun(Request, fun(Request) -> Response) -> Response) {
+        self.use(
+            (req: Request, next: fun(Request) -> Response) -> Response => _at_prefix(
+                prefix,
+                mw,
+                req,
+                next,
+            ),
         )
     }
 
@@ -671,7 +990,24 @@ impl Server {
     // Register `handler` for `method` requests whose path matches `pattern`.
     // Routes are tried in registration order; the first match wins.
     fun route(self, method: Method, pattern: str, handler: fun(Request) -> Response) {
-        self.routes.push(Route(method: method, pattern: pattern, handler: handler))
+        self.routes.push(Route(method: method, any: false, pattern: pattern, handler: handler))
+    }
+
+    // Register a handler for HEAD `pattern`. Without one, HEAD runs the GET
+    // route and drops the body.
+    fun head(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Head, pattern, handler)
+    }
+
+    // Register a handler for OPTIONS `pattern`. Without one, OPTIONS is
+    // answered with the path's `Allow` list.
+    fun options(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Options, pattern, handler)
+    }
+
+    // Register `handler` for every method on `pattern`.
+    fun all(self, pattern: str, handler: fun(Request) -> Response) {
+        self.routes.push(Route(method: Method.Get, any: true, pattern: pattern, handler: handler))
     }
 
     // Register a handler for GET `pattern`.
@@ -699,21 +1035,24 @@ impl Server {
         self.route(Method.Patch, pattern, handler)
     }
 
-    // Serve files under directory `dir` for GET requests whose path starts with
-    // `prefix`: `app.static("/static", "public")` serves `GET
-    // /static/img/logo.svg` from `public/img/logo.svg`. Parent references,
-    // backslashes, and drive markers are refused, so a request cannot leave
-    // `dir`. A missing file is a 404 (see `Response.file`).
+    // Serve files under directory `dir` for GET and HEAD requests whose path
+    // starts with `prefix`: `app.static("/static", "public")` serves `GET
+    // /static/img/logo.svg` from `public/img/logo.svg`, and a directory (or
+    // the prefix itself) from its `index.html`. A prefix of "/" serves the
+    // whole site. Parent references, backslashes, and drive markers are
+    // refused, so a request cannot leave `dir`. A missing file goes to the
+    // `not_found` handler (a plain 404 by default).
     fun static(self, prefix: str, dir: str) {
-        var p = prefix
-        while p.ends_with("/") {
-            p = p.substring(0, p.length() - 1)
-        }
-        self.route(
-            Method.Get,
-            p.concat("/*file"),
-            (req: Request) -> Response => serve_from(dir, req),
-        )
+        self.static_with(prefix, dir, 0)
+    }
+
+    // `static` with `Cache-Control: public, max-age=<max_age>` on each file
+    // (0 sends no Cache-Control).
+    fun static_with(self, prefix: str, dir: str, max_age: int) {
+        let base = _join_paths(prefix, "")
+        let handler = (req: Request) -> Response => _serve_static(self, dir, max_age, req)
+        self.route(Method.Get, base, handler)
+        self.route(Method.Get, _join_paths(base, "*file"), handler)
     }
 }
 
@@ -758,6 +1097,7 @@ fun _serve_connection(server: Server, stream: TcpStream) {
         stream.set_write_timeout_ms(server.write_timeout_ms)
     }
     let conn = _Conn(stream: stream, read_ms: server.read_timeout_ms, deadline: 0)
+    let peer_ip = _split_host_port(stream.peer_addr().unwrap_or("")).host
     var open = true
     var carry = ""
     while open {
@@ -771,6 +1111,14 @@ fun _serve_connection(server: Server, stream: TcpStream) {
                     case Some(parsed) {
                         carry = parsed.rest
                         let req = parsed.request
+                        req.ip = peer_ip
+                        if server.trust_proxy {
+                            let forwarded = req.header("x-forwarded-for").split(",")[0].trim()
+                            if forwarded != "" {
+                                req.ip = forwarded
+                            }
+                        }
+                        let started = _now_ms()
                         var resp = _run_chain(server, 0, req)
                         if server.gzip {
                             resp = _maybe_gzip(req, resp)
@@ -785,10 +1133,11 @@ fun _serve_connection(server: Server, stream: TcpStream) {
                         }
                         write_response(stream, resp, keep, is_head)
                         if server.access_log {
-                            let method = req.method.to_string().to_upper()
                             // Log the status that went on the wire, not the raw
                             // handler value.
-                            print("${method} ${req.path} ${sanitize_status(resp.status)}")
+                            let code = sanitize_status(resp.status)
+                            let ms = _now_ms() - started
+                            eprintln("${_method_name(req.method)} ${req.target} ${code} ${resp.body.length()}B ${ms}ms")
                         }
                         if not keep {
                             open = false
@@ -817,7 +1166,7 @@ fun _serve_connection(server: Server, stream: TcpStream) {
                 // this response. Read and discard what is left first.
                 _drain(stream)
                 if server.access_log {
-                    print("- - ${resp.status}")
+                    eprintln("- - ${resp.status}")
                 }
                 open = false
             }
@@ -902,6 +1251,12 @@ fun _method_name(m: Method) -> str = m.to_string().to_upper()
 // 405 with an `Allow` header, or 204 with `Allow` for OPTIONS; a path no route
 // matches gets 404, and a method the server does not know gets 501.
 fun dispatch(routes: list[Route], req: Request) -> Response {
+    return _dispatch(routes, req, _default_not_found)
+}
+
+fun _default_not_found(req: Request) -> Response = Response.not_found()
+
+fun _dispatch(routes: list[Route], req: Request, fallback: fun(Request) -> Response) -> Response {
     if req.method == Method.Unknown {
         return Response.with_body(501, "Not Implemented").content_type("text/plain; charset=utf-8")
     }
@@ -913,7 +1268,7 @@ fun dispatch(routes: list[Route], req: Request) -> Response {
         let route = routes[i]
         match match_path(route.pattern, req.path) {
             case Some(params) {
-                if route.method == req.method {
+                if route.any or route.method == req.method {
                     req.params = params
                     let handler = route.handler
                     return handler(req)
@@ -937,7 +1292,7 @@ fun dispatch(routes: list[Route], req: Request) -> Response {
         return handler(req)
     }
     if allowed.len() == 0 {
-        return Response.not_found()
+        return fallback(req)
     }
     if allowed.contains("GET") and not allowed.contains("HEAD") {
         allowed.push("HEAD")
@@ -1343,6 +1698,8 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[Rea
                     query: query,
                     body: actual_body,
                     context: context,
+                    target: target,
+                    ip: "",
                 ),
                 rest: rest,
             ),
@@ -1701,72 +2058,172 @@ fun reason_phrase(status: int) -> str {
     return "Unknown"
 }
 
-// Serve the `:file` capture of a `Server.static` route from its directory.
-fun serve_from(dir: str, req: Request) -> Response {
+// Serve a `Server.static` request from `dir`.
+fun _serve_static(server: Server, dir: str, max_age: int, req: Request) -> Response {
+    let missing = server.fallback
     let name = req.param("file")
-    // The captured path may hold subdirectories (`img/a.svg`) but must stay
-    // inside `dir`. Reject anything that could climb out: a backslash (a path
-    // separator on Windows), a parent reference, a drive or stream marker, an
-    // empty or dot segment, or an empty name. Without this a request like
-    // `..\..\secret` would escape.
-    if name.length() == 0 {
-        return Response.with_body(404, "Not Found")
+    // The decoded capture may hold subdirectories (`img/a.svg`) but must stay
+    // inside `dir`. Refuse a backslash (a separator on Windows), a parent
+    // reference, a drive or stream marker, control bytes, or an empty or dot
+    // segment, so a request like `..%5C..%5Csecret` cannot escape.
+    if name.contains("\\") or name.contains("..") or name.contains(":") or sanitize_field_value(name) != name {
+        return missing(req)
     }
-    for segment in name.split("/") {
-        if segment == "" or segment == "." {
-            return Response.with_body(404, "Not Found")
-        }
-    }
-    if name.contains("\\") {
-        return Response.with_body(404, "Not Found")
-    }
-    if name.contains("..") {
-        return Response.with_body(404, "Not Found")
-    }
-    if name.contains(":") or sanitize_field_value(name) != name {
-        return Response.with_body(404, "Not Found")
-    }
-    // A symlink inside `dir` could point anywhere, so a path through one is
-    // refused rather than followed out of the directory.
     var path = dir
-    for segment in name.split("/") {
-        path = path.concat("/").concat(segment)
-        if is_symlink(path) {
-            return Response.with_body(404, "Not Found")
+    if name.length() > 0 {
+        for segment in name.split("/") {
+            if segment == "" or segment == "." {
+                return missing(req)
+            }
+            path = path.concat("/").concat(segment)
+            // A symlink inside `dir` could point anywhere, so a path through
+            // one is refused rather than followed.
+            if is_symlink(path) {
+                return missing(req)
+            }
         }
     }
-    return Response.file(path)
+    if is_dir(path) {
+        path = path.concat("/index.html")
+        if is_symlink(path) {
+            return missing(req)
+        }
+    }
+    let mtime = modified(path)
+    if mtime < 0 or is_dir(path) {
+        return missing(req)
+    }
+    let secs = mtime / 1000
+    let last_modified = format_timestamp(secs, _HTTP_DATE)
+    var resp = Response.with_body(304, "")
+    let since = req.header("if-modified-since")
+    var fresh = false
+    if since != "" and req.header("if-none-match") == "" {
+        match parse_timestamp(since, _HTTP_DATE) {
+            case Ok(t) {
+                fresh = secs <= t
+            }
+            case Err(_) {}
+        }
+    }
+    if not fresh {
+        resp = Response.file(path)
+    }
+    if resp.status == 404 {
+        return missing(req)
+    }
+    resp = resp.header("Last-Modified", last_modified)
+    if max_age > 0 {
+        resp = resp.header("Cache-Control", "public, max-age=${max_age}")
+    }
+    return resp
 }
 
-// A `Content-Type` for a file path, chosen from its extension.
+let _HTTP_DATE = "%a, %d %b %Y %H:%M:%S GMT"
+
+// A `Content-Type` for a file path, chosen from its extension (any case).
 fun content_type_for(path: str) -> str {
-    if path.ends_with(".html") {
-        return "text/html; charset=utf-8"
+    let dot = path.last_index_of(".")
+    if dot < 0 or path.last_index_of("/") > dot {
+        return "application/octet-stream"
     }
-    if path.ends_with(".css") {
-        return "text/css; charset=utf-8"
+    let ext = path.substring(dot + 1, path.length()).to_lower()
+    let text = {
+        "html": "text/html",
+        "htm": "text/html",
+        "css": "text/css",
+        "txt": "text/plain",
+        "csv": "text/csv",
+        "md": "text/markdown",
+        "xml": "application/xml",
+        "js": "text/javascript",
+        "mjs": "text/javascript",
+        "json": "application/json",
+        "map": "application/json",
+        "svg": "image/svg+xml",
     }
-    if path.ends_with(".js") {
-        return "application/javascript"
+    if text.has(ext) {
+        return text.get_or(ext, "").concat("; charset=utf-8")
     }
-    if path.ends_with(".json") {
-        return "application/json"
+    let binary = {
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "gif": "image/gif",
+        "webp": "image/webp",
+        "avif": "image/avif",
+        "ico": "image/x-icon",
+        "woff": "font/woff",
+        "woff2": "font/woff2",
+        "ttf": "font/ttf",
+        "otf": "font/otf",
+        "wasm": "application/wasm",
+        "pdf": "application/pdf",
+        "zip": "application/zip",
+        "gz": "application/gzip",
+        "mp3": "audio/mpeg",
+        "wav": "audio/wav",
+        "mp4": "video/mp4",
+        "webm": "video/webm",
     }
-    if path.ends_with(".svg") {
-        return "image/svg+xml"
-    }
-    if path.ends_with(".txt") {
-        return "text/plain; charset=utf-8"
-    }
-    return "application/octet-stream"
+    return binary.get_or(ext, "application/octet-stream")
 }
 
 fun _run_chain(server: Server, i: int, req: Request) -> Response {
     if i >= server.middleware.len() {
-        return dispatch(server.routes, req)
+        return _dispatch(server.routes, req, server.fallback)
     }
     let mw = server.middleware[i]
     return mw(req, (r: Request) -> Response => _run_chain(server, i + 1, r))
+}
+
+fun _at_prefix(
+    prefix: str,
+    mw: fun(Request, fun(Request) -> Response) -> Response,
+    req: Request,
+    next: fun(Request) -> Response,
+) -> Response {
+    let p = _join_paths(prefix, "")
+    if p == "/" or req.path == p or req.path.starts_with(p.concat("/")) {
+        return mw(req, next)
+    }
+    return next(req)
+}
+
+fun _handle_result(server: Server, req: Request, result: Result[Response, Error]) -> Response {
+    return match result {
+        case Ok(resp) { resp }
+        case Err(e) { _on_error(server, req, e) }
+    }
+}
+
+fun _on_error(server: Server, req: Request, e: Error) -> Response {
+    let handler = server.error_handler
+    let resp = handler(req, e)
+    if server.logging and resp.status >= 500 {
+        eprintln("http: ${_method_name(req.method)} ${req.path} failed: ${e.to_string()}")
+    }
+    return resp
+}
+
+fun _default_error(req: Request, e: Error) -> Response {
+    let kind = e.kind
+    if kind == "json" or kind == "bad_request" {
+        return Response.bad_request(e.message)
+    }
+    if kind == "unauthorized" {
+        return Response.unauthorized(e.message)
+    }
+    if kind == "forbidden" {
+        return Response.forbidden(e.message)
+    }
+    if kind == "not_found" {
+        return Response.not_found()
+    }
+    if kind == "conflict" {
+        return Response.conflict(e.message)
+    }
+    return Response.server_error("Internal Server Error")
 }
 
 extern "C" {
