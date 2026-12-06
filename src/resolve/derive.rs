@@ -25,6 +25,37 @@ use crate::ast::{
 use crate::error::{RavenError, ResolveError};
 use crate::lexer::Lexer;
 use crate::parser::parse;
+use crate::span::Span;
+
+thread_local! {
+    /// The `(type span, trait)` pairs that [`add_implicit_derives`] added, so
+    /// [`expand_derives`] can generate those impls under an implicit label.
+    static IMPLICIT_ADDED: std::cell::RefCell<std::collections::HashSet<(std::path::PathBuf, usize, String)>> =
+        Default::default();
+}
+
+/// The pseudo-file label prefix of implicitly derived impls. The type checker
+/// checks their bodies only once some checked code needs them.
+pub const IMPLICIT_LABEL: &str = "<implicit";
+
+/// Whether `span` lies in the generated source of an implicitly derived impl.
+pub fn is_implicit_span(span: &Span) -> bool {
+    span.file
+        .to_str()
+        .is_some_and(|f| f.starts_with(IMPLICIT_LABEL))
+}
+
+pub(crate) fn clear_implicit() {
+    IMPLICIT_ADDED.with(|s| s.borrow_mut().clear());
+}
+
+fn implicit_key(span: &Span, trait_name: &str) -> (std::path::PathBuf, usize, String) {
+    ((*span.file).clone(), span.start, trait_name.to_string())
+}
+
+fn is_implicit(span: &Span, trait_name: &str) -> bool {
+    IMPLICIT_ADDED.with(|s| s.borrow().contains(&implicit_key(span, trait_name)))
+}
 
 /// The traits this pass can derive.
 const SUPPORTED: &[&str] = &[
@@ -76,6 +107,7 @@ pub fn expand_derives(
     source_label: &str,
 ) -> Result<bool, RavenError> {
     let mut generated = String::new();
+    let mut implicit = String::new();
     let mut needs_json_helpers = false;
     for decl in items {
         match &decl.kind {
@@ -85,8 +117,13 @@ pub fn expand_derives(
                     if trait_name == "ToJson" || trait_name == "FromJson" {
                         needs_json_helpers = true;
                     }
-                    generated.push_str(&struct_impl(s, trait_name));
-                    generated.push('\n');
+                    let out = if is_implicit(&decl.span, trait_name) {
+                        &mut implicit
+                    } else {
+                        &mut generated
+                    };
+                    out.push_str(&struct_impl(s, trait_name));
+                    out.push('\n');
                 }
             }
             DeclKind::Enum(e) if !e.derives.is_empty() => {
@@ -95,22 +132,35 @@ pub fn expand_derives(
                     if trait_name == "ToJson" || trait_name == "FromJson" {
                         needs_json_helpers = true;
                     }
-                    generated.push_str(&enum_impl(e, trait_name, &decl.span)?);
-                    generated.push('\n');
+                    let out = if is_implicit(&decl.span, trait_name) {
+                        &mut implicit
+                    } else {
+                        &mut generated
+                    };
+                    out.push_str(&enum_impl(e, trait_name, &decl.span)?);
+                    out.push('\n');
                 }
             }
             _ => {}
         }
     }
-    if generated.is_empty() {
-        return Ok(false);
+    let implicit_label = format!(
+        "{IMPLICIT_LABEL}{}",
+        source_label.strip_prefix('<').unwrap_or(source_label)
+    );
+    for (text, label) in [
+        (generated, source_label),
+        (implicit, implicit_label.as_str()),
+    ] {
+        if text.is_empty() {
+            continue;
+        }
+        let tokens = Lexer::new(text, std::path::PathBuf::from(label))
+            .tokenize()
+            .map_err(|e| derive_error(format!("lex: {e}")))?;
+        let parsed = parse(&tokens).map_err(|e| derive_error(format!("parse: {e}")))?;
+        combined.extend(parsed.items);
     }
-    let path = std::path::PathBuf::from(source_label);
-    let tokens = Lexer::new(generated.clone(), path.clone())
-        .tokenize()
-        .map_err(|e| derive_error(format!("lex: {e}")))?;
-    let parsed = parse(&tokens).map_err(|e| derive_error(format!("parse: {e}")))?;
-    combined.extend(parsed.items);
     Ok(needs_json_helpers)
 }
 
@@ -893,10 +943,19 @@ fn add_implicit(items: &mut [Decl], trait_name: &str, known: &TraitTable) {
         }
     }
     for d in items.iter_mut() {
-        match &mut d.kind {
-            DeclKind::Struct(s) if eligible.contains(&s.name) => s.derives.push(trait_name.into()),
-            DeclKind::Enum(e) if eligible.contains(&e.name) => e.derives.push(trait_name.into()),
-            _ => {}
+        let added = match &mut d.kind {
+            DeclKind::Struct(s) if eligible.contains(&s.name) => {
+                s.derives.push(trait_name.into());
+                true
+            }
+            DeclKind::Enum(e) if eligible.contains(&e.name) => {
+                e.derives.push(trait_name.into());
+                true
+            }
+            _ => false,
+        };
+        if added {
+            IMPLICIT_ADDED.with(|s| s.borrow_mut().insert(implicit_key(&d.span, trait_name)));
         }
     }
 }

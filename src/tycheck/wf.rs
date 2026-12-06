@@ -188,6 +188,7 @@ pub(crate) fn missing_impl_hint(ty: &Ty, trait_name: &str) -> String {
 /// Whether the environment holds an impl of `trait_name` whose self type equals
 /// `concrete` (the same match the checker uses for `implements_trait`).
 fn type_satisfies(env: &TypeEnv, concrete: &Ty, trait_name: &str) -> bool {
+    env.demand_trait(trait_name, concrete);
     env.impls.iter().any(|imp| {
         imp.trait_name.as_deref() == Some(trait_name) && tys_equal(&imp.self_ty, concrete)
     })
@@ -202,6 +203,7 @@ fn type_satisfies(env: &TypeEnv, concrete: &Ty, trait_name: &str) -> bool {
 /// `true` result means an impl might apply; the call site or codegen settles
 /// the details.
 pub fn type_constructor_has_impl(env: &TypeEnv, ty: &Ty, trait_name: &str) -> bool {
+    env.demand_trait(trait_name, ty);
     env.impls.iter().any(|imp| {
         imp.trait_name.as_deref() == Some(trait_name) && same_constructor(&imp.self_ty, ty)
     })
