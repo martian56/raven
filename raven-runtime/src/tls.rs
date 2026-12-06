@@ -6,27 +6,117 @@
 //! a thread-local last-error slot the Raven wrapper reads after every call.
 //!
 //! TLS is `rustls` with the `ring` crypto provider and the bundled Mozilla root
-//! store (`webpki-roots`). A connection is a `StreamOwned<ClientConnection,
-//! TcpStream>` behind its own mutex, since a TLS session is stateful and cannot
-//! be cloned per-read the way a raw socket fd is. Every blocking handshake and
-//! read/write is wrapped in `gc::blocking`, the same bracket `std/net` uses, so
-//! a goroutine waiting on TLS I/O cooperates with the elastic worker pool and
-//! parks at a GC safepoint.
+//! store (`webpki-roots`). A connection is a [`TlsConn`]: the stateful session
+//! behind a mutex that is never held across socket I/O, plus the socket. Every
+//! blocking handshake and read/write, lock waits included, is wrapped in
+//! `gc::blocking`, the same bracket `std/net` uses, so a goroutine waiting on
+//! TLS I/O cooperates with the elastic worker pool and parks at a GC
+//! safepoint.
 
 use crate::object;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls::{ClientConfig, ClientConnection, RootCertStore};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::slice;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-type TlsStream = StreamOwned<ClientConnection, TcpStream>;
-type TlsEntry = Arc<Mutex<TlsStream>>;
+type TlsStream = (ClientConnection, TcpStream);
+type TlsEntry = Arc<TlsConn>;
+
+/// One TLS connection. The session state sits behind `conn`, which is only
+/// held for short in-memory work, never across socket I/O. Readers and
+/// writers each queue on their own lock, so a reader waiting for the peer
+/// does not block a writer, and close can shut the socket down to wake both.
+/// Lock order: `read_lock`, then `write_lock`, then `conn`.
+struct TlsConn {
+    conn: Mutex<ClientConnection>,
+    sock: TcpStream,
+    read_lock: Mutex<()>,
+    write_lock: Mutex<()>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl TlsConn {
+    fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let _reader = lock(&self.read_lock);
+        loop {
+            {
+                let mut conn = lock(&self.conn);
+                match conn.reader().read(buf) {
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    done => return done,
+                }
+            }
+            // Wait for the peer without holding the session; the bytes stay
+            // queued, and only this reader takes them.
+            let mut probe = [0u8; 1];
+            self.sock.peek(&mut probe)?;
+            let wants_write = {
+                let mut conn = lock(&self.conn);
+                conn.read_tls(&mut &self.sock)?;
+                conn.process_new_packets()
+                    .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))?;
+                conn.wants_write()
+            };
+            if wants_write {
+                self.write(&[])?;
+            }
+        }
+    }
+
+    /// Encrypt `data` and send it along with any records the session has
+    /// queued. An empty `data` just flushes the queue.
+    fn write(&self, data: &[u8]) -> std::io::Result<()> {
+        let _writer = lock(&self.write_lock);
+        let mut out = Vec::new();
+        {
+            let mut conn = lock(&self.conn);
+            let mut rest = data;
+            loop {
+                while conn.wants_write() {
+                    conn.write_tls(&mut out)?;
+                }
+                if rest.is_empty() {
+                    break;
+                }
+                let n = conn.writer().write(rest)?;
+                if n == 0 {
+                    return Err(ErrorKind::WriteZero.into());
+                }
+                rest = &rest[n..];
+            }
+        }
+        (&self.sock).write_all(&out)?;
+        (&self.sock).flush()
+    }
+
+    fn close(&self) {
+        // A writer stuck on a peer that stopped reading must not hold up the
+        // close, so close_notify is best effort.
+        if let Ok(_writer) = self.write_lock.try_lock() {
+            let mut out = Vec::new();
+            {
+                let mut conn = lock(&self.conn);
+                conn.send_close_notify();
+                while conn.wants_write() {
+                    if conn.write_tls(&mut out).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = (&self.sock).write_all(&out);
+        }
+        let _ = self.sock.shutdown(std::net::Shutdown::Both);
+    }
+}
 
 /// Live TLS connections, keyed by the id handed to Raven.
 fn tls_registry() -> &'static Mutex<HashMap<i64, TlsEntry>> {
@@ -123,7 +213,7 @@ pub extern "C" fn raven_tls_config_add_ca_file(cfg: i64, path: *const object::St
             return 0;
         }
     };
-    match cfg_registry().lock().unwrap().get_mut(&cfg) {
+    match lock(cfg_registry()).get_mut(&cfg) {
         Some(spec) => {
             spec.extra_ca_pems.push(pem);
             clear_error();
@@ -170,7 +260,7 @@ pub extern "C" fn raven_tls_config_client_cert(
             return 0;
         }
     };
-    match cfg_registry().lock().unwrap().get_mut(&cfg) {
+    match lock(cfg_registry()).get_mut(&cfg) {
         Some(spec) => {
             spec.client_cert_pem = Some(cert);
             spec.client_key_pem = Some(key);
@@ -186,14 +276,14 @@ pub extern "C" fn raven_tls_config_client_cert(
 
 #[no_mangle]
 pub extern "C" fn raven_tls_config_insecure_skip_verify(cfg: i64, on: bool) {
-    if let Some(spec) = cfg_registry().lock().unwrap().get_mut(&cfg) {
+    if let Some(spec) = lock(cfg_registry()).get_mut(&cfg) {
         spec.skip_verify = on;
     }
 }
 
 #[no_mangle]
 pub extern "C" fn raven_tls_config_free(cfg: i64) {
-    cfg_registry().lock().unwrap().remove(&cfg);
+    lock(cfg_registry()).remove(&cfg);
 }
 
 /// Resolve a config id (0 = default) and an SNI name into the rustls config and
@@ -205,7 +295,7 @@ fn prepare(
     let spec = if cfg == 0 {
         TlsConfigSpec::default()
     } else {
-        match cfg_registry().lock().unwrap().get(&cfg) {
+        match lock(cfg_registry()).get(&cfg) {
             Some(s) => s.clone(),
             None => return Err("unknown tls config id".to_string()),
         }
@@ -232,13 +322,20 @@ fn drive_handshake(
 }
 
 /// Register an established stream and return its id.
-fn register_stream(stream: TlsStream) -> i64 {
+fn register_stream((conn, sock): TlsStream) -> i64 {
     let id = next_id();
-    tls_registry()
-        .lock()
-        .unwrap()
-        .insert(id, Arc::new(Mutex::new(stream)));
+    let entry = Arc::new(TlsConn {
+        conn: Mutex::new(conn),
+        sock,
+        read_lock: Mutex::new(()),
+        write_lock: Mutex::new(()),
+    });
+    lock(tls_registry()).insert(id, entry);
     id
+}
+
+fn tls_entry(stream_id: i64) -> Option<TlsEntry> {
+    lock(tls_registry()).get(&stream_id).cloned()
 }
 
 #[no_mangle]
@@ -273,7 +370,7 @@ pub extern "C" fn raven_tls_connect(
         let mut conn = ClientConnection::new(config, server).map_err(|e| e.to_string())?;
         let mut tcp = TcpStream::connect(&addr).map_err(|e| e.to_string())?;
         drive_handshake(&mut conn, &mut tcp)?;
-        Ok(StreamOwned::new(conn, tcp))
+        Ok((conn, tcp))
     });
 
     match result {
@@ -326,7 +423,7 @@ pub extern "C" fn raven_tls_upgrade(
         let mut conn = ClientConnection::new(config, server).map_err(|e| e.to_string())?;
         let mut tcp = tcp;
         drive_handshake(&mut conn, &mut tcp)?;
-        Ok(StreamOwned::new(conn, tcp))
+        Ok((conn, tcp))
     });
 
     match result {
@@ -347,26 +444,20 @@ pub extern "C" fn raven_tls_read(stream_id: i64, max: i64) -> *mut object::Strin
         set_error("read size must be non-negative".to_string());
         return empty_string();
     }
-    let cap = max as usize;
-    let entry = match tls_registry().lock().unwrap().get(&stream_id).cloned() {
-        Some(e) => e,
-        None => {
-            set_error("unknown tls stream id".to_string());
-            return empty_string();
-        }
+    let cap = (max as usize).min(object::string::MAX_STRING_LEN);
+    let Some(entry) = tls_entry(stream_id) else {
+        set_error("unknown tls stream id".to_string());
+        return empty_string();
     };
-    let result = {
-        let mut guard = entry.lock().unwrap();
-        crate::gc::blocking(|| -> Result<Vec<u8>, std::string::String> {
-            let mut buf: Vec<u8> = Vec::new();
-            buf.try_reserve_exact(cap)
-                .map_err(|_| "read size too large to allocate".to_string())?;
-            buf.resize(cap, 0);
-            let n = guard.read(&mut buf).map_err(|e| e.to_string())?;
-            buf.truncate(n);
-            Ok(buf)
-        })
-    };
+    let result = crate::gc::blocking(|| -> Result<Vec<u8>, std::string::String> {
+        let mut buf: Vec<u8> = Vec::new();
+        buf.try_reserve_exact(cap)
+            .map_err(|_| "read size too large to allocate".to_string())?;
+        buf.resize(cap, 0);
+        let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
+        buf.truncate(n);
+        Ok(buf)
+    });
     match result {
         Ok(bytes) => {
             clear_error();
@@ -388,23 +479,16 @@ pub extern "C" fn raven_tls_write(stream_id: i64, data: *const object::String) -
     } else {
         unsafe { slice::from_raw_parts(ptr, len) }
     };
-    let entry = match tls_registry().lock().unwrap().get(&stream_id).cloned() {
-        Some(e) => e,
-        None => {
-            set_error("unknown tls stream id".to_string());
-            return -1;
-        }
+    let Some(entry) = tls_entry(stream_id) else {
+        set_error("unknown tls stream id".to_string());
+        return -1;
     };
-    let result = {
-        let mut guard = entry.lock().unwrap();
-        crate::gc::blocking(|| {
-            guard
-                .write_all(bytes)
-                .and_then(|()| guard.flush())
-                .map(|()| bytes.len() as i64)
-                .map_err(|e| e.to_string())
-        })
-    };
+    let result = crate::gc::blocking(|| {
+        entry
+            .write(bytes)
+            .map(|()| bytes.len() as i64)
+            .map_err(|e| e.to_string())
+    });
     match result {
         Ok(n) => {
             clear_error();
@@ -417,43 +501,31 @@ pub extern "C" fn raven_tls_write(stream_id: i64, data: *const object::String) -
     }
 }
 
+/// Close the stream. Shutting the socket down wakes a goroutine blocked
+/// reading or writing it.
 #[no_mangle]
 pub extern "C" fn raven_tls_close(stream_id: i64) {
-    let entry = tls_registry().lock().unwrap().remove(&stream_id);
+    let entry = lock(tls_registry()).remove(&stream_id);
     if let Some(entry) = entry {
-        if let Ok(mut guard) = entry.lock() {
-            guard.conn.send_close_notify();
-            let _ = guard.flush();
-            let _ = guard.sock.shutdown(std::net::Shutdown::Both);
-        }
+        crate::gc::blocking(|| entry.close());
     }
+}
+
+fn timeout(ms: i64) -> Option<Duration> {
+    (ms > 0).then(|| Duration::from_millis(ms as u64))
 }
 
 #[no_mangle]
 pub extern "C" fn raven_tls_set_read_timeout_ms(stream_id: i64, ms: i64) {
-    if let Some(entry) = tls_registry().lock().unwrap().get(&stream_id).cloned() {
-        if let Ok(guard) = entry.lock() {
-            let d = if ms <= 0 {
-                None
-            } else {
-                Some(Duration::from_millis(ms as u64))
-            };
-            let _ = guard.sock.set_read_timeout(d);
-        }
+    if let Some(entry) = tls_entry(stream_id) {
+        let _ = entry.sock.set_read_timeout(timeout(ms));
     }
 }
 
 #[no_mangle]
 pub extern "C" fn raven_tls_set_write_timeout_ms(stream_id: i64, ms: i64) {
-    if let Some(entry) = tls_registry().lock().unwrap().get(&stream_id).cloned() {
-        if let Ok(guard) = entry.lock() {
-            let d = if ms <= 0 {
-                None
-            } else {
-                Some(Duration::from_millis(ms as u64))
-            };
-            let _ = guard.sock.set_write_timeout(d);
-        }
+    if let Some(entry) = tls_entry(stream_id) {
+        let _ = entry.sock.set_write_timeout(timeout(ms));
     }
 }
 
@@ -628,5 +700,89 @@ mod tests {
         // Timeout setters are no-ops on an unknown id.
         raven_tls_set_read_timeout_ms(999_999, 1000);
         raven_tls_set_write_timeout_ms(999_999, 0);
+    }
+
+    fn raven_str(s: &str) -> *mut object::String {
+        object::raven_string_from_bytes(s.as_ptr(), s.len())
+    }
+
+    fn rust_bytes(s: *mut object::String) -> Vec<u8> {
+        let len = object::raven_string_len(s) as usize;
+        if len == 0 {
+            return Vec::new();
+        }
+        unsafe { slice::from_raw_parts(object::raven_string_bytes(s), len).to_vec() }
+    }
+
+    /// A one-connection TLS server on localhost: it waits for `ping`, answers
+    /// `pong`, then holds the connection open without sending until the
+    /// client goes away.
+    fn serve_once() -> std::net::SocketAddr {
+        ensure_provider();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let certs = vec![cert.cert.der().clone()];
+        let key = PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let conn = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            let mut tls = rustls::StreamOwned::new(conn, tcp);
+            let mut ping = [0u8; 4];
+            tls.read_exact(&mut ping).unwrap();
+            assert_eq!(&ping, b"ping");
+            tls.write_all(b"pong").unwrap();
+            let mut rest = Vec::new();
+            let _ = tls.read_to_end(&mut rest);
+        });
+        addr
+    }
+
+    fn connect(addr: std::net::SocketAddr) -> i64 {
+        let cfg = raven_tls_config_new();
+        raven_tls_config_insecure_skip_verify(cfg, true);
+        let id = raven_tls_connect(raven_str(&addr.to_string()), raven_str("localhost"), cfg);
+        raven_tls_config_free(cfg);
+        assert!(id > 0, "connect failed");
+        id
+    }
+
+    #[test]
+    fn write_proceeds_while_another_thread_is_reading() {
+        let id = connect(serve_once());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(rust_bytes(raven_tls_read(id, 4)));
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        // The server answers only after this write, so it must get past the
+        // blocked reader.
+        assert_eq!(raven_tls_write(id, raven_str("ping")), 4);
+        let got = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("read never returned");
+        assert_eq!(got, b"pong");
+        raven_tls_close(id);
+    }
+
+    #[test]
+    fn close_wakes_a_blocked_reader() {
+        let id = connect(serve_once());
+        assert_eq!(raven_tls_write(id, raven_str("ping")), 4);
+        assert_eq!(rust_bytes(raven_tls_read(id, 4)), b"pong");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(rust_bytes(raven_tls_read(id, 4)));
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        raven_tls_close(id);
+        let got = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("close did not wake the reader");
+        assert!(got.is_empty());
     }
 }

@@ -44,6 +44,34 @@ pub fn is_valid_package_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Whether `v` is `MAJOR.MINOR.PATCH` with an optional `-prerelease` and
+/// `+build` made of `[0-9A-Za-z.-]`.
+pub fn is_semver(v: &str) -> bool {
+    let (rest, build) = match v.split_once('+') {
+        Some((r, b)) => (r, Some(b)),
+        None => (v, None),
+    };
+    let (core, pre) = match rest.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (rest, None),
+    };
+    let ident_ok = |s: &str| {
+        !s.is_empty()
+            && s.split('.').all(|part| {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && (p.len() == 1 || !p.starts_with('0'))
+        })
+        && pre.is_none_or(ident_ok)
+        && build.is_none_or(ident_ok)
+}
+
 fn is_windows_reserved_package_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     matches!(lower.as_str(), "con" | "prn" | "aux" | "nul")
@@ -702,8 +730,7 @@ fn validate_commands(
 impl Manifest {
     /// Parse and validate a manifest from a TOML string.
     pub fn from_toml_str(s: &str) -> Result<Manifest, ManifestError> {
-        let raw: RawManifest =
-            toml::from_str(s).map_err(|e| ManifestError::Toml(e.message().to_string()))?;
+        let raw: RawManifest = toml::from_str(s).map_err(|e| ManifestError::Toml(e.to_string()))?;
 
         let raw_pkg = raw.package.ok_or_else(|| ManifestError::MissingField {
             section: "package".to_string(),
@@ -729,6 +756,16 @@ impl Manifest {
                 message: format!(
                     "must not contain control characters (found U+{:04X})",
                     bad as u32
+                ),
+            });
+        }
+        if !is_semver(version.strip_prefix('v').unwrap_or(&version)) {
+            return Err(ManifestError::InvalidValue {
+                section: "package".to_string(),
+                field: "version".to_string(),
+                message: format!(
+                    "'{}' is not a semantic version such as \"0.1.0\" (MAJOR.MINOR.PATCH, optionally prefixed with v)",
+                    version
                 ),
             });
         }
@@ -897,8 +934,7 @@ impl WorkspaceManifest {
     /// Parse a workspace root manifest. A root may also be a normal package,
     /// or it may be virtual and contain only `[workspace]` and `[commands]`.
     pub fn from_toml_str(s: &str) -> Result<WorkspaceManifest, ManifestError> {
-        let raw: RawManifest =
-            toml::from_str(s).map_err(|e| ManifestError::Toml(e.message().to_string()))?;
+        let raw: RawManifest = toml::from_str(s).map_err(|e| ManifestError::Toml(e.to_string()))?;
         if raw.workspace.is_none() {
             return Err(ManifestError::MissingField {
                 section: "workspace".to_string(),
@@ -916,7 +952,7 @@ impl WorkspaceManifest {
         }
 
         let root: toml::Value =
-            toml::from_str(s).map_err(|e| ManifestError::Toml(e.message().to_string()))?;
+            toml::from_str(s).map_err(|e| ManifestError::Toml(e.to_string()))?;
         if let Some(unexpected) = root.as_table().and_then(|table| {
             table
                 .keys()
@@ -1058,6 +1094,35 @@ version = "0.0.1"
         let m = Manifest::from_toml_str(in_bounds).expect("in-bounds widths parse");
         assert_eq!(m.fmt.indent_width, 16);
         assert_eq!(m.fmt.wrap_width, 200);
+    }
+
+    #[test]
+    fn package_version_must_be_semver() {
+        for ok in ["0.1.0", "1.2.3-rc.1", "1.0.0+build.5", "10.20.30-alpha-1"] {
+            assert!(is_semver(ok), "should accept {ok}");
+        }
+        for bad in [
+            "banana",
+            "1.0",
+            "1.0.0.0",
+            "01.0.0",
+            "1.0.0-",
+            "1.0.0+",
+            "v1.0.0",
+            "1.0.0-a..b",
+        ] {
+            assert!(!is_semver(bad), "should reject {bad}");
+        }
+        let err = Manifest::from_toml_str("[package]\nname = \"app\"\nversion = \"banana\"\n")
+            .unwrap_err();
+        assert!(err.to_string().contains("semantic version"), "{err}");
+    }
+
+    #[test]
+    fn toml_errors_report_the_line() {
+        let err =
+            Manifest::from_toml_str("[package]\nname = \"app\"\nversion = 0.1.0\n").unwrap_err();
+        assert!(err.to_string().contains("line 3"), "{err}");
     }
 
     #[test]

@@ -74,8 +74,8 @@ missing tool fails with an install hint.
 
 | Target | Tool | Artifact |
 |---|---|---|
-| `tar` | tar | `<name>-<version>-<arch>.tar.gz`, top-level `<name>-<version>-<arch>/` directory |
-| `zip` | bsdtar or zip | `<name>-<version>-<arch>.zip`, flat |
+| `tar` | tar | `<name>-<version>-<os>-<arch>.tar.gz`, top-level `<name>-<version>-<os>-<arch>/` directory |
+| `zip` | bsdtar or zip | `<name>-<version>-<os>-<arch>.zip`, flat |
 | `deb` | dpkg-deb | `<name>_<version>_<deb-arch>.deb` |
 | `rpm` | rpmbuild | rpmbuild's own `<name>-<version>-1.<arch>.rpm` naming |
 | `msi` | WiX 3 (candle, light) | `<name>-<version>-<arch>.msi` |

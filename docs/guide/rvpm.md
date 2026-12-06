@@ -182,6 +182,13 @@ run `rvpm update`.
 
 ## Commands
 
+Every command that works on a package finds it the same way: inside a
+workspace, the member that contains the current directory (or the one named
+with `-p <name>`); otherwise the nearest `rv.toml` in the current directory
+or a parent. So `rvpm add`, `install`, `build`, `doc`, and `fmt` behave the
+same from `app/` and from `app/src/`. `rvpm help <command>` prints one
+command's usage.
+
 ### rvpm init
 
 ```bash
@@ -222,6 +229,15 @@ The path must name a whole repository: `github.com/<user>/<repo>`. Import a
 subpath from source instead. GitHub paths ignore case, so adding
 `github.com/Acme/Lib` when `github.com/acme/lib` is already a dependency is
 rejected; keep one spelling.
+
+### rvpm remove
+
+```bash
+rvpm remove github.com/<user>/<repo>
+```
+
+Removes the dependency from `rv.toml` (the path is matched ignoring case) and
+rewrites `rv.lock` without the packages nothing else needs.
 
 ### rvpm install
 
@@ -321,7 +337,10 @@ rvpm run [-p <package>] [command | program arguments]
 
 Builds the application (the same path as `build`), then runs the produced
 binary, forwarding any arguments after `run` and exiting with the
-program's exit code. A library has no executable, so `run` reports that
+program's exit code. If the program crashes (a stack overflow, an access
+violation, a signal), rvpm says so on stderr instead of exiting silently.
+Fetch progress is printed only when something is downloaded, so it does not
+surround the program's own output. A library has no executable, so `run` reports that
 and exits non-zero; use `build` to type-check a library.
 
 When the first argument matches a workspace `[commands]` entry, rvpm runs that
@@ -331,7 +350,7 @@ registered-command matching.
 ### rvpm test
 
 ```bash
-rvpm test [NAME] [-p <package> | --workspace]
+rvpm test [NAME] [--timeout <secs>] [--nocapture] [-p <package> | --workspace]
 ```
 
 Discovers and runs the package's tests. With `NAME`, only the tests whose
@@ -355,13 +374,17 @@ fun test_add() {
 ```
 
 Each test runs in its own process, so a panic from one failed assertion
-fails only that test. The command prints a per-test `ok`/`FAIL` line and a
-summary, and exits non-zero if any test fails:
+fails only that test. A test that runs longer than `--timeout` seconds
+(default 60) is stopped and fails. The command prints a per-test `ok`/`FAIL`
+line with the reason (exit code, crash, or timeout), the output of each
+failing test indented under it, and a summary, and exits non-zero if any
+test fails. `--nocapture` also shows the output of passing tests.
 
 ```
 running 2 tests
   ok   test_add
-  FAIL test_add_wrong (raven panic: assertion failed: 4 != 5)
+  FAIL test_add_wrong (exit code 101)
+       | raven panic: assertion failed: 4 != 5
 test result: FAILED. 1 passed; 1 failed
 ```
 
@@ -381,11 +404,12 @@ names, paths, and registered commands.
 ### rvpm fmt
 
 ```bash
-rvpm fmt [--check] [paths...]
+rvpm fmt [--check | --write] [-p <package>] [paths...]
 ```
 
-Formats Raven sources using the `[fmt]` settings from `rv.toml`. With no
-paths it formats every `.rv` file in the package (the build output and
+Formats Raven sources in place using the `[fmt]` settings from the package's
+`rv.toml` (`--write` is accepted and is the default). With no paths it
+formats every `.rv` file in the package (the build output and
 hidden directories are skipped), so it works for both an application
 (`src/main.rv`) and a library (`lib.rv` at the root). Pass explicit files
 or directories to format only those, and `--check` to verify formatting
@@ -424,11 +448,13 @@ rvpm cache dir                              # print the cache root
 rvpm cache list                             # list cached packages
 rvpm cache clean                            # remove the whole cache
 rvpm cache clean github.com/<user>/<repo>   # remove one package's versions
+rvpm cache clean github.com/<user>/<repo>@<version>   # remove one version
 ```
 
 Inspects or clears the shared package cache. `clean` with no argument
 removes the entire cache; with a `github.com/<user>/<repo>` argument it
-removes every cached version of that one package. The cache is repopulated
+removes every cached version of that one package, and with `@<version>` only
+that version. Unknown options and extra arguments are rejected. The cache is repopulated
 on the next `install` or `build`.
 
 ### rvpm version
@@ -438,6 +464,14 @@ rvpm version          # also: rvpm --version, rvpm -V
 ```
 
 Prints the rvpm version.
+
+### Errors
+
+An invalid `rv.toml` or `rv.lock` is reported with its line and column.
+`[package].version` must be a semantic version (`MAJOR.MINOR.PATCH`, with an
+optional `-prerelease`, `+build`, or leading `v`). When two packages need
+different versions of the same dependency, the error lists who requires
+each version.
 
 ## The cache and rv.lock
 

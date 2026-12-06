@@ -299,9 +299,8 @@ fn manifest_has_workspace(path: &Path) -> Result<bool, WorkspaceError> {
         path: path.to_path_buf(),
         source,
     })?;
-    let value: toml::Value = toml::from_str(&text).map_err(|error| {
-        WorkspaceError::Manifest(ManifestError::Toml(error.message().to_string()))
-    })?;
+    let value: toml::Value = toml::from_str(&text)
+        .map_err(|error| WorkspaceError::Manifest(ManifestError::Toml(error.to_string())))?;
     Ok(value
         .as_table()
         .map(|table| table.contains_key("workspace"))
