@@ -255,6 +255,24 @@ pub struct TypedFile<'a> {
 pub fn check_file_all<'a>(
     resolved: &'a ResolvedFile<'a>,
 ) -> Result<TypedFile<'a>, Vec<RavenError>> {
+    check_file_with(resolved, false)
+}
+
+/// Like [`check_file_all`], but checks the body of an implicitly derived
+/// `Eq`, `Hash` or `ToString` impl only when checked code needs it. The
+/// impls nothing needs are listed in `env.skipped_implicit` and left out of
+/// HIR. A use only HIR or MIR introduces shows up as a call to a skipped
+/// impl, and the driver then checks everything again eagerly.
+pub fn check_file_lazy<'a>(
+    resolved: &'a ResolvedFile<'a>,
+) -> Result<TypedFile<'a>, Vec<RavenError>> {
+    check_file_with(resolved, true)
+}
+
+fn check_file_with<'a>(
+    resolved: &'a ResolvedFile<'a>,
+    lazy_implicit: bool,
+) -> Result<TypedFile<'a>, Vec<RavenError>> {
     let t0 = std::time::Instant::now();
     let mut env = TypeEnv::new();
     collect::collect_declarations(resolved, &mut env).map_err(|e| vec![e])?;
@@ -275,8 +293,9 @@ pub fn check_file_all<'a>(
     }
     let mut types = TypeMap::new();
     let t1 = std::time::Instant::now();
-    expr::check_bodies(resolved, &env, &mut types)
-        .map_err(|es| hints::improve(es, resolved, &env))?;
+    if let Err(es) = expr::check_bodies(resolved, &mut env, &mut types, lazy_implicit) {
+        return Err(hints::improve(es, resolved, &env));
+    }
     if std::env::var_os("RAVEN_TIMINGS").is_some() {
         eprintln!("  (bodies {:.1} ms)", t1.elapsed().as_secs_f64() * 1000.0);
     }

@@ -168,9 +168,70 @@ pub struct TypeEnv {
     pub externs: HashMap<(DeclId, usize), FnSig>,
     pub trait_impl_pairs: std::cell::OnceCell<std::rc::Rc<Vec<(String, Ty)>>>,
     pub method_index: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
+    /// Indexes into `impls` of the implicitly derived impls, by trait name.
+    implicit_index: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
+    /// Implicitly derived impls (indexes into `impls`) that checked code
+    /// needs. In lazy mode only these bodies are checked.
+    pub implicit_demand: std::cell::RefCell<HashSet<usize>>,
+    /// The implicit impls whose bodies were never checked; HIR lowering
+    /// leaves them out.
+    pub skipped_implicit: HashSet<SpanKey>,
 }
 
 impl TypeEnv {
+    /// Record that checked code uses the impl at `idx`.
+    pub fn demand_impl(&self, idx: usize) {
+        if crate::resolve::derive::is_implicit_span(&self.impls[idx].span) {
+            self.implicit_demand.borrow_mut().insert(idx);
+        }
+    }
+
+    /// Record that checked code needs `trait_name` on `ty`, and on the types
+    /// `ty` holds, from an implicitly derived impl.
+    pub fn demand_trait(&self, trait_name: &str, ty: &Ty) {
+        let ty = ty.strip_self();
+        // A variable or parameter demands nothing; its concrete type does
+        // where it is known.
+        let Some(want) = shallow_head(ty) else {
+            return;
+        };
+        if let Some(ids) = self.implicit_ids().get(trait_name) {
+            for &i in ids {
+                let have = shallow_head(self.impls[i].self_ty.strip_self());
+                if have.is_none() || have.as_ref() == Some(&want) {
+                    self.implicit_demand.borrow_mut().insert(i);
+                }
+            }
+        }
+        match ty {
+            Ty::Struct { args, .. } | Ty::Enum { args, .. } => {
+                for a in args {
+                    self.demand_trait(trait_name, a);
+                }
+            }
+            Ty::Option(t) | Ty::List(t) => self.demand_trait(trait_name, t),
+            Ty::Result(a, b) => {
+                self.demand_trait(trait_name, a);
+                self.demand_trait(trait_name, b);
+            }
+            _ => {}
+        }
+    }
+
+    fn implicit_ids(&self) -> &HashMap<String, Vec<usize>> {
+        self.implicit_index.get_or_init(|| {
+            let mut m: HashMap<String, Vec<usize>> = HashMap::new();
+            for (i, imp) in self.impls.iter().enumerate() {
+                if let Some(t) = &imp.trait_name {
+                    if crate::resolve::derive::is_implicit_span(&imp.span) {
+                        m.entry(t.clone()).or_default().push(i);
+                    }
+                }
+            }
+            m
+        })
+    }
+
     /// Indexes into `impls` of the impls that define a method `name`.
     pub fn impls_with_method(&self, name: &str) -> &[usize] {
         let index = self.method_index.get_or_init(|| {
@@ -229,6 +290,31 @@ impl TypeEnv {
                     .map(|m| (i.trait_name.as_deref().unwrap(), m))
             })
             .collect()
+    }
+}
+
+/// A span's file and byte range, used to find a declaration again.
+pub type SpanKey = (std::path::PathBuf, usize, usize);
+
+pub fn span_key(span: &Span) -> SpanKey {
+    ((*span.file).clone(), span.start, span.end)
+}
+
+/// The outermost constructor of a type: the declaration for a struct or
+/// enum, otherwise the kind of type. `None` for a variable or parameter,
+/// which could stand for anything.
+#[derive(PartialEq, Eq)]
+enum ShallowHead {
+    Decl(DeclId),
+    Kind(std::mem::Discriminant<Ty>),
+}
+
+fn shallow_head(ty: &Ty) -> Option<ShallowHead> {
+    match ty {
+        Ty::Struct { id, .. } | Ty::Enum { id, .. } => Some(ShallowHead::Decl(*id)),
+        Ty::Var(_) | Ty::Param(_) | Ty::Error => None,
+        Ty::SelfTy(inner) => shallow_head(inner),
+        other => Some(ShallowHead::Kind(std::mem::discriminant(other))),
     }
 }
 

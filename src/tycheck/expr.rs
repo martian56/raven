@@ -21,7 +21,7 @@ use crate::span::Span;
 
 use super::builtin;
 use super::collect::{resolve_ty, scope_from_params, GenericScope};
-use super::env::{FnSig, GenericParamSig, TypeEnv, VariantPayloadSig};
+use super::env::{span_key, FnSig, GenericParamSig, SpanKey, TypeEnv, VariantPayloadSig};
 use super::infer::{substitute, InferCtx};
 use super::pattern;
 use super::ty::InferVarId;
@@ -33,15 +33,59 @@ use super::TypeMap;
 /// recording each expression's inferred type in `types`.
 pub fn check_bodies(
     resolved: &ResolvedFile<'_>,
-    env: &TypeEnv,
+    env: &mut TypeEnv,
     types: &mut TypeMap,
+    lazy_implicit: bool,
 ) -> Result<(), Vec<RavenError>> {
     // Each top-level item recovers at its own boundary, so an error in one
     // function or impl method does not hide errors in the next.
     let mut errors: Vec<RavenError> = Vec::new();
+    // In lazy mode the bodies of implicitly derived impls wait until checked
+    // code needs them; a demanded body can demand more, so repeat until none
+    // is added. The ones never demanded are left out of HIR.
+    let mut waiting: Vec<(&Decl, usize)> = Vec::new();
+    let impl_at: HashMap<SpanKey, usize> = if lazy_implicit {
+        env.impls
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| crate::resolve::derive::is_implicit_span(&s.span))
+            .map(|(i, s)| (span_key(&s.span), i))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     for decl in &resolved.file.items {
+        if let DeclKind::Impl(i) = &decl.kind {
+            if crate::resolve::derive::is_implicit_span(&i.span) {
+                if let Some(&idx) = impl_at.get(&span_key(&i.span)) {
+                    waiting.push((decl, idx));
+                    continue;
+                }
+            }
+        }
         errors.extend(check_decl_body(decl, resolved, env, types));
     }
+    loop {
+        let demanded = env.implicit_demand.borrow().clone();
+        let (now, later): (Vec<_>, Vec<_>) = waiting
+            .into_iter()
+            .partition(|(_, idx)| demanded.contains(idx));
+        waiting = later;
+        if now.is_empty() {
+            break;
+        }
+        for (decl, _) in now {
+            errors.extend(check_decl_body(decl, resolved, env, types));
+        }
+    }
+    if lazy_implicit && std::env::var_os("RAVEN_TIMINGS").is_some() {
+        eprintln!(
+            "  (implicit impls checked {} of {})",
+            impl_at.len() - waiting.len(),
+            impl_at.len()
+        );
+    }
+    env.skipped_implicit = waiting.iter().map(|(d, _)| span_key(&d.span)).collect();
     dedup_errors(&mut errors);
     if errors.is_empty() {
         Ok(())
@@ -493,6 +537,9 @@ impl<'a, 'b> Checker<'a, 'b> {
                 _ => {}
             }
         }
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            self.env.demand_trait("Eq", &l);
+        }
         check_binary(&l, &r, op, span)
     }
 
@@ -752,6 +799,9 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// `CannotInferType` errors. Also resolves locals so subsequent
     /// stages see concrete types.
     fn finalize_types(&mut self) -> Result<(), RavenError> {
+        for (trait_name, ty) in self.infer.bound_types() {
+            self.env.demand_trait(&trait_name, &ty);
+        }
         for v in std::mem::take(&mut self.never_vars) {
             if self.infer.resolve(&Ty::Var(v)).has_var() {
                 let span = Span::new(std::sync::Arc::new(Default::default()), 0, 0, 1, 1);
@@ -763,6 +813,9 @@ impl<'a, 'b> Checker<'a, 'b> {
             let r = self.infer.resolve(&r);
             if l.has_var() || r.has_var() {
                 continue;
+            }
+            if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                self.env.demand_trait("Eq", &l);
             }
             // A class operator dispatches to its method, which needs the type
             // while checking; an untyped operand cannot use one.
@@ -2954,11 +3007,13 @@ impl<'a, 'b> Checker<'a, 'b> {
         }
         // Prefer inherent over trait if both exist.
         if !inherent_matches.is_empty() && inherent_matches.len() == 1 {
-            let (_, sig, subst) = inherent_matches.into_iter().next().unwrap();
+            let (idx, sig, subst) = inherent_matches.into_iter().next().unwrap();
+            self.env.demand_impl(idx);
             return self.apply_method_call(&sig, &subst, args, name, span, &explicit);
         }
         if inherent_matches.is_empty() && trait_matches.len() == 1 {
-            let (_, sig, subst, _) = trait_matches.into_iter().next().unwrap();
+            let (idx, sig, subst, _) = trait_matches.into_iter().next().unwrap();
+            self.env.demand_impl(idx);
             return self.apply_method_call(&sig, &subst, args, name, span, &explicit);
         }
         // Otherwise ambiguous.
@@ -3173,6 +3228,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             if self.infer.unify(&impl_self, type_ty, span).is_err() {
                 continue;
             }
+            env.demand_impl(idx);
             matches.push((msig.clone(), subst));
         }
         match matches.len() {
@@ -4566,7 +4622,7 @@ pub(crate) fn implements_trait_in(
     if concrete.is_error() || depth > 16 {
         return true;
     }
-    env.impls.iter().any(|imp| {
+    let found = env.impls.iter().position(|imp| {
         if imp.trait_name.as_deref() != Some(trait_name) {
             return false;
         }
@@ -4582,7 +4638,11 @@ pub(crate) fn implements_trait_in(
                 .all(|b| implements_trait_in(env, t, b, depth + 1)),
             None => true,
         })
-    })
+    });
+    if let Some(idx) = found {
+        env.demand_impl(idx);
+    }
+    found.is_some()
 }
 
 fn match_impl_ty(pat: &Ty, ty: &Ty, params: &[&ParamId], subst: &mut HashMap<ParamId, Ty>) -> bool {
