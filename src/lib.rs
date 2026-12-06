@@ -35,5 +35,6 @@ pub mod parser;
 pub mod pkg;
 pub mod resolve;
 pub mod span;
+pub mod stack;
 pub mod tycheck;
 pub mod workspace;

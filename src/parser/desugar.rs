@@ -281,6 +281,10 @@ fn statement_block(mut b: Block) -> Block {
 }
 
 fn lower_expr(e: &mut Expr, own_sort: bool) {
+    crate::stack::guard(|| lower_expr_inner(e, own_sort))
+}
+
+fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
     let span = e.span.clone();
     let kind = std::mem::replace(&mut e.kind, ExprKind::Bool(false));
     e.kind = match kind {

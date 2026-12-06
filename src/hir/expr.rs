@@ -17,11 +17,33 @@ use super::stmt::HirStmt;
 use super::ty::HirTy;
 
 /// One expression node, with type and span.
-#[derive(Debug, Clone)]
 pub struct HirExpr {
     pub kind: HirExprKind,
     pub ty: HirTy,
     pub span: Span,
+}
+
+// Written out instead of derived so a very deep expression gets more stack.
+impl Clone for HirExpr {
+    fn clone(&self) -> Self {
+        crate::stack::guard(|| HirExpr {
+            kind: self.kind.clone(),
+            ty: self.ty.clone(),
+            span: self.span.clone(),
+        })
+    }
+}
+
+impl std::fmt::Debug for HirExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::stack::guard(|| {
+            f.debug_struct("HirExpr")
+                .field("kind", &self.kind)
+                .field("ty", &self.ty)
+                .field("span", &self.span)
+                .finish()
+        })
+    }
 }
 
 /// One block: a sequence of statements with an optional trailing

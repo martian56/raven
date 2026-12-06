@@ -133,6 +133,10 @@ impl Walker<'_> {
     }
 
     fn expr(&mut self, e: &mut Expr) {
+        crate::stack::guard(|| self.expr_inner(e))
+    }
+
+    fn expr_inner(&mut self, e: &mut Expr) {
         match &mut e.kind {
             ExprKind::InterpolatedString(frags) => {
                 for frag in frags {
