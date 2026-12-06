@@ -1,7 +1,7 @@
 //! The `rv.lock` lock file for rvpm.
 //!
-//! `rv.lock` pins the exact resolved git ref and a content (tree) hash
-//! for every transitive dependency of a package. It is checked in next to
+//! `rv.lock` pins the exact resolved git ref, the commit it named, and a
+//! content (tree) hash for every transitive dependency of a package. It is checked in next to
 //! `rv.toml`. The lock makes builds reproducible: a later install or build
 //! fetches the pinned refs and verifies that the fetched tree still hashes
 //! to the recorded value.
@@ -97,19 +97,65 @@ where
         .collect()
 }
 
-/// The lock format version stamped into `rv.lock`.
-pub const LOCK_VERSION: u32 = 1;
+/// The newest lock format version this tool reads and writes. Version 2 adds
+/// the per-package `commit`; a lock with no commits is still written as
+/// version 1 so older rvpm releases keep reading it.
+pub const LOCK_VERSION: u32 = 2;
 
-/// One locked package: its source identity, the resolved git ref, and the
-/// content hash of its fetched tree.
+/// One locked package: its source identity, the resolved git ref, the commit
+/// that ref named when locked, and the content hash of its fetched tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockedPackage {
     /// The `github.com/<user>/<repo>` source path.
     pub source: String,
     /// The resolved git ref (tag or branch) that was fetched.
     pub version: String,
+    /// The commit `version` resolved to. `None` for an entry written by an
+    /// older rvpm or resolved while offline.
+    pub commit: Option<String>,
     /// The tree content hash, formatted `sha256:<hex>`.
     pub hash: String,
+}
+
+impl LockedPackage {
+    /// The cache directory holding this package's tree.
+    pub fn cache_dir(&self, cache_root: &Path) -> Option<PathBuf> {
+        let gh = crate::resolve::GithubPath::parse(&self.source)?;
+        Some(pkg::cache_dir_for(
+            cache_root,
+            &gh.host,
+            &gh.user,
+            &gh.repo,
+            &self.version,
+            self.commit.as_deref(),
+        ))
+    }
+
+    fn validate(&self) -> Result<(), LockError> {
+        parse_source(&self.source)?;
+        if !pkg::is_safe_ref(&self.version) {
+            return Err(LockError::Parse(format!(
+                "package '{}' has an invalid version '{}'",
+                self.source, self.version
+            )));
+        }
+        if let Some(commit) = &self.commit {
+            if !pkg::is_commit_sha(commit) {
+                return Err(LockError::Parse(format!(
+                    "package '{}' has an invalid commit '{}'",
+                    self.source, commit
+                )));
+            }
+        }
+        let hex = self.hash.strip_prefix("sha256:").unwrap_or("");
+        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(LockError::Parse(format!(
+                "package '{}' has an invalid hash '{}'",
+                self.source, self.hash
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// A parsed `rv.lock`. Packages are kept sorted by `(source, version)` so
@@ -198,8 +244,9 @@ impl fmt::Display for LockError {
                 actual,
             } => write!(
                 f,
-                "content hash mismatch for '{}' at '{}': locked {} but fetched tree hashes to {}",
-                source, version, expected, actual
+                "content hash mismatch for '{source}' at '{version}': locked {expected} but fetched tree hashes to {actual}\n\
+                 hint: if the cached copy is damaged, run `rvpm cache clean {source}` and retry; \
+                 if the upstream ref was moved on purpose, run `rvpm update {source}`",
             ),
             LockError::ConflictingVersions { source, versions } => write!(
                 f,
@@ -235,8 +282,7 @@ impl LockFile {
 
     /// Parse a lock file from a TOML string.
     pub fn from_toml_str(s: &str) -> Result<LockFile, LockError> {
-        let raw: RawLock =
-            toml::from_str(s).map_err(|e| LockError::Parse(e.message().to_string()))?;
+        let raw: RawLock = toml::from_str(s).map_err(|e| LockError::Parse(e.to_string()))?;
         if raw.version > LOCK_VERSION {
             return Err(LockError::UnsupportedVersion { found: raw.version });
         }
@@ -246,9 +292,15 @@ impl LockFile {
             .map(|p| LockedPackage {
                 source: p.source,
                 version: p.version,
+                commit: p.commit,
                 hash: p.hash,
             })
             .collect();
+        // A lock comes from a cloned project and is not trusted: every field
+        // reaches a cache path, a URL, or a git command line.
+        for p in &packages {
+            p.validate()?;
+        }
         sort_packages(&mut packages);
         // Drop exact-duplicate entries. The sort puts identical packages
         // adjacent, so `dedup` collapses a lock that repeats the same
@@ -269,11 +321,19 @@ impl LockFile {
     pub fn to_toml_string(&self) -> String {
         let mut packages = self.packages.clone();
         sort_packages(&mut packages);
-        let mut out = format!("version = {}\n", self.version);
+        let format = if packages.iter().any(|p| p.commit.is_some()) {
+            LOCK_VERSION
+        } else {
+            1
+        };
+        let mut out = format!("version = {}\n", format);
         for p in &packages {
             out.push_str("\n[[package]]\n");
             out.push_str(&format!("source = {}\n", toml_string(&p.source)));
             out.push_str(&format!("version = {}\n", toml_string(&p.version)));
+            if let Some(commit) = &p.commit {
+                out.push_str(&format!("commit = {}\n", toml_string(commit)));
+            }
             out.push_str(&format!("hash = {}\n", toml_string(&p.hash)));
         }
         out
@@ -320,14 +380,27 @@ pub fn resolve_and_lock(manifest: &Manifest) -> Result<LockFile, LockError> {
     resolve_and_lock_in(manifest, &pkg::cache_root())
 }
 
+/// Resolve and lock against an explicit cache root, resolving every ref to
+/// its current commit. See [`resolve_and_lock_pinned_in`].
+pub fn resolve_and_lock_in(manifest: &Manifest, cache_root: &Path) -> Result<LockFile, LockError> {
+    resolve_and_lock_pinned_in(manifest, cache_root, None)
+}
+
 /// Resolve and lock against an explicit cache root.
 ///
 /// Walks the dependency graph transitively: each dependency is fetched,
 /// its own `rv.toml` is read for sub-dependencies, and those are queued in
 /// turn. Packages are deduplicated by `(source, version)` so a diamond in
-/// the graph is fetched and hashed once. Each fetched tree is hashed with
-/// [`tree_hash`]. The returned lock is sorted deterministically.
-pub fn resolve_and_lock_in(manifest: &Manifest, cache_root: &Path) -> Result<LockFile, LockError> {
+/// the graph is fetched and hashed once. Each ref is resolved to the commit it
+/// names on the remote, unless `previous` already pins that `(source,
+/// version)` to a commit, in which case the pin is kept (so adding one
+/// dependency does not move every branch dependency). The returned lock is
+/// sorted deterministically.
+pub fn resolve_and_lock_pinned_in(
+    manifest: &Manifest,
+    cache_root: &Path,
+    previous: Option<&LockFile>,
+) -> Result<LockFile, LockError> {
     let mut seen: BTreeMap<(String, String), LockedPackage> = BTreeMap::new();
     let mut queued: BTreeSet<(String, String)> = BTreeSet::new();
     let mut wave: Vec<(String, String)> = Vec::new();
@@ -342,7 +415,12 @@ pub fn resolve_and_lock_in(manifest: &Manifest, cache_root: &Path) -> Result<Loc
     // discovered from the fetched manifests as the next level.
     while !wave.is_empty() {
         let results = par_map(std::mem::take(&mut wave), |(source, version)| {
-            fetch_and_read(cache_root, &source, &version)
+            let pin = previous.and_then(|lock| {
+                lock.packages
+                    .iter()
+                    .find(|p| p.source == source && p.version == version && p.commit.is_some())
+            });
+            fetch_and_read(cache_root, &source, &version, pin)
         });
         for result in results {
             let (package, sub_deps) = result?;
@@ -390,24 +468,41 @@ fn conflicting_versions(packages: &[LockedPackage]) -> Option<(String, Vec<Strin
         .map(|(s, vs)| (s, vs.into_iter().collect()))
 }
 
-/// Read the direct dependencies a cached package declares in its own
-/// `rv.toml`, as `(source, version)` pairs. The package is fetched into the
-/// cache if absent. A package with no `rv.toml` (or no `[dependencies]`)
-/// contributes nothing.
-pub fn cached_subdeps(
+fn parse_source(source: &str) -> Result<crate::resolve::GithubPath, LockError> {
+    crate::resolve::GithubPath::parse(source)
+        .filter(|gh| gh.subpath.is_empty())
+        .ok_or_else(|| {
+            LockError::Parse(format!(
+                "dependency source '{}' is not a 'github.com/<user>/<repo>' path",
+                source
+            ))
+        })
+}
+
+/// Fetch one package version, keyed on `commit` when given.
+fn fetch_package(
     cache_root: &Path,
     source: &str,
     version: &str,
-) -> Result<Vec<(String, String)>, LockError> {
-    let gh = crate::resolve::GithubPath::parse(source).ok_or_else(|| {
-        LockError::Parse(format!(
-            "dependency source '{}' is not a github.com path",
-            source
-        ))
-    })?;
-    let fetched = pkg::fetch_in(cache_root, &gh.host, &gh.user, &gh.repo, version)
-        .map_err(LockError::Fetch)?;
-    let manifest_path = fetched.dir.join("rv.toml");
+    commit: Option<&str>,
+) -> Result<pkg::Fetched, LockError> {
+    let gh = parse_source(source)?;
+    pkg::fetch_pinned_in(cache_root, &gh.host, &gh.user, &gh.repo, version, commit)
+        .map_err(LockError::Fetch)
+}
+
+fn hash_dir(dir: &Path) -> Result<String, LockError> {
+    tree_hash(dir).map_err(|e| LockError::Io {
+        action: "hash dependency tree".to_string(),
+        path: dir.to_path_buf(),
+        source: e,
+    })
+}
+
+/// The `(source, version)` dependencies a fetched package declares in its own
+/// `rv.toml`. A package with no `rv.toml` contributes nothing.
+fn declared_deps(dir: &Path, source: &str) -> Result<Vec<(String, String)>, LockError> {
+    let manifest_path = dir.join("rv.toml");
     if !manifest_path.exists() {
         return Ok(Vec::new());
     }
@@ -422,10 +517,24 @@ pub fn cached_subdeps(
     Ok(deps)
 }
 
+/// Read the direct dependencies a locked package declares in its own
+/// `rv.toml`, as `(source, version)` pairs. The package is fetched into the
+/// cache if absent.
+pub fn cached_subdeps(
+    cache_root: &Path,
+    entry: &LockedPackage,
+) -> Result<Vec<(String, String)>, LockError> {
+    let fetched = fetch_package(
+        cache_root,
+        &entry.source,
+        &entry.version,
+        entry.commit.as_deref(),
+    )?;
+    declared_deps(&fetched.dir, &entry.source)
+}
+
 /// Whether `lock` contains the complete transitive graph: every dependency
 /// declared by a locked package's own `rv.toml` is itself a locked entry.
-/// Reads each locked package's cached manifest. Used to detect a lock that
-/// lists a package but omits the packages it pulls in.
 pub fn lock_covers_transitive(lock: &LockFile, cache_root: &Path) -> Result<bool, LockError> {
     let have: BTreeSet<(String, String)> = lock
         .packages
@@ -433,7 +542,7 @@ pub fn lock_covers_transitive(lock: &LockFile, cache_root: &Path) -> Result<bool
         .map(|p| (p.source.clone(), p.version.clone()))
         .collect();
     for p in &lock.packages {
-        for dep in cached_subdeps(cache_root, &p.source, &p.version)? {
+        for dep in cached_subdeps(cache_root, p)? {
             if !have.contains(&dep) {
                 return Ok(false);
             }
@@ -442,47 +551,78 @@ pub fn lock_covers_transitive(lock: &LockFile, cache_root: &Path) -> Result<bool
     Ok(true)
 }
 
-/// Fetch one package, report it to the observer, hash it (reusing a persisted
-/// hash when present), and read its direct dependencies from the fetched
-/// manifest.
+/// Drop every locked package not reachable from `manifest`'s dependency graph.
+/// Walks from the manifest's direct dependencies, following each package's
+/// declared sub-dependencies through the lock's own pins, and keeps only the
+/// packages visited.
+pub fn prune_unreachable(
+    lock: &mut LockFile,
+    manifest: &Manifest,
+    cache_root: &Path,
+) -> Result<(), LockError> {
+    let by_source: BTreeMap<String, LockedPackage> = lock
+        .packages
+        .iter()
+        .map(|p| (p.source.clone(), p.clone()))
+        .collect();
+    let mut reachable: BTreeSet<String> = BTreeSet::new();
+    let mut stack: Vec<String> = manifest
+        .dependencies
+        .iter()
+        .map(|d| d.path.clone())
+        .collect();
+    while let Some(source) = stack.pop() {
+        if !reachable.insert(source.clone()) {
+            continue;
+        }
+        if let Some(entry) = by_source.get(&source) {
+            for (sub_source, _) in cached_subdeps(cache_root, entry)? {
+                stack.push(sub_source);
+            }
+        }
+    }
+    lock.packages.retain(|p| reachable.contains(&p.source));
+    Ok(())
+}
+
+/// Fetch one package, report it to the observer, hash it, and read its direct
+/// dependencies. With a `pin` from an earlier lock, its commit is reused and
+/// its hash must still match; otherwise the ref is resolved to its current
+/// commit (or fetched by ref alone when the remote cannot be asked).
 fn fetch_and_read(
     cache_root: &Path,
     source: &str,
     version: &str,
+    pin: Option<&LockedPackage>,
 ) -> Result<(LockedPackage, Vec<(String, String)>), LockError> {
-    let gh = crate::resolve::GithubPath::parse(source).ok_or_else(|| {
-        LockError::Parse(format!(
-            "dependency source '{}' is not a github.com path",
-            source
-        ))
-    })?;
-    let fetched = pkg::fetch_in(cache_root, &gh.host, &gh.user, &gh.repo, version)
-        .map_err(LockError::Fetch)?;
+    let gh = parse_source(source)?;
+    let commit = match pin.and_then(|p| p.commit.clone()) {
+        Some(c) => Some(c),
+        None => {
+            pkg::resolve_commit(&gh.host, &gh.user, &gh.repo, version).map_err(LockError::Fetch)?
+        }
+    };
+    let fetched = fetch_package(cache_root, source, version, commit.as_deref())?;
     notify_fetch(source, version, fetched.cached);
     // Hash the full tree content, the same way validation does, so the lock
-    // records the authoritative hash. A cheaper metadata signature could miss a
-    // same-size, same-mtime edit and write a lock that validation then rejects.
-    let hash = tree_hash(&fetched.dir).map_err(|e| LockError::Io {
-        action: "hash dependency tree".to_string(),
-        path: fetched.dir.clone(),
-        source: e,
-    })?;
-
-    let mut sub_deps = Vec::new();
-    let sub_manifest_path = fetched.dir.join("rv.toml");
-    if sub_manifest_path.exists() {
-        let sub = Manifest::load(&sub_manifest_path).map_err(|error| LockError::Manifest {
-            source_path: source.to_string(),
-            error,
-        })?;
-        for dep in &sub.dependencies {
-            sub_deps.push((dep.path.clone(), resolved_ref(dep)?));
+    // records the authoritative hash.
+    let hash = hash_dir(&fetched.dir)?;
+    if let Some(pin) = pin {
+        if pin.hash != hash {
+            return Err(LockError::HashMismatch {
+                source: source.to_string(),
+                version: version.to_string(),
+                expected: pin.hash.clone(),
+                actual: hash,
+            });
         }
     }
+    let sub_deps = declared_deps(&fetched.dir, source)?;
     Ok((
         LockedPackage {
             source: source.to_string(),
             version: version.to_string(),
+            commit,
             hash,
         },
         sub_deps,
@@ -502,7 +642,7 @@ pub fn validate_lock_in(lock: &LockFile, cache_root: &Path) -> Result<(), LockEr
         return Err(LockError::ConflictingVersions { source, versions });
     }
     let results = par_map(lock.packages.clone(), |entry| {
-        validate_one(cache_root, &entry)
+        verify_entry(cache_root, &entry)
     });
     for result in results {
         result?;
@@ -510,29 +650,139 @@ pub fn validate_lock_in(lock: &LockFile, cache_root: &Path) -> Result<(), LockEr
     Ok(())
 }
 
-/// Fetch one locked package, report it, and verify its tree hash against the
-/// lock. A persisted hash is reused when present.
-fn validate_one(cache_root: &Path, entry: &LockedPackage) -> Result<(), LockError> {
-    let gh = crate::resolve::GithubPath::parse(&entry.source).ok_or_else(|| {
-        LockError::Parse(format!(
-            "locked source '{}' is not a github.com path",
-            entry.source
-        ))
-    })?;
-    let fetched = pkg::fetch_in(cache_root, &gh.host, &gh.user, &gh.repo, &entry.version)
-        .map_err(LockError::Fetch)?;
+/// The outcome of checking an existing lock against a manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockCheck {
+    /// Every package the manifest needs is locked and verified. `lock` holds
+    /// only the reachable entries (unused ones pruned), with commits filled in
+    /// for entries written by an older rvpm when the remote could be asked.
+    Complete { lock: LockFile, pruned: usize },
+    /// The lock is missing a package the manifest graph needs, or pins a
+    /// different version than the graph asks for.
+    Incomplete,
+}
+
+/// Check `lock` against `manifest`: walk the graph from the manifest's direct
+/// dependencies through the lock's pins, verifying each reached entry's tree
+/// hash before reading its manifest. Only reachable entries are fetched, so a
+/// stray entry in a cloned project's lock never causes a download.
+pub fn check_lock_in(
+    lock: &LockFile,
+    manifest: &Manifest,
+    cache_root: &Path,
+) -> Result<LockCheck, LockError> {
+    if let Some((source, versions)) = conflicting_versions(&lock.packages) {
+        return Err(LockError::ConflictingVersions { source, versions });
+    }
+    let index: BTreeMap<(String, String), &LockedPackage> = lock
+        .packages
+        .iter()
+        .map(|p| ((p.source.clone(), p.version.clone()), p))
+        .collect();
+    let mut visited: BTreeMap<(String, String), LockedPackage> = BTreeMap::new();
+    let mut queued: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut wave: Vec<LockedPackage> = Vec::new();
+    for dep in &manifest.dependencies {
+        let key = match resolved_ref(dep) {
+            Ok(version) => (dep.path.clone(), version),
+            Err(_) => return Ok(LockCheck::Incomplete),
+        };
+        let Some(entry) = index.get(&key) else {
+            return Ok(LockCheck::Incomplete);
+        };
+        if queued.insert(key) {
+            wave.push((*entry).clone());
+        }
+    }
+    while !wave.is_empty() {
+        let results = par_map(std::mem::take(&mut wave), |entry| {
+            verify_entry(cache_root, &entry)
+        });
+        for result in results {
+            let (entry, sub_deps) = result?;
+            visited.insert((entry.source.clone(), entry.version.clone()), entry);
+            for dep in sub_deps {
+                let Some(next) = index.get(&dep) else {
+                    return Ok(LockCheck::Incomplete);
+                };
+                if queued.insert(dep) {
+                    wave.push((*next).clone());
+                }
+            }
+        }
+    }
+    let pruned = lock.packages.len() - visited.len();
+    let mut packages: Vec<LockedPackage> = visited.into_values().collect();
+    sort_packages(&mut packages);
+    Ok(LockCheck::Complete {
+        lock: LockFile {
+            version: lock.version,
+            packages,
+        },
+        pruned,
+    })
+}
+
+/// Fetch one locked package, report it, verify its tree hash, and read its
+/// declared dependencies. An entry without a commit (written by an older rvpm)
+/// is resolved to the commit its ref names now; when that commit's tree still
+/// matches the locked hash the returned entry records it.
+fn verify_entry(
+    cache_root: &Path,
+    entry: &LockedPackage,
+) -> Result<(LockedPackage, Vec<(String, String)>), LockError> {
+    let gh = parse_source(&entry.source)?;
+    let mut verified = entry.clone();
+    let dir = match &entry.commit {
+        Some(commit) => checked_fetch(cache_root, entry, Some(commit))?,
+        None => {
+            let commit = pkg::resolve_commit(&gh.host, &gh.user, &gh.repo, &entry.version)
+                .ok()
+                .flatten();
+            match commit {
+                Some(commit) => match checked_fetch(cache_root, entry, Some(&commit)) {
+                    Ok(dir) => {
+                        verified.commit = Some(commit);
+                        dir
+                    }
+                    // The ref moved since the lock was written. A copy cached
+                    // under the ref alone may still be the locked tree.
+                    Err(e @ LockError::HashMismatch { .. }) => {
+                        let legacy = pkg::cache_dir_in(
+                            cache_root,
+                            &gh.host,
+                            &gh.user,
+                            &gh.repo,
+                            &entry.version,
+                        );
+                        if legacy.is_dir() && hash_dir(&legacy)? == entry.hash {
+                            notify_fetch(&entry.source, &entry.version, true);
+                            legacy
+                        } else {
+                            return Err(e);
+                        }
+                    }
+                    Err(e) => return Err(e),
+                },
+                None => checked_fetch(cache_root, entry, None)?,
+            }
+        }
+    };
+    let sub_deps = declared_deps(&dir, &entry.source)?;
+    Ok((verified, sub_deps))
+}
+
+/// Fetch `entry` (at `commit` when given) and check its tree against the
+/// locked hash. Validation is the integrity boundary, so the tree content is
+/// always re-read and re-hashed.
+fn checked_fetch(
+    cache_root: &Path,
+    entry: &LockedPackage,
+    commit: Option<&str>,
+) -> Result<PathBuf, LockError> {
+    let fetched = fetch_package(cache_root, &entry.source, &entry.version, commit)?;
     notify_fetch(&entry.source, &entry.version, fetched.cached);
-    // Validation is the integrity boundary, so always re-read and re-hash the
-    // tree content rather than trusting the sidecar's metadata-signature
-    // shortcut. The signature catches an honest edit (it changes the file size
-    // or mtime), but an attacker who controls the cache can tamper a file and
-    // rewrite the sidecar to reassert the old hash; only re-hashing the content
-    // catches that.
-    let actual = tree_hash(&fetched.dir).map_err(|e| LockError::Io {
-        action: "hash dependency tree".to_string(),
-        path: fetched.dir.clone(),
-        source: e,
-    })?;
+    let actual = hash_dir(&fetched.dir)?;
     if actual != entry.hash {
         return Err(LockError::HashMismatch {
             source: entry.source.clone(),
@@ -541,10 +791,10 @@ fn validate_one(cache_root: &Path, entry: &LockedPackage) -> Result<(), LockErro
             actual,
         });
     }
-    Ok(())
+    Ok(fetched.dir)
 }
 
-/// Compute the deterministic content hash of the file tree rooted at
+// Compute the deterministic content hash of the file tree rooted at
 /// `dir`.
 ///
 /// Every regular file and symlink under `dir` (recursively) is collected,
@@ -736,6 +986,8 @@ fn default_lock_version() -> u32 {
 struct RawLockedPackage {
     source: String,
     version: String,
+    #[serde(default)]
+    commit: Option<String>,
     hash: String,
 }
 
@@ -808,6 +1060,7 @@ mod tests {
         let pkg = |source: &str, version: &str| LockedPackage {
             source: source.to_string(),
             version: version.to_string(),
+            commit: None,
             hash: "sha256:00".to_string(),
         };
         let differ = vec![
@@ -1047,39 +1300,99 @@ mod tests {
         assert_eq!(lock.packages.len(), 3);
     }
 
+    fn hash_of(c: char) -> String {
+        format!("sha256:{}", c.to_string().repeat(64))
+    }
+
     #[test]
     fn lock_roundtrips_through_toml() {
+        let commit = "0123456789abcdef0123456789abcdef01234567".to_string();
         let lock = LockFile {
             version: LOCK_VERSION,
             packages: vec![
                 LockedPackage {
                     source: "github.com/acme/foo".to_string(),
-                    version: "v1.0.0".to_string(),
-                    hash: "sha256:abc123".to_string(),
+                    version: "main".to_string(),
+                    commit: Some(commit.clone()),
+                    hash: hash_of('a'),
                 },
                 LockedPackage {
                     source: "github.com/acme/bar".to_string(),
                     version: "v2.0.0".to_string(),
-                    hash: "sha256:def456".to_string(),
+                    commit: None,
+                    hash: hash_of('b'),
                 },
             ],
         };
         let text = lock.to_toml_string();
+        assert!(text.starts_with("version = 2\n"), "{text}");
         let parsed = LockFile::from_toml_str(&text).expect("parse");
         // Sorted: bar then foo.
         assert_eq!(parsed.packages[0].source, "github.com/acme/bar");
+        assert_eq!(parsed.packages[0].commit, None);
         assert_eq!(parsed.packages[1].source, "github.com/acme/foo");
+        assert_eq!(parsed.packages[1].commit, Some(commit));
         assert_eq!(parsed.version, LOCK_VERSION);
+    }
+
+    #[test]
+    fn a_lock_without_commits_stays_version_1() {
+        let v1 = format!(
+            "version = 1\n\n[[package]]\nsource = \"github.com/acme/foo\"\nversion = \"v1.0.0\"\nhash = \"{}\"\n",
+            hash_of('a')
+        );
+        let parsed = LockFile::from_toml_str(&v1).expect("an older lock still loads");
+        assert_eq!(parsed.version, 1);
+        assert_eq!(parsed.packages[0].commit, None);
+        assert_eq!(parsed.to_toml_string(), v1, "written back unchanged");
+    }
+
+    #[test]
+    fn from_toml_rejects_unsafe_entries() {
+        let entry = |source: &str, version: &str, extra: &str, hash: &str| {
+            format!(
+                "version = 2\n\n[[package]]\nsource = \"{}\"\nversion = \"{}\"\n{}hash = \"{}\"\n",
+                source, version, extra, hash
+            )
+        };
+        let good = hash_of('a');
+        for text in [
+            entry(
+                "github.com/acme/foo",
+                "v0.5.0/../../../wingspan/tar.gz/v0.2.0",
+                "",
+                &good,
+            ),
+            entry("github.com/acme/foo", "-oops", "", &good),
+            entry("github.com/acme/foo@x", "v1", "", &good),
+            entry("github.com/acme/foo/sub", "v1", "", &good),
+            entry("gitlab.com/acme/foo", "v1", "", &good),
+            entry("github.com/acme/foo", "v1", "commit = \"HEAD\"\n", &good),
+            entry("github.com/acme/foo", "v1", "", "sha256:zz"),
+        ] {
+            assert!(
+                matches!(LockFile::from_toml_str(&text), Err(LockError::Parse(_))),
+                "should reject:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_errors_carry_a_line_number() {
+        let err = LockFile::from_toml_str("version = 1\n[[package]\n").unwrap_err();
+        assert!(err.to_string().contains("line 2"), "{err}");
     }
 
     #[test]
     fn from_toml_drops_exact_duplicate_entries() {
         // A lock that repeats an identical package block parses to a single
         // entry, so a dependency's FFI sources are not compiled twice.
-        let text = "version = 1\n\
-            \n[[package]]\nsource = \"github.com/acme/dup\"\nversion = \"v1\"\nhash = \"sha256:aa\"\n\
-            \n[[package]]\nsource = \"github.com/acme/dup\"\nversion = \"v1\"\nhash = \"sha256:aa\"\n";
-        let parsed = LockFile::from_toml_str(text).expect("parse");
+        let block = format!(
+            "\n[[package]]\nsource = \"github.com/acme/dup\"\nversion = \"v1\"\nhash = \"{}\"\n",
+            hash_of('a')
+        );
+        let text = format!("version = 1\n{}{}", block, block);
+        let parsed = LockFile::from_toml_str(&text).expect("parse");
         assert_eq!(parsed.packages.len(), 1, "duplicate entry is collapsed");
         assert_eq!(parsed.packages[0].source, "github.com/acme/dup");
     }
@@ -1245,6 +1558,7 @@ mod tests {
             packages: vec![LockedPackage {
                 source: "github.com/acme/a".to_string(),
                 version: "v1.0.0".to_string(),
+                commit: None,
                 hash: tree_hash(&pkg::cache_dir_in(
                     &cache.root,
                     "github.com",
@@ -1267,5 +1581,197 @@ mod tests {
             lock_covers_transitive(&full, &cache.root).expect("check"),
             "a freshly resolved lock is transitively complete"
         );
+    }
+
+    const SHA_1: &str = "1111111111111111111111111111111111111111";
+    const SHA_2: &str = "2222222222222222222222222222222222222222";
+
+    impl TempCache {
+        fn seed_commit(&self, source: &str, version: &str, commit: &str, files: &[(&str, &str)]) {
+            let gh = crate::resolve::GithubPath::parse(source).expect("github path");
+            let dir = pkg::cache_dir_for(
+                &self.root,
+                &gh.host,
+                &gh.user,
+                &gh.repo,
+                version,
+                Some(commit),
+            );
+            std::fs::create_dir_all(&dir).expect("create cache dir");
+            for (rel, contents) in files {
+                std::fs::write(dir.join(rel), contents).expect("write seed file");
+            }
+        }
+    }
+
+    fn bare(name: &str) -> String {
+        format!("[package]\nname = \"{}\"\nversion = \"1.0.0\"\n", name)
+    }
+
+    #[test]
+    fn check_prunes_entries_the_manifest_no_longer_reaches() {
+        let cache = TempCache::new("checkprune");
+        cache.seed(
+            "github.com/acme/keep",
+            "v1.0.0",
+            &[("rv.toml", &bare("keep"))],
+        );
+        cache.seed(
+            "github.com/acme/gone",
+            "v1.0.0",
+            &[("rv.toml", &bare("gone"))],
+        );
+        let both = manifest_with(&[
+            ("github.com/acme/keep", "v1.0.0"),
+            ("github.com/acme/gone", "v1.0.0"),
+        ]);
+        let lock = resolve_and_lock_in(&both, &cache.root).expect("resolve");
+
+        // A stray entry whose source is never reached is not even fetched: its
+        // cache entry does not exist and the check still succeeds.
+        let mut with_stray = lock.clone();
+        with_stray.packages.push(LockedPackage {
+            source: "github.com/evil/stray".to_string(),
+            version: "v9".to_string(),
+            commit: None,
+            hash: format!("sha256:{}", "0".repeat(64)),
+        });
+
+        let keep_only = manifest_with(&[("github.com/acme/keep", "v1.0.0")]);
+        match check_lock_in(&with_stray, &keep_only, &cache.root).expect("check") {
+            LockCheck::Complete { lock, pruned } => {
+                assert_eq!(pruned, 2);
+                assert_eq!(lock.packages.len(), 1);
+                assert_eq!(lock.packages[0].source, "github.com/acme/keep");
+            }
+            other => panic!("expected Complete, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn check_reports_a_missing_transitive_entry() {
+        let cache = TempCache::new("checkmissing");
+        cache.seed(
+            "github.com/acme/a",
+            "v1.0.0",
+            &[(
+                "rv.toml",
+                "[package]\nname = \"a\"\nversion = \"1.0.0\"\n\n[dependencies]\n\"github.com/acme/b\" = \"v1.0.0\"\n",
+            )],
+        );
+        cache.seed("github.com/acme/b", "v1.0.0", &[("rv.toml", &bare("b"))]);
+        let manifest = manifest_with(&[("github.com/acme/a", "v1.0.0")]);
+        let mut lock = resolve_and_lock_in(&manifest, &cache.root).expect("resolve");
+        assert!(matches!(
+            check_lock_in(&lock, &manifest, &cache.root).unwrap(),
+            LockCheck::Complete { pruned: 0, .. }
+        ));
+        lock.packages.retain(|p| p.source != "github.com/acme/b");
+        assert_eq!(
+            check_lock_in(&lock, &manifest, &cache.root).unwrap(),
+            LockCheck::Incomplete
+        );
+    }
+
+    #[test]
+    fn resolution_records_the_commit_and_keys_the_cache_on_it() {
+        let cache = TempCache::new("commitkey");
+        pkg::test_remote::set("github.com/acme/branchy", &[(SHA_1, "refs/heads/main")]);
+        cache.seed_commit(
+            "github.com/acme/branchy",
+            "main",
+            SHA_1,
+            &[("lib.rv", "one")],
+        );
+        let manifest = manifest_with(&[("github.com/acme/branchy", "main")]);
+        let lock = resolve_and_lock_in(&manifest, &cache.root).expect("resolve");
+        assert_eq!(lock.packages[0].commit.as_deref(), Some(SHA_1));
+
+        // The branch moves upstream. The existing lock keeps building from its
+        // pinned commit, and a fresh resolve picks up the new commit.
+        pkg::test_remote::set("github.com/acme/branchy", &[(SHA_2, "refs/heads/main")]);
+        cache.seed_commit(
+            "github.com/acme/branchy",
+            "main",
+            SHA_2,
+            &[("lib.rv", "two")],
+        );
+        assert!(matches!(
+            check_lock_in(&lock, &manifest, &cache.root).unwrap(),
+            LockCheck::Complete { .. }
+        ));
+        let kept = resolve_and_lock_pinned_in(&manifest, &cache.root, Some(&lock)).unwrap();
+        assert_eq!(kept.packages[0].commit.as_deref(), Some(SHA_1));
+        let fresh = resolve_and_lock_in(&manifest, &cache.root).unwrap();
+        assert_eq!(fresh.packages[0].commit.as_deref(), Some(SHA_2));
+        assert_ne!(fresh.packages[0].hash, lock.packages[0].hash);
+    }
+
+    #[test]
+    fn an_older_lock_entry_is_upgraded_with_its_commit() {
+        let cache = TempCache::new("upgrade");
+        pkg::test_remote::set("github.com/acme/legacy", &[(SHA_1, "refs/tags/v1.0.0")]);
+        cache.seed_commit(
+            "github.com/acme/legacy",
+            "v1.0.0",
+            SHA_1,
+            &[("lib.rv", "x")],
+        );
+        let dir = pkg::cache_dir_for(
+            &cache.root,
+            "github.com",
+            "acme",
+            "legacy",
+            "v1.0.0",
+            Some(SHA_1),
+        );
+        let old = LockFile::from_toml_str(&format!(
+            "version = 1\n\n[[package]]\nsource = \"github.com/acme/legacy\"\nversion = \"v1.0.0\"\nhash = \"{}\"\n",
+            tree_hash(&dir).unwrap()
+        ))
+        .expect("older lock loads");
+        let manifest = manifest_with(&[("github.com/acme/legacy", "v1.0.0")]);
+        match check_lock_in(&old, &manifest, &cache.root).unwrap() {
+            LockCheck::Complete { lock, pruned } => {
+                assert_eq!(pruned, 0);
+                assert_eq!(lock.packages[0].commit.as_deref(), Some(SHA_1));
+                assert!(lock.to_toml_string().starts_with("version = 2\n"));
+            }
+            other => panic!("expected Complete, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_older_lock_for_a_moved_branch_reports_a_mismatch_with_a_hint() {
+        let cache = TempCache::new("moved");
+        pkg::test_remote::set("github.com/acme/moved", &[(SHA_2, "refs/heads/main")]);
+        cache.seed_commit("github.com/acme/moved", "main", SHA_2, &[("lib.rv", "new")]);
+        let old = LockFile::from_toml_str(&format!(
+            "version = 1\n\n[[package]]\nsource = \"github.com/acme/moved\"\nversion = \"main\"\nhash = \"sha256:{}\"\n",
+            "0".repeat(64)
+        ))
+        .unwrap();
+        let manifest = manifest_with(&[("github.com/acme/moved", "main")]);
+        let err = check_lock_in(&old, &manifest, &cache.root).unwrap_err();
+        assert!(matches!(err, LockError::HashMismatch { .. }), "{err:?}");
+        let text = err.to_string();
+        assert!(text.contains("rvpm update github.com/acme/moved"), "{text}");
+        assert!(
+            text.contains("rvpm cache clean github.com/acme/moved"),
+            "{text}"
+        );
+
+        // A copy cached under the ref alone that still matches is accepted.
+        cache.seed("github.com/acme/moved", "main", &[("lib.rv", "old")]);
+        let legacy = pkg::cache_dir_in(&cache.root, "github.com", "acme", "moved", "main");
+        let old = LockFile::from_toml_str(&format!(
+            "version = 1\n\n[[package]]\nsource = \"github.com/acme/moved\"\nversion = \"main\"\nhash = \"{}\"\n",
+            tree_hash(&legacy).unwrap()
+        ))
+        .unwrap();
+        match check_lock_in(&old, &manifest, &cache.root).unwrap() {
+            LockCheck::Complete { lock, .. } => assert_eq!(lock.packages[0].commit, None),
+            other => panic!("expected Complete, got {other:?}"),
+        }
     }
 }

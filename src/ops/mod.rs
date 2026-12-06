@@ -13,7 +13,6 @@
 //!
 //! See `docs/guide/rvpm.md` for the command semantics.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -30,14 +29,23 @@ use crate::manifest::{Ffi, Manifest, ManifestError};
 use crate::pkg;
 use crate::resolve::{GithubPath, PackageContext};
 
-/// The default constraint written for `rvpm add` when no `@version` is
-/// given. Real latest-tag resolution is future work, so the placeholder is
-/// recorded verbatim and resolution of it will fail until a concrete ref is
-/// supplied. Callers should prefer `add github.com/user/repo@<ref>`.
-pub const DEFAULT_ADD_CONSTRAINT: &str = "latest";
-
 /// The conventional manifest file name beside a lock.
 pub const MANIFEST_FILE_NAME: &str = "rv.toml";
+
+thread_local! {
+    static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Require `rv.lock` to be present and current on this thread: install,
+/// build, run, and test then fail instead of resolving or rewriting the lock
+/// (`--locked`).
+pub fn set_locked(locked: bool) {
+    LOCKED.with(|l| l.set(locked));
+}
+
+fn locked() -> bool {
+    LOCKED.with(|l| l.get())
+}
 
 /// An error produced by a high-level rvpm operation.
 #[derive(Debug)]
@@ -80,6 +88,14 @@ pub enum OpError {
         binary: PathBuf,
         source: std::io::Error,
     },
+    /// Looking up a package on its remote failed.
+    Fetch(pkg::PkgError),
+    /// `--locked` was given but `rv.lock` is missing or out of date.
+    LockedOutOfDate(String),
+    /// `add` named a repository already listed under a different letter case.
+    CaseConflict { requested: String, existing: String },
+    /// `add` was given a path inside a repository instead of the repository.
+    SubpathDependency(String),
 }
 
 impl fmt::Display for OpError {
@@ -138,6 +154,25 @@ impl fmt::Display for OpError {
             OpError::Run { binary, source } => {
                 write!(f, "cannot run '{}': {}", binary.display(), source)
             }
+            OpError::Fetch(e) => write!(f, "{}", e),
+            OpError::LockedOutOfDate(why) => write!(
+                f,
+                "{} and --locked was given; run `rvpm lock` and commit rv.lock",
+                why
+            ),
+            OpError::CaseConflict {
+                requested,
+                existing,
+            } => write!(
+                f,
+                "'{}' is already a dependency as '{}' (GitHub paths ignore case); use that spelling",
+                requested, existing
+            ),
+            OpError::SubpathDependency(path) => write!(
+                f,
+                "'{}' points inside a repository; add the repository itself (github.com/<user>/<repo>) and import the subpath in source",
+                path
+            ),
         }
     }
 }
@@ -199,9 +234,10 @@ pub fn add(project_dir: &Path, path: &str, version: Option<&str>) -> Result<OpRe
 /// Add (or update) a dependency in `rv.toml` under `project_dir`, then
 /// re-resolve against `cache_root` and rewrite `rv.lock`.
 ///
-/// `version` is the requested git ref (the part after `@`). When `None`,
-/// [`DEFAULT_ADD_CONSTRAINT`] is recorded. An existing entry with a
+/// `version` is the requested git ref (the part after `@`). When `None`, the
+/// newest semver release tag on the remote is used. An existing entry with a
 /// different version is updated, not duplicated, and the change is reported.
+/// Nothing is written unless resolution succeeds.
 pub fn add_in(
     project_dir: &Path,
     path: &str,
@@ -209,31 +245,45 @@ pub fn add_in(
     cache_root: &Path,
 ) -> Result<OpReport, OpError> {
     let gh = GithubPath::parse(path).ok_or_else(|| OpError::InvalidPath(path.to_string()))?;
+    if !gh.subpath.is_empty() {
+        return Err(OpError::SubpathDependency(path.to_string()));
+    }
     let key = format!("github.com/{}/{}", gh.user, gh.repo);
-    let constraint = version.unwrap_or(DEFAULT_ADD_CONSTRAINT);
 
     let manifest_path = project_dir.join(MANIFEST_FILE_NAME);
     let text = read_to_string(&manifest_path)?;
-    let (new_text, outcome) = upsert_dependency(&text, &key, constraint)?;
+    let current = Manifest::from_toml_str(&text)?;
+    if let Some(existing) = current
+        .dependencies
+        .iter()
+        .find(|d| d.path != key && d.path.eq_ignore_ascii_case(&key))
+    {
+        return Err(OpError::CaseConflict {
+            requested: key,
+            existing: existing.path.clone(),
+        });
+    }
+
+    let constraint = match version {
+        Some(v) => v.to_string(),
+        None => pkg::latest_tag(&gh.host, &gh.user, &gh.repo).map_err(OpError::Fetch)?,
+    };
+    let (new_text, outcome) = upsert_dependency(&text, &key, &constraint)?;
 
     // Guard: the edited text must still parse as a manifest.
     let manifest = Manifest::from_toml_str(&new_text)?;
 
-    // For a concrete ref, resolve and lock before writing anything to disk: if
-    // resolution or fetching fails, rv.toml is left unchanged and no rv.lock is
-    // written, so a failed `add` does not desync the manifest from the lock
-    // (#648). For the `latest` placeholder (no ref given), the manifest edit is
-    // the point: it cannot resolve yet, so it is recorded first and the user
-    // pins a real ref later, even though the resolution error is still surfaced.
-    let placeholder = version.is_none();
-    if placeholder {
-        write_file(&manifest_path, &new_text)?;
-    }
-    let lock = lock::resolve_and_lock_in(&manifest, cache_root)?;
-    if !placeholder {
-        write_file(&manifest_path, &new_text)?;
-    }
+    // Resolve and lock before writing anything to disk: if resolution or
+    // fetching fails, rv.toml is left unchanged and no rv.lock is written, so a
+    // failed `add` does not desync the manifest from the lock (#648).
     let lock_path = project_dir.join(LOCK_FILE_NAME);
+    let previous = if lock_path.exists() {
+        LockFile::load(&lock_path).ok()
+    } else {
+        None
+    };
+    let lock = lock::resolve_and_lock_pinned_in(&manifest, cache_root, previous.as_ref())?;
+    write_file(&manifest_path, &new_text)?;
     lock.write(&lock_path)?;
 
     let mut lines = Vec::new();
@@ -283,18 +333,28 @@ fn gather_native_link(
     // Each dependency's [ffi], resolved against its cache directory, so a
     // package can bundle its own C and a consumer needs nothing installed.
     for entry in &lock.packages {
-        let Some(gh) = GithubPath::parse(&entry.source) else {
+        let Some(dir) = entry.cache_dir(cache_root) else {
             continue;
         };
-        let dir = pkg::cache_dir_in(cache_root, &gh.host, &gh.user, &gh.repo, &entry.version);
         let dep_manifest = dir.join(MANIFEST_FILE_NAME);
         if dep_manifest.exists() {
             if let Ok(dep) = Manifest::load(&dep_manifest) {
+                // Linker inputs from a dependency run with the user's
+                // privileges, so name them rather than pass them silently.
+                if !dep.ffi.libs.is_empty() || !dep.ffi.link_args.is_empty() {
+                    let mut inputs: Vec<String> =
+                        dep.ffi.libs.iter().map(|l| format!("lib {}", l)).collect();
+                    inputs.extend(dep.ffi.link_args.iter().cloned());
+                    eprintln!(
+                        "note: {} adds linker inputs: {}",
+                        entry.source,
+                        inputs.join(" ")
+                    );
+                }
                 collect_ffi(&dep.ffi, &dir, &mut sources, &mut libs, &mut link_args)?;
             }
         }
     }
-
     let mut objects = if sources.is_empty() {
         Vec::new()
     } else {
@@ -392,43 +452,73 @@ pub fn install(project_dir: &Path) -> Result<(InstallOutcome, OpReport), OpError
 /// Install dependencies for the project under `project_dir` against
 /// `cache_root`.
 ///
-/// When `rv.lock` exists and covers every direct dependency, the lock is
-/// validated: each pinned entry is fetched and its tree hash is verified. A
-/// mismatch aborts. When the lock is missing or does not cover the
-/// manifest, a fresh lock is resolved and written.
+/// When `rv.lock` holds every package the manifest graph needs, each reached
+/// entry is fetched and its tree hash verified (a mismatch aborts), and
+/// entries the graph no longer reaches are dropped from the lock. When the
+/// lock is missing or incomplete, a fresh lock is resolved, keeping the commits
+/// of entries that are still wanted, and written. With `--locked` the lock is
+/// never written: a missing, incomplete, or stale lock is an error.
 pub fn install_in(
     project_dir: &Path,
     cache_root: &Path,
 ) -> Result<(InstallOutcome, OpReport), OpError> {
-    let manifest_path = project_dir.join(MANIFEST_FILE_NAME);
-    let manifest = Manifest::load(&manifest_path)?;
+    let (outcome, report, _lock) = ensure_lock(project_dir, cache_root)?;
+    Ok((outcome, report))
+}
+
+/// [`install_in`], also returning the lock the project builds against.
+fn ensure_lock(
+    project_dir: &Path,
+    cache_root: &Path,
+) -> Result<(InstallOutcome, OpReport, LockFile), OpError> {
+    let manifest = Manifest::load(project_dir.join(MANIFEST_FILE_NAME))?;
     let lock_path = project_dir.join(LOCK_FILE_NAME);
 
-    if lock_path.exists() {
-        let existing = LockFile::load(&lock_path)?;
-        // The lock is trusted only when it covers the direct dependencies AND
-        // contains the complete transitive graph. A lock that lists a package
-        // but omits the packages it pulls in is incomplete: fall through and
-        // re-resolve a fresh, complete lock instead of building against it.
-        if existing.covers(&manifest) {
-            lock::validate_lock_in(&existing, cache_root)?;
-            if lock::lock_covers_transitive(&existing, cache_root)? {
-                let count = existing.packages.len();
-                return Ok((
-                    InstallOutcome::Validated,
-                    OpReport {
-                        outcome_lines: vec![format!(
-                            "Validated {} package(s) against rv.lock",
-                            count
-                        )],
-                        package_count: count,
-                    },
+    let existing = if lock_path.exists() {
+        Some(LockFile::load(&lock_path)?)
+    } else {
+        None
+    };
+    if let Some(existing) = &existing {
+        if let lock::LockCheck::Complete { lock, pruned } =
+            lock::check_lock_in(existing, &manifest, cache_root)?
+        {
+            if pruned > 0 && locked() {
+                return Err(OpError::LockedOutOfDate(format!(
+                    "rv.lock lists {} package(s) that rv.toml no longer uses",
+                    pruned
+                )));
+            }
+            if lock.to_toml_string() != existing.to_toml_string() && !locked() {
+                lock.write(&lock_path)?;
+            }
+            let count = lock.packages.len();
+            let mut lines = vec![format!("Validated {} package(s) against rv.lock", count)];
+            if pruned > 0 {
+                lines.push(format!(
+                    "Removed {} unused package(s) from {}",
+                    pruned, LOCK_FILE_NAME
                 ));
             }
+            return Ok((
+                InstallOutcome::Validated,
+                OpReport {
+                    outcome_lines: lines,
+                    package_count: count,
+                },
+                lock,
+            ));
         }
+        if locked() {
+            return Err(OpError::LockedOutOfDate(
+                "rv.lock does not cover every dependency in rv.toml".to_string(),
+            ));
+        }
+    } else if locked() {
+        return Err(OpError::LockedOutOfDate("rv.lock is missing".to_string()));
     }
 
-    let lock = lock::resolve_and_lock_in(&manifest, cache_root)?;
+    let lock = lock::resolve_and_lock_pinned_in(&manifest, cache_root, existing.as_ref())?;
     lock.write(&lock_path)?;
     let count = lock.packages.len();
     Ok((
@@ -440,6 +530,7 @@ pub fn install_in(
             )],
             package_count: count,
         },
+        lock,
     ))
 }
 
@@ -452,12 +543,10 @@ pub fn update(project_dir: &Path, package: Option<&str>) -> Result<OpReport, OpE
 /// Update pinned versions in `rv.lock` by re-resolving `rv.toml` against
 /// `cache_root`.
 ///
-/// With no `package`, every entry is re-resolved from `rv.toml` and the
-/// whole lock is rewritten. With a `package` path, only that dependency is
-/// re-resolved; its lock entry (and its transitive entries) are refreshed
-/// while the rest of the lock is preserved. Because constraints are literal
-/// refs today, an update picks up a ref edited in `rv.toml`. Range-based
-/// bumping is future work.
+/// With no `package`, every ref is resolved again to the commit it names now
+/// and the whole lock is rewritten. With a `package` path, only that
+/// dependency's subgraph is refreshed while the rest of the lock keeps its
+/// pins. An update also picks up a ref edited in `rv.toml`.
 pub fn update_in(
     project_dir: &Path,
     package: Option<&str>,
@@ -467,10 +556,9 @@ pub fn update_in(
     let manifest = Manifest::load(&manifest_path)?;
     let lock_path = project_dir.join(LOCK_FILE_NAME);
 
-    let full = lock::resolve_and_lock_in(&manifest, cache_root)?;
-
     match package {
         None => {
+            let full = lock::resolve_and_lock_in(&manifest, cache_root)?;
             full.write(&lock_path)?;
             Ok(OpReport {
                 outcome_lines: vec![format!(
@@ -485,39 +573,33 @@ pub fn update_in(
             let gh =
                 GithubPath::parse(path).ok_or_else(|| OpError::InvalidPath(path.to_string()))?;
             let key = format!("github.com/{}/{}", gh.user, gh.repo);
-            if !manifest.dependencies.iter().any(|d| d.path == key) {
+            let Some(key) = manifest
+                .dependencies
+                .iter()
+                .find(|d| d.path.eq_ignore_ascii_case(&key))
+                .map(|d| d.path.clone())
+            else {
                 return Err(OpError::UnknownPackage(key));
-            }
+            };
 
             // Re-resolve only the named dependency's subgraph, then merge its
             // fresh entries over a preserved copy of the existing lock.
             let single = single_dep_manifest(&manifest, &key);
             let refreshed = lock::resolve_and_lock_in(&single, cache_root)?;
 
-            let mut merged = if lock_path.exists() {
+            let mut pins = if lock_path.exists() {
                 LockFile::load(&lock_path)?
             } else {
-                full.clone()
+                refreshed.clone()
             };
             for entry in &refreshed.packages {
-                if let Some(existing) = merged
-                    .packages
-                    .iter_mut()
-                    .find(|p| p.source == entry.source)
-                {
-                    *existing = entry.clone();
-                } else {
-                    merged.packages.push(entry.clone());
-                }
+                pins.packages.retain(|p| p.source != entry.source);
+                pins.packages.push(entry.clone());
             }
-            // Prune packages no longer reachable from the manifest graph. After
-            // bumping the named dependency, a package that was only pulled in by
-            // its previous version is dead weight; walking the graph from the
-            // manifest through the merged pins drops it.
-            prune_unreachable(&mut merged, &manifest, cache_root)?;
-            merged
-                .packages
-                .sort_by(|a, b| a.source.cmp(&b.source).then(a.version.cmp(&b.version)));
+            // Walk the whole graph again with those pins: the rest of the lock
+            // keeps its commits, and a package only the old version pulled in
+            // is no longer reached, so it drops out.
+            let merged = lock::resolve_and_lock_pinned_in(&manifest, cache_root, Some(&pins))?;
             merged.write(&lock_path)?;
             Ok(OpReport {
                 outcome_lines: vec![format!("Updated {} in {}", key, LOCK_FILE_NAME)],
@@ -527,42 +609,7 @@ pub fn update_in(
     }
 }
 
-/// Drop every locked package not reachable from `manifest`'s dependency graph.
-/// Walks from the manifest's direct dependencies, following each package's
-/// declared sub-dependencies (read from its cached `rv.toml`) using the lock's
-/// own pins as the version for each source, and retains only the packages
-/// visited.
-fn prune_unreachable(
-    lock: &mut LockFile,
-    manifest: &Manifest,
-    cache_root: &Path,
-) -> Result<(), OpError> {
-    let by_source: BTreeMap<String, String> = lock
-        .packages
-        .iter()
-        .map(|p| (p.source.clone(), p.version.clone()))
-        .collect();
-    let mut reachable: BTreeSet<String> = BTreeSet::new();
-    let mut stack: Vec<String> = manifest
-        .dependencies
-        .iter()
-        .map(|d| d.path.clone())
-        .collect();
-    while let Some(source) = stack.pop() {
-        if !reachable.insert(source.clone()) {
-            continue;
-        }
-        if let Some(version) = by_source.get(&source) {
-            for (sub_source, _sub_version) in lock::cached_subdeps(cache_root, &source, version)? {
-                stack.push(sub_source);
-            }
-        }
-    }
-    lock.packages.retain(|p| reachable.contains(&p.source));
-    Ok(())
-}
-
-/// The conventional application entry source, relative to the project root.
+// The conventional application entry source, relative to the project root.
 pub const ENTRY_FILE: &str = "src/main.rv";
 
 /// The conventional library entry source, at the project root. This is the file
@@ -620,19 +667,9 @@ pub fn build_in(project_dir: &Path, cache_root: &Path) -> Result<BuildReport, Op
     let manifest_path = project_dir.join(MANIFEST_FILE_NAME);
     let manifest = Manifest::load(&manifest_path)?;
 
-    // Ensure the lock exists and the cache is populated. `install_in`
-    // validates an up-to-date lock or resolves a fresh one.
-    let (_outcome, _report) = install_in(project_dir, cache_root)?;
-
-    let lock_path = project_dir.join(LOCK_FILE_NAME);
-    let lock = if lock_path.exists() {
-        LockFile::load(&lock_path)?
-    } else {
-        LockFile {
-            version: lock::LOCK_VERSION,
-            packages: Vec::new(),
-        }
-    };
+    // Ensure the lock exists and the cache is populated: an up-to-date lock is
+    // validated, otherwise a fresh one is resolved.
+    let (_outcome, _report, lock) = ensure_lock(project_dir, cache_root)?;
     let ctx = PackageContext::new(cache_root.to_path_buf(), &lock);
 
     match resolve_entry(project_dir) {
@@ -782,6 +819,8 @@ fn build_fingerprint(
         digest.update(package.source.as_bytes());
         digest.update([0]);
         digest.update(package.version.as_bytes());
+        digest.update([0]);
+        digest.update(package.commit.as_deref().unwrap_or("").as_bytes());
         digest.update([0]);
         digest.update(package.hash.as_bytes());
         digest.update([0]);
@@ -962,16 +1001,7 @@ pub fn test_in(
     filter: Option<&str>,
 ) -> Result<TestReport, OpError> {
     let manifest = Manifest::load(project_dir.join(MANIFEST_FILE_NAME))?;
-    let (_outcome, _report) = install_in(project_dir, cache_root)?;
-    let lock_path = project_dir.join(LOCK_FILE_NAME);
-    let lock = if lock_path.exists() {
-        LockFile::load(&lock_path)?
-    } else {
-        LockFile {
-            version: lock::LOCK_VERSION,
-            packages: Vec::new(),
-        }
-    };
+    let (_outcome, _report, lock) = ensure_lock(project_dir, cache_root)?;
     let ctx = PackageContext::new(cache_root.to_path_buf(), &lock);
 
     // Each suite is (relative import path of the test file, test function names).
@@ -1503,6 +1533,164 @@ mod tests {
             !proj.root.join(LOCK_FILE_NAME).exists(),
             "no rv.lock must be written after a failed add"
         );
+    }
+
+    #[test]
+    fn add_without_a_version_picks_the_newest_semver_tag() {
+        let proj = TempProject::new("addlatest");
+        proj.write_manifest(APP_MANIFEST);
+        let cache = proj.cache_root();
+        let sha = "4444444444444444444444444444444444444444";
+        pkg::test_remote::set(
+            "github.com/acme/latestpick",
+            &[
+                (
+                    "5555555555555555555555555555555555555555",
+                    "refs/tags/v0.9.0",
+                ),
+                (sha, "refs/tags/v0.10.0"),
+                (
+                    "6666666666666666666666666666666666666666",
+                    "refs/heads/main",
+                ),
+            ],
+        );
+        let dir = pkg::cache_dir_for(
+            &cache,
+            "github.com",
+            "acme",
+            "latestpick",
+            "v0.10.0",
+            Some(sha),
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lib.rv"), "fun f() {}\n").unwrap();
+
+        add_in(&proj.root, "github.com/acme/latestpick", None, &cache).expect("add");
+        let m = Manifest::from_toml_str(&proj.manifest_text()).unwrap();
+        assert_eq!(m.dependencies[0].constraint, "v0.10.0");
+        let lock = proj.lock();
+        assert_eq!(lock.packages[0].commit.as_deref(), Some(sha));
+    }
+
+    #[test]
+    fn add_without_a_version_fails_cleanly_when_no_tag_resolves() {
+        let proj = TempProject::new("addnotag");
+        proj.write_manifest(APP_MANIFEST);
+        let cache = proj.cache_root();
+        // Unreachable remote.
+        assert!(add_in(&proj.root, "github.com/acme/nowhere", None, &cache).is_err());
+        // A remote with no semver tags.
+        pkg::test_remote::set(
+            "github.com/acme/notags",
+            &[(
+                "7777777777777777777777777777777777777777",
+                "refs/heads/main",
+            )],
+        );
+        let err = add_in(&proj.root, "github.com/acme/notags", None, &cache).unwrap_err();
+        assert!(err.to_string().contains("no semver release tags"), "{err}");
+        assert_eq!(proj.manifest_text(), APP_MANIFEST, "rv.toml untouched");
+        assert!(!proj.root.join(LOCK_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn add_rejects_a_case_variant_and_a_subpath() {
+        let proj = TempProject::new("addcase");
+        let text = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"github.com/acme/perch\" = \"v1.0.0\"\n";
+        proj.write_manifest(text);
+        let cache = proj.cache_root();
+        let err = add_in(&proj.root, "github.com/Acme/Perch", Some("v1.0.0"), &cache).unwrap_err();
+        assert!(matches!(err, OpError::CaseConflict { .. }), "{err:?}");
+        let err = add_in(&proj.root, "github.com/acme/other/sub", Some("v1"), &cache).unwrap_err();
+        assert!(matches!(err, OpError::SubpathDependency(_)), "{err:?}");
+        assert_eq!(proj.manifest_text(), text);
+    }
+
+    #[test]
+    fn install_drops_a_dependency_removed_from_the_manifest() {
+        let proj = TempProject::new("removed");
+        proj.write_manifest(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"github.com/acme/foo\" = \"v1.0.0\"\n\"github.com/acme/bar\" = \"v1.0.0\"\n",
+        );
+        let cache = proj.cache_root();
+        for name in ["foo", "bar"] {
+            proj.seed(
+                &cache,
+                &format!("github.com/acme/{}", name),
+                "v1.0.0",
+                &[("lib.rv", "fun f() {}\n")],
+            );
+        }
+        install_in(&proj.root, &cache).expect("install");
+        assert_eq!(proj.lock().packages.len(), 2);
+
+        proj.write_manifest(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"github.com/acme/foo\" = \"v1.0.0\"\n",
+        );
+        let (outcome, report) = install_in(&proj.root, &cache).expect("install");
+        assert_eq!(outcome, InstallOutcome::Validated);
+        assert!(
+            report.outcome_lines.iter().any(|l| l.contains("Removed 1")),
+            "{:?}",
+            report.outcome_lines
+        );
+        let lock = proj.lock();
+        assert_eq!(lock.packages.len(), 1);
+        assert_eq!(lock.packages[0].source, "github.com/acme/foo");
+    }
+
+    #[test]
+    fn locked_mode_never_writes_the_lock() {
+        let proj = TempProject::new("locked");
+        let with_dep = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"github.com/acme/foo\" = \"v1.0.0\"\n";
+        proj.write_manifest(with_dep);
+        let cache = proj.cache_root();
+        proj.seed(
+            &cache,
+            "github.com/acme/foo",
+            "v1.0.0",
+            &[("lib.rv", "fun f() {}\n")],
+        );
+
+        let (missing, ok, stale) = {
+            let _guard = LockedGuard::on();
+            let missing = install_in(&proj.root, &cache).unwrap_err();
+            set_locked(false);
+            install_in(&proj.root, &cache).expect("unlocked install writes the lock");
+            set_locked(true);
+            let ok = install_in(&proj.root, &cache).map(|r| r.0);
+            proj.write_manifest("[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+            let stale = install_in(&proj.root, &cache).unwrap_err();
+            (missing, ok, stale)
+        };
+        assert!(
+            missing.to_string().contains("rv.lock is missing"),
+            "{missing}"
+        );
+        assert_eq!(
+            ok.expect("a current lock passes"),
+            InstallOutcome::Validated
+        );
+        assert!(stale.to_string().contains("--locked"), "{stale}");
+        assert_eq!(proj.lock().packages.len(), 1, "the lock was not rewritten");
+    }
+
+    /// Turns locked mode on for this test's thread and off again, even on
+    /// panic.
+    struct LockedGuard;
+
+    impl LockedGuard {
+        fn on() -> LockedGuard {
+            set_locked(true);
+            LockedGuard
+        }
+    }
+
+    impl Drop for LockedGuard {
+        fn drop(&mut self) {
+            set_locked(false);
+        }
     }
 
     #[test]

@@ -156,11 +156,11 @@ pub fn mangle_external_fn(key: &str, name: &str) -> String {
 pub struct PackageContext {
     cache_root: PathBuf,
     /// Map from the lowercased `github.com/<user>/<repo>` source to its locked
-    /// `(canonical source, pinned version)`. GitHub owner and repo paths are
-    /// case-insensitive, so an import that differs only in case from the locked
-    /// source still resolves; the canonical (locked) casing is used for the
-    /// cache path, matching the directory the fetch created.
-    locked_versions: BTreeMap<String, (String, String)>,
+    /// entry. GitHub owner and repo paths are case-insensitive, so an import
+    /// that differs only in case from the locked source still resolves; the
+    /// canonical (locked) casing is used for the cache path, matching the
+    /// directory the fetch created.
+    locked_versions: BTreeMap<String, crate::lock::LockedPackage>,
 }
 
 impl PackageContext {
@@ -168,10 +168,7 @@ impl PackageContext {
     pub fn new(cache_root: PathBuf, lock: &crate::lock::LockFile) -> PackageContext {
         let mut locked_versions = BTreeMap::new();
         for p in &lock.packages {
-            locked_versions.insert(
-                p.source.to_ascii_lowercase(),
-                (p.source.clone(), p.version.clone()),
-            );
+            locked_versions.insert(p.source.to_ascii_lowercase(), p.clone());
         }
         PackageContext {
             cache_root,
@@ -179,22 +176,10 @@ impl PackageContext {
         }
     }
 
-    /// Look up an import source against the lock, case-insensitively, returning
-    /// the canonical (locked) source and its pinned version.
-    fn locked(&self, source: &str) -> Option<&(String, String)> {
-        self.locked_versions.get(&source.to_ascii_lowercase())
-    }
-
     fn package_dir(&self, source: &str) -> Option<PathBuf> {
-        let (canonical, version) = self.locked(source)?;
-        let gh = GithubPath::parse(canonical)?;
-        Some(crate::pkg::cache_dir_in(
-            &self.cache_root,
-            &gh.host,
-            &gh.user,
-            &gh.repo,
-            version,
-        ))
+        self.locked_versions
+            .get(&source.to_ascii_lowercase())?
+            .cache_dir(&self.cache_root)
     }
 
     fn checked_package_path(&self, source: &str, candidate: PathBuf) -> Option<PathBuf> {
@@ -2279,6 +2264,7 @@ mod tests {
             packages: vec![crate::lock::LockedPackage {
                 source: "github.com/acme/greet".to_string(),
                 version: "v1.0.0".to_string(),
+                commit: None,
                 hash: "sha256:abc".to_string(),
             }],
         };
@@ -2321,6 +2307,7 @@ mod tests {
             packages: vec![crate::lock::LockedPackage {
                 source: "github.com/Acme/Demo".to_string(),
                 version: "v1.0.0".to_string(),
+                commit: None,
                 hash: "sha256:abc".to_string(),
             }],
         };
@@ -2358,6 +2345,7 @@ mod tests {
             packages: vec![crate::lock::LockedPackage {
                 source: "github.com/acme/pkg".to_string(),
                 version: "v1.0.0".to_string(),
+                commit: None,
                 hash: "sha256:abc".to_string(),
             }],
         };
@@ -2401,6 +2389,7 @@ mod tests {
             packages: vec![crate::lock::LockedPackage {
                 source: "github.com/acme/pkg".to_string(),
                 version: "v1.0.0".to_string(),
+                commit: None,
                 hash: "sha256:abc".to_string(),
             }],
         };
@@ -2442,6 +2431,7 @@ mod tests {
             packages: vec![crate::lock::LockedPackage {
                 source: "github.com/acme/greet".to_string(),
                 version: "v1.0.0".to_string(),
+                commit: None,
                 hash: "sha256:abc".to_string(),
             }],
         };
@@ -2496,6 +2486,7 @@ mod tests {
             packages: vec![crate::lock::LockedPackage {
                 source: "github.com/acme/greet".to_string(),
                 version: "v1.0.0".to_string(),
+                commit: None,
                 hash: "sha256:abc".to_string(),
             }],
         };
@@ -2580,6 +2571,7 @@ mod tests {
             packages: vec![crate::lock::LockedPackage {
                 source: "github.com/acme/calc".to_string(),
                 version: "v1.0.0".to_string(),
+                commit: None,
                 hash: "sha256:abc".to_string(),
             }],
         };
@@ -2660,11 +2652,13 @@ mod tests {
                 crate::lock::LockedPackage {
                     source: "github.com/acme/app".to_string(),
                     version: "v1.0.0".to_string(),
+                    commit: None,
                     hash: "sha256:app".to_string(),
                 },
                 crate::lock::LockedPackage {
                     source: "github.com/acme/dep".to_string(),
                     version: "v2.0.0".to_string(),
+                    commit: None,
                     hash: "sha256:dep".to_string(),
                 },
             ],
@@ -2731,6 +2725,7 @@ mod tests {
             packages: vec![crate::lock::LockedPackage {
                 source: "github.com/acme/dep".to_string(),
                 version: "v1.0.0".to_string(),
+                commit: None,
                 hash: "sha256:dep".to_string(),
             }],
         };
