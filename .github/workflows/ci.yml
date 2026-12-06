@@ -114,19 +114,32 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
     - uses: actions/checkout@v7
+      with:
+        fetch-depth: 2
     - uses: Swatinem/rust-cache@v2
     - name: Build release raven and runtime
       run: |
         cargo build --release --locked --bin raven
         cargo build --release --locked -p raven-runtime
-    - name: Compile-time benchmark
-      env:
-        RAVEN_BENCH_SKIP_BUILD: "1"
-        RAVEN_BENCH_THRESHOLD_PCT: "80"
-      run: bash benchmarks/compile-time/run.sh
+        mkdir -p "$RUNNER_TEMP/new"
+        cp target/release/raven target/release/libraven_runtime.a "$RUNNER_TEMP/new/"
+    # The pull request is checked out as a merge commit whose first parent is
+    # the tip of main, so building HEAD^1 gives the compiler to compare with.
+    - name: Build base raven and runtime
+      run: |
+        git worktree add --detach "$RUNNER_TEMP/base-src" HEAD^1
+        cd "$RUNNER_TEMP/base-src"
+        cargo build --release --locked --bin raven --target-dir "$GITHUB_WORKSPACE/target"
+        cargo build --release --locked -p raven-runtime --target-dir "$GITHUB_WORKSPACE/target"
+        mkdir -p "$RUNNER_TEMP/base"
+        cp "$GITHUB_WORKSPACE/target/release/raven" "$GITHUB_WORKSPACE/target/release/libraven_runtime.a" "$RUNNER_TEMP/base/"
+    - name: Install valgrind
+      run: sudo apt-get update && sudo apt-get install -y valgrind
+    - name: Compile-time gate (instruction counts, base against pull request)
+      run: bash benchmarks/compile-time/ab.sh "$RUNNER_TEMP/base/raven" "$RUNNER_TEMP/new/raven"
 
   vscode:
     needs: changes
