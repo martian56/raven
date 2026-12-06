@@ -258,6 +258,63 @@ fun main() {
 }
 ```
 
+## Builtin functions
+
+Python's builtins are in scope everywhere. Each one is rewritten at compile
+time into a method call or a call to a prelude function, so it costs nothing
+over the method form. A file that declares its own function, value, or import
+by one of these names uses its own instead.
+
+| Builtin | Means |
+|---|---|
+| `len(x)` | `x.len()` |
+| `abs(x)`, `hash(x)`, `repr(x)` | `x.abs()`, `x.hash()`, `x.repr()` (strings quoted) |
+| `str(x)`, `int(x)`, `float(x)` | `x.to_string()`, `x.as_int()`, `x.as_float()`; with no argument `""`, `0`, `0.0` |
+| `bool(x)` | `x != 0` for numbers, not empty for `str`, `list`, `dict`, `set`, `is_some()` for an `Option`; `bool()` is `false` |
+| `list(xs)`, `set(xs)`, `dict(pairs)` | a new collection from a list, set, dict, or string; `set()` and `dict()` are empty; `dict(a: 1, b: 2)` has `str` keys |
+| `sum(xs)`, `sum(xs, start)` | `xs.sum()`; with `start`, adds with `+` from `start`, so lists and classes with `add` work too |
+| `min(xs)`, `max(xs)` | the smallest or largest item; panics on an empty list unless `default:` is given |
+| `min(a, b, ...)`, `max(a, b, ...)` | the smallest or largest argument |
+| `min(xs, key: f)`, `max(xs, key: f)` | compared by `f(x)`; the first of equal items wins |
+| `sorted(xs)`, `sorted(xs, key: f, reverse: true)` | a sorted copy; the sort is stable, also in reverse |
+| `xs.sort(key: f, reverse: true)` | sort in place by a key |
+| `reversed(xs)` | a reversed copy |
+| `enumerate(xs)`, `enumerate(xs, start)` | `(index, item)` pairs counting from `start` (also `start: n`) |
+| `zip(a, b)`, `zip(a, b, c)` | tuples of items at the same position, as long as the shortest list |
+| `range(stop)`, `range(start, stop, step)` | the integers from `start` up to, not including, `stop` |
+| `map(f, xs)`, `filter(f, xs)` | `xs.map(f)`, `xs.filter(f)` |
+| `any(xs)`, `all(xs)` | whether some or every item of a `list[bool]` is true; both stop at the first answer |
+| `round(x)`, `round(x, n)` | the nearest int; with `n`, `x` rounded to `n` decimals (halves go to the even neighbor) |
+| `divmod(a, b)` | `(a div b, a % b)` on ints |
+| `pow(a, b)`, `pow(a, b, m)` | `a ** b`; with `m`, the modular power, without overflow |
+| `ord(c)`, `chr(n)` | the code point of a one-character string, and back |
+| `input()`, `input(prompt)` | print `prompt`, then read a line without its newline |
+| `print(a, b, sep: ", ", end: "")` | print the arguments, separated by `sep` |
+
+A call that matches none of the forms is reported with the forms the builtin
+takes.
+
+```rust
+class Person {
+    name: str
+    age: int
+}
+
+fun main() {
+    print(round(2.567, 2), max(3, 1, 2), divmod(7, 2)) // 2.57 3 (3, 1)
+    print(any([x > 2 for x in [1, 2, 3]]), all([true, false])) // true false
+    print(list(map(x => x * 2, [1, 2])), sum([[1], [2]], [])) // [2, 4] [1, 2]
+    print(ord("a"), chr(98), bool(""), pow(3, 200, 1000)) // 97 b false 1
+    print(dict([("a", 1)]), set([1, 1, 2])) // {"a": 1} {1, 2}
+    let people = [Person(name: "bo", age: 30), Person(name: "al", age: 25)]
+    print(max(people, key: p => p.age).name) // bo
+    print(sorted(["bb", "a", "ccc"], key: s => len(s), reverse: true)) // ["ccc", "bb", "a"]
+    for i, name in enumerate(["x", "y"], start: 1) {
+        print(i, name) // 1 x, then 2 y
+    }
+}
+```
+
 ## See also
 
 - [std.cmp](cmp.md) for comparison helpers built on `Ord`.

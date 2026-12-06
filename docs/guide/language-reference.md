@@ -529,10 +529,13 @@ let firsts = {w[0..1] for w in ["ant", "bee", "ape"]}
 ```
 
 Python's builtins work on these types: `len`, `sum`, `min`, `max`, `sorted`,
-`reversed`, `enumerate`, `zip`, `range`, `abs`, `round`, and `print`, which
-takes any number of arguments. Each is an ordinary method underneath
-(`len(x)` is `x.len()`), so a file can still define its own function by one
-of these names.
+`reversed`, `enumerate`, `zip`, `range`, `abs`, `round`, `any`, `all`, `map`,
+`filter`, `list`, `dict`, `set`, `divmod`, `pow`, `ord`, `chr`, `bool`,
+`hash`, `repr`, `input`, and `print`, which takes any number of arguments,
+with the usual extras such as `key:`, `reverse:`, `start`, and `round(x, n)`.
+Each is an ordinary method or prelude call underneath (`len(x)` is
+`x.len()`), so a file can still define its own function by one of these
+names. The [std.core page](stdlib/core.md#builtin-functions) lists every form.
 
 Lists carry `push`, `pop`, `insert(i, x)`, `remove_at(i)`, `clear`, `copy`,
 `len`, `map`, `filter`, `fold`, `each`, `any`, `all`, `find`, `position`,

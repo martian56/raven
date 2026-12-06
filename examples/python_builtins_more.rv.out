@@ -1,0 +1,26 @@
+2.57 2.67 1200.0 1200
+3 0
+aa 3
+0 2
+apple
+16 [1, 2] 1.75
+1 a
+2 b
+5 c
+["a", "bb", "ccc"]
+["bb", "cc", "a"]
+a
+a
+b
+true false false true
+[2, 4] [2, 3]
+{"a": 1, "b": 2} {"x": 1, "y": 2} {1, 2} {"a", "b"} {"a": 1, "b": 2}
+(3, 1) (-4, 1) 1024 true
+1 -2 840392046
+97 233 b €
+false true false true false true false
+false true true false
+true true
+"a" 1 [1, 2]
+ 0 0.0 false
+[(1, "a", true), (2, "b", false)]

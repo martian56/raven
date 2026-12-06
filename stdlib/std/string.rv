@@ -23,6 +23,19 @@ extern "C" {
     fun raven_str_byte_to_char(s: str, byte: int) -> int
     fun raven_str_char_to_byte(s: str, i: int) -> int
     fun raven_str_reverse(s: str) -> str
+    fun raven_float_round_even(x: float) -> float
+}
+
+impl float {
+    // `round(x, n)`: `x` rounded to `n` decimals, as Python rounds the
+    // exact binary value. A negative `n` rounds to tens, hundreds, and so on.
+    fun __round_to(self, n: int) -> float {
+        if n >= 0 {
+            return raven_str_to_float(raven_float_fixed(self, n))
+        }
+        let p = 10.0 ** (-n).as_float()
+        return raven_float_round_even(self / p) * p
+    }
 }
 
 // `"${x:.2}"`: `x` with exactly `places` decimals.
@@ -60,6 +73,9 @@ fun __fmt_pad(s: str, width: int, align: str, fill: str) -> str {
 }
 
 impl str {
+    // `bool(s)`: true when not empty.
+    fun __bool(self) -> bool = __str_len(self) > 0
+
     // `len(s)`: the number of characters.
     fun len(self) -> int = raven_str_char_len(self)
 

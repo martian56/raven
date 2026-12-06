@@ -93,7 +93,9 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
             visit::exprs_in_fn(f, &mut |e: &mut Expr| {
                 index_not_type_args(e, &values);
                 empty_collection_call(e, &values);
-                builtin_call(e, &values);
+                if let Some(err) = builtin_call(e, &values) {
+                    error.get_or_insert(err);
+                }
             });
         };
         match &mut decl.kind {
@@ -374,26 +376,34 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
                 }
             }
         }
-        // `xs.sort(reverse: true)`, as in Python.
+        // `xs.sort(reverse: true)` and `xs.sort(key: f)`, as in Python.
         ExprKind::MethodCall {
             receiver,
             name,
             generics,
             args,
-        } if name == "sort"
-            && !own_sort
-            && matches!(args.as_slice(), [Expr { kind: ExprKind::NamedArg { name: n, value }, .. }]
-                if n == "reverse" && matches!(value.kind, ExprKind::Bool(_))) =>
-        {
-            let ExprKind::NamedArg { value, .. } = &args[0].kind else {
-                unreachable!()
+        } if name == "sort" && !own_sort && sort_keywords(&args) => {
+            let mut key = None;
+            let mut desc = false;
+            for a in args {
+                if let Arg::Named(n, v, _) = a.into_arg() {
+                    match (n.as_str(), &v.kind) {
+                        ("reverse", ExprKind::Bool(b)) => desc = *b,
+                        _ => key = Some(v),
+                    }
+                }
+            }
+            let name = match (&key, desc) {
+                (Some(_), true) => "__sort_by_key_desc",
+                (Some(_), false) => "sort_by_key",
+                (None, true) => "sort_desc",
+                (None, false) => "sort",
             };
-            let desc = matches!(value.kind, ExprKind::Bool(true));
             ExprKind::MethodCall {
                 receiver,
-                name: if desc { "sort_desc" } else { "sort" }.to_string(),
+                name: name.to_string(),
                 generics,
-                args: Vec::new(),
+                args: key.into_iter().collect(),
             }
         }
         ExprKind::Index { receiver, index } if matches!(index.kind, ExprKind::Range { .. }) => {
@@ -1017,6 +1027,24 @@ fn index_not_type_args(e: &mut Expr, values: &std::collections::HashSet<String>)
     };
 }
 
+/// Whether a `sort` call's arguments are `key:` and a literal `reverse:`,
+/// each at most once, with at least one of them.
+fn sort_keywords(args: &[Expr]) -> bool {
+    let (mut key, mut rev) = (0, 0);
+    for a in args {
+        match &a.kind {
+            ExprKind::NamedArg { name, .. } if name == "key" => key += 1,
+            ExprKind::NamedArg { name, value }
+                if name == "reverse" && matches!(value.kind, ExprKind::Bool(_)) =>
+            {
+                rev += 1
+            }
+            _ => return false,
+        }
+    }
+    key + rev > 0 && key <= 1 && rev <= 1
+}
+
 /// `set()` and `dict()` are empty collection literals unless the program
 /// declares a value or function of that name.
 const BUILTINS: &[&str] = &[
@@ -1038,6 +1066,18 @@ const BUILTINS: &[&str] = &[
     "abs",
     "round",
     "print",
+    "any",
+    "all",
+    "map",
+    "filter",
+    "ord",
+    "chr",
+    "divmod",
+    "pow",
+    "bool",
+    "hash",
+    "repr",
+    "input",
 ];
 
 fn is_builtin_name(n: &str) -> bool {
@@ -1076,37 +1116,61 @@ fn print_keywords(args: &[Expr]) -> bool {
     sep + end > 0 && sep <= 1 && end <= 1
 }
 
-fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) {
+fn ident(name: &str, span: &Span) -> Expr {
+    Expr {
+        kind: ExprKind::Ident {
+            name: name.into(),
+            generics: Vec::new(),
+        },
+        span: span.clone(),
+    }
+}
+
+fn call(name: &str, args: Vec<Expr>, span: &Span) -> Expr {
+    let callee = ident(name, &span.in_copy(crate::span::next_copy_id()));
+    Expr {
+        kind: ExprKind::Call {
+            callee: Box::new(callee),
+            args,
+        },
+        span: span.clone(),
+    }
+}
+
+/// The forms each builtin accepts, for the error on any other call shape.
+fn builtin_forms(name: &str) -> &'static str {
+    match name {
+        "len" => "len(x)",
+        "sum" => "sum(xs), sum(xs, start)",
+        "min" | "max" => "min(xs), min(xs, key: f), min(xs, default: d), min(a, b, ...)",
+        "sorted" => "sorted(xs), sorted(xs, key: f), sorted(xs, reverse: true)",
+        "reversed" => "reversed(xs)",
+        "enumerate" => "enumerate(xs), enumerate(xs, start), enumerate(xs, start: n)",
+        "zip" => "zip(a, b), zip(a, b, c)",
+        "range" => "range(stop), range(start, stop), range(start, stop, step)",
+        "round" => "round(x), round(x, n)",
+        "pow" => "pow(base, exp), pow(base, exp, mod)",
+        "divmod" => "divmod(a, b)",
+        "map" => "map(f, xs)",
+        "filter" => "filter(f, xs)",
+        "any" | "all" => "any(xs) over a list of bool",
+        "dict" => "dict(), dict(pairs), dict(name: value, ...)",
+        "set" => "set(), set(xs)",
+        "input" => "input(), input(prompt)",
+        "str" | "int" | "float" | "bool" | "list" => "a conversion of one value",
+        _ => "a call with one argument",
+    }
+}
+
+fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) -> Option<RavenError> {
     let ExprKind::Call { callee, args } = &mut e.kind else {
-        return;
+        return None;
     };
     let ExprKind::Ident { name, generics } = &callee.kind else {
-        return;
+        return None;
     };
     if !generics.is_empty() || values.contains(name) || !is_builtin_name(name) {
-        return;
-    }
-    // `sorted(xs, reverse: true)`, as in Python.
-    if name == "sorted" && args.len() == 2 {
-        if let ExprKind::NamedArg { name: n, value } = &args[1].kind {
-            if let (true, ExprKind::Bool(rev)) = (n == "reverse", &value.kind) {
-                let rev = *rev;
-                let span = e.span.clone();
-                let xs = args.remove(0);
-                let sorted = method(
-                    xs,
-                    "sorted",
-                    Vec::new(),
-                    &span.in_copy(crate::span::next_copy_id()),
-                );
-                *e = if rev {
-                    method(sorted, "reversed", Vec::new(), &span)
-                } else {
-                    sorted
-                };
-                return;
-            }
-        }
+        return None;
     }
     if name == "print" && print_keywords(args) {
         // `print(a, b, sep: ", ", end: "")`, as in Python.
@@ -1152,48 +1216,176 @@ fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) {
             kind: ExprKind::Array(items),
             span: inner(&span),
         };
-        *e = Expr {
-            kind: ExprKind::Call {
-                callee: Box::new(Expr {
-                    kind: ExprKind::Ident {
-                        name: "__print_with".into(),
-                        generics: Vec::new(),
-                    },
-                    span: inner(&span),
-                }),
-                args: vec![list, sep, end],
-            },
-            span,
-        };
-        return;
-    }
-    if args
-        .iter()
-        .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }))
-    {
-        return;
+        *e = call("__print_with", vec![list, sep, end], &span);
+        return None;
     }
     let name = name.clone();
     let span = e.span.clone();
     let inner = |s: &Span| s.in_copy(crate::span::next_copy_id());
-    let mut args = std::mem::take(args);
-    let one = |m: &str, args: &mut Vec<Expr>| method(args.remove(0), m, Vec::new(), &span);
-    let new = match (name.as_str(), args.len()) {
-        ("len", 1) => one("len", &mut args),
-        ("sum", 1) => one("sum", &mut args),
-        ("sorted", 1) => one("sorted", &mut args),
-        ("reversed", 1) => one("reversed", &mut args),
-        ("list", 1) => one("to_list", &mut args),
-        ("enumerate", 1) => one("enumerate", &mut args),
-        ("str", 1) => one("to_string", &mut args),
-        ("int", 1) => one("as_int", &mut args),
-        ("float", 1) => one("as_float", &mut args),
-        ("abs", 1) => one("abs", &mut args),
-        ("round", 1) => one("round", &mut args),
-        ("print", n) if n != 1 => {
+    let mut pos: Vec<Expr> = Vec::new();
+    let mut named: Vec<(String, Expr)> = Vec::new();
+    for a in std::mem::take(args) {
+        match a.into_arg() {
+            Arg::Named(n, v, _) => named.push((n, v)),
+            Arg::Positional(a) => pos.push(a),
+        }
+    }
+    let mut take = |key: &str| {
+        named
+            .iter()
+            .position(|(n, _)| n == key)
+            .map(|i| named.remove(i).1)
+    };
+    let key = matches!(name.as_str(), "sorted" | "min" | "max")
+        .then(|| take("key"))
+        .flatten();
+    let reverse = (name == "sorted").then(|| take("reverse")).flatten();
+    let default = matches!(name.as_str(), "min" | "max")
+        .then(|| take("default"))
+        .flatten();
+    let start = (name == "enumerate").then(|| take("start")).flatten();
+    let dict_kw = name == "dict" && pos.is_empty() && !named.is_empty();
+    let bad = |name: &str, span: &Span| {
+        Some(RavenError::parse(
+            ParseError::Custom(format!(
+                "this call does not match a form of the builtin `{name}`; it takes {}",
+                builtin_forms(name)
+            )),
+            span.clone(),
+        ))
+    };
+    if !named.is_empty() && !dict_kw {
+        return bad(&name, &span);
+    }
+    let reverse = match reverse.map(Expr::into_kind) {
+        None => None,
+        Some(ExprKind::Bool(b)) => Some(b),
+        Some(_) => {
+            return Some(RavenError::parse(
+                ParseError::Custom("`reverse:` takes `true` or `false` written out".into()),
+                span,
+            ))
+        }
+    };
+    let one = |m: &str, pos: &mut Vec<Expr>| method(pos.remove(0), m, Vec::new(), &span);
+    let n = pos.len();
+    let new = match name.as_str() {
+        "dict" if dict_kw => Expr {
+            kind: ExprKind::MapLit(
+                named
+                    .drain(..)
+                    .map(|(k, v)| {
+                        let key = Expr {
+                            kind: ExprKind::Str(k),
+                            span: inner(&v.span),
+                        };
+                        (key, v)
+                    })
+                    .collect(),
+            ),
+            span: span.clone(),
+        },
+        "len" if n == 1 => one("len", &mut pos),
+        "sum" if n == 1 => one("sum", &mut pos),
+        // `sum(xs, start)` folds with `+`, so it works for any type with `+`.
+        "sum" if n == 2 => {
+            let start = pos.pop().expect("start");
+            let xs = pos.pop().expect("xs");
+            let id = crate::span::next_copy_id();
+            let (a, b) = (format!("__sum_a${id}"), format!("__sum_b${id}"));
+            let param = |n: &str| crate::ast::LambdaParam {
+                name: n.to_string(),
+                ty: None,
+                span: inner(&span),
+            };
+            let body = Expr {
+                kind: ExprKind::Binary {
+                    op: BinaryOp::Add,
+                    lhs: Box::new(ident(&a, &inner(&span))),
+                    rhs: Box::new(ident(&b, &inner(&span))),
+                },
+                span: inner(&span),
+            };
+            let f = Expr {
+                kind: ExprKind::Lambda {
+                    params: vec![param(&a), param(&b)],
+                    ret: None,
+                    body: crate::ast::LambdaBody::Expr(Box::new(body)),
+                    params_inferred: false,
+                },
+                span: inner(&span),
+            };
+            method(xs, "fold", vec![start, f], &span)
+        }
+        "sorted" if n == 1 => {
+            let xs = pos.remove(0);
+            match (key, reverse) {
+                (Some(f), Some(true)) => method(xs, "__sorted_by_key_desc", vec![f], &span),
+                (Some(f), _) => method(xs, "sorted_by_key", vec![f], &span),
+                (None, Some(true)) => {
+                    let sorted = method(xs, "sorted", Vec::new(), &inner(&span));
+                    method(sorted, "reversed", Vec::new(), &span)
+                }
+                (None, _) => method(xs, "sorted", Vec::new(), &span),
+            }
+        }
+        "reversed" if n == 1 => one("reversed", &mut pos),
+        "list" if n == 1 => one("to_list", &mut pos),
+        "set" if n == 1 => one("__to_set", &mut pos),
+        "dict" if n == 1 => one("__to_dict", &mut pos),
+        "enumerate" if n == 1 && start.is_none() => one("enumerate", &mut pos),
+        "enumerate" if n + usize::from(start.is_some()) == 2 => {
+            let from = start.unwrap_or_else(|| pos.pop().expect("start"));
+            method(pos.remove(0), "__enumerate_from", vec![from], &span)
+        }
+        "str" if n == 1 => one("to_string", &mut pos),
+        "int" if n == 1 => one("as_int", &mut pos),
+        "float" if n == 1 => one("as_float", &mut pos),
+        "bool" if n == 1 => one("__bool", &mut pos),
+        "hash" if n == 1 => one("hash", &mut pos),
+        "repr" if n == 1 => one("repr", &mut pos),
+        "abs" if n == 1 => one("abs", &mut pos),
+        "round" if n == 1 => one("round", &mut pos),
+        "round" if n == 2 => {
+            let digits = pos.pop().expect("digits");
+            method(pos.remove(0), "__round_to", vec![digits], &span)
+        }
+        "str" | "int" | "float" | "bool" if n == 0 => Expr {
+            kind: match name.as_str() {
+                "str" => ExprKind::Str(String::new()),
+                "int" => ExprKind::Int(0),
+                "float" => ExprKind::Float(0.0),
+                _ => ExprKind::Bool(false),
+            },
+            span: span.clone(),
+        },
+        "any" if n == 1 => call("__any", pos, &span),
+        "all" if n == 1 => call("__all", pos, &span),
+        "map" | "filter" if n == 2 => {
+            let xs = pos.pop().expect("xs");
+            method(xs, &name, pos, &span)
+        }
+        "divmod" if n == 2 => call("__divmod", pos, &span),
+        "pow" if n == 2 => {
+            let exp = pos.pop().expect("exp");
+            method(pos.remove(0), "pow", vec![exp], &span)
+        }
+        "pow" if n == 3 => call("__pow_mod", pos, &span),
+        "ord" if n == 1 => call("__ord", pos, &span),
+        "chr" if n == 1 => call("__chr", pos, &span),
+        "input" if n <= 1 => {
+            if pos.is_empty() {
+                pos.push(Expr {
+                    kind: ExprKind::Str(String::new()),
+                    span: inner(&span),
+                });
+            }
+            call("__input", pos, &span)
+        }
+        "print" if n != 1 => {
             // `print(a, b)` prints its arguments separated by spaces.
             let mut frags = Vec::new();
-            for (i, a) in args.into_iter().enumerate() {
+            for (i, a) in pos.into_iter().enumerate() {
                 if i > 0 {
                     frags.push(crate::ast::StrFragment::Literal(" ".into()));
                 }
@@ -1203,57 +1395,46 @@ fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) {
                 kind: ExprKind::InterpolatedString(frags),
                 span: inner(&span),
             };
-            Expr {
-                kind: ExprKind::Call {
-                    callee: Box::new(Expr {
-                        kind: ExprKind::Ident {
-                            name: "print".into(),
-                            generics: Vec::new(),
-                        },
-                        span: inner(&span),
-                    }),
-                    args: vec![text],
-                },
-                span: span.clone(),
+            call("print", vec![text], &span)
+        }
+        "zip" if n == 2 => {
+            let a = pos.remove(0);
+            method(a, "zip", pos, &span)
+        }
+        "zip" if n == 3 => call("__zip3", pos, &span),
+        "min" | "max" if n == 1 || key.is_some() => {
+            let xs = if n == 1 {
+                pos.remove(0)
+            } else {
+                Expr {
+                    kind: ExprKind::Array(pos),
+                    span: inner(&span),
+                }
+            };
+            let found = match key {
+                Some(f) => method(xs, &format!("{name}_by_key"), vec![f], &inner(&span)),
+                None => method(xs, &name, Vec::new(), &inner(&span)),
+            };
+            match default {
+                Some(d) => method(found, "unwrap_or", vec![d], &span),
+                None => method(found, "unwrap", Vec::new(), &span),
             }
         }
-        ("zip", 2) => {
-            let a = args.remove(0);
-            method(a, "zip", args, &span)
+        // `min(a, b, c)` is `__min2(__min2(a, b), c)`.
+        "min" | "max" if n >= 2 && default.is_none() => {
+            let f = format!("__{name}2");
+            let mut it = pos.into_iter();
+            let mut acc = it.next().expect("first");
+            for x in it {
+                acc = call(&f, vec![acc, x], &inner(&span));
+            }
+            acc.span = span.clone();
+            acc
         }
-        ("min" | "max", 1) => {
-            let m = method(args.remove(0), &name, Vec::new(), &inner(&span));
-            method(m, "unwrap", Vec::new(), &span)
-        }
-        ("min" | "max", 2) => Expr {
-            kind: ExprKind::Call {
-                callee: Box::new(Expr {
-                    kind: ExprKind::Ident {
-                        name: format!("__{name}2"),
-                        generics: Vec::new(),
-                    },
-                    span: inner(&span),
-                }),
-                args,
-            },
-            span: span.clone(),
-        },
-        ("range", 3) => Expr {
-            kind: ExprKind::Call {
-                callee: Box::new(Expr {
-                    kind: ExprKind::Ident {
-                        name: "__range_step".into(),
-                        generics: Vec::new(),
-                    },
-                    span: inner(&span),
-                }),
-                args,
-            },
-            span: span.clone(),
-        },
-        ("range", 1 | 2) => {
-            let end = args.pop().expect("range end");
-            let start = args.pop().unwrap_or(Expr {
+        "range" if n == 3 => call("__range_step", pos, &span),
+        "range" if n == 1 || n == 2 => {
+            let end = pos.pop().expect("range end");
+            let start = pos.pop().unwrap_or(Expr {
                 kind: ExprKind::Int(0),
                 span: inner(&span),
             });
@@ -1266,14 +1447,16 @@ fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) {
                 span: span.clone(),
             }
         }
-        _ => {
-            if let ExprKind::Call { args: a, .. } = &mut e.kind {
-                *a = args;
+        "print" => {
+            if let ExprKind::Call { args, .. } = &mut e.kind {
+                *args = pos;
             }
-            return;
+            return None;
         }
+        _ => return bad(&name, &span),
     };
     *e = new;
+    None
 }
 
 fn empty_collection_call(e: &mut Expr, values: &std::collections::HashSet<String>) {

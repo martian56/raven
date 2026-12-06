@@ -90,6 +90,10 @@ fun empty_set[T: Eq + Hash]() -> set[T] {
 }
 
 impl[T: Eq + Hash] set[T] {
+    fun __to_set(self) -> set[T] = self.to_list().__to_set()
+
+    fun __bool(self) -> bool = self.len() > 0
+
     fun new() -> set[T] {
         let items: list[T] = []
         let hashes: list[int] = []
@@ -322,6 +326,12 @@ fun empty_map[K: Eq + Hash, V]() -> dict[K, V] {
 }
 
 impl[K: Eq + Hash, V] dict[K, V] {
+    fun __to_dict(self) -> dict[K, V] = self.items().__to_dict()
+
+    fun __to_set(self) -> set[K] = self.keys().__to_set()
+
+    fun __bool(self) -> bool = self.len() > 0
+
     fun new() -> dict[K, V] {
         let keys_: list[K] = []
         let vals: list[V] = []
@@ -602,7 +612,30 @@ impl[K: Eq + Hash, V] dict[K, V] {
 
 // ----- list helpers that need hashing -----
 
+// `set(xs)` and `dict(pairs)` from another collection.
+impl[K: Eq + Hash, V] list[(K, V)] {
+    fun __to_dict(self) -> dict[K, V] {
+        let out: dict[K, V] = {}
+        for (k, v) in self {
+            out[k] = v
+        }
+        return out
+    }
+}
+
+impl str {
+    fun __to_set(self) -> set[str] = self.iter().__to_set()
+}
+
 impl[T: Eq + Hash] list[T] {
+    fun __to_set(self) -> set[T] {
+        let out: set[T] = set()
+        for x in self {
+            out.add(x)
+        }
+        return out
+    }
+
     // A copy with each item once, in first-seen order.
     fun unique(self) -> list[T] {
         let seen: set[T] = set()
