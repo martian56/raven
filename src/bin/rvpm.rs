@@ -1197,7 +1197,7 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
         let formatted = match format_source_with_opts(&src, indent_width, wrap_width) {
             Ok(f) => f,
             Err(e) => {
-                eprintln!("rvpm: {}: {}", path.display(), e);
+                eprint!("{}", e.display(path, &src));
                 errored = true;
                 continue;
             }

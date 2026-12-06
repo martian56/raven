@@ -16,6 +16,12 @@ use super::merge_spans;
 pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     let mut items = Vec::with_capacity(file.items.len());
     for mut decl in std::mem::take(&mut file.items) {
+        if let DeclKind::MacroCall(m) = &decl.kind {
+            return Err(RavenError::parse(
+                ParseError::Custom(format!("cannot find macro `{}`", m.name)),
+                decl.span.clone(),
+            ));
+        }
         if let DeclKind::Enum(e) = &mut decl.kind {
             for v in &mut e.variants {
                 if let VariantPayload::Struct(fields) = &mut v.payload {
@@ -28,6 +34,9 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
         let extra = split_class(&mut decl);
         items.push(decl);
         items.extend(extra);
+    }
+    for decl in &mut items {
+        visit::walk_decl(decl, &mut |_| {}, &mut lower_spawn_calls);
     }
     let mut error = None;
     // `xs.sort(reverse: true)` is rewritten for lists only when no type in the
@@ -867,6 +876,23 @@ fn lower_let_else(b: &mut Block) -> Result<(), RavenError> {
         };
     }
     Ok(())
+}
+
+/// `spawn f(args)` evaluates its arguments where the `spawn` runs.
+fn lower_spawn_calls(b: &mut Block) {
+    for stmt in &mut b.stmts {
+        let StmtKind::Spawn(e) = &stmt.kind else {
+            continue;
+        };
+        if !matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+            continue;
+        }
+        let span = stmt.span.clone();
+        let StmtKind::Spawn(call) = std::mem::replace(&mut stmt.kind, StmtKind::Continue) else {
+            unreachable!()
+        };
+        *stmt = super::stmt::spawn_call(call, span);
+    }
 }
 
 /// `assert c, m` as `if not c { panic("assertion failed: " + m) }`, where the

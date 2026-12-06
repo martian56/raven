@@ -178,7 +178,7 @@ fn check_decl_body(
         | DeclKind::Import(_)
         // Macros are expanded before the compiler parses; only the formatter
         // produces this node, so there is no body to check.
-        | DeclKind::Macro(_) => Vec::new(),
+        | DeclKind::Macro(_) | DeclKind::MacroCall(_) => Vec::new(),
     }
 }
 

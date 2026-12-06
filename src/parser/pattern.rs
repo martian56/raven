@@ -263,7 +263,10 @@ impl Parser {
                 })
             }
             other => Err(crate::error::RavenError::parse(
-                ParseError::InvalidPattern(format!("unexpected token in pattern: {:?}", other)),
+                ParseError::UnexpectedToken {
+                    expected: "a pattern".into(),
+                    found: super::describe_token(&other),
+                },
                 start,
             )),
         }

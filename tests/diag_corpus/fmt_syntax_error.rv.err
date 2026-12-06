@@ -1,0 +1,5 @@
+error: expected a pattern, found `=`
+  ┌─ fmt_syntax_error.rv:2:9
+  │
+2 │     let = 1
+  │         ^

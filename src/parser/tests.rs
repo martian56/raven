@@ -1015,3 +1015,62 @@ fn assert_fails_with_condition_text_or_message() {
 fn assert_is_still_a_usable_name() {
     parse_ok("fun main() {\n    var assert = 1\n    assert = 2\n    print(assert)\n}\n");
 }
+
+// ----- grouped continuation lines, deep nesting, unclosed braces -----
+
+#[test]
+fn a_leading_operator_inside_parens_continues_the_expression() {
+    let a = crate::ast::pretty_file(&parse_ok(
+        "fun main() {\n    let ok = (1 < 2\n        and 2 < 3)\n    let t = (1\n        + 2)\n    let xs = [1\n        - 2]\n    let c = (5\n        if ok else 6)\n    f(7\n        div 2, 1\n        not in xs)\n}\n",
+    ));
+    let b = crate::ast::pretty_file(&parse_ok(
+        "fun main() {\n    let ok = (1 < 2 and 2 < 3)\n    let t = (1 + 2)\n    let xs = [1 - 2]\n    let c = (5 if ok else 6)\n    f(7 div 2, 1 not in xs)\n}\n",
+    ));
+    assert_eq!(a, b);
+}
+
+#[test]
+fn a_leading_minus_outside_parens_still_starts_a_statement() {
+    let f = parse_ok("fun main() {\n    let a = 1\n    -a\n}\n");
+    let text = crate::ast::pretty_file(&f);
+    assert!(text.contains("(unary neg"), "{text}");
+}
+
+#[test]
+fn a_block_inside_parens_keeps_statement_newlines() {
+    let f = parse_ok("fun main() {\n    f(() => {\n        let a = 1\n        -a\n    })\n}\n");
+    let text = crate::ast::pretty_file(&f);
+    assert!(text.contains("(unary neg"), "{text}");
+}
+
+#[test]
+fn deeply_nested_parens_and_lists_parse() {
+    let n = 20_000;
+    let src = format!(
+        "fun main() {{\n    let x = {}1{}\n    let y = {}1{}\n}}\n",
+        "(".repeat(n),
+        ")".repeat(n),
+        "[".repeat(n),
+        "]".repeat(n)
+    );
+    parse_ok(&src);
+}
+
+#[test]
+fn an_unclosed_brace_points_at_its_opener() {
+    let errs = parse_all_errors(
+        "fun main() {\n    if true {\n        print(\"x\")\n    print(\"y\")\n}\n",
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    let e = &errs[0];
+    assert_eq!(e.to_string(), "test.rv:2:13: this `{` is never closed");
+    let text = e.render("", false);
+    assert!(text.contains("at line 4"), "{text}");
+}
+
+#[test]
+fn a_recovered_error_inside_parens_does_not_cascade_to_eof() {
+    let errs =
+        parse_all_errors("fun main() {\n    print(\"x\" \"y\")\n    let a = 1\n}\nfun g() {}\n");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+}

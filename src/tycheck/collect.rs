@@ -214,7 +214,7 @@ pub fn collect_declarations(
             DeclKind::Import(_) => {}
             // Macros are expanded before the compiler parses; only the
             // formatter produces this node, so there is no type to collect.
-            DeclKind::Macro(_) => {}
+            DeclKind::Macro(_) | DeclKind::MacroCall(_) => {}
         }
     }
 

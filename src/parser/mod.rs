@@ -76,6 +76,9 @@ pub struct Parser {
     def_sites: crate::macros::DefSites,
     /// Parsing a `case` pattern, where `{` opens the arm body.
     pub(crate) in_case_pattern: bool,
+    /// Open `(` and `[` groups around the cursor, reset inside a `{` block.
+    /// Inside a group a newline never ends the expression, as in Python.
+    pub(crate) group_depth: u32,
 }
 
 impl Parser {
@@ -94,6 +97,7 @@ impl Parser {
             token_edits: Vec::new(),
             def_sites: crate::macros::DefSites::new(),
             in_case_pattern: false,
+            group_depth: 0,
         }
     }
 
@@ -112,6 +116,7 @@ impl Parser {
             token_edits: Vec::new(),
             def_sites: crate::macros::DefSites::new(),
             in_case_pattern: false,
+            group_depth: 0,
         }
     }
 
@@ -162,6 +167,17 @@ impl Parser {
         // statement-level errors recovered inside block bodies.
         let mut errors = std::mem::take(&mut self.errors);
         dedup_parse_errors(&mut errors);
+        // Recovery can leave the parser short of a `}` it skipped over; an
+        // end-of-file error after a real one is noise.
+        if errors.len() > 1 {
+            let mut first = true;
+            errors.retain(|e| {
+                let keep =
+                    first || !matches!(e, RavenError::Parse(ParseError::UnexpectedEof { .. }, ..));
+                first = false;
+                keep
+            });
+        }
         if errors.is_empty() {
             let end_span = self.peek().span.clone();
             Ok(File {
@@ -219,8 +235,10 @@ impl Parser {
                     depth += 1;
                     self.advance();
                 }
+                // A `)` or `]` at depth 0 closes a group the failed statement
+                // opened before the error; it does not leave the block.
                 TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
-                    depth -= 1;
+                    depth = (depth - 1).max(0);
                     self.advance();
                 }
                 _ => {
@@ -326,6 +344,11 @@ impl Parser {
     pub(crate) fn unexpected(&self, expected: &str) -> RavenError {
         let tok = self.peek();
         if matches!(tok.kind, TokenKind::Eof) {
+            if expected == "`}`" {
+                if let Some(e) = self.unclosed_brace() {
+                    return e;
+                }
+            }
             RavenError::parse(
                 ParseError::UnexpectedEof {
                     expected: expected.to_string(),
@@ -341,6 +364,56 @@ impl Parser {
                 tok.span.clone(),
             )
         }
+    }
+
+    /// At end of file with a `{` left open: point at the `{` that is most
+    /// likely missing its `}`. Braces pair up by count, so the culprit is
+    /// usually an inner block whose `}` sits at a shallower indent than the
+    /// line that opened it; failing that, the innermost unclosed `{`.
+    fn unclosed_brace(&self) -> Option<RavenError> {
+        let mut indent: std::collections::HashMap<u32, u32> = Default::default();
+        let mut open: Vec<usize> = Vec::new();
+        let mut mismatched: Option<usize> = None;
+        for (i, t) in self.tokens.iter().enumerate() {
+            if t.span.copy_id() != 0 || matches!(t.kind, TokenKind::Newline | TokenKind::Eof) {
+                continue;
+            }
+            indent.entry(t.span.line).or_insert(t.span.col);
+            match t.kind {
+                TokenKind::LBrace => open.push(i),
+                TokenKind::RBrace => {
+                    if let Some(o) = open.pop() {
+                        let o_line = self.tokens[o].span.line;
+                        if mismatched.is_none() && indent[&t.span.line] < indent[&o_line] {
+                            mismatched = Some(o);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let opener = mismatched.or_else(|| open.last().copied())?;
+        let o = &self.tokens[opener];
+        let base = indent.get(&o.span.line).copied().unwrap_or(1);
+        let back_out = self.tokens[opener + 1..]
+            .iter()
+            .filter(|t| t.span.copy_id() == 0 && t.span.line > o.span.line)
+            .find(|t| {
+                indent.get(&t.span.line) == Some(&t.span.col)
+                    && t.span.col <= base
+                    && !matches!(t.kind, TokenKind::RBrace | TokenKind::Eof)
+            })
+            .map(|t| t.span.line);
+        let err = RavenError::parse(
+            ParseError::Custom("this `{` is never closed".into()),
+            o.span.clone(),
+        );
+        Some(match back_out {
+            Some(line) => err.with_hint(format!(
+                "the indentation leaves this block at line {line}; add the `}}` before it"
+            )),
+            None => err.with_hint("add a `}` to close this block"),
+        })
     }
 
     // ----- separator handling -----

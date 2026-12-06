@@ -38,6 +38,9 @@ fn pretty_decl(buf: &mut String, decl: &Decl, depth: usize) {
         DeclKind::Macro(m) => {
             writeln!(buf, "(macro {})", quote(&m.name)).unwrap();
         }
+        DeclKind::MacroCall(m) => {
+            writeln!(buf, "(macro-call {})", quote(&m.name)).unwrap();
+        }
         DeclKind::Function(f) => {
             write!(buf, "(fn {}", quote(&f.name)).unwrap();
             if !f.generics.is_empty() {

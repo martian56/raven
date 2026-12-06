@@ -322,7 +322,7 @@ fn run_fmt(args: &[OsString]) -> ExitCode {
             }
             Ok(out) => print!("{}", out),
             Err(e) => {
-                eprintln!("raven: {}: {}", path.display(), e);
+                eprint!("{}", e.display(path, &src));
                 failed = true;
             }
         }

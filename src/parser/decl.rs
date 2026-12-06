@@ -1,5 +1,6 @@
 //! Top level declaration parsing.
 
+use crate::ast::ExprKind;
 use crate::ast::{
     Const, Decl, DeclKind, Enum, EnumVariant, Extern, ExternFn, Function, FunctionBody,
     GenericParam, Impl, Import, ImportSource, LetDecl, MacroDef, Param, Struct, StructField, Trait,
@@ -29,6 +30,27 @@ impl Parser {
             && matches!(self.peek_kind_at(1), TokenKind::Identifier(_))
         {
             return self.parse_macro_def();
+        }
+        if let TokenKind::Identifier(name) = self.peek_kind().clone() {
+            if matches!(self.peek_kind_at(1), TokenKind::Bang)
+                && matches!(
+                    self.peek_kind_at(2),
+                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace
+                )
+            {
+                let name_span = self.advance().span;
+                let mut call = self.parse_macro_call(name, name_span)?;
+                let span = call.span.clone();
+                let ExprKind::MacroCall(m) =
+                    std::mem::replace(&mut call.kind, ExprKind::Bool(false))
+                else {
+                    unreachable!()
+                };
+                return Ok(Decl {
+                    kind: DeclKind::MacroCall(m),
+                    span,
+                });
+            }
         }
         if self.peek_word("pub")
             && !matches!(self.peek_kind_at(1), TokenKind::LParen | TokenKind::Eq)

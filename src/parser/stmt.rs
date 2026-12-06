@@ -131,15 +131,7 @@ impl Parser {
                         span,
                     }
                 } else {
-                    let value = self.parse_expr()?;
-                    if matches!(
-                        value.kind,
-                        ExprKind::Call { .. } | ExprKind::MethodCall { .. }
-                    ) {
-                        let span = merge_spans(&start_span, &value.span);
-                        return Ok(spawn_call(value, span));
-                    }
-                    value
+                    self.parse_expr()?
                 };
                 let span = merge_spans(&start_span, &value.span);
                 Ok(Stmt {
@@ -420,7 +412,7 @@ fn pattern_bindings(p: &Pattern, out: &mut Vec<String>) {
 /// `spawn work(i, f(x))`, as in Go: the arguments (and the parts of a
 /// receiver that run code) are evaluated in order where the `spawn` runs,
 /// then the call itself runs in the new goroutine.
-fn spawn_call(mut call: Expr, span: crate::span::Span) -> Stmt {
+pub(super) fn spawn_call(mut call: Expr, span: crate::span::Span) -> Stmt {
     let fresh = |s: &crate::span::Span| s.in_copy(crate::span::next_copy_id());
     let mut h = Hoist {
         id: crate::span::next_copy_id(),

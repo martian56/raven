@@ -3,6 +3,19 @@
 Raven reads like Python with braces. Statements end at a newline (a `;` is
 allowed but rarely needed), blocks use `{ }`, and types are checked at
 compile time but mostly inferred. A program starts at `fun main()`.
+Inside `( )` and `[ ]` a newline does not end the expression, so a long
+condition can break before its operator:
+
+```rust
+fun main() {
+    let total = (1
+        + 2
+        + 3)
+    let ok = (total > 5
+        and total < 10)
+    print(total, ok)
+}
+```
 
 ```rust
 from std.math import sqrt
