@@ -96,6 +96,8 @@ struct Printer<'a> {
     /// The string emitted for one indent level (`indent_width` spaces).
     indent_unit: String,
     src: &'a str,
+    /// Byte offset of the start of each source line.
+    line_starts: Vec<usize>,
     comments: Vec<Comment>,
     /// Index of the next comment not yet emitted.
     next_comment: usize,
@@ -115,11 +117,15 @@ pub fn expr_text(e: &Expr) -> String {
 
 impl<'a> Printer<'a> {
     fn new(src: &'a str, comments: Vec<Comment>, indent_unit: String, wrap_width: usize) -> Self {
+        let line_starts = std::iter::once(0)
+            .chain(src.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
         Printer {
             out: String::new(),
             indent: 0,
             indent_unit,
             src,
+            line_starts,
             comments,
             next_comment: 0,
             wrap_width,
@@ -163,8 +169,7 @@ impl<'a> Printer<'a> {
     }
 
     fn finish(mut self) -> String {
-        // Flush any comments that trail the final item.
-        self.flush_comments_before(usize::MAX, false);
+        self.emit_comments_before(usize::MAX);
         // Collapse trailing blank lines, ensure exactly one final newline.
         while self.out.ends_with('\n') {
             self.out.pop();
@@ -208,45 +213,75 @@ impl<'a> Printer<'a> {
     }
 
     fn line_of(&self, byte: usize) -> usize {
-        self.src[..byte.min(self.src.len())]
-            .bytes()
-            .filter(|b| *b == b'\n')
-            .count()
+        self.line_starts.partition_point(|&s| s <= byte) - 1
     }
 
     // ----- comment weaving -----
 
-    /// Emit every pending comment whose start byte is before `limit`.
-    /// `as_leading` controls indentation: leading comments use the current
-    /// indent and sit on their own lines.
-    fn flush_comments_before(&mut self, limit: usize, leading: bool) {
-        let _ = leading;
-        while self.next_comment < self.comments.len() {
-            let c = &self.comments[self.next_comment];
-            if c.start >= limit {
+    /// Emit every pending comment that starts before `byte` into the output
+    /// at the current indent.
+    fn emit_comments_before(&mut self, byte: usize) {
+        let mut out = std::mem::take(&mut self.out);
+        self.weave_comments(&mut out, byte, self.indent);
+        self.out = out;
+    }
+
+    /// Append every pending comment that starts before `byte` to `s`. Own-line
+    /// comments get their own line at `level`. A comment that followed code
+    /// (after a `{`, say) goes back on the end of the last line, so it is never
+    /// left behind to drift to the end of the file.
+    fn weave_comments(&mut self, s: &mut String, byte: usize, level: usize) {
+        while let Some(c) = self.comments.get(self.next_comment) {
+            if c.start >= byte {
                 break;
             }
             let text = c.text.clone();
-            self.line(&text);
+            let own_line = c.own_line;
             self.next_comment += 1;
+            if !own_line && append_to_last_line(s, &text) {
+                continue;
+            }
+            self.push_indent(s, level);
+            s.push_str(&text);
+            s.push('\n');
         }
     }
 
-    /// Take the trailing comment that begins on `line` (same source line as
-    /// the item just emitted), if any, without emitting a newline first.
+    /// Take the comments that follow code on source `line` (the line the item
+    /// just emitted ends on), joined, without emitting a newline first.
     fn take_trailing_comment(&mut self, line: usize) -> Option<String> {
-        if self.next_comment < self.comments.len() {
-            let c = &self.comments[self.next_comment];
-            if c.own_line {
-                return None;
+        self.take_joined(|p, c| !c.code_after && p.line_of(c.start) == line)
+    }
+
+    /// Take the comments before `limit` that follow code, such as one after
+    /// the `{` that opens a block.
+    fn take_inline_before(&mut self, limit: usize) -> Option<String> {
+        self.take_joined(|_, c| c.start < limit)
+    }
+
+    /// Take consecutive pending comments that follow code and satisfy `want`,
+    /// joined on one line. Stops after a `//` comment, which runs to the end
+    /// of its line.
+    fn take_joined(&mut self, want: impl Fn(&Self, &Comment) -> bool) -> Option<String> {
+        let mut taken: Option<String> = None;
+        while let Some(c) = self.comments.get(self.next_comment) {
+            if c.own_line || !want(self, c) {
+                break;
             }
-            if self.line_of(c.start) == line {
-                let text = c.text.clone();
-                self.next_comment += 1;
-                return Some(text);
+            let line_comment = c.text.starts_with("//");
+            match &mut taken {
+                Some(t) => {
+                    t.push(' ');
+                    t.push_str(&c.text);
+                }
+                None => taken = Some(c.text.clone()),
+            }
+            self.next_comment += 1;
+            if line_comment {
+                break;
             }
         }
-        None
+        taken
     }
 
     // ----- top level -----
@@ -304,15 +339,19 @@ impl<'a> Printer<'a> {
             let Some(c) = self.comments.get(self.next_comment) else {
                 break;
             };
-            if c.start >= byte || !c.own_line {
+            if c.start >= byte {
                 break;
             }
-            let c_start = c.start;
+            let (c_start, c_end) = (c.start, c.end);
             let text = c.text.clone();
+            let own_line = c.own_line;
+            self.next_comment += 1;
+            if !own_line && append_to_last_line(&mut self.out, &text) {
+                continue;
+            }
             self.maybe_blank(prev_end_line, c_start);
             self.line(&text);
-            prev_end_line = Some(self.line_of(c_start));
-            self.next_comment += 1;
+            prev_end_line = Some(self.line_of(c_end));
         }
         prev_end_line
     }
@@ -482,7 +521,11 @@ impl Printer<'_> {
         let params_text: Vec<String> = f.params.iter().map(|p| self.param_text(p)).collect();
         let single = format!("{}{}){}", open, params_text.join(", "), ret_suffix);
         let body_marker = match &f.body {
-            FunctionBody::Block(b) if b.stmts.is_empty() && b.trailing.is_none() => " {}",
+            FunctionBody::Block(b)
+                if b.stmts.is_empty() && b.trailing.is_none() && !self.has_comment_in(&b.span) =>
+            {
+                " {}"
+            }
             FunctionBody::Block(_) => " {",
             FunctionBody::Expr(_) => " =",
             FunctionBody::None => "",
@@ -522,7 +565,7 @@ impl Printer<'_> {
                 self.take_trailing_comment(line)
             }
             FunctionBody::Block(b) => {
-                if b.stmts.is_empty() && b.trailing.is_none() {
+                if b.stmts.is_empty() && b.trailing.is_none() && !self.has_comment_in(&b.span) {
                     head.push_str(" {}");
                     self.line(&head);
                     let line = self.line_of(f.span.end);
@@ -563,7 +606,7 @@ impl Printer<'_> {
             head.push_str(": ");
             head.push_str(&traits.join(", "));
         }
-        if s.fields.is_empty() && s.methods.is_empty() {
+        if s.fields.is_empty() && s.methods.is_empty() && !self.has_comment_in(&s.span) {
             head.push_str(" {}");
             self.line(&head);
             return None;
@@ -576,19 +619,17 @@ impl Printer<'_> {
         }
         for m in &s.methods {
             self.blank();
-            self.emit_indented_comments_before(m.span.start, self.line_of(m.span.start));
+            self.emit_comments_before(m.span.start);
             if let Some(tr) = self.function(m, "") {
                 self.attach_trailing(&tr);
             }
         }
-        self.indent -= 1;
-        self.line("}");
+        self.close_body(s.span.end);
         None
     }
 
     fn struct_field_line(&mut self, field: &StructField) {
-        let line = self.line_of(field.span.start);
-        self.emit_indented_comments_before(field.span.start, line);
+        self.emit_comments_before(field.span.start);
         let mut text = format!("{}: {}", field.name, render_type(&field.ty));
         if let Some(d) = &field.default {
             let v = self.render_expr_col(d, text.chars().count() + 3);
@@ -605,7 +646,7 @@ impl Printer<'_> {
         let mut head = String::from("trait ");
         head.push_str(&t.name);
         head.push_str(&render_generics(&t.generics));
-        if t.members.is_empty() {
+        if t.members.is_empty() && !self.has_comment_in(&t.span) {
             head.push_str(" {}");
             self.line(&head);
             return None;
@@ -617,13 +658,12 @@ impl Printer<'_> {
             if i > 0 {
                 self.blank();
             }
-            self.emit_indented_comments_before(m.span.start, self.line_of(m.span.start));
+            self.emit_comments_before(m.span.start);
             if let Some(tr) = self.function(m, "") {
                 self.attach_trailing(&tr);
             }
         }
-        self.indent -= 1;
-        self.line("}");
+        self.close_body(t.span.end);
         None
     }
 
@@ -636,7 +676,7 @@ impl Printer<'_> {
             head.push_str(" for ");
             head.push_str(&render_type_path(for_ty));
         }
-        if im.items.is_empty() {
+        if im.items.is_empty() && !self.has_comment_in(&im.span) {
             head.push_str(" {}");
             self.line(&head);
             return None;
@@ -648,13 +688,12 @@ impl Printer<'_> {
             if i > 0 {
                 self.blank();
             }
-            self.emit_indented_comments_before(m.span.start, self.line_of(m.span.start));
+            self.emit_comments_before(m.span.start);
             if let Some(tr) = self.function(m, "") {
                 self.attach_trailing(&tr);
             }
         }
-        self.indent -= 1;
-        self.line("}");
+        self.close_body(im.span.end);
         None
     }
 
@@ -665,7 +704,7 @@ impl Printer<'_> {
         let mut head = String::from("enum ");
         head.push_str(&e.name);
         head.push_str(&render_generics(&e.generics));
-        if e.variants.is_empty() {
+        if e.variants.is_empty() && !self.has_comment_in(&e.span) {
             head.push_str(" {}");
             self.line(&head);
             return None;
@@ -674,7 +713,7 @@ impl Printer<'_> {
         self.line(&head);
         self.indent += 1;
         for v in &e.variants {
-            self.emit_indented_comments_before(v.span.start, self.line_of(v.span.start));
+            self.emit_comments_before(v.span.start);
             let mut text = v.name.clone();
             match &v.payload {
                 VariantPayload::Unit => {}
@@ -700,8 +739,7 @@ impl Printer<'_> {
                 self.attach_trailing(&t);
             }
         }
-        self.indent -= 1;
-        self.line("}");
+        self.close_body(e.span.end);
         None
     }
 
@@ -710,12 +748,22 @@ impl Printer<'_> {
         self.line(&head);
         self.indent += 1;
         for it in &e.items {
-            self.emit_indented_comments_before(it.span.start, self.line_of(it.span.start));
+            self.emit_comments_before(it.span.start);
             self.extern_fn_line(it);
         }
+        self.close_body(e.span.end);
+        None
+    }
+
+    /// Emit the comments left before `end` inside a braced body, then close it.
+    fn close_body(&mut self, end: usize) {
+        self.emit_comments_before(end);
         self.indent -= 1;
         self.line("}");
-        None
+    }
+
+    fn has_comment_in(&self, span: &crate::span::Span) -> bool {
+        self.pending_comment_within(span.start, span.end)
     }
 
     fn extern_fn_line(&mut self, it: &ExternFn) {
@@ -767,7 +815,7 @@ impl Printer<'_> {
                 // with the name it follows or precedes.
                 let mut t = format!("from {source} import (\n");
                 for (i, (sel, text)) in im.selectors.iter().zip(&sels).enumerate() {
-                    self.weave_own_line_comments(&mut t, sel.start, 1);
+                    self.weave_comments(&mut t, sel.start, 1);
                     t.push_str(&self.indent_unit);
                     t.push_str(text);
                     t.push(',');
@@ -787,7 +835,7 @@ impl Printer<'_> {
                     }
                     t.push('\n');
                 }
-                self.weave_own_line_comments(&mut t, im.span.end, 1);
+                self.weave_comments(&mut t, im.span.end, 1);
                 t.push(')');
                 t
             }
@@ -835,19 +883,6 @@ impl Printer<'_> {
         }
         text
     }
-
-    /// Emit own-line comments before `byte`, at the current indent.
-    fn emit_indented_comments_before(&mut self, byte: usize, _item_line: usize) {
-        while self.next_comment < self.comments.len() {
-            let c = &self.comments[self.next_comment];
-            if c.start >= byte || !c.own_line {
-                break;
-            }
-            let text = c.text.clone();
-            self.line(&text);
-            self.next_comment += 1;
-        }
-    }
 }
 
 // ----- statements and blocks -----
@@ -864,22 +899,35 @@ impl Printer<'_> {
     fn stmts(&mut self, b: &Block) {
         let mut prev_end_line: Option<usize> = None;
         for (i, s) in b.stmts.iter().enumerate() {
+            self.emit_inline_before(s.span.start);
             if i > 0 {
                 self.maybe_blank(prev_end_line, s.span.start);
             }
-            self.emit_stmt_leading_comments(s.span.start);
+            self.emit_comments_before(s.span.start);
             self.stmt(s);
             prev_end_line = Some(self.line_of(s.span.end));
         }
         if let Some(t) = &b.trailing {
+            self.emit_inline_before(t.span.start);
             if !b.stmts.is_empty() {
                 self.maybe_blank(prev_end_line, t.span.start);
             }
-            self.emit_stmt_leading_comments(t.span.start);
+            self.emit_comments_before(t.span.start);
             let text = self.render_expr(t);
             self.emit_multiline(&text);
             if let Some(c) = self.take_trailing_comment(self.line_of(t.span.end)) {
                 self.attach_trailing(&c);
+            }
+        }
+        self.emit_comments_before(b.span.end);
+    }
+
+    /// Put comments that followed code before `byte` back on the last line
+    /// emitted, ahead of any blank line.
+    fn emit_inline_before(&mut self, byte: usize) {
+        if let Some(c) = self.take_inline_before(byte) {
+            if !append_to_last_line(&mut self.out, &c) {
+                self.line(&c);
             }
         }
     }
@@ -907,20 +955,6 @@ impl Printer<'_> {
             }
         }
         self.line_of(byte)
-    }
-
-    fn emit_stmt_leading_comments(&mut self, byte: usize) {
-        loop {
-            let Some(c) = self.comments.get(self.next_comment) else {
-                break;
-            };
-            if c.start >= byte || !c.own_line {
-                break;
-            }
-            let text = c.text.clone();
-            self.line(&text);
-            self.next_comment += 1;
-        }
     }
 
     fn stmt(&mut self, s: &Stmt) {
@@ -1171,7 +1205,7 @@ impl Printer<'_> {
                 if multiline {
                     s.push_str(" {\n");
                     for f in fields {
-                        self.weave_own_line_comments(&mut s, f.span.start, base + 1);
+                        self.weave_comments(&mut s, f.span.start, base + 1);
                         for _ in 0..base + 1 {
                             s.push_str(&self.indent_unit);
                         }
@@ -1188,7 +1222,7 @@ impl Printer<'_> {
                         }
                         s.push('\n');
                     }
-                    self.weave_own_line_comments(&mut s, e.span.end, base + 1);
+                    self.weave_comments(&mut s, e.span.end, base + 1);
                     for _ in 0..base {
                         s.push_str(&self.indent_unit);
                     }
@@ -1302,7 +1336,9 @@ impl Printer<'_> {
                 let op_s = unary_op(*op);
                 let op_s = if op_s == "!" { "not " } else { op_s };
                 let operand = self.expr_at(operand, base, col + op_s.len());
-                format!("{}{}", op_s, operand)
+                // `- -3` must not print as `--3`, nor `& &x` as `&&x`.
+                let sep = if operand.starts_with(op_s) { " " } else { "" };
+                format!("{op_s}{sep}{operand}")
             }
             ExprKind::Binary { op, lhs, rhs } => {
                 let wraps_not = |x: &Expr| {
@@ -1527,11 +1563,11 @@ impl Printer<'_> {
         base: usize,
         col: usize,
     ) -> String {
+        if self.breaking_comment_within(span.0, span.1) {
+            return self.bracketed_multiline(open, close, items, span.1, base);
+        }
         if items.is_empty() {
             return format!("{}{}", open, close);
-        }
-        if self.pending_comment_within(span.0, span.1) {
-            return self.bracketed_multiline(open, close, items, span.1, base);
         }
         let saved = self.next_comment;
         let parts = self.expr_list_at(items, col + open.chars().count(), base);
@@ -1544,16 +1580,38 @@ impl Printer<'_> {
     }
 
     /// Render each item of a flat list, threading the running column so a
-    /// nested construct that itself overflows can break.
+    /// nested construct that itself overflows can break. A block comment
+    /// written in front of an item stays in front of it.
     fn expr_list_at(&mut self, items: &[Expr], start_col: usize, base: usize) -> Vec<String> {
         let mut parts = Vec::with_capacity(items.len());
         let mut c = start_col;
         for it in items {
-            let p = self.expr_at(it, base, c);
+            let mut p = String::new();
+            while let Some(cm) = self.comments.get(self.next_comment) {
+                if cm.start >= it.span.start || !cm.code_after {
+                    break;
+                }
+                p.push_str(&cm.text);
+                p.push(' ');
+                self.next_comment += 1;
+            }
+            let e = self.expr_at(it, base, c + p.chars().count());
+            p.push_str(&e);
             c = self.after(c, &p) + 2;
             parts.push(p);
         }
         parts
+    }
+
+    /// Whether a pending comment inside `[start, end)` needs its own line or
+    /// the end of one, so the enclosing list cannot stay on one line.
+    fn breaking_comment_within(&self, start: usize, end: usize) -> bool {
+        let pending = &self.comments[self.next_comment.min(self.comments.len())..];
+        let i = pending.partition_point(|c| c.start < start);
+        pending[i..]
+            .iter()
+            .take_while(|c| c.start < end)
+            .any(|c| !c.code_after || c.text.contains('\n'))
     }
 
     /// Whether a struct literal's single-line form, with its `name {` opening at
@@ -1579,9 +1637,9 @@ impl Printer<'_> {
     /// decide whether a bracketed expression must be laid out multi-line to
     /// keep an interior comment with its element instead of dropping it.
     fn pending_comment_within(&self, start: usize, end: usize) -> bool {
-        self.comments
-            .get(self.next_comment)
-            .is_some_and(|c| c.start >= start && c.start < end)
+        let pending = &self.comments[self.next_comment.min(self.comments.len())..];
+        let i = pending.partition_point(|c| c.start < start);
+        pending.get(i).is_some_and(|c| c.start < end)
     }
 
     /// Render `items` as a multi-line bracketed list (`open` .. `close`) with
@@ -1600,18 +1658,23 @@ impl Printer<'_> {
         let mut s = String::from(open);
         s.push('\n');
         for it in items {
-            // Own-line comments that precede this element.
+            // A block comment with code after it stays in front of its element.
+            let mut prefix = String::new();
             while let Some(c) = self.comments.get(self.next_comment) {
-                if c.start >= it.span.start || !c.own_line {
+                if c.start >= it.span.start {
                     break;
                 }
-                let text = c.text.clone();
-                self.push_indent(&mut s, base + 1);
-                s.push_str(&text);
-                s.push('\n');
+                if prefix.is_empty() && !c.code_after {
+                    let start = c.start;
+                    self.weave_comments(&mut s, start + 1, base + 1);
+                    continue;
+                }
+                prefix.push_str(&c.text);
+                prefix.push(' ');
                 self.next_comment += 1;
             }
             self.push_indent(&mut s, base + 1);
+            s.push_str(&prefix);
             let part = self.expr_at(it, base + 1, self.cont_col(base + 1));
             s.push_str(&part);
             s.push(',');
@@ -1621,17 +1684,7 @@ impl Printer<'_> {
             }
             s.push('\n');
         }
-        // Own-line comments between the last element and the closing bracket.
-        while let Some(c) = self.comments.get(self.next_comment) {
-            if c.start >= close_byte || !c.own_line {
-                break;
-            }
-            let text = c.text.clone();
-            self.push_indent(&mut s, base + 1);
-            s.push_str(&text);
-            s.push('\n');
-            self.next_comment += 1;
-        }
+        self.weave_comments(&mut s, close_byte, base + 1);
         self.push_indent(&mut s, base);
         s.push_str(close);
         s
@@ -1642,7 +1695,7 @@ impl Printer<'_> {
     fn map_multiline(&mut self, pairs: &[(Expr, Expr)], close_byte: usize, base: usize) -> String {
         let mut s = String::from("{\n");
         for (k, v) in pairs {
-            self.weave_own_line_comments(&mut s, k.span.start, base + 1);
+            self.weave_comments(&mut s, k.span.start, base + 1);
             self.push_indent(&mut s, base + 1);
             let kcol = self.cont_col(base + 1);
             let kk = self.expr_at(k, base + 1, kcol);
@@ -1654,7 +1707,7 @@ impl Printer<'_> {
             }
             s.push('\n');
         }
-        self.weave_own_line_comments(&mut s, close_byte, base + 1);
+        self.weave_comments(&mut s, close_byte, base + 1);
         self.push_indent(&mut s, base);
         s.push('}');
         s
@@ -1663,23 +1716,6 @@ impl Printer<'_> {
     fn push_indent(&self, s: &mut String, level: usize) {
         for _ in 0..level {
             s.push_str(&self.indent_unit);
-        }
-    }
-
-    /// Append every pending own-line comment that begins before `byte` into
-    /// `s`, each on its own line indented at `level`, advancing the cursor.
-    /// Used to weave interior comments into struct literals, map literals, and
-    /// match arms so they are not dropped.
-    fn weave_own_line_comments(&mut self, s: &mut String, byte: usize, level: usize) {
-        while let Some(c) = self.comments.get(self.next_comment) {
-            if c.start >= byte || !c.own_line {
-                break;
-            }
-            let text = c.text.clone();
-            self.push_indent(s, level);
-            s.push_str(&text);
-            s.push('\n');
-            self.next_comment += 1;
         }
     }
 
@@ -1726,13 +1762,20 @@ impl Printer<'_> {
     }
 
     fn render_block(&mut self, b: &Block, base: usize) -> String {
-        if b.stmts.is_empty() && b.trailing.is_none() {
+        if b.stmts.is_empty() && b.trailing.is_none() && !self.has_comment_in(&b.span) {
             return "{}".to_string();
         }
-        let inner = self.capture_stmts(b, base + 1);
-        let mut s = String::from("{\n");
-        s.push_str(&inner);
+        let mut s = String::from("{");
+        if let Some(c) = self.take_inline_before(block_first_byte(b)) {
+            s.push(' ');
+            s.push_str(&c);
+        }
         s.push('\n');
+        let inner = self.capture_stmts(b, base + 1);
+        if !inner.is_empty() {
+            s.push_str(&inner);
+            s.push('\n');
+        }
         for _ in 0..base {
             s.push_str(&self.indent_unit);
         }
@@ -1787,7 +1830,7 @@ impl Printer<'_> {
         let mut s = format!("match {} {{\n", scrut);
         for arm in arms {
             // Own-line comments that precede this arm.
-            self.weave_own_line_comments(&mut s, arm.span.start, base + 1);
+            self.weave_comments(&mut s, arm.span.start, base + 1);
             self.push_indent(&mut s, base + 1);
             let pat = format!("case {}", render_pattern(&arm.pattern));
             let mut c = self.cont_col(base + 1) + pat.chars().count();
@@ -1845,7 +1888,7 @@ impl Printer<'_> {
             s.push('\n');
         }
         // Own-line comments between the last arm and the closing brace.
-        self.weave_own_line_comments(&mut s, end, base + 1);
+        self.weave_comments(&mut s, end, base + 1);
         self.push_indent(&mut s, base);
         s.push('}');
         s
@@ -1880,7 +1923,7 @@ impl Printer<'_> {
                 };
                 return format!("{} {} }}", head, body_str);
             };
-            if b.stmts.is_empty() {
+            if b.stmts.is_empty() && !self.has_comment_in(&b.span) {
                 match &b.trailing {
                     Some(t) => {
                         let t = self.expr_at(t, base, body_col);
@@ -1889,10 +1932,17 @@ impl Printer<'_> {
                     None => format!("{} }}", head),
                 }
             } else {
-                let inner = self.capture_stmts(b, base + 1);
-                let mut s = format!("{}\n", head);
-                s.push_str(&inner);
+                let mut s = head;
+                if let Some(c) = self.take_inline_before(block_first_byte(b)) {
+                    s.push(' ');
+                    s.push_str(&c);
+                }
                 s.push('\n');
+                let inner = self.capture_stmts(b, base + 1);
+                if !inner.is_empty() {
+                    s.push_str(&inner);
+                    s.push('\n');
+                }
                 for _ in 0..base {
                     s.push_str(&self.indent_unit);
                 }
@@ -1929,7 +1979,11 @@ impl Printer<'_> {
                     s.push(' ');
                     s.push_str(&e);
                 }
-                LambdaBody::Block(b) if b.stmts.is_empty() && b.trailing.is_some() => {
+                LambdaBody::Block(b)
+                    if b.stmts.is_empty()
+                        && b.trailing.is_some()
+                        && !self.has_comment_in(&b.span) =>
+                {
                     let ecol = self.after(col, &s) + 1;
                     let e = self.expr_at(b.trailing.as_ref().unwrap(), base, ecol);
                     s.push(' ');
@@ -1944,6 +1998,32 @@ impl Printer<'_> {
             s
         }
     }
+}
+
+/// Where the first statement of `b` starts, or its end when it has none.
+fn block_first_byte(b: &Block) -> usize {
+    b.stmts
+        .first()
+        .map(|s| s.span.start)
+        .or(b.trailing.as_ref().map(|t| t.span.start))
+        .unwrap_or(b.span.end)
+}
+
+/// Append `comment` to the last line of `s`. Refuses when there is no line to
+/// extend or the line may already end in a `//` comment that would swallow it.
+fn append_to_last_line(s: &mut String, comment: &str) -> bool {
+    let Some(body) = s.strip_suffix('\n') else {
+        return false;
+    };
+    let last = &body[body.rfind('\n').map_or(0, |i| i + 1)..];
+    if last.trim().is_empty() || last.contains("//") {
+        return false;
+    }
+    s.pop();
+    s.push(' ');
+    s.push_str(comment);
+    s.push('\n');
+    true
 }
 
 fn is_field_shorthand(name: &str, value: &Expr) -> bool {

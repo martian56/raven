@@ -324,7 +324,7 @@ import std.string
 
 fun main() {
     match "3.5e2".parse_float() {
-        case Some(f) { print(f) } // 350
+        case Some(f) { print(f) } // 350.0
         case None { print("no float") }
     }
 }

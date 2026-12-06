@@ -20,7 +20,7 @@ raven build hello.rv -o hello
 
 ## What you get
 
-- **Native compilation.** Cranelift backend, single static binary, no VM and no interpreter.
+- **Native compilation.** Cranelift backend, a native executable, no VM and no interpreter.
 - **A real type system.** Generics with trait bounds, traits for polymorphism, and sum types (`enum` with payloads) checked by an exhaustive `match`.
 - **Errors in the open.** `Result[T, E]` and `Option[T]` with the `?` operator instead of exceptions or `null`. There is no `null` in the language.
 - **Garbage collected.** A tracing collector manages the heap. You allocate freely and never write a destructor.

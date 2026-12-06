@@ -370,6 +370,17 @@ fn lower_expr(e: &mut Expr, own_sort: bool) {
                 }),
             }
         }
+        ExprKind::Index { receiver, index } if negative_literal(&index).is_some() => {
+            // A computed receiver (`f()[-1]`) must be evaluated once, so it
+            // goes through a list method instead of `len()` and an index.
+            let k = negative_literal(&index).expect("checked above");
+            let s = index.span.in_copy(crate::span::next_copy_id());
+            let arg = Expr {
+                kind: ExprKind::Int(k),
+                span: s.in_copy(crate::span::next_copy_id()),
+            };
+            method(*receiver, "__from_end", vec![arg], &s).kind
+        }
         ExprKind::Index { receiver, index } if matches!(index.kind, ExprKind::Range { .. }) => {
             let ExprKind::Range {
                 start,
@@ -470,7 +481,7 @@ fn lower_expr(e: &mut Expr, own_sort: bool) {
                 );
             }
             if matches!(pattern.kind, PatternKind::Tuple { name: None, .. }) {
-                let name = format!("__item{}", crate::span::next_copy_id());
+                let name = format!("__item${}", crate::span::next_copy_id());
                 let item_span = pattern.span.in_copy(crate::span::next_copy_id());
                 let whole = std::mem::replace(
                     &mut pattern,
@@ -626,7 +637,9 @@ fn destructure(p: &Pattern, init: Expr, mutable: bool, out: &mut Vec<Stmt>) {
     let PatternKind::Tuple { elements, .. } = &p.kind else {
         return;
     };
-    let tmp = format!("__tuple{}", crate::span::next_copy_id());
+    // The element count rides in the name so the type checker can report
+    // `let (a, b) = (1, 2, 3)` as an arity mismatch.
+    let tmp = format!("__tuple${}${}", crate::span::next_copy_id(), elements.len());
     let tmp_span = p.span.in_copy(crate::span::next_copy_id());
     out.push(Stmt {
         kind: StmtKind::Let {
@@ -691,7 +704,7 @@ fn lower_let_tuple(b: &mut Block) -> Result<(), RavenError> {
             {
                 // `(a, b) = (b, a)`: evaluate the right side once, then assign
                 // each part.
-                let tmp = format!("__swap{}", crate::span::next_copy_id());
+                let tmp = format!("__swap${}", crate::span::next_copy_id());
                 let at = |s: &Span| s.in_copy(crate::span::next_copy_id());
                 out.push(Stmt {
                     kind: StmtKind::Let {
@@ -1254,7 +1267,7 @@ fn comprehension(
 ) -> ExprKind {
     use crate::ast::CompKind;
     let at = || span.in_copy(crate::span::next_copy_id());
-    let out = format!("__comp{}", crate::span::next_copy_id());
+    let out = format!("__comp${}", crate::span::next_copy_id());
     let ident = |name: &str| Expr {
         kind: ExprKind::Ident {
             name: name.to_string(),

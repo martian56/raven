@@ -2,9 +2,9 @@
   "name": "raven-language",
   "displayName": "Raven Language",
   "description": "Syntax highlighting and language support for the Raven programming language, including concurrency, derive attributes, macros, reflection, and C FFI",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "publisher": "martian56",
-  "icon": "icons/raven-fullsize.png",
+  "icon": "raven.png",
   "engines": {
     "vscode": "^1.74.0"
   },
@@ -53,6 +53,17 @@
         "path": "./snippets/raven.json"
       }
     ],
+    "configuration": {
+      "title": "Raven",
+      "properties": {
+        "raven.path": {
+          "type": "string",
+          "default": "raven",
+          "scope": "machine-overridable",
+          "description": "Path to the raven executable used by Run Raven File. Defaults to raven on PATH."
+        }
+      }
+    },
     "commands": [
       {
         "command": "raven.runFile",
@@ -95,9 +106,9 @@
     "watch": "tsc -watch -p ./"
   },
   "devDependencies": {
-    "@types/node": "16.x",
+    "@types/node": "20.x",
     "@types/vscode": "^1.74.0",
-    "typescript": "^4.9.4"
+    "typescript": "^5.9.3"
   },
   "repository": {
     "type": "git",

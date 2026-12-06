@@ -3,3 +3,8 @@ out/**/*.map
 tsconfig.json
 sample.rv
 **/*.ts
+icons/**
+node_modules/**
+.vscode/**
+*.vsix
+.gitignore

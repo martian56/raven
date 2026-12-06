@@ -34,7 +34,11 @@
             InstallScope='perMachine'
             SummaryCodepage='1252'/>
 
+        <!-- A prerelease shares its ProductVersion with the final release
+             (3.9.0-rc.1 installs as 3.9.0), so same-version upgrades must
+             be allowed for the final MSI to replace the candidate. -->
         <MajorUpgrade
+            AllowSameVersionUpgrades='yes'
             Schedule='afterInstallInitialize'
             DowngradeErrorMessage='A newer version of [ProductName] is already installed. Setup will now exit.'/>
 

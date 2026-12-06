@@ -12,9 +12,9 @@
     { "include": "#functionDeclarations" },
     { "include": "#typeDeclarations" },
     { "include": "#implDeclarations" },
-    { "include": "#matchArrow" },
     { "include": "#macroInvocation" },
     { "include": "#metavariables" },
+    { "include": "#removedSyntax" },
     { "include": "#keywords" },
     { "include": "#constants" },
     { "include": "#selfKeyword" },
@@ -122,7 +122,7 @@
           "patterns": [
             {
               "name": "support.type.trait.raven",
-              "match": "\\b(Eq|Hash|ToString|Debug|ToJson|FromJson)\\b"
+              "match": "\\b(Eq|Ord|Hash|ToString|Debug|ToJson|FromJson)\\b"
             },
             {
               "name": "entity.name.type.raven",
@@ -180,7 +180,7 @@
     "bindings": {
       "patterns": [
         {
-          "match": "\\b(let|var)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\b",
+          "match": "\\b(let|var)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\b(?!\\s*\\()",
           "captures": {
             "1": { "name": "storage.type.raven" },
             "2": { "name": "variable.other.readwrite.raven" }
@@ -227,11 +227,15 @@
         }
       ]
     },
-    "matchArrow": {
+    "removedSyntax": {
       "patterns": [
         {
-          "name": "keyword.operator.arrow.match.raven",
-          "match": "->"
+          "name": "invalid.deprecated.keyword.raven",
+          "match": "\\b(const|struct)\\b"
+        },
+        {
+          "name": "invalid.deprecated.operator.raven",
+          "match": "(&&|\\|\\||::|!(?!=))"
         }
       ]
     },
@@ -268,6 +272,10 @@
         {
           "name": "constant.language.boolean.raven",
           "match": "\\b(true|false)\\b"
+        },
+        {
+          "name": "support.constant.variant.raven",
+          "match": "\\b(Some|None|Ok|Err)\\b"
         }
       ]
     },
@@ -419,13 +427,6 @@
             "1": { "name": "entity.name.type.raven" },
             "2": { "name": "constant.other.enum.variant.raven" }
           }
-        },
-        {
-          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)\\b",
-          "captures": {
-            "1": { "name": "entity.name.type.raven" },
-            "2": { "name": "variable.other.member.raven" }
-          }
         }
       ]
     },
@@ -433,7 +434,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.raven",
-          "match": "\\b(print)\\s*(?=\\()"
+          "match": "\\b(print|len|range|enumerate|sorted|reversed|zip|sum|min|max|abs|round|panic)\\s*(?=\\()"
         },
         {
           "name": "entity.name.function.call.raven",
@@ -482,10 +483,6 @@
           "match": "(==|!=|<=|>=)"
         },
         {
-          "name": "keyword.operator.logical.raven",
-          "match": "(&&|\\|\\||!)"
-        },
-        {
           "name": "keyword.operator.bitwise.raven",
           "match": "(<<|>>|&|\\||\\^|~)"
         },
@@ -500,10 +497,6 @@
         {
           "name": "keyword.operator.assignment.raven",
           "match": "="
-        },
-        {
-          "name": "keyword.operator.namespace.raven",
-          "match": "::"
         }
       ]
     },

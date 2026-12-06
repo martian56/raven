@@ -233,16 +233,29 @@ pub(crate) fn lower_expr(
         ExprKind::Binary { op, lhs, rhs } => {
             let l = lower_expr(lhs, &Ty::Error, cx)?;
             let r = lower_expr(rhs, &Ty::Error, cx)?;
-            if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                && matches!(l.ty.strip_self(), Ty::Struct { .. } | Ty::Enum { .. })
-                && !type_has_equals(cx.env, l.ty.strip_self())
-            {
-                return Err(RavenError::ty(
-                    crate::error::TypeError::Custom(format!(
+            let missing_eq = if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                first_type_without_eq(cx.env, l.ty.strip_self())
+            } else {
+                None
+            };
+            if let Some(missing) = missing_eq {
+                let whole = l.ty.strip_self();
+                let msg = if &missing == whole {
+                    format!(
                         "`{}` cannot be compared with `{}`: it does not implement `Eq`",
-                        l.ty.strip_self(),
+                        whole,
                         op.symbol()
-                    )),
+                    )
+                } else {
+                    format!(
+                        "`{}` cannot be compared with `{}`: it holds `{}`, which does not implement `Eq`",
+                        whole,
+                        op.symbol(),
+                        missing
+                    )
+                };
+                return Err(RavenError::ty(
+                    crate::error::TypeError::Custom(msg),
                     span.clone(),
                 )
                 .with_hint(
@@ -883,6 +896,25 @@ fn type_has_equals(env: &crate::tycheck::TypeEnv, ty: &Ty) -> bool {
         imp.methods.contains_key("equals")
             && eq_head(&imp.self_ty).as_deref() == Some(head.as_str())
     })
+}
+
+/// The first type inside `ty` that `==` cannot compare, or `None` when every
+/// part of it has equality. A struct, enum, `Option`, `Result` or list needs an
+/// `Eq` impl and every type argument comparable too, since a generic
+/// `impl[T: Eq]` calls `equals` on its elements.
+fn first_type_without_eq(env: &crate::tycheck::TypeEnv, ty: &Ty) -> Option<Ty> {
+    let ty = ty.strip_self();
+    let args: Vec<&Ty> = match ty {
+        Ty::Struct { args, .. } | Ty::Enum { args, .. } => args.iter().collect(),
+        Ty::Option(t) | Ty::List(t) => vec![&**t],
+        Ty::Result(t, e) => vec![&**t, &**e],
+        Ty::Function { .. } | Ty::Dyn { .. } => return Some(ty.clone()),
+        _ => return None,
+    };
+    if !type_has_equals(env, ty) {
+        return Some(ty.clone());
+    }
+    args.into_iter().find_map(|a| first_type_without_eq(env, a))
 }
 
 fn lower_binop(op: BinaryOp) -> HirBinaryOp {
@@ -1689,7 +1721,11 @@ fn lower_counter_for(
             },
         ]
     };
-    let bind_and_body: Vec<HirStmt> = match lower_pattern(pat, cx) {
+    let lowered_pat = lower_pattern(pat, cx).map(|mut p| {
+        reclassify_unit_variant(&mut p, &element_ty, cx);
+        p
+    });
+    let bind_and_body: Vec<HirStmt> = match lowered_pat {
         Ok(hir_pat) => {
             if let HirPatternKind::Binding(name) = &hir_pat.kind {
                 let name = name.clone();
@@ -2074,24 +2110,111 @@ fn is_type_ref_receiver(receiver: &Expr, cx: &LowerCtx<'_>) -> bool {
 /// a fresh binding; only the scrutinee type (known here) disambiguates a
 /// nullary variant from a binding. The type checker performs the same
 /// reconciliation, so this keeps HIR and tycheck in step.
+///
+/// Nested patterns are walked with their own sub-scrutinee types, so
+/// `Some(None)`, `Wrap(Color.Red)` and `(Color.Red, n)` match the variant
+/// instead of binding a fresh name.
 fn reclassify_unit_variant(pat: &mut HirPattern, scrut_ty: &Ty, cx: &LowerCtx<'_>) {
-    let HirPatternKind::Binding(name) = &pat.kind else {
-        return;
-    };
-    let Ty::Enum { name: ename, .. } = scrut_ty.strip_self() else {
-        return;
-    };
-    let Some(decl) = cx.env.enums.values().find(|e| &e.name == ename) else {
-        return;
-    };
-    let is_unit_variant = decl.variants.iter().any(|v| {
-        v.name == *name && matches!(v.payload, crate::tycheck::env::VariantPayloadSig::Unit)
-    });
-    if is_unit_variant {
-        pat.kind = HirPatternKind::Constructor {
-            name: Some(name.clone()),
-            elements: Vec::new(),
-        };
+    use crate::tycheck::env::VariantPayloadSig;
+    use crate::tycheck::infer::substitute;
+    use std::collections::HashMap;
+
+    let scrut_ty = scrut_ty.strip_self();
+    match &mut pat.kind {
+        HirPatternKind::Binding(name) => {
+            let is_ctor = match scrut_ty {
+                Ty::Option(_) => name == "None",
+                Ty::Enum { id, .. } => cx.env.enums.get(id).is_some_and(|decl| {
+                    decl.variants
+                        .iter()
+                        .any(|v| v.name == *name && matches!(v.payload, VariantPayloadSig::Unit))
+                }),
+                _ => false,
+            };
+            if is_ctor {
+                pat.kind = HirPatternKind::Constructor {
+                    name: Some(name.clone()),
+                    elements: Vec::new(),
+                };
+            }
+        }
+        HirPatternKind::Constructor { name, elements } => {
+            let sub_tys: Vec<Ty> = match (name.as_deref(), scrut_ty) {
+                (Some("Some"), Ty::Option(t)) | (Some("Ok"), Ty::Result(t, _)) => {
+                    vec![(**t).clone()]
+                }
+                (Some("Err"), Ty::Result(_, e)) => vec![(**e).clone()],
+                (Some(variant), Ty::Enum { id, args, .. }) => {
+                    let Some(decl) = cx.env.enums.get(id) else {
+                        return;
+                    };
+                    let subst: HashMap<_, _> = decl
+                        .generics
+                        .iter()
+                        .zip(args.iter())
+                        .map(|(p, a)| (p.id.clone(), a.clone()))
+                        .collect();
+                    match decl.variant(variant).map(|(_, v)| &v.payload) {
+                        Some(VariantPayloadSig::Tuple(tys)) => {
+                            tys.iter().map(|t| substitute(t, &subst)).collect()
+                        }
+                        _ => return,
+                    }
+                }
+                (None, Ty::Struct { args, .. }) => args.clone(),
+                _ => return,
+            };
+            for (elem, ty) in elements.iter_mut().zip(sub_tys.iter()) {
+                reclassify_unit_variant(elem, ty, cx);
+            }
+        }
+        HirPatternKind::Struct { name, fields } => {
+            let field_tys: Vec<(String, Ty)> = match scrut_ty {
+                Ty::Struct { id, args, .. } => {
+                    let Some(decl) = cx.env.structs.get(id) else {
+                        return;
+                    };
+                    let subst: HashMap<_, _> = decl
+                        .generics
+                        .iter()
+                        .zip(args.iter())
+                        .map(|(p, a)| (p.id.clone(), a.clone()))
+                        .collect();
+                    decl.fields
+                        .iter()
+                        .map(|f| (f.name.clone(), substitute(&f.ty, &subst)))
+                        .collect()
+                }
+                Ty::Enum { id, args, .. } => {
+                    let Some(decl) = cx.env.enums.get(id) else {
+                        return;
+                    };
+                    let subst: HashMap<_, _> = decl
+                        .generics
+                        .iter()
+                        .zip(args.iter())
+                        .map(|(p, a)| (p.id.clone(), a.clone()))
+                        .collect();
+                    match decl.variant(name).map(|(_, v)| &v.payload) {
+                        Some(VariantPayloadSig::Struct(fs)) => fs
+                            .iter()
+                            .map(|f| (f.name.clone(), substitute(&f.ty, &subst)))
+                            .collect(),
+                        _ => return,
+                    }
+                }
+                _ => return,
+            };
+            for field in fields.iter_mut() {
+                let Some(sub) = field.pattern.as_mut() else {
+                    continue;
+                };
+                if let Some((_, ty)) = field_tys.iter().find(|(n, _)| *n == field.name) {
+                    reclassify_unit_variant(sub, ty, cx);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
