@@ -1138,7 +1138,17 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
                 // `v += w` on a class with `add` (and `s *= 3`, `xs += ys`)
                 // calls the operator method, like `v = v + w`.
-                if *op != AssignOp::Assign {
+                // An item of a class receiver is only written through its
+                // `set_index` (handled above), never as list storage.
+                let list_or_place = match &target.kind {
+                    ExprKind::Index { receiver, .. } => self
+                        .types
+                        .lookup(&receiver.span)
+                        .map(|t| self.infer.resolve(t))
+                        .is_some_and(|t| matches!(t.strip_self(), Ty::List(_))),
+                    _ => true,
+                };
+                if *op != AssignOp::Assign && list_or_place {
                     let bin = compound_binary_op(*op);
                     let tr = self.infer.resolve(&target_ty);
                     if let Some(name) = bin.method_name() {

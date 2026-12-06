@@ -18,6 +18,12 @@ class E {
     fun lt(self, o: E) -> bool = true
 }
 
+class G {
+    x: int
+
+    fun eq[U](self, other: U) -> bool = true
+}
+
 class Q {
     x: int
 
@@ -44,6 +50,7 @@ fun main() {
     print(s, xs, ys)
     print(E(1) == E(2), E(1) != E(2), E(1) < E(2))
     print(Q(1) == Q(11), Q(1) != Q(2))
+    print(G(1) == G(2), G(1).eq("x"))
     let g = [1, 2, 3]
     let k = 1
     print(g[-1], g[..-k], g[-k])

@@ -126,13 +126,14 @@ fn split_class(decl: &mut Decl) -> Vec<Decl> {
     // that already overloads `<`): it drives `==` through an `equals` that
     // calls it.
     if !methods.iter().any(|f| f.name == "equals") {
-        if let Some(eq) = methods
-            .iter()
-            .find(|f| f.name == "eq" && f.params.len() == 2 && f.params[0].name == "self")
-        {
+        if let Some(eq) = methods.iter().find(|f| {
+            f.name == "eq"
+                && f.generics.is_empty()
+                && f.params.len() == 2
+                && f.params[0].name == "self"
+        }) {
             let mut equals = eq.clone();
             equals.name = "equals".to_string();
-            equals.generics.clear();
             // Each node gets its own span, so the resolver keys them apart.
             let other = Expr {
                 kind: ExprKind::Ident {
