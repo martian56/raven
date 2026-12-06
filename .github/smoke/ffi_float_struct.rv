@@ -1,0 +1,17 @@
+// A 16-byte float struct by value: two SSE registers on System V, by
+// reference on Windows x64.
+@repr(C)
+class V2 {
+    x: CDouble
+    y: CDouble
+}
+
+extern "C" {
+    fun raven_ffi_make_vec2d(x: CDouble, y: CDouble) -> V2
+    fun raven_ffi_vec2d_sum(v: V2) -> CDouble
+}
+
+fun main() {
+    let v = raven_ffi_make_vec2d(10.0, 20.0)
+    print(raven_ffi_vec2d_sum(v))
+}

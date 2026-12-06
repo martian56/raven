@@ -232,6 +232,7 @@ pub fn compile_to_object(
     t.mark("resolve");
     let typed = check_file_all(&resolved).map_err(|es| frontend_diags(es, input, source))?;
     t.mark("typecheck");
+    check_entry_point(&file, input).map_err(|e| frontend_diag(e, input, source))?;
     let hir = lower_file(&typed).map_err(|e| frontend_diag(e, input, source))?;
     t.mark("hir");
     if std::env::var("RAVEN_DUMP_HIR").is_ok() {
@@ -257,8 +258,46 @@ pub fn compile_to_object(
     Ok(object)
 }
 
+/// An executable needs `fun main()` with no parameters and no return type;
+/// without this check a missing or odd `main` surfaces as a linker or
+/// Cranelift verifier error.
+fn check_entry_point(
+    file: &crate::ast::File,
+    input: &Path,
+) -> Result<(), crate::error::RavenError> {
+    use crate::ast::DeclKind;
+    use crate::error::{RavenError, TypeError};
+    let main = file.items.iter().find_map(|d| match &d.kind {
+        DeclKind::Function(f) if f.name == "main" => Some(f),
+        _ => None,
+    });
+    let Some(main) = main else {
+        let span = crate::span::Span {
+            file: std::sync::Arc::new(input.to_path_buf()),
+            start: 0,
+            end: 0,
+            line: 1,
+            col: 1,
+        };
+        return Err(RavenError::ty(
+            TypeError::Custom("this program has no `main` function".into()),
+            span,
+        )
+        .with_hint("add `fun main() { ... }`; `raven check` type-checks a file without one"));
+    };
+    if !main.params.is_empty() || !main.generics.is_empty() || main.ret.is_some() {
+        return Err(RavenError::ty(
+            TypeError::Custom("`main` must take no parameters and return nothing".into()),
+            main.span.clone(),
+        )
+        .with_hint("write `fun main() { ... }`; read arguments with `std.env.args()`"));
+    }
+    Ok(())
+}
+
 /// Locate the `raven-runtime` staticlib next to the compiler binary, in
-/// the current directory's `target/`, or via `RAVEN_RUNTIME_LIB`.
+/// `../lib/raven/` relative to it, in the current directory's `target/`, or
+/// via `RAVEN_RUNTIME_LIB`.
 pub fn locate_runtime_staticlib() -> Result<RuntimeStaticLib, DriverError> {
     if let Ok(p) = std::env::var("RAVEN_RUNTIME_LIB") {
         let pb = PathBuf::from(p);
@@ -292,6 +331,11 @@ fn candidate_runtime_paths() -> Vec<PathBuf> {
             ]
         }) {
             out.push(dir.join(lib_name));
+        }
+        // The Linux packages install binaries to /usr/bin and the runtime to
+        // /usr/lib/raven.
+        if let Some(prefix) = exe.parent().and_then(|d| d.parent()) {
+            out.push(prefix.join("lib").join("raven").join(lib_name));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {

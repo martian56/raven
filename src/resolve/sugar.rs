@@ -679,7 +679,7 @@ fn construct(
     }
     let base_var = base
         .as_ref()
-        .map(|_| format!("__base{}", crate::span::next_copy_id()));
+        .map(|_| format!("__base${}", crate::span::next_copy_id()));
     for f in fields {
         if inits.iter().any(|i| i.name == f.name) {
             continue;

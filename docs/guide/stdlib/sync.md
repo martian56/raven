@@ -320,8 +320,8 @@ fun main() {
 
 `after(ms)` is a one-shot `Timer`: `wait()` blocks until it fires, and
 `stop()` cancels it (returning false if it already fired). `ticker(ms)`
-fires every `ms` milliseconds; `tick()` waits for the next one and `stop()`
-ends it. A tick nobody waits for is dropped, so a slow loop does not fall
+returns a `Ticker` that fires every `ms` milliseconds; `tick()` waits for the
+next one and `stop()` ends it. A tick nobody waits for is dropped, so a slow loop does not fall
 behind. Waiting on either parks the goroutine, not its thread.
 
 ```rust

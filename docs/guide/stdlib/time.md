@@ -224,7 +224,8 @@ fun main() {
 `Duration` is a span of time in nanoseconds. Build one with `nanoseconds`,
 `microseconds`, `milliseconds`, `seconds`, `minutes`, or `hours`, combine them
 with `plus`, `minus`, and `times`, and read them back with `as_nanos`,
-`as_micros`, `as_millis`, `as_seconds`, or `as_seconds_float`. A duration
+`as_micros`, `as_millis`, `as_seconds`, or `as_seconds_float`. `is_zero()`
+is true for a zero-length duration. A duration
 prints in its largest whole unit:
 
 ```rust

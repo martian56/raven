@@ -29,15 +29,17 @@ from std.cmp import sort, sorted_by, min, max, clamp, max_of, min_of
 
 ## The `Ord` bound
 
-Most functions here are bound by `T: Ord`. The prelude `Ord` trait is one
-method:
+Most functions here are bound by `T: Ord`. The prelude `Ord` trait has one
+required method:
 
-```rust
+```text
 fun compare(self, other: Self) -> int
 ```
 
 `compare` returns a negative `int` when `self < other`, zero when they are
-equal, and a positive `int` when `self > other`. Built-in types like `int`
+equal, and a positive `int` when `self > other`. The trait also has `lt`,
+`le`, `gt`, and `ge`, with default bodies built on `compare` (see
+[std.core](core.md#ord)). Built-in types like `int`
 and `str` already satisfy `Ord`, and any class that implements `compare`
 becomes usable with every `Ord`-bound function below.
 

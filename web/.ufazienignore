@@ -3,6 +3,8 @@
 .gitignore
 .ufazien.json
 ufazien.py
+deploy.py
+README.md
 *.log
 *.tmp
 .DS_Store
