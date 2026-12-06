@@ -15,7 +15,11 @@ pub struct Span {
     pub col: u32,
 }
 
-static NEXT_COPY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+thread_local! {
+    // Per compilation: the driver resets it, so compiling the same program
+    // twice in one process gives the same generated names.
+    static NEXT_COPY: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
+}
 const COPY_SHIFT: u32 = 40;
 
 /// A fresh id for a compiler-made copy of source nodes.
@@ -26,14 +30,25 @@ const COPY_SHIFT: u32 = 40;
 pub const COMPOUND_INDEX_COPY: usize = (1 << (usize::BITS - COPY_SHIFT)) - 1;
 
 pub fn next_copy_id() -> usize {
-    let id = NEXT_COPY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = NEXT_COPY.with(|c| {
+        let id = c.get();
+        c.set(id + 1);
+        id
+    });
     // Ids share a span's high bits; past this they would wrap and alias
     // other copies, so stop instead of producing wrong code.
     assert!(
         id < COMPOUND_INDEX_COPY,
-        "compiler copy ids exhausted in this process"
+        "compiler copy ids exhausted in this compilation"
     );
     id
+}
+
+/// Start copy ids from 1 again. Only the driver calls this, at the start of
+/// a compilation, together with dropping the stdlib parse caches whose
+/// spans carry ids from the previous one.
+pub fn reset_copy_ids() {
+    NEXT_COPY.with(|c| c.set(1));
 }
 
 impl Span {
