@@ -128,9 +128,46 @@ fn split_class(decl: &mut Decl) -> Vec<Decl> {
     if s.methods.is_empty() && s.implements.is_empty() {
         return Vec::new();
     }
-    let methods = std::mem::take(&mut s.methods);
+    let mut methods = std::mem::take(&mut s.methods);
     let mut traits = std::mem::take(&mut s.implements);
     let span = decl.span.clone();
+    // `fun eq(self, other)` is the Python spelling (`__eq__`, next to the `lt`
+    // that already overloads `<`): it drives `==` through an `equals` that
+    // calls it.
+    if !methods.iter().any(|f| f.name == "equals") {
+        if let Some(eq) = methods.iter().find(|f| {
+            f.name == "eq"
+                && f.generics.is_empty()
+                && f.params.len() == 2
+                && f.params[0].name == "self"
+        }) {
+            let mut equals = eq.clone();
+            equals.name = "equals".to_string();
+            // Each node gets its own span, so the resolver keys them apart.
+            let other = Expr {
+                kind: ExprKind::Ident {
+                    name: equals.params[1].name.clone(),
+                    generics: Vec::new(),
+                },
+                span: equals.params[1].span.clone(),
+            };
+            equals.body = crate::ast::FunctionBody::Expr(Expr {
+                kind: ExprKind::MethodCall {
+                    receiver: Box::new(Expr {
+                        kind: ExprKind::SelfLower,
+                        span: equals.params[0].span.clone(),
+                    }),
+                    name: "eq".to_string(),
+                    generics: Vec::new(),
+                    args: vec![other],
+                },
+                span: equals.span.clone(),
+            });
+            crate::ast::respan::Respan::new(crate::span::next_copy_id(), &Default::default())
+                .function(&mut equals);
+            methods.push(equals);
+        }
+    }
     // A class that writes `to_string`, `equals`, or `hash` itself implements
     // the matching trait with it, the way `__str__` works in Python.
     for (method, arity, trait_name) in [
@@ -358,39 +395,6 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
                 generics,
                 args: Vec::new(),
             }
-        }
-        ExprKind::Index { receiver, index }
-            if negative_literal(&index).is_some() && is_place(&receiver) =>
-        {
-            // `xs[-k]` counts from the end: `xs[xs.len() - k]`.
-            let k = negative_literal(&index).expect("checked above");
-            let s = index.span.in_copy(crate::span::next_copy_id());
-            let len = method((*receiver).clone().respanned(), "len", Vec::new(), &s);
-            ExprKind::Index {
-                receiver,
-                index: Box::new(Expr {
-                    kind: ExprKind::Binary {
-                        op: BinaryOp::Sub,
-                        lhs: Box::new(len),
-                        rhs: Box::new(Expr {
-                            kind: ExprKind::Int(k),
-                            span: s.in_copy(crate::span::next_copy_id()),
-                        }),
-                    },
-                    span: s.in_copy(crate::span::next_copy_id()),
-                }),
-            }
-        }
-        ExprKind::Index { receiver, index } if negative_literal(&index).is_some() => {
-            // A computed receiver (`f()[-1]`) must be evaluated once, so it
-            // goes through a list method instead of `len()` and an index.
-            let k = negative_literal(&index).expect("checked above");
-            let s = index.span.in_copy(crate::span::next_copy_id());
-            let arg = Expr {
-                kind: ExprKind::Int(k),
-                span: s.in_copy(crate::span::next_copy_id()),
-            };
-            method(*receiver, "__from_end", vec![arg], &s).into_kind()
         }
         ExprKind::Index { receiver, index } if matches!(index.kind, ExprKind::Range { .. }) => {
             let ExprKind::Range {
@@ -1376,41 +1380,4 @@ fn comprehension(
         trailing: Some(Box::new(ident(&out))),
         span: at(),
     })
-}
-
-/// The magnitude of a negative integer literal index, `xs[-2]` giving 2.
-fn negative_literal(e: &Expr) -> Option<i64> {
-    match &e.kind {
-        ExprKind::Unary {
-            op: crate::ast::UnaryOp::Neg,
-            operand,
-        } => match operand.kind {
-            ExprKind::Int(n) if n > 0 => Some(n),
-            _ => None,
-        },
-        ExprKind::Int(n) if *n < 0 => Some(-n),
-        _ => None,
-    }
-}
-
-/// A receiver that is cheap and side-effect free to read twice.
-fn is_place(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Ident { .. } | ExprKind::SelfLower => true,
-        ExprKind::Field { receiver, .. } => is_place(receiver),
-        _ => false,
-    }
-}
-
-trait Respanned {
-    fn respanned(self) -> Self;
-}
-
-impl Respanned for Expr {
-    /// A copy with fresh spans, so later passes key it apart from the original.
-    fn respanned(mut self) -> Self {
-        let empty = std::collections::HashMap::new();
-        crate::ast::respan::Respan::new(crate::span::next_copy_id(), &empty).expr(&mut self);
-        self
-    }
 }

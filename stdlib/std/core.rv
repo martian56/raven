@@ -597,9 +597,6 @@ impl[T] list[T] {
 
     fun last(self) -> Option[T] = Some(self[self.len() - 1]) if self.len() > 0 else None
 
-    // `f()[-k]`: the receiver is evaluated once, then indexed from the end.
-    fun __from_end(self, k: int) -> T = self[self.len() - k]
-
     fun map[U](self, f: fun(T) -> U) -> list[U] {
         var out: list[U] = []
         for x in self {

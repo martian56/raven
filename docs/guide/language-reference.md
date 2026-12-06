@@ -207,8 +207,11 @@ are not covered by this: one supports `==` only where its module implements
 
 A class supports an operator by defining its method: `add`, `sub`, `mul`,
 `div` (for `/`), `floordiv` (for `div`), `mod`, and `neg` for arithmetic, `index` and `set_index` for `x[i]`
-and `x[i] = v`. Implementing `Ord` (its `compare` method) gives `<`, `<=`,
-`>`, and `>=`.
+and `x[i] = v`. `lt`, `le`, `gt` and `ge` give the comparisons, and
+`equals` (or `eq`, Python's `__eq__`) gives `==` and `!=`. Implementing `Ord`
+(its `compare` method) gives `<`, `<=`, `>`, and `>=`. A compound assignment
+uses the same method: `v += w` is `v = v + w`, also on a field (`b.pos += w`)
+or an item (`vs[0] += w`).
 
 ```rust
 class Vec2 {
@@ -507,7 +510,8 @@ let empty_dict: dict[str, int] = {}
 let empty_set: set[str] = set()
 ```
 
-`xs[-1]` is the last item and `xs[1..3]` a slice; `xs + ys` joins two lists
+`xs[-1]` is the last item (any negative index counts from the end, so
+`xs[-k]` and `xs[i][-1] = v` work too) and `xs[1..3]` a slice; `xs + ys` joins two lists
 and `[0] * n` repeats one. `d[k]` reads a dict (and panics on a missing key;
 `d.get(k)` returns an `Option`), and `d[k] = v` and `d[k] += 1` write it.
 `for (k, v) in d` visits a dict's pairs and `for x in s` a set's items, both
