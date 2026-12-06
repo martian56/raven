@@ -41,19 +41,34 @@ pub enum DriverError {
 /// when it differs from the entry file (for example an error inside a local
 /// module or a dependency).
 fn render_one(e: &crate::error::RavenError, input: &Path, source: &str) -> String {
-    let span_file = match e.span().interpolation_origin() {
+    e.display(&source_for(e.span(), input, source))
+}
+
+/// The text of the file `span` points into.
+fn source_for<'a>(
+    span: &crate::span::Span,
+    input: &Path,
+    source: &'a str,
+) -> std::borrow::Cow<'a, str> {
+    let span_file = match span.interpolation_origin() {
         Some((file, _)) => std::sync::Arc::new(file),
-        None => e.span().file.clone(),
+        None => span.file.clone(),
     };
-    let src: std::borrow::Cow<str> = if span_file.as_path() == input {
+    if span_file.as_path() == input {
         std::borrow::Cow::Borrowed(source)
     } else {
         match std::fs::read_to_string(span_file.as_path()) {
             Ok(s) => std::borrow::Cow::Owned(s),
             Err(_) => std::borrow::Cow::Borrowed(source),
         }
-    };
-    e.display(&src)
+    }
+}
+
+/// Print warnings to stderr. They never fail the build.
+fn print_warnings(warnings: &[crate::error::Warning], input: &Path, source: &str) {
+    for w in warnings {
+        eprintln!("{}", w.display(&source_for(w.span(), input, source)));
+    }
 }
 
 /// Render a single front-end error into a [`DriverError::Diagnostic`].
@@ -192,7 +207,8 @@ pub fn check(source: &str, input: &Path, ctx: Option<&PackageContext>) -> Result
     let mut loader = FsLoader;
     let resolved = resolve_file_ctx_all(&file, &mut loader, ctx, macro_def_sites)
         .map_err(|es| frontend_diags(es, input, source))?;
-    check_file_all(&resolved).map_err(|es| frontend_diags(es, input, source))?;
+    let typed = check_file_all(&resolved).map_err(|es| frontend_diags(es, input, source))?;
+    print_warnings(&typed.warnings, input, source);
     Ok(())
 }
 
@@ -246,6 +262,7 @@ pub fn lower_to_mir(
         .map_err(|es| frontend_diags(es, input, source))?;
     t.mark("resolve");
     let typed = check_file_all(&resolved).map_err(|es| frontend_diags(es, input, source))?;
+    print_warnings(&typed.warnings, input, source);
     t.mark("typecheck");
     check_entry_point(&file, input).map_err(|e| frontend_diag(e, input, source))?;
     let hir = lower_file(&typed).map_err(|e| frontend_diag(e, input, source))?;

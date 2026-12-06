@@ -1353,7 +1353,13 @@ impl<'a, 'b> Checker<'a, 'b> {
                 name,
                 generics,
                 args,
-            } => self.check_method_call(receiver, name, generics, args, &expr.span),
+            } => {
+                let t = self.check_method_call(receiver, name, generics, args, &expr.span)?;
+                if name == "to_string" && args.is_empty() {
+                    self.warn_int_div_as_text(receiver);
+                }
+                Ok(t)
+            }
             ExprKind::Field { receiver, name } => self.check_field(receiver, name, &expr.span),
             ExprKind::Index { receiver, index } => self.check_index(receiver, index, &expr.span),
             ExprKind::Try(inner) => {
@@ -2314,6 +2320,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
                 let arg_ty = self.check_expr(&args[0])?;
                 self.require_to_string(&arg_ty, &args[0].span)?;
+                self.warn_int_div_as_text(&args[0]);
                 Ok(Ty::Unit)
             }
             // Internal stdlib I/O intrinsics. The bundled `std/io` source
@@ -4019,6 +4026,40 @@ impl<'a, 'b> Checker<'a, 'b> {
         })
     }
 
+    /// Warn when `e` is `int / int` used only as text: since 3.9 `/` gives a
+    /// float there, so code written for the old integer result prints
+    /// `2.5` or `3.0` without any type error.
+    fn warn_int_div_as_text(&mut self, e: &Expr) {
+        let mut e = e;
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
+        }
+        let ExprKind::Binary {
+            op: BinaryOp::Div,
+            lhs,
+            rhs,
+        } = &e.kind
+        else {
+            return;
+        };
+        if e.span.file.starts_with("<bundled>") {
+            return;
+        }
+        let is_int = |s: &Self, x: &Expr| {
+            s.types
+                .types
+                .get(&UseKey::from_span(&x.span))
+                .is_some_and(|t| matches!(s.infer.resolve(t).strip_self(), Ty::Int))
+        };
+        if is_int(self, lhs) && is_int(self, rhs) {
+            crate::error::warn(crate::error::Warning::new(
+                "`/` on two ints gives a float, so this shows a decimal point",
+                e.span.clone(),
+                "use `a div b` for integer division, or `a.as_float() / b` to keep the float",
+            ));
+        }
+    }
+
     fn record(&mut self, span: &Span, ty: Ty) {
         let key = UseKey::from_span(span);
         self.recorded.push(key.clone());
@@ -4046,6 +4087,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 continue;
             };
             let ty = self.check_expr(e)?;
+            self.warn_int_div_as_text(e);
             let resolved = self.infer.resolve(&ty);
             let stripped = resolved.strip_self();
             if matches!(stripped, Ty::Error) {

@@ -429,7 +429,16 @@ impl RavenError {
     ///   note: Raven has no implicit conversions
     /// ```
     pub fn render(&self, source: &str, color: bool) -> String {
+        self.render_level(source, color, false)
+    }
+
+    fn render_level(&self, source: &str, color: bool, warning: bool) -> String {
         let p = Palette::new(color);
+        let (level, mark) = if warning {
+            ("warning", p.warn)
+        } else {
+            ("error", p.err)
+        };
         let d = self.diagnostic();
         let mut span = self.span().clone();
         // A span inside a `${...}` fragment points into the fragment's own
@@ -450,7 +459,7 @@ impl RavenError {
 
         let mut out = String::new();
         // Headline.
-        out.push_str(&format!("{}error{}: {}\n", p.err, p.reset, d.headline));
+        out.push_str(&format!("{}{}{}: {}\n", mark, level, p.reset, d.headline));
         // Location, with the box arm aligned under the gutter bar.
         out.push_str(&format!(
             "{}{} \u{250c}\u{2500}{} {}\n",
@@ -481,7 +490,7 @@ impl RavenError {
             };
             out.push_str(&format!(
                 "{}{} \u{2502}{} {}{}{}{}{}\n",
-                pad, p.gutter, p.reset, lead, p.err, carets, label, p.reset
+                pad, p.gutter, p.reset, lead, mark, carets, label, p.reset
             ));
         }
 
@@ -533,6 +542,66 @@ impl RavenError {
     }
 }
 
+/// A diagnostic that is reported like an error, labelled `warning:`, but
+/// never stops the build.
+#[derive(Debug, Clone)]
+pub struct Warning(RavenError);
+
+impl Warning {
+    pub fn new(message: impl Into<String>, span: Span, help: impl Into<String>) -> Self {
+        Warning(RavenError::Type(
+            Box::new(TypeError::Custom(message.into())),
+            span,
+            Some(help.into()),
+        ))
+    }
+
+    pub fn span(&self) -> &Span {
+        self.0.span()
+    }
+
+    /// Render like [`RavenError::render`], with a `warning:` headline.
+    pub fn render(&self, source: &str, color: bool) -> String {
+        self.0.render_level(source, color, true)
+    }
+
+    pub fn display(&self, source: &str) -> String {
+        self.render(source, color_for_stderr())
+    }
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+thread_local! {
+    static WARNINGS: std::cell::RefCell<Vec<Warning>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record a warning for the current compilation.
+pub fn warn(w: Warning) {
+    WARNINGS.with(|ws| ws.borrow_mut().push(w));
+}
+
+/// Take the warnings recorded so far, in source order without duplicates.
+pub fn take_warnings() -> Vec<Warning> {
+    let mut ws = WARNINGS.with(|ws| std::mem::take(&mut *ws.borrow_mut()));
+    // A span inside `${...}` is relative to the fragment; order by where the
+    // fragment sits in its file.
+    let key = |w: &Warning| {
+        let s = w.span();
+        match s.interpolation_origin() {
+            Some((file, offset)) => (file, offset),
+            None => (s.file.to_path_buf(), s.start),
+        }
+    };
+    ws.sort_by_key(key);
+    ws.dedup_by(|a, b| a.span() == b.span() && a.to_string() == b.to_string());
+    ws
+}
+
 /// The rendered parts of one error.
 struct Diag {
     /// The `error: <headline>` sentence.
@@ -548,6 +617,7 @@ struct Diag {
 /// ANSI color codes, or empty strings when color is disabled.
 struct Palette {
     err: &'static str,
+    warn: &'static str,
     gutter: &'static str,
     help: &'static str,
     note: &'static str,
@@ -559,6 +629,7 @@ impl Palette {
         if color {
             Palette {
                 err: "\x1b[1;31m",
+                warn: "\x1b[1;33m",
                 gutter: "\x1b[36m",
                 help: "\x1b[1;32m",
                 note: "\x1b[1;36m",
@@ -567,6 +638,7 @@ impl Palette {
         } else {
             Palette {
                 err: "",
+                warn: "",
                 gutter: "",
                 help: "",
                 note: "",
