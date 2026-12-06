@@ -32,7 +32,7 @@ use crate::lexer::Lexer;
 use crate::macros::{collect_macro_table, expand_tokens_hygienic, DefSites};
 use crate::parser::{parse, parse_with_macros};
 
-use super::imports::{FsLoader, GithubPath, SourceLoader};
+use super::imports::{CachingLoader, FsLoader, GithubPath, SourceLoader};
 
 /// The embedded source of one bundled stdlib module, keyed by its module
 /// path under `std/`. A `std/io` import maps to the `"io"` entry. The
@@ -330,7 +330,8 @@ pub fn expand_with_stdlib_ctx(
     // transitively, before computing the bundled set: a local module may
     // itself `import std/...`, and those bundled modules must merge too so
     // the local module's own calls resolve.
-    let mut loader = FsLoader;
+    let mut fs_loader = FsLoader;
+    let mut loader = CachingLoader::new(&mut fs_loader);
     let local_modules = load_local_modules(user, &mut loader, &mut def_sites)?;
     for module_file in &local_modules {
         collect_std_module_imports(module_file, &mut wanted);
@@ -1531,11 +1532,14 @@ fn rewrite_pattern(pat: &mut Pattern, rename: &HashMap<String, String>) {
 
 type TopLevelNames = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
 type NamesCache = HashMap<(PathBuf, u64), Option<std::rc::Rc<TopLevelNames>>>;
+type ParsedCache = HashMap<(PathBuf, u64), Option<std::rc::Rc<File>>>;
 
 thread_local! {
     static BUNDLED: std::cell::RefCell<HashMap<String, File>> =
         std::cell::RefCell::new(HashMap::new());
     static NAMES_CACHE: std::cell::RefCell<NamesCache> =
+        std::cell::RefCell::new(HashMap::new());
+    static PARSED_LOCAL: std::cell::RefCell<ParsedCache> =
         std::cell::RefCell::new(HashMap::new());
 }
 
@@ -1545,6 +1549,24 @@ thread_local! {
 pub fn clear_parse_caches() {
     BUNDLED.with(|c| c.borrow_mut().clear());
     NAMES_CACHE.with(|c| c.borrow_mut().clear());
+    PARSED_LOCAL.with(|c| c.borrow_mut().clear());
+}
+
+/// A local module's source parsed without macro expansion, shared by the
+/// expander's import renames and the resolver's import walk so each file is
+/// parsed once for both. `None` when it does not lex or parse.
+pub(crate) fn parsed_local_module(source: &str, path: &Path) -> Option<std::rc::Rc<File>> {
+    // Keyed on the contents, so a file edited in place between two compiles
+    // in one process is parsed again.
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    let key = (path.to_path_buf(), hasher.finish());
+    if let Some(hit) = PARSED_LOCAL.with(|c| c.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let file = parse_loaded(source, path).map(std::rc::Rc::new);
+    PARSED_LOCAL.with(|c| c.borrow_mut().insert(key, file.clone()));
+    file
 }
 
 /// The function, type, and global names a local module declares, parsed once
@@ -1558,7 +1580,7 @@ fn module_top_level_names(source: &str, path: &Path) -> Option<std::rc::Rc<TopLe
     if let Some(hit) = NAMES_CACHE.with(|c| c.borrow().get(&key).cloned()) {
         return hit;
     }
-    let names = parse_loaded(source, path).map(|f| {
+    let names = parsed_local_module(source, path).map(|f| {
         std::rc::Rc::new((
             top_level_fn_names(&f),
             top_level_type_names(&f),

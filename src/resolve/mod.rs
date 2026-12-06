@@ -89,10 +89,11 @@ pub fn resolve_file_ctx_all<'a>(
 
     // Pass 1b: resolve imports and merge their bindings into the same
     // module scope.
+    let mut loader = imports::CachingLoader::new(loader);
     imports::resolve_imports_ctx(
         file,
         &mut scope,
-        loader,
+        &mut loader,
         &mut imports_out,
         &mut in_progress,
         ctx,

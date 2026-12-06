@@ -14,7 +14,7 @@
 //! selector list is present) is inserted into the current module
 //! scope.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::ast::{DeclKind, File, Import, ImportSource};
@@ -65,6 +65,35 @@ impl SourceLoader for FsLoader {
             canonical_path,
             source,
         })
+    }
+}
+
+/// Wraps a loader and remembers each `(importing dir, target)` lookup, so a
+/// module reached by many import edges is read from disk once per compile.
+pub struct CachingLoader<'a> {
+    inner: &'a mut dyn SourceLoader,
+    cache: HashMap<PathBuf, Option<LoadedSource>>,
+}
+
+impl<'a> CachingLoader<'a> {
+    pub fn new(inner: &'a mut dyn SourceLoader) -> Self {
+        CachingLoader {
+            inner,
+            cache: HashMap::new(),
+        }
+    }
+}
+
+impl SourceLoader for CachingLoader<'_> {
+    fn load(&mut self, importing: &Path, target: &str) -> Option<LoadedSource> {
+        let parent = importing.parent().unwrap_or_else(|| Path::new("."));
+        let key = parent.join(target);
+        if let Some(hit) = self.cache.get(&key) {
+            return hit.clone();
+        }
+        let loaded = self.inner.load(importing, target);
+        self.cache.insert(key, loaded.clone());
+        loaded
     }
 }
 
@@ -135,12 +164,36 @@ pub fn resolve_imports_ctx(
     in_progress: &mut HashSet<PathBuf>,
     ctx: Option<&super::stdlib::PackageContext>,
 ) -> Result<(), RavenError> {
+    let mut walk = ImportWalk {
+        in_progress,
+        done: HashMap::new(),
+    };
+    resolve_imports_walk(file, scope, loader, out_imports, &mut walk, ctx)
+}
+
+/// Cycle and memo state for one import walk. `in_progress` is the DFS stack
+/// used for cycle detection; `done` holds the exported names of every module
+/// whose imports already resolved, so a module shared by many importers is
+/// parsed and walked once.
+struct ImportWalk<'a> {
+    in_progress: &'a mut HashSet<PathBuf>,
+    done: HashMap<PathBuf, Vec<String>>,
+}
+
+fn resolve_imports_walk(
+    file: &File,
+    scope: &mut ScopeStack,
+    loader: &mut dyn SourceLoader,
+    out_imports: &mut Vec<ResolvedImport>,
+    walk: &mut ImportWalk<'_>,
+    ctx: Option<&super::stdlib::PackageContext>,
+) -> Result<(), RavenError> {
     for decl in &file.items {
         let DeclKind::Import(import) = &decl.kind else {
             continue;
         };
         let id = ImportId(out_imports.len());
-        let mut resolved = resolve_one_import(import, &decl.span, loader, in_progress, id)?;
+        let mut resolved = resolve_one_import(import, &decl.span, loader, walk, id)?;
         resolved.mangled_prefix = import_mangle_prefix(&resolved.target, ctx);
         if let ImportTarget::StdlibModule { segments } = &resolved.target {
             if let Some(m) = segments.first() {
@@ -187,7 +240,7 @@ fn resolve_one_import(
     import: &Import,
     decl_span: &Span,
     loader: &mut dyn SourceLoader,
-    in_progress: &mut HashSet<PathBuf>,
+    walk: &mut ImportWalk<'_>,
     id: ImportId,
 ) -> Result<ResolvedImport, RavenError> {
     match &import.source {
@@ -230,7 +283,7 @@ fn resolve_one_import(
                     span: import.span.clone(),
                 })
             } else if path.starts_with("./") || path.starts_with("../") {
-                resolve_local_import(import, decl_span, path, loader, in_progress, id)
+                resolve_local_import(import, decl_span, path, loader, walk, id)
             } else {
                 Err(RavenError::resolve(
                     ResolveError::UnresolvedImport(path.clone()),
@@ -298,7 +351,7 @@ fn resolve_local_import(
     _decl_span: &Span,
     path: &str,
     loader: &mut dyn SourceLoader,
-    in_progress: &mut HashSet<PathBuf>,
+    walk: &mut ImportWalk<'_>,
     id: ImportId,
 ) -> Result<ResolvedImport, RavenError> {
     let importing_file = (*import.span.file).clone();
@@ -310,51 +363,70 @@ fn resolve_local_import(
         .with_hint("file not found by the source loader")
     })?;
 
-    if in_progress.contains(&loaded.canonical_path) {
+    if walk.in_progress.contains(&loaded.canonical_path) {
         return Err(RavenError::resolve(
             ResolveError::CyclicImport(path.to_string()),
             import.span.clone(),
+        ));
+    }
+    if let Some(names) = walk.done.get(&loaded.canonical_path) {
+        let names = names.clone();
+        return Ok(local_module_import(
+            import,
+            path,
+            id,
+            loaded.canonical_path,
+            names,
         ));
     }
 
     // Lex, parse, and walk the inner file to discover what names it
     // exports. We don't resolve the inner file's bodies here (use sites
     // inside the inner file are not our concern at this pass); we only
-    // need its top level names to populate `module_names`.
-    let tokens = Lexer::new(loaded.source.clone(), loaded.canonical_path.clone())
-        .tokenize()
-        .map_err(|e| {
-            // Surface the underlying lex error with the import span so
-            // the user sees where the import points at.
-            RavenError::resolve(
-                ResolveError::UnresolvedImport(path.to_string()),
-                import.span.clone(),
-            )
-            .with_hint(format!("inner file failed to lex: {}", e))
-        })?;
-    let inner_file = parse(&tokens).map_err(|e| {
-        RavenError::resolve(
-            ResolveError::UnresolvedImport(path.to_string()),
-            import.span.clone(),
-        )
-        .with_hint(format!("inner file failed to parse: {}", e))
-    })?;
+    // need its top level names to populate `module_names`. The parse is
+    // shared with the expander, which parsed the same file for its renames.
+    let inner_file =
+        match super::stdlib::parsed_local_module(&loaded.source, &loaded.canonical_path) {
+            Some(file) => file,
+            None => {
+                let tokens = Lexer::new(loaded.source.clone(), loaded.canonical_path.clone())
+                    .tokenize()
+                    .map_err(|e| {
+                        // Surface the underlying lex error with the import span so
+                        // the user sees where the import points at.
+                        RavenError::resolve(
+                            ResolveError::UnresolvedImport(path.to_string()),
+                            import.span.clone(),
+                        )
+                        .with_hint(format!("inner file failed to lex: {}", e))
+                    })?;
+                let file = parse(&tokens).map_err(|e| {
+                    RavenError::resolve(
+                        ResolveError::UnresolvedImport(path.to_string()),
+                        import.span.clone(),
+                    )
+                    .with_hint(format!("inner file failed to parse: {}", e))
+                })?;
+                std::rc::Rc::new(file)
+            }
+        };
 
-    in_progress.insert(loaded.canonical_path.clone());
+    walk.in_progress.insert(loaded.canonical_path.clone());
 
     // Recursively resolve the inner file's imports too. We don't
     // care about its bindings (it has its own scope), but a transitive
     // cyclic import should surface during this recursion.
     let mut inner_scope = ScopeStack::new();
     let mut inner_imports = Vec::new();
-    let inner_result = resolve_imports(
+    let inner_result = resolve_imports_walk(
         &inner_file,
         &mut inner_scope,
         loader,
         &mut inner_imports,
-        in_progress,
+        walk,
+        None,
     );
-    in_progress.remove(&loaded.canonical_path);
+    walk.in_progress.remove(&loaded.canonical_path);
     inner_result?;
 
     // Collect inner top level names so callers can ask the module what
@@ -385,17 +457,35 @@ fn resolve_local_import(
         }
     }
 
-    Ok(ResolvedImport {
+    walk.done
+        .insert(loaded.canonical_path.clone(), module_names.clone());
+    Ok(local_module_import(
+        import,
+        path,
+        id,
+        loaded.canonical_path,
+        module_names,
+    ))
+}
+
+fn local_module_import(
+    import: &Import,
+    path: &str,
+    id: ImportId,
+    canonical_path: PathBuf,
+    module_names: Vec<String>,
+) -> ResolvedImport {
+    ResolvedImport {
         id,
         path: path.to_string(),
         target: ImportTarget::LocalModule {
-            canonical_path: loaded.canonical_path,
+            canonical_path,
             module_names,
         },
         mangled_prefix: None,
         externs: Vec::new(),
         span: import.span.clone(),
-    })
+    }
 }
 
 /// A function that namespaces a bare selector name to the symbol the
@@ -731,6 +821,70 @@ mod tests {
             RavenError::Resolve(ResolveError::CyclicImport(_), _, _) => {}
             other => panic!("expected CyclicImport, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn shared_dependency_is_walked_once() {
+        struct Counting {
+            inner: MapLoader,
+            loads: HashMap<String, usize>,
+        }
+        impl SourceLoader for Counting {
+            fn load(&mut self, importing: &Path, target: &str) -> Option<LoadedSource> {
+                *self.loads.entry(target.to_string()).or_default() += 1;
+                self.inner.load(importing, target)
+            }
+        }
+        let file = parse_src("import \"./a\"\nimport \"./b\"\n", "main.rv");
+        let mut inner = MapLoader::default();
+        inner.add("./a", "a.rv", "import \"./c\"\nfun fa() {}\n");
+        inner.add("./b", "b.rv", "import \"./c\"\nfun fb() {}\n");
+        inner.add("./c", "c.rv", "import \"./d\"\nfun fc() {}\n");
+        inner.add("./d", "d.rv", "fun fd() {}\n");
+        let mut loader = Counting {
+            inner,
+            loads: HashMap::new(),
+        };
+        let mut scope = ScopeStack::new();
+        let mut imports = Vec::new();
+        let mut in_progress = HashSet::new();
+        resolve_imports(
+            &file,
+            &mut scope,
+            &mut loader,
+            &mut imports,
+            &mut in_progress,
+        )
+        .expect("ok");
+        assert_eq!(imports.len(), 2);
+        assert_eq!(loader.loads["./c"], 2);
+        assert_eq!(loader.loads["./d"], 1);
+    }
+
+    #[test]
+    fn caching_loader_reads_each_target_once() {
+        struct Counting(usize);
+        impl SourceLoader for Counting {
+            fn load(&mut self, _importing: &Path, target: &str) -> Option<LoadedSource> {
+                self.0 += 1;
+                Some(LoadedSource {
+                    canonical_path: PathBuf::from(target),
+                    source: String::new(),
+                })
+            }
+        }
+        let mut inner = Counting(0);
+        let mut loader = CachingLoader::new(&mut inner);
+        for _ in 0..3 {
+            loader
+                .load(Path::new("dir/main.rv"), "./x")
+                .expect("loaded");
+        }
+        loader
+            .load(Path::new("other/main.rv"), "./x")
+            .expect("loaded");
+        drop(loader);
+        assert_eq!(inner.0, 2);
     }
 
     #[test]
