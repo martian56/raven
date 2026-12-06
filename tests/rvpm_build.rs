@@ -312,6 +312,7 @@ fn rvpm(project_dir: &Path, cache: &Path, args: &[String]) -> std::process::Outp
         .args(args)
         .current_dir(project_dir)
         .env("RVPM_CACHE_DIR", cache)
+        .env("RVPM_OFFLINE", "1")
         .output()
         .expect("run rvpm")
 }
