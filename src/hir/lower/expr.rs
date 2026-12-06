@@ -126,6 +126,38 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
         ExprKind::SelfLower => HirExprKind::SelfValue,
         ExprKind::SelfUpper => HirExprKind::Ident("Self".into()),
         ExprKind::Ident { name, .. } if name == "None" => HirExprKind::NoneCtor,
+        ExprKind::Ident { name, .. }
+            if matches!(name.as_str(), "Some" | "Ok" | "Err")
+                && cx.is_unbound_builtin(&expr.span) =>
+        {
+            let Ty::Function { params, ret } = &ty else {
+                return Err(super::ty_error(
+                    "internal error: built-in constructor value without a function type",
+                    &span,
+                ));
+            };
+            let arg = cx.fresh("ctor_arg");
+            let arg_ty = params.first().cloned().unwrap_or(Ty::Error);
+            let inner = Box::new(make_expr(
+                HirExprKind::Ident(arg.clone()),
+                arg_ty.clone(),
+                span.clone(),
+            ));
+            let create = make_expr(
+                match name.as_str() {
+                    "Some" => HirExprKind::SomeCtor(inner),
+                    "Ok" => HirExprKind::OkCtor(inner),
+                    _ => HirExprKind::ErrCtor(inner),
+                },
+                (**ret).clone(),
+                span.clone(),
+            );
+            HirExprKind::Lambda {
+                params: vec![(arg, arg_ty, span.clone())],
+                ret: (**ret).clone(),
+                body: block_of_tail(create),
+            }
+        }
         ExprKind::Ident { name, .. } => {
             // A reference to a mutable module-level `let` reads its global
             // data slot.
@@ -536,10 +568,33 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                     args: lowered,
                 }
             } else {
-                let r = lower_expr(receiver, &Ty::Error, cx)?;
+                let mut r = lower_expr(receiver, &Ty::Error, cx)?;
                 let mut lowered = Vec::with_capacity(args.len());
                 for a in args {
                     lowered.push(lower_expr(a, &Ty::Error, cx)?);
+                }
+                // `2 ** 0.5` and `2.0 ** 3`: promote the int side to float.
+                if name == "pow" && lowered.len() == 1 {
+                    let to_float = |e: HirExpr| {
+                        let span = e.span.clone();
+                        make_expr(
+                            HirExprKind::MethodCall {
+                                receiver: Box::new(e),
+                                name: "to_float".into(),
+                                args: Vec::new(),
+                            },
+                            Ty::Float,
+                            span,
+                        )
+                    };
+                    match (r.ty.strip_self(), lowered[0].ty.strip_self()) {
+                        (Ty::Int, Ty::Float) => r = to_float(r),
+                        (Ty::Float, Ty::Int) => {
+                            let a = lowered.pop().expect("one argument");
+                            lowered.push(to_float(a));
+                        }
+                        _ => {}
+                    }
                 }
                 HirExprKind::MethodCall {
                     receiver: Box::new(r),

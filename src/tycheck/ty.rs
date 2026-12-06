@@ -237,6 +237,17 @@ impl Ty {
             _ => false,
         }
     }
+
+    /// True if a `dyn Trait` appears anywhere inside this type.
+    pub fn has_dyn(&self) -> bool {
+        match self {
+            Ty::Dyn { .. } => true,
+            Ty::Option(t) | Ty::List(t) | Ty::SelfTy(t) => t.has_dyn(),
+            Ty::Result(a, b) => a.has_dyn() || b.has_dyn(),
+            Ty::Struct { args, .. } | Ty::Enum { args, .. } => args.iter().any(|t| t.has_dyn()),
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Ty {

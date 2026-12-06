@@ -1,0 +1,51 @@
+trait Shape {
+    fun area(self) -> float
+}
+
+class Sq: Shape {
+    s: float
+
+    fun area(self) -> float = self.s * self.s
+}
+
+class Circ: Shape {
+    r: float
+
+    fun area(self) -> float = 3.0 * self.r * self.r
+}
+
+fun pick(big: bool) -> Option[dyn Shape] {
+    if big {
+        return Some(Sq(s: 5.0))
+    }
+    return None
+}
+
+fun main() {
+    let big = 9007199254740993
+    let f = 9007199254740992.0
+    print(big == f, big > f, f < big, f == big, big != f, big >= f, big <= f)
+    let m = 9223372036854775807
+    print(m == 9223372036854775808.0, m < 9223372036854775808.0, 9223372036854775808.0 > m)
+    let nan = 0.0 / 0.0
+    print(1 < nan, 1 == nan, 1 != nan, 3 < 3.5, 3 == 3.0, -2 > -2.5, 4 >= 4.0)
+    print(2 ** 0.5)
+    print(2.0 ** 3)
+    let n = 9
+    print(n ** 0.5, n ** 2, 1.5 ** 2.0)
+    let opts = [1, 2].map(Some)
+    let oks: list[Result[int, str]] = [3].map(Ok)
+    let errs: list[Result[int, str]] = ["bad"].map(Err)
+    print(opts, oks, errs)
+    let mk = Some
+    print(mk("x"))
+    let o: Option[dyn Shape] = Some(Sq(s: 3.0))
+    let t: (dyn Shape, int) = (Circ(r: 2.0), 1)
+    let d: dict[str, dyn Shape] = {"a": Sq(s: 2.0), "b": Circ(r: 1.0)}
+    print(o.unwrap().area(), d["b"].area(), d["a"].area())
+    let (s0, k) = t
+    print(s0.area(), k)
+    print(pick(true).unwrap().area())
+    let r: Result[dyn Shape, str] = Ok(Circ(r: 1.0))
+    print(r.unwrap().area())
+}
