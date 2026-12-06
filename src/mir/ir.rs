@@ -373,6 +373,26 @@ pub enum MirStatement {
     StorageLive(MirLocal),
     StorageDead(MirLocal),
     Nop,
+    /// The source line the following statements come from. Emits no code;
+    /// the back end tags instructions with it so a panic can say where it
+    /// happened.
+    Loc(MirLoc),
+}
+
+/// A source position carried by [`MirStatement::Loc`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirLoc {
+    pub file: std::sync::Arc<std::path::PathBuf>,
+    pub line: u32,
+    /// The function the line is in, as shown in a backtrace.
+    pub func: std::sync::Arc<str>,
+}
+
+impl MirLoc {
+    /// True for code from the standard library bundled into the compiler.
+    pub fn is_bundled(&self) -> bool {
+        self.file.starts_with("<bundled>")
+    }
 }
 
 /// The terminator that closes a basic block.

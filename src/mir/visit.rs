@@ -82,7 +82,10 @@ macro_rules! operand_visitors {
                 }
                 MirStatement::PtrFree { addr } => f(addr),
                 MirStatement::StoreGlobal { value, .. } => f(value),
-                MirStatement::StorageLive(_) | MirStatement::StorageDead(_) | MirStatement::Nop => {}
+                MirStatement::StorageLive(_)
+                | MirStatement::StorageDead(_)
+                | MirStatement::Nop
+                | MirStatement::Loc(_) => {}
             }
         }
 
