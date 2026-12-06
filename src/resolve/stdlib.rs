@@ -1491,14 +1491,18 @@ fn rewrite_pattern(pat: &mut Pattern, rename: &HashMap<String, String>) {
 type TopLevelNames = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
 
 thread_local! {
-    static NAMES_CACHE: std::cell::RefCell<HashMap<(PathBuf, usize), Option<std::rc::Rc<TopLevelNames>>>> =
+    static NAMES_CACHE: std::cell::RefCell<HashMap<(PathBuf, u64), Option<std::rc::Rc<TopLevelNames>>>> =
         std::cell::RefCell::new(HashMap::new());
 }
 
 /// The function, type, and global names a local module declares, parsed once
 /// per file however many modules import it.
 fn module_top_level_names(source: &str, path: &Path) -> Option<std::rc::Rc<TopLevelNames>> {
-    let key = (path.to_path_buf(), source.len());
+    // Keyed on the contents, so a file edited in place between two compiles
+    // in one process is parsed again.
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    let key = (path.to_path_buf(), hasher.finish());
     if let Some(hit) = NAMES_CACHE.with(|c| c.borrow().get(&key).cloned()) {
         return hit;
     }
