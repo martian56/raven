@@ -10,10 +10,11 @@ output, then tests a library and wires the whole thing into CI.
 
 ## Step 1: a project with something to test
 
-Start a package and put a function worth testing in it:
+Start a package in a new `calc` folder and put a function worth testing in it
+(`rvpm init` would scaffold into the current folder instead):
 
 ```bash
-rvpm init calc
+rvpm new calc
 cd calc
 ```
 

@@ -129,6 +129,17 @@ rvpm run
 `.exe` extension on Windows), then runs it and forwards any arguments
 after `run` to your program. Use `rvpm build` to compile without running.
 
-Continue with the [language reference](language-reference.md) for every
-construct, the [standard library](standard-library.md) for the bundled
-modules, and the [rvpm guide](rvpm.md) for dependencies and the lock file.
+## Next steps
+
+- Coming from Python? [Raven for Python developers](python.md) lists the
+  differences you will hit first.
+- [A guestbook HTTP server](tutorials/http-server.md): `rvpm new`, paste the
+  first step's code into `src/main.rv`, and `rvpm run` serves a page in under
+  a minute.
+- [Testing your code](tutorials/testing.md) covers `rvpm test` and
+  assertions.
+- [Editor setup](editor.md) installs the VS Code extension.
+
+The [language reference](language-reference.md) covers every construct, the
+[standard library](standard-library.md) the bundled modules, and the
+[rvpm guide](rvpm.md) dependencies and the lock file.

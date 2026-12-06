@@ -1,0 +1,164 @@
+# Raven for Python developers
+
+Raven reads like Python with braces, so most Python habits carry over. This
+page lists what is different, in the order you are likely to hit it. Each
+row describes Raven as it is today; the [language reference](language-reference.md)
+has the full rules.
+
+## At a glance
+
+| Python | Raven | Notes |
+| --- | --- | --- |
+| `def add(a, b):` | `fun add(a: int, b: int) -> int {` | Parameter types are required; the return type is required when there is a value. |
+| indentation blocks | `{ }` blocks | Newlines still end statements; `;` is optional. |
+| `x = 1` | `let x = 1` / `var x = 1` | `let` cannot be reassigned, `var` can. Types are inferred. |
+| `True`, `False`, `None` | `true`, `false`, `None` | `None` is an `Option` value, not a universal null. |
+| `f"total {n}"` | `"total ${n}"` | Every string interpolates; format specs work: `"${x:.2}"`. |
+| `"%d" % n`, `str.format` | `"${n}"` | There is no `%` formatting. |
+| `7 / 2` is `3.5` | `7 / 2` is `3.5` | Same as Python 3. The compiler warns when `int / int` is only printed. |
+| `7 // 2` | `7 div 2` | `//` starts a comment in Raven. |
+| `if xs:` | `if len(xs) > 0 {` | Conditions must be `bool`; there is no truthiness. |
+| `and`, `or`, `not`, `in` | the same | `x not in xs` works too. |
+| `a if c else b` | the same | |
+| `lambda x: x + 1` | `x => x + 1` | Block bodies: `(x: int) => { return x + 1 }`. |
+| `f(x, key=1)` | `f(x, key: 1)` | Named arguments use `:`. Defaults work as in Python. |
+| `xs[1:3]` | `xs[1..3]` | Ranges are `a..b` (exclusive) and `a..=b`; `range(n)` also works. |
+| `for i, x in enumerate(xs):` | `for i, x in xs.enumerate() {` | Comprehensions are the same: `[x * 2 for x in xs if x > 0]`. |
+| `import math` | `import std.math` | The standard library lives under `std`. |
+| `from .models import User` | `from "./models" import User` | Local files are quoted paths. |
+| `pip install`, `venv` | `rvpm add`, `rv.toml` | Dependencies are git tags; see [rvpm](rvpm.md). |
+| `pytest` | `rvpm test` | `test_*` functions in `*_test.rv` files. |
+| `threading`, `asyncio` | `spawn`, channels | Goroutines run in parallel on every core. |
+
+## Types
+
+Every value has a type known at compile time. Locals are inferred, so most
+code only writes types on function signatures and class fields:
+
+```rust
+fun average(xs: list[float]) -> float {
+    var total = 0.0
+    for x in xs {
+        total += x
+    }
+    return total / float(len(xs))
+}
+
+fun main() {
+    let scores = [3.5, 4.0, 5.0]
+    print("average ${average(scores):.2}")
+}
+```
+
+The built-in collection types are `list[T]`, `dict[K, V]`, `set[T]` and
+tuples. An empty literal needs its element type from somewhere: a pushed
+value, an annotation, or the function it is passed to.
+
+`int` and `float` mix the way Python mixes them in arithmetic (`1 + 2.5` is
+`3.5`), but a parameter or variable of type `int` will not accept a `float`.
+Convert with `int(x)`, `float(x)` and `str(x)`.
+
+## Classes
+
+Fields are declared in the class body, with optional defaults. There is no
+`__init__`: the class is constructed by field, positionally or by name.
+Methods take `self` explicitly; a method without `self` is static.
+
+```rust
+class Account {
+    owner: str
+    balance: float = 0.0
+
+    fun deposit(self, amount: float) {
+        self.balance += amount
+    }
+
+    fun empty(owner: str) -> Account = Account(owner: owner)
+}
+
+fun main() {
+    let a = Account("ann", 10.0)
+    a.deposit(5.0)
+    let b = Account.empty("bob")
+    print("${a.owner} ${a.balance} ${b.balance}")
+}
+```
+
+Classes print and compare with `==` automatically when their fields
+can. Operators come from methods with plain names: `add` for `+`, `index`
+for `x[i]`, `equals` for `==`, `lt` for `<`. Shared behavior across types
+goes through traits (`trait Shape { fun area(self) -> float }`). Check the
+language reference for the current state of class inheritance.
+
+## Errors: Result instead of exceptions
+
+A function that can fail returns `Result[T, E]` (`Ok(value)` or
+`Err(error)`), and a value that may be missing is `Option[T]` (`Some(value)`
+or `None`). `?` returns early with the error, which covers most uses of
+`try`/`raise`:
+
+```rust
+fun parse_port(text: str) -> Result[int, Error] {
+    let n = text.parse_int().ok_or(error("not a number: ${text}"))?
+    if n < 1 or n > 65535 {
+        return Err(error("port out of range: ${n}"))
+    }
+    return Ok(n)
+}
+
+fun main() {
+    match parse_port("80x") {
+        case Ok(port) { print("port ${port}") }
+        case Err(e) { print("bad port: ${e}") }
+    }
+}
+```
+
+Bugs that Python reports as `IndexError`, `KeyError` or `ZeroDivisionError`
+are panics in Raven: the program stops and prints the message with the line
+it came from. Use `d.get(k)` (an `Option`) instead of `d[k]` when a key may
+be missing. The Debugging page shows the output and how to
+get a backtrace.
+
+## Concurrency: goroutines instead of threads
+
+`spawn` starts a goroutine. Goroutines are cheap (start thousands), run in
+parallel on every core, and talk through channels. There is no global
+interpreter lock and no `async`/`await`: a blocking call only blocks its own
+goroutine.
+
+```rust
+from std.sync import channel
+
+fun main() {
+    let results: Channel[int] = channel()
+    for i in 1..=3 {
+        spawn {
+            results.send(i * i)
+        }
+    }
+    var total = 0
+    for _ in 0..3 {
+        total += results.recv()
+    }
+    print(total) // 14
+}
+```
+
+Lists and dicts shared between goroutines are memory-safe but not
+synchronized; guard shared state with a `Mutex` from `std.sync`, or pass
+values through channels.
+
+## Projects and tools
+
+| Task | Python | Raven |
+| --- | --- | --- |
+| Run a file | `python app.py` | `raven run app.rv` |
+| New project | `mkdir`, `venv` | `rvpm new app` |
+| Add a dependency | `pip install x` | `rvpm add github.com/user/x` |
+| Run tests | `pytest` | `rvpm test` |
+| Format | `black` | `raven fmt --write file.rv` or `rvpm fmt` |
+| Type check | `mypy` | `raven check file.rv` (also part of every build) |
+
+A Raven program compiles to a native executable: `raven build app.rv -o app`
+or `rvpm build` makes one you can copy to another machine of the same OS.

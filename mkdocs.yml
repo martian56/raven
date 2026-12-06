@@ -86,6 +86,8 @@ nav:
   - Home: index.md
   - Getting Started: guide/getting-started.md
   - Language Reference: guide/language-reference.md
+  - Raven for Python developers: guide/python.md
+  - Editor setup: guide/editor.md
   - Tutorials:
     - Word-frequency counter: guide/tutorials/word-frequency.md
     - Modeling data with structs and enums: guide/tutorials/task-tracker.md
