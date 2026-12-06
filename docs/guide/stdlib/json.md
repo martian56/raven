@@ -216,7 +216,12 @@ shorthands where they exist and `\u00XX` otherwise, and every other byte
 passes through unchanged.
 
 A whole-number `float` renders the way the runtime prints it, so `1.0`
-serializes as `1` and `0.15` serializes as `0.15`.
+serializes as `1` and `0.15` serializes as `0.15`. JSON has no NaN or
+infinity, so `NaN`, `inf`, and `-inf` serialize as `null`.
+
+A `JsonValue` also implements `ToString` (the compact text, so `print(v)`
+shows JSON) and `Eq` (structural, with objects compared by key whatever the
+order).
 
 ```rust
 from std.json import parse, stringify
@@ -312,9 +317,27 @@ trait FromJson {
 ```
 
 `to_json` is an ordinary `self` method; `from_json` is an associated
-function called as `Point.from_json(j)`. Built-in impls cover `int`, `float`,
-`bool`, `str`, `list[T]`, `Option[T]`, `dict[str, T]` (a JSON object), and
-`JsonValue` itself, so field recursion bottoms out.
+function called as `Point.from_json(j)`. Built-in impls cover these types, so
+field recursion bottoms out:
+
+| Type | JSON form |
+|---|---|
+| `int`, `float` | number |
+| `bool` | `true` or `false` |
+| `str` | string |
+| `char` | one-character string |
+| `list[T]`, `set[T]` | array |
+| tuples up to six items | array of the items |
+| `Option[T]` | `null` or the inner value |
+| `Result[T, E]` | `{"tag": "Ok", "values": [v]}` or `{"tag": "Err", "values": [e]}`, the shape of a derived enum |
+| `dict[str, T]` | object |
+| `dict[int, T]` | object whose keys are the decimal ints |
+| `Error` | `{"kind": ..., "message": ...}` |
+| `JsonValue` | itself |
+| `Uuid`, `Url` (`std.uuid`, `std.url`) | string |
+| `DateTime` (`std.time`) | RFC 3339 string with its offset |
+| `Duration` (`std.time`) | number of nanoseconds |
+
 An `int` round-trips through `float` (JSON has one number type) and loses
 precision beyond 2^53; a number decodes back to `int` by truncation toward
 zero.

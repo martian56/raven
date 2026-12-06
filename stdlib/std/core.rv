@@ -886,6 +886,87 @@ impl Hash for char {
     fun hash(self) -> int = self.to_string().hash()
 }
 
+// ----- Hash and Ord for the built-in generic types -----
+//
+// `None` sorts before any `Some`, `Ok` before any `Err`, and lists compare
+// item by item, a shorter prefix first.
+
+impl[T: Hash] Hash for Option[T] {
+    fun hash(self) -> int = match self {
+        case Some(v) { v.hash() * 31 + 1 }
+        case None { 0 }
+    }
+}
+
+impl[T: Hash, E: Hash] Hash for Result[T, E] {
+    fun hash(self) -> int = match self {
+        case Ok(v) { v.hash() * 31 + 1 }
+        case Err(e) { e.hash() * 31 + 2 }
+    }
+}
+
+impl[T: Hash] Hash for list[T] {
+    fun hash(self) -> int {
+        var h = 17
+        for x in self {
+            h = h * 31 + x.hash()
+        }
+        return h
+    }
+}
+
+impl[T: Ord] Ord for Option[T] {
+    fun compare(self, other: Option[T]) -> int {
+        return match self {
+            case Some(a) {
+                match other {
+                    case Some(b) { a.compare(b) }
+                    case None { 1 }
+                }
+            }
+            case None {
+                match other {
+                    case Some(_) { -1 }
+                    case None { 0 }
+                }
+            }
+        }
+    }
+}
+
+impl[T: Ord, E: Ord] Ord for Result[T, E] {
+    fun compare(self, other: Result[T, E]) -> int {
+        return match self {
+            case Ok(a) {
+                match other {
+                    case Ok(b) { a.compare(b) }
+                    case Err(_) { -1 }
+                }
+            }
+            case Err(a) {
+                match other {
+                    case Ok(_) { 1 }
+                    case Err(b) { a.compare(b) }
+                }
+            }
+        }
+    }
+}
+
+impl[T: Ord] Ord for list[T] {
+    fun compare(self, other: list[T]) -> int {
+        var i = 0
+        while i < self.len() and i < other.len() {
+            let c = self[i].compare(other[i])
+            if c != 0 {
+                return c
+            }
+            i += 1
+        }
+        return self.len().compare(other.len())
+    }
+}
+
 // ----- ToString for the built-in generic types -----
 
 impl[T: ToString] ToString for list[T] {

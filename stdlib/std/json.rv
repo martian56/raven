@@ -13,6 +13,7 @@ extern "C" {
     fun raven_float_to_int(x: float) -> int
     fun raven_json_number(x: float) -> str
     fun raven_json_quote(s: str) -> str
+    fun raven_str_first_char(s: str) -> char
 }
 
 // The JSON value tree. Construct variants with the qualified form
@@ -1134,5 +1135,222 @@ impl ToJson for JsonValue {
 impl FromJson for JsonValue {
     fun from_json(j: JsonValue) -> Result[JsonValue, Error] {
         return Ok(j)
+    }
+}
+
+// A JsonValue prints as compact JSON text.
+impl ToString for JsonValue {
+    fun to_string(self) -> str = stringify(self)
+}
+
+// A one-character string.
+impl ToJson for char {
+    fun to_json(self) -> JsonValue = JsonValue.Str(self.to_string())
+}
+
+impl FromJson for char {
+    fun from_json(j: JsonValue) -> Result[char, Error] {
+        return match j {
+            case Str(s) {
+                let cs = s.chars()
+                Ok(raven_str_first_char(s)) if cs.len() == 1 else Err(json_error("expected a one-character string"))
+            }
+            case _ { Err(json_error("expected a one-character string")) }
+        }
+    }
+}
+
+// A set is an array, in the set's iteration order.
+impl[T: Eq + Hash + ToJson] ToJson for set[T] {
+    fun to_json(self) -> JsonValue = self.to_list().to_json()
+}
+
+impl[T: Eq + Hash + FromJson] FromJson for set[T] {
+    fun from_json(j: JsonValue) -> Result[set[T], Error] {
+        let items: list[T] = list_from_json(j)?
+        let out: set[T] = set()
+        for x in items {
+            out.add(x)
+        }
+        return Ok(out)
+    }
+}
+
+// `{"tag": "Ok", "values": [v]}`, the same shape as a derived enum.
+impl[T: ToJson, E: ToJson] ToJson for Result[T, E] {
+    fun to_json(self) -> JsonValue = match self {
+        case Ok(v) { _tagged("Ok", v.to_json()) }
+        case Err(e) { _tagged("Err", e.to_json()) }
+    }
+}
+
+impl[T: FromJson, E: FromJson] FromJson for Result[T, E] {
+    fun from_json(j: JsonValue) -> Result[Result[T, E], Error] {
+        let tag: str = from_json_value(json_field(j, "tag")?)?
+        let vals = json_field(j, "values")?
+        if value_length(vals) != 1 {
+            return Err(json_error("expected one value for ".concat(tag)))
+        }
+        let v = array_at(vals, 0).unwrap()
+        if tag == "Ok" {
+            let ok: T = from_json_value(v)?
+            return Ok(Ok(ok))
+        }
+        if tag == "Err" {
+            let err: E = from_json_value(v)?
+            return Ok(Err(err))
+        }
+        return Err(json_error("unknown tag ".concat(tag)))
+    }
+}
+
+fun _tagged(tag: str, value: JsonValue) -> JsonValue {
+    let m: dict[str, JsonValue] = {}
+    m["tag"] = JsonValue.Str(tag)
+    m["values"] = JsonValue.Array([value])
+    return JsonValue.Object(m)
+}
+
+// An object whose keys are the decimal ints.
+impl[T: ToJson] ToJson for dict[int, T] {
+    fun to_json(self) -> JsonValue {
+        let out: dict[str, JsonValue] = {}
+        for (k, v) in self {
+            out["${k}"] = v.to_json()
+        }
+        return JsonValue.Object(out)
+    }
+}
+
+impl[T: FromJson] FromJson for dict[int, T] {
+    fun from_json(j: JsonValue) -> Result[dict[int, T], Error] {
+        let fields: dict[str, T] = dict_from_json(j)?
+        var out: dict[int, T] = {}
+        for (k, v) in fields {
+            match k.parse_int() {
+                case Some(n) {
+                    out[n] = v
+                }
+                case None {
+                    return Err(json_error("expected an integer key, got ".concat(k)))
+                }
+            }
+        }
+        return Ok(out)
+    }
+}
+
+// `{"kind": ..., "message": ...}`.
+impl ToJson for Error {
+    fun to_json(self) -> JsonValue {
+        let m: dict[str, JsonValue] = {}
+        m["kind"] = JsonValue.Str(self.kind)
+        m["message"] = JsonValue.Str(self.message)
+        return JsonValue.Object(m)
+    }
+}
+
+impl FromJson for Error {
+    fun from_json(j: JsonValue) -> Result[Error, Error] {
+        let kind: str = from_json_value(json_field(j, "kind")?)?
+        let message: str = from_json_value(json_field(j, "message")?)?
+        return Ok(Error(kind: kind, message: message))
+    }
+}
+
+// Tuples are arrays of their items.
+fun _tuple_items(j: JsonValue, n: int) -> Result[list[JsonValue], Error] {
+    return match j {
+        case Array(items) { Ok(items) if items.len() == n else Err(json_error("expected an array of ${n} items")) }
+        case _ { Err(json_error("expected an array")) }
+    }
+}
+impl[A: ToJson, B: ToJson] ToJson for (A, B) {
+    fun to_json(self) -> JsonValue = JsonValue.Array([self.0.to_json(), self.1.to_json()])
+}
+
+impl[A: FromJson, B: FromJson] FromJson for (A, B) {
+    fun from_json(j: JsonValue) -> Result[(A, B), Error] {
+        let items = _tuple_items(j, 2)?
+        let v0: A = from_json_value(items[0])?
+        let v1: B = from_json_value(items[1])?
+        return Ok((v0, v1))
+    }
+}
+
+impl[A: ToJson, B: ToJson, C: ToJson] ToJson for (A, B, C) {
+    fun to_json(self) -> JsonValue = JsonValue.Array(
+        [self.0.to_json(), self.1.to_json(), self.2.to_json()],
+    )
+}
+
+impl[A: FromJson, B: FromJson, C: FromJson] FromJson for (A, B, C) {
+    fun from_json(j: JsonValue) -> Result[(A, B, C), Error] {
+        let items = _tuple_items(j, 3)?
+        let v0: A = from_json_value(items[0])?
+        let v1: B = from_json_value(items[1])?
+        let v2: C = from_json_value(items[2])?
+        return Ok((v0, v1, v2))
+    }
+}
+
+impl[A: ToJson, B: ToJson, C: ToJson, D: ToJson] ToJson for (A, B, C, D) {
+    fun to_json(self) -> JsonValue = JsonValue.Array(
+        [self.0.to_json(), self.1.to_json(), self.2.to_json(), self.3.to_json()],
+    )
+}
+
+impl[A: FromJson, B: FromJson, C: FromJson, D: FromJson] FromJson for (A, B, C, D) {
+    fun from_json(j: JsonValue) -> Result[(A, B, C, D), Error] {
+        let items = _tuple_items(j, 4)?
+        let v0: A = from_json_value(items[0])?
+        let v1: B = from_json_value(items[1])?
+        let v2: C = from_json_value(items[2])?
+        let v3: D = from_json_value(items[3])?
+        return Ok((v0, v1, v2, v3))
+    }
+}
+
+impl[A: ToJson, B: ToJson, C: ToJson, D: ToJson, E: ToJson] ToJson for (A, B, C, D, E) {
+    fun to_json(self) -> JsonValue = JsonValue.Array(
+        [self.0.to_json(), self.1.to_json(), self.2.to_json(), self.3.to_json(), self.4.to_json()],
+    )
+}
+
+impl[A: FromJson, B: FromJson, C: FromJson, D: FromJson, E: FromJson] FromJson for (A, B, C, D, E) {
+    fun from_json(j: JsonValue) -> Result[(A, B, C, D, E), Error] {
+        let items = _tuple_items(j, 5)?
+        let v0: A = from_json_value(items[0])?
+        let v1: B = from_json_value(items[1])?
+        let v2: C = from_json_value(items[2])?
+        let v3: D = from_json_value(items[3])?
+        let v4: E = from_json_value(items[4])?
+        return Ok((v0, v1, v2, v3, v4))
+    }
+}
+
+impl[A: ToJson, B: ToJson, C: ToJson, D: ToJson, E: ToJson, F: ToJson] ToJson for (A, B, C, D, E, F) {
+    fun to_json(self) -> JsonValue = JsonValue.Array(
+        [
+            self.0.to_json(),
+            self.1.to_json(),
+            self.2.to_json(),
+            self.3.to_json(),
+            self.4.to_json(),
+            self.5.to_json(),
+        ],
+    )
+}
+
+impl[A: FromJson, B: FromJson, C: FromJson, D: FromJson, E: FromJson, F: FromJson] FromJson for (A, B, C, D, E, F) {
+    fun from_json(j: JsonValue) -> Result[(A, B, C, D, E, F), Error] {
+        let items = _tuple_items(j, 6)?
+        let v0: A = from_json_value(items[0])?
+        let v1: B = from_json_value(items[1])?
+        let v2: C = from_json_value(items[2])?
+        let v3: D = from_json_value(items[3])?
+        let v4: E = from_json_value(items[4])?
+        let v5: F = from_json_value(items[5])?
+        return Ok((v0, v1, v2, v3, v4, v5))
     }
 }

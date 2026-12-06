@@ -183,7 +183,9 @@ If the inner error was `no such file`, the caller now sees
 
 The display form: the bare `message` when the kind is empty, otherwise
 `kind + ": " + message`. This comes from the `ToString` impl, so `print(e)`
-uses it too.
+uses it too. Two errors are `==` when kind and message match, an `Error` is
+hashable, and it converts to and from JSON as
+`{"kind": ..., "message": ...}`.
 
 ```rust
 from std.error import error, error_kind, is_ok, is_err, unwrap_or, ok, err

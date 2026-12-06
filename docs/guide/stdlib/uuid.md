@@ -45,3 +45,6 @@ fun main() {
 | `is_nil()` | whether it is the all-zero id |
 | `timestamp_millis() -> Result[int, Error]` | when a v7 id was made; an error for any other version or variant |
 | `bytes()` | the 16 raw bytes |
+
+A `Uuid` is `==`, ordered, and hashable, so it works as a dict key, and it
+implements `ToJson` and `FromJson` as its string form.

@@ -33,6 +33,9 @@ an error of kind `"url"`.
 | `redacted()` | the URL text with the password replaced, safe to log |
 | `to_string()` | the URL text |
 
+Two `Url`s are `==` when every part matches, a `Url` can be a dict key, and
+it implements `ToJson` and `FromJson` as its string form.
+
 ```rust
 import std.url
 

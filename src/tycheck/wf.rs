@@ -158,9 +158,31 @@ fn check_arg_bound(env: &TypeEnv, arg: &Ty, bound: &str, span: &Span) -> Result<
         },
         span.clone(),
     )
-    .with_hint(format!(
-        "`{ty_name}` must implement `{bound}` to be used here; add `@derive({bound})` to its definition, or write an `impl {bound} for {ty_name}`"
-    )))
+    .with_hint(missing_impl_hint(arg, bound)))
+}
+
+/// The hint for a type that lacks a trait impl. A built-in type cannot take
+/// a `@derive`, so it gets a hint about its items instead.
+pub(crate) fn missing_impl_hint(ty: &Ty, trait_name: &str) -> String {
+    let builtin = match ty.strip_self() {
+        Ty::Struct { name, .. } => {
+            matches!(name.as_str(), "Map" | "Set") || name.starts_with("Tuple")
+        }
+        Ty::Enum { .. } => false,
+        _ => true,
+    };
+    let generic = match ty.strip_self() {
+        Ty::Struct { args, .. } => !args.is_empty(),
+        Ty::List(_) | Ty::Option(_) | Ty::Result(_, _) => true,
+        _ => false,
+    };
+    if builtin && generic {
+        format!("`{ty}` implements `{trait_name}` only when its item types do; check that each of them implements `{trait_name}`")
+    } else if builtin {
+        format!("the built-in type `{ty}` does not implement `{trait_name}`")
+    } else {
+        format!("add `@derive({trait_name})` to the definition of `{ty}`, or write an `impl {trait_name} for {ty}`")
+    }
 }
 
 /// Whether the environment holds an impl of `trait_name` whose self type equals

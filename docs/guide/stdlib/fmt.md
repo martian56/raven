@@ -235,7 +235,9 @@ trait Debug {
 ```
 
 `Debug` is a separate trait from `ToString`. The module ships impls for the
-built-in scalar types:
+built-in scalar types, and for `list`, `Option`, `Result`, `dict`, `set`, and
+tuples whose items implement `Debug` (so `["a"].debug()` is `["a"]`, and
+`@derive(Debug)` works on a class with a `list[str]` field):
 
 | Receiver | `debug(self)` result |
 |----------|----------------------|
@@ -257,6 +259,7 @@ fun main() {
     print(true.debug()) // true
     print('x'.debug()) // 'x'
     print("hi".debug()) // "hi"
+    print([Some("a"), None].debug()) // [Some("a"), None]
 }
 ```
 

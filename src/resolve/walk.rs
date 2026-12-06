@@ -703,8 +703,8 @@ fn walk_type_path(
         let member = &path.segments[1].name;
         return Err(RavenError::resolve(
             ResolveError::Other(format!(
-                "module-qualified type names like `{}.{member}` are not supported; \
-                 import the type with a selector, for example `import std/<module> {{ {member} }}`",
+                "module-qualified type names like `{0}.{member}` are not supported; \
+                 import the type with a selector, for example `from std.{0} import {member}`",
                 head.name
             )),
             head.span.clone(),

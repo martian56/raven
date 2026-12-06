@@ -1,0 +1,9 @@
+{"id":"123e4567-e89b-12d3-a456-426614174000","home":"https://example.com/a?b=1","at":"2024-01-15T10:00:00+02:00","took":1500000000,"grade":"A","tags":["x"],"point":[3,"p"],"outcome":{"tag":"Err","values":["late"]},"by_code":{"200":"ok","404":"missing"},"failure":{"kind":"io","message":"disk full"}}
+true true true true
+A (3, "p") Err("late") {200: "ok", 404: "missing"} Some(io: disk full)
+["a",1.5,true,"s",[1],2]
+Ok((1, 2, 3))
+true
+Ok(Ok(7))
+true
+true

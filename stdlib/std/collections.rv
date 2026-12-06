@@ -720,3 +720,69 @@ impl[T: Ord] PriorityQueue[T] {
         return Some(top)
     }
 }
+
+// ----- Hash: order-independent, so equal sets and dicts hash the same -----
+
+impl[T: Eq + Hash] Hash for set[T] {
+    fun hash(self) -> int {
+        var h = 0
+        for x in self.to_list() {
+            h += x.hash()
+        }
+        return h
+    }
+}
+
+impl[K: Eq + Hash, V: Hash] Hash for dict[K, V] {
+    fun hash(self) -> int {
+        var h = 0
+        for e in self.entries() {
+            h += e.key.hash() * 31 + e.value.hash()
+        }
+        return h
+    }
+}
+
+impl[T: ToString] ToString for Deque[T] {
+    fun to_string(self) -> str = "Deque(" + self.to_list().to_string() + ")"
+}
+
+impl[T: Eq] Eq for Deque[T] {
+    fun equals(self, other: Deque[T]) -> bool = self.to_list().equals(other.to_list())
+}
+
+impl[T: Hash] Hash for Deque[T] {
+    fun hash(self) -> int = self.to_list().hash()
+}
+
+impl[T: Ord] PriorityQueue[T] {
+    // The items smallest first, without changing the queue.
+    fun to_list(self) -> list[T] = self.items.sorted()
+}
+
+impl[T: Ord + ToString] ToString for PriorityQueue[T] {
+    fun to_string(self) -> str = "PriorityQueue(" + self.to_list().to_string() + ")"
+}
+
+// Two queues are equal when they hold the same items, whatever the heap order.
+impl[T: Ord] Eq for PriorityQueue[T] {
+    fun equals(self, other: PriorityQueue[T]) -> bool {
+        if self.len() != other.len() {
+            return false
+        }
+        let a = self.to_list()
+        let b = other.to_list()
+        var i = 0
+        while i < a.len() {
+            if a[i].compare(b[i]) != 0 {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+}
+
+impl[T: Ord + Hash] Hash for PriorityQueue[T] {
+    fun hash(self) -> int = self.to_list().hash()
+}

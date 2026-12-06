@@ -399,6 +399,11 @@ pub fn expand_with_stdlib_ctx(
 
     let mut combined_items = Vec::new();
     let bundled_path = PathBuf::from("<bundled>");
+    // Implicit derives run over every bundled module at once, so a field
+    // whose type comes from another module sees that type's impls.
+    let mut renames = Vec::new();
+    let mut std_items: Vec<Decl> = Vec::new();
+    let mut ranges = Vec::new();
     for module in &wanted {
         let module_file = parse_bundled_module(module)?;
         // The module's own functions rename to `std.<module>.<name>`, plus
@@ -410,7 +415,18 @@ pub fn expand_with_stdlib_ctx(
             rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
         }
         rename.extend(shadowed.iter().map(|(k, v)| (k.clone(), v.clone())));
-        merge_module_items(module_file.items, &rename, &mut combined_items);
+        renames.push(rename);
+        let start = std_items.len();
+        std_items.extend(module_file.items);
+        ranges.push(start..std_items.len());
+    }
+    let mut known = super::derive::TraitTable::new();
+    add_stdlib_implicit_derives(&mut std_items, &shadowed);
+    super::derive::extend_trait_table(&mut known, &std_items);
+    let mut std_items = std_items.into_iter();
+    for (rename, range) in renames.iter().zip(ranges) {
+        let items: Vec<Decl> = std_items.by_ref().take(range.len()).collect();
+        merge_module_items(items, rename, &mut combined_items);
     }
 
     // The shared JSON derive helper free functions are global and fixed-named,
@@ -483,7 +499,8 @@ pub fn expand_with_stdlib_ctx(
         // A per-module label keeps the generated source's use-site spans from
         // colliding with another module's `<derive>` source.
         let t1 = std::time::Instant::now();
-        let (items, needs) = expand_module_derives(module_file.items, &format!("<derive:{key}>"))?;
+        let (items, needs) =
+            expand_module_derives(module_file.items, &format!("<derive:{key}>"), &mut known)?;
         needs_json_helpers |= needs;
         let t2 = std::time::Instant::now();
         merge_module_items(items, &rename, &mut combined_items);
@@ -545,7 +562,8 @@ pub fn expand_with_stdlib_ctx(
             for name in top_level_global_names(&ext.file) {
                 rename.insert(name.clone(), mangle_external_fn(&key, &name));
             }
-            let (items, needs) = expand_module_derives(ext.file.items, &format!("<derive:{key}>"))?;
+            let (items, needs) =
+                expand_module_derives(ext.file.items, &format!("<derive:{key}>"), &mut known)?;
             needs_json_helpers |= needs;
             merge_module_items(items, &rename, &mut combined_items);
         }
@@ -556,7 +574,7 @@ pub fn expand_with_stdlib_ctx(
     // combined file's span borrows the user's file path for diagnostics
     // that key off the top level file.
     let mut user_items = user.items.clone();
-    super::derive::add_implicit_derives(&mut user_items);
+    super::derive::add_implicit_derives(&mut user_items, &known);
     combined_items.extend(user_items);
 
     // Synthesize trait impls for every `@derive(...)` attribute. The user's
@@ -637,6 +655,29 @@ fn rename_decl(name: &mut String, rename: &HashMap<String, String>) {
     }
 }
 
+/// Implicit derives for the bundled modules. A type the user's file shadows
+/// keeps only its written derives: it is renamed to a dotted name, which the
+/// generated impl source cannot spell.
+fn add_stdlib_implicit_derives(items: &mut [Decl], shadowed: &HashMap<String, String>) {
+    let written: Vec<Option<Vec<String>>> = items
+        .iter()
+        .map(|d| match &d.kind {
+            DeclKind::Struct(s) if shadowed.contains_key(&s.name) => Some(s.derives.clone()),
+            DeclKind::Enum(e) if shadowed.contains_key(&e.name) => Some(e.derives.clone()),
+            _ => None,
+        })
+        .collect();
+    super::derive::add_implicit_derives(items, &super::derive::TraitTable::new());
+    for (d, w) in items.iter_mut().zip(written) {
+        let Some(w) = w else { continue };
+        match &mut d.kind {
+            DeclKind::Struct(s) => s.derives = w,
+            DeclKind::Enum(e) => e.derives = w,
+            _ => {}
+        }
+    }
+}
+
 /// Clear `@derive(...)` requests from a module's types.
 fn strip_derives(items: &mut [Decl]) {
     for d in items {
@@ -658,8 +699,10 @@ fn strip_derives(items: &mut [Decl]) {
 fn expand_module_derives(
     mut items: Vec<Decl>,
     source_label: &str,
+    known: &mut super::derive::TraitTable,
 ) -> Result<(Vec<Decl>, bool), RavenError> {
-    super::derive::add_implicit_derives(&mut items);
+    super::derive::add_implicit_derives(&mut items, known);
+    super::derive::extend_trait_table(known, &items);
     super::sugar::expand_calls(&mut items, false)?;
     let mut derived = Vec::new();
     let needs_json = super::derive::expand_derives(&items, &mut derived, source_label)?;
@@ -2147,11 +2190,15 @@ mod tests {
             combined.items.len(),
             user.items.len()
         );
-        // The user's `main` is preserved and trails the prelude.
-        assert!(matches!(
-            combined.items.last().map(|d| &d.kind),
-            Some(DeclKind::Function(f)) if f.name == "main"
-        ));
+        // The user's `main` is preserved; only derived impls follow it.
+        let main_at = combined
+            .items
+            .iter()
+            .position(|d| matches!(&d.kind, DeclKind::Function(f) if f.name == "main"))
+            .expect("main is kept");
+        assert!(combined.items[main_at + 1..]
+            .iter()
+            .all(|d| matches!(&d.kind, DeclKind::Impl(_))));
         // The prelude declares the `ToString` trait.
         assert!(combined
             .items

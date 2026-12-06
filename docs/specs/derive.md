@@ -11,13 +11,19 @@ Every class and enum whose fields support it gets `Eq`, `Hash`, and
 `src/resolve/derive.rs`). A type keeps its own impl when it writes the method
 itself (`equals`, `hash`, or `to_string`) or implements the trait explicitly,
 and a type is skipped when a field's type lacks the trait. `@repr(C)` classes
-are not derived implicitly. The implicit pass runs over the program's own types
-and over package modules, but not over the bundled standard library, so a
-stdlib type has only the impls its module writes by hand.
+are not derived implicitly.
 
 An enum variant with named fields, such as `Rect(w: int, h: int)`, is lowered
 to a tuple variant before derive runs, so it is derived like `Rect(int, int)`:
 the names do not appear in `to_string` or in the JSON form.
+
+Field types may be scalars, `list`, `dict`, `set`, `Option`, `Result`, tuples,
+type parameters, and any class or enum that has the trait, including stdlib
+types such as `Duration`, `DateTime`, `Error`, `Url`, and `Path`. The stdlib
+modules get implicit derives too, all modules at once, so a stdlib type with
+plain data fields (`Error`, `Date`, `Time`, `Duration`, `Url`) has `==`,
+`hash`, and `to_string` like a user type. A derive on a generic type keeps the
+type's own bounds: `class Box[T: Ord]` derives `impl[T: Ord + Eq] Eq`.
 
 ## Syntax
 
@@ -102,9 +108,13 @@ its byte-equality path. A type with no `Eq` impl, such as a class holding a
 function, keeps the identity compare.
 
 The built-in generic types `Option[T]`, `Result[T, E]`, and `list[T]` implement
-`Eq` in `std.core`, and `set[T]` and `dict[K, V]` in `std.collections` (these
-two compare order-independently), so `==`/`!=` work on them by value when the
-element type implements `Eq`.
+`Eq`, `Hash`, and `Ord` in `std.core`, and `set[T]` and `dict[K, V]` implement
+`Eq` and `Hash` in `std.collections` (these two compare and hash
+order-independently), so they work by value when the element type has the
+trait. `Ord` puts `None` before any `Some` and `Ok` before any `Err`, and
+compares lists item by item with a shorter prefix first, so `[1, 2] < [1, 3]`
+and `[[2, 1], [1, 5]].sort()` work. `Debug` for these types, `dict`, `set`,
+and tuples lives in `std.fmt`.
 
 ### Ord
 
@@ -217,13 +227,16 @@ name from generated source.
 ### Built-in type impls
 
 `std.json` hand-writes the `ToJson`/`FromJson` impls that field recursion
-bottoms out on: `int`, `float`, `bool`, `str`, `list[T]`, `Option[T]`,
-`dict[str, T]` (for a `T` that is itself `ToJson`/`FromJson`), and
-`JsonValue`. `int` and `float` both serialize to a JSON number; `bool` to a
-JSON bool; `str` to a JSON string; `list[T]` to a JSON array; `Option[T]` to
-`null` or the inner value; `dict[str, T]` to a JSON object in the dict's
-iteration order (insertion order until a key is removed, which can move the
-last entry into the freed slot); and `JsonValue` to itself, so a field can hold arbitrary JSON. An `int`
+bottoms out on: `int`, `float`, `bool`, `char`, `str`, `list[T]`, `set[T]`,
+tuples, `Option[T]`, `Result[T, E]`, `dict[str, T]`, `dict[int, T]`, `Error`,
+and `JsonValue` (for a `T` that is itself `ToJson`/`FromJson`). `std.uuid`,
+`std.url`, and `std.time` add `Uuid`, `Url`, `DateTime`, and `Duration`; see
+the [json guide](../guide/stdlib/json.md) for each encoding. `int` and `float`
+both serialize to a JSON number; `bool` to a JSON bool; `str` to a JSON
+string; `list[T]` to a JSON array; `Option[T]` to `null` or the inner value;
+`dict[str, T]` to a JSON object in the dict's iteration order (insertion order
+until a key is removed, which can move the last entry into the freed slot);
+and `JsonValue` to itself, so a field can hold arbitrary JSON. An `int`
 round-trips through `float` (JSON has one number type) and loses precision
 beyond 2^53, the IEEE 754 double mantissa. The derive only generates impls for user
 classes and enums; it never generates impls for the built-in types.

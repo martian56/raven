@@ -1564,6 +1564,14 @@ fn time_parse_any(t: &str, p: &str) -> Result<i64, String> {
     }
 }
 
+/// The first character of `s` as a Raven `char`, or `'\0'` when `s` is empty.
+#[no_mangle]
+pub extern "C" fn raven_str_first_char(s: *const object::String) -> u32 {
+    env_name(s)
+        .and_then(|t| t.chars().next())
+        .map_or(0, |c| c as u32)
+}
+
 /// Sleep the current thread for `ms` milliseconds. A negative value is
 /// treated as zero.
 #[no_mangle]
