@@ -15,6 +15,7 @@ All notable changes to Raven are documented in this file.
 - A payload variant used as a value (`let make = Widget.Image`, `xs.map(Widget.Label)`) crashed at run time; it now works like a function.
 - `cast` on a field of generic type read through `get_field` returned `None`.
 - Passing a capturing closure to C as a callback could crash the collector, which treated the callback's code address as a heap pointer.
+- A very long expression (100,000 terms in one chain) no longer overflows the compiler's stack.
 - Clippy warnings are fixed, and CI now rejects new ones. Every code block in the guide is type checked in CI, and a nightly job runs the examples under GC stress.
 
 ## [3.9.0] - 2026-12-06
