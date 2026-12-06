@@ -28,6 +28,11 @@ from std.http import get, post, put, delete, patch, head, request, request_with_
 Select the functions you use. The `HttpResponse` type comes in with the
 module and needs no separate selector.
 
+Every client call shares one connection pool, so requests to the same host
+reuse kept-alive connections instead of opening a new one each time, across
+calls and goroutines. A request with no timeout of its own gives up after 120
+seconds overall.
+
 ## The response type
 
 ### `class HttpResponse`
@@ -443,8 +448,9 @@ requests over one connection instead of reconnecting each time, which is faster
 and is what browsers and HTTP libraries expect. The server reuses the
 connection unless the client sends `Connection: close` (an HTTP/1.0 client must
 opt in with `Connection: keep-alive`). Each response carries the matching
-`Connection` header, and an idle kept-alive connection is closed once the read
-timeout elapses. HTTP pipelining is supported: bytes read past one request are
+`Connection` header, and a kept-alive connection that sends no new request
+for 15 seconds is closed. `with_idle_timeout(seconds)` changes that; `0` uses
+the read timeout instead. HTTP pipelining is supported: bytes read past one request are
 carried into the next parse, so a client may send several requests back to back
 on one connection and read the responses in order.
 
@@ -471,6 +477,12 @@ fun main() {
     print("stopped")
 }
 ```
+
+Idle keep-alive connections are closed as soon as `shutdown` is called, so a
+browser or a pooling client holding a connection open does not delay the stop.
+A request in progress finishes and gets `Connection: close`. To bound the wait
+for slow requests, set `with_shutdown_timeout(seconds)`: connections still busy
+at the deadline are closed and `listen` returns. The default waits for them.
 
 `shutdown` is safe to call more than once, and a stopped server can `listen`
 again. It works on a server bound to port `0` too: it closes the listener,
