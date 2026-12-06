@@ -515,8 +515,13 @@ impl RavenError {
             RavenError::Parse(k, _, _) => (format!("{}", k), None, Vec::new()),
             RavenError::Resolve(k, _, _) => (format!("{}", k), None, Vec::new()),
         };
+        let mut notes = notes;
         let mut helps = Vec::new();
         if let Some(h) = hint {
+            // A specific fix makes the general conversion note noise.
+            if !h.contains(".to_") {
+                notes.retain(|n| !n.starts_with("Raven has no implicit conversions"));
+            }
             helps.push(h);
         }
         Diag {
@@ -583,15 +588,23 @@ fn color_for_stderr() -> bool {
 /// variant's own `Display`.
 fn type_diagnostic(te: &TypeError) -> (String, Option<String>, Vec<String>) {
     match te {
-        TypeError::TypeMismatch { expected, actual } => (
-            format!("this should be `{}`, but it's `{}`", expected, actual),
-            Some(format!("this is `{}`", actual)),
-            vec!["Raven has no implicit conversions; convert explicitly".into()],
-        ),
+        TypeError::TypeMismatch { expected, actual } => {
+            let scalar = |t: &str| matches!(t, "int" | "float" | "str" | "bool" | "char");
+            let notes = if scalar(expected) && scalar(actual) {
+                vec!["Raven has no implicit conversions; convert explicitly".into()]
+            } else {
+                Vec::new()
+            };
+            (
+                format!("this should be `{}`, but it's `{}`", expected, actual),
+                Some(format!("this is `{}`", actual)),
+                notes,
+            )
+        }
         TypeError::UnknownType(name) => (
             format!("cannot find the type `{}` in scope", name),
             Some("not a type in scope".into()),
-            vec!["type names are PascalCase: int, float, bool, str, char".into()],
+            vec!["the built-in types are int, float, bool, str and char".into()],
         ),
         TypeError::UndefinedMethod {
             receiver_ty,
@@ -624,7 +637,7 @@ fn type_diagnostic(te: &TypeError) -> (String, Option<String>, Vec<String>) {
         TypeError::NonExhaustiveMatch { missing } => (
             "this match does not cover every case".into(),
             Some(format!("missing: {}", missing.join(", "))),
-            vec!["add the missing arms, or a wildcard `_ -> ...` to catch the rest".into()],
+            vec!["add the missing arms, or `case _ { ... }` to catch the rest".into()],
         ),
         TypeError::BoundNotSatisfied { ty, trait_name } => (
             format!("`{}` does not implement `{}`", ty, trait_name),
@@ -688,29 +701,41 @@ pub fn closest_match<'a, I>(name: &str, candidates: I) -> Option<&'a str>
 where
     I: IntoIterator<Item = &'a str>,
 {
-    let limit = name.chars().count().div_ceil(3).max(1);
+    let limit = (name.chars().count() / 3).max(1);
     let lower = name.to_lowercase();
     candidates
         .into_iter()
         .filter(|c| *c != name)
         .map(|c| (edit_distance(&lower, &c.to_lowercase()), c))
         .filter(|(d, _)| *d <= limit)
-        .min_by_key(|(d, _)| *d)
+        .min_by_key(|(d, c)| (*d, *c))
         .map(|(_, c)| c)
 }
 
+/// Edit distance where swapping two adjacent characters counts as one edit.
 fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut cur = vec![i + 1; b.len() + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != *cb);
-            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
-        }
-        prev = cur;
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
     }
-    prev[b.len()]
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = best;
+        }
+    }
+    d[a.len()][b.len()]
 }
 
 #[cfg(test)]
@@ -879,6 +904,35 @@ mod tests {
         assert!(r.contains("\u{1b}[1;31m")); // bold red headline
         assert!(r.contains("\u{1b}[36m")); // cyan gutter
         assert!(r.contains("\u{1b}[0m")); // reset
+    }
+
+    #[test]
+    fn closest_match_counts_a_swap_as_one_edit() {
+        assert_eq!(closest_match("coutn", ["count", "other"]), Some("count"));
+        assert_eq!(closest_match("upperr", ["upper", "lower"]), Some("upper"));
+        assert_eq!(closest_match("nope1", ["None", "print"]), None);
+    }
+
+    #[test]
+    fn a_specific_hint_drops_the_conversion_note() {
+        let span = Span::new(file(), 0, 1, 1, 1);
+        let mismatch = || {
+            RavenError::ty(
+                TypeError::TypeMismatch {
+                    expected: "bool".into(),
+                    actual: "int".into(),
+                },
+                span.clone(),
+            )
+        };
+        let r = mismatch()
+            .with_hint("Raven has no truthiness; write `n != 0`")
+            .render("n\n", false);
+        assert!(!r.contains("implicit conversions"), "{r}");
+        let r = mismatch()
+            .with_hint("did you mean to call `.to_int()`?")
+            .render("n\n", false);
+        assert!(r.contains("implicit conversions"), "{r}");
     }
 
     #[test]

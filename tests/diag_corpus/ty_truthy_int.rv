@@ -1,0 +1,6 @@
+fun main() {
+    let n = 3
+    if n {
+        print(n)
+    }
+}

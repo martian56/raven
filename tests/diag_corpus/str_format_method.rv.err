@@ -1,0 +1,7 @@
+error: `str` has no method `format`
+  ┌─ str_format_method.rv:2:11
+  │
+2 │     print("{} and {}".format(1, 2))
+  │           ^^^^^^^^^^^^^^^^^^^^^^^^ no such method
+  │
+  help: Raven strings interpolate: write "${a} and ${b}"

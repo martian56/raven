@@ -1,0 +1,7 @@
+error: `C` has no field `get`
+  ┌─ dym_field_is_method.rv:8:18
+  │
+8 │     let x: int = C(n: 1).get
+  │                  ^^^^^^^^^^^ no such field
+  │
+  help: `get` is a method; call it with `get()`

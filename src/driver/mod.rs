@@ -22,7 +22,7 @@ use crate::hir::lower_file;
 use crate::lexer::Lexer;
 use crate::mir::lower_program;
 use crate::parser::parse_with_macros_all;
-use crate::resolve::{expand_with_stdlib_ctx, resolve_file_ctx, FsLoader, PackageContext};
+use crate::resolve::{expand_with_stdlib_ctx, resolve_file_ctx_all, FsLoader, PackageContext};
 use crate::tycheck::check_file_all;
 
 /// An error from the compile pipeline or the link step.
@@ -190,8 +190,8 @@ pub fn check(source: &str, input: &Path, ctx: Option<&PackageContext>) -> Result
     macro_def_sites.extend(interp_def_sites);
     macro_def_sites.extend(module_def_sites);
     let mut loader = FsLoader;
-    let resolved = resolve_file_ctx(&file, &mut loader, ctx, macro_def_sites)
-        .map_err(|e| frontend_diag(e, input, source))?;
+    let resolved = resolve_file_ctx_all(&file, &mut loader, ctx, macro_def_sites)
+        .map_err(|es| frontend_diags(es, input, source))?;
     check_file_all(&resolved).map_err(|es| frontend_diags(es, input, source))?;
     Ok(())
 }
@@ -242,8 +242,8 @@ pub fn lower_to_mir(
     macro_def_sites.extend(interp_def_sites);
     macro_def_sites.extend(module_def_sites);
     let mut loader = FsLoader;
-    let resolved = resolve_file_ctx(&file, &mut loader, ctx, macro_def_sites)
-        .map_err(|e| frontend_diag(e, input, source))?;
+    let resolved = resolve_file_ctx_all(&file, &mut loader, ctx, macro_def_sites)
+        .map_err(|es| frontend_diags(es, input, source))?;
     t.mark("resolve");
     let typed = check_file_all(&resolved).map_err(|es| frontend_diags(es, input, source))?;
     t.mark("typecheck");

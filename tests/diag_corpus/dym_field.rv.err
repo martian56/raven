@@ -1,0 +1,7 @@
+error: `P` has no field `y`
+  ┌─ dym_field.rv:7:11
+  │
+7 │     print(p.y)
+  │           ^^^ no such field
+  │
+  help: did you mean `x`?

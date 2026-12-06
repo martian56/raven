@@ -65,6 +65,13 @@ pub struct ScopeStack {
     /// scope, not the call-site locals, so a caller cannot capture them.
     /// Populated by the macro expander and carried through to resolution.
     def_sites: crate::macros::DefSites,
+    /// Unresolved names found so far. They do not stop the walk, so one
+    /// compile reports every unknown name in the file.
+    pub(crate) errors: Vec<RavenError>,
+    /// Field names of each class in the file, for `self.` hints.
+    pub(crate) class_fields: HashMap<String, Vec<String>>,
+    /// Fields and methods of the type whose `impl` is being walked.
+    pub(crate) self_members: Option<(Vec<String>, Vec<String>)>,
 }
 
 impl ScopeStack {
@@ -73,6 +80,9 @@ impl ScopeStack {
         ScopeStack {
             frames: vec![Scope::new(ScopeKind::Module)],
             def_sites: crate::macros::DefSites::new(),
+            errors: Vec::new(),
+            class_fields: HashMap::new(),
+            self_members: None,
         }
     }
 
@@ -186,6 +196,14 @@ impl ScopeStack {
     /// True if any enclosing frame is an `Impl` scope.
     pub fn in_impl(&self) -> bool {
         self.frames.iter().any(|f| f.kind == ScopeKind::Impl)
+    }
+
+    /// Every name visible from the innermost frame.
+    pub fn visible_names(&self) -> impl Iterator<Item = &str> {
+        self.frames
+            .iter()
+            .flat_map(|f| f.names.keys())
+            .map(String::as_str)
     }
 
     /// Borrow the module (root) frame's name map.

@@ -123,6 +123,11 @@ struct Printer<'a> {
     assigned: std::collections::HashSet<String>,
 }
 
+/// A type as `raven fmt` would print it.
+pub fn type_text(t: &Type) -> String {
+    render_type(t)
+}
+
 /// One expression on one line, as `raven fmt` would print it.
 pub fn expr_text(e: &Expr) -> String {
     Printer::new("", Vec::new(), "    ".to_string(), usize::MAX).render_expr(e)

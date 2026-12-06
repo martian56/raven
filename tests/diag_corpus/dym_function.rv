@@ -1,0 +1,5 @@
+fun greet() {}
+
+fun main() {
+    greett()
+}

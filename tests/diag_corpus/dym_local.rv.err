@@ -1,0 +1,7 @@
+error: cannot find `coutn` in scope
+  ┌─ dym_local.rv:3:11
+  │
+3 │     print(coutn)
+  │           ^^^^^
+  │
+  help: did you mean `count`?

@@ -1,0 +1,13 @@
+class C {
+    n: int
+
+    fun get(self) -> int {
+        return n
+    }
+
+    fun twice(self) -> int {
+        return get() * 2
+    }
+}
+
+fun main() {}

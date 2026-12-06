@@ -21,6 +21,7 @@ pub mod builtin;
 pub mod collect;
 pub mod env;
 pub mod expr;
+mod hints;
 pub mod infer;
 pub mod match_check;
 pub mod pattern;
@@ -258,7 +259,8 @@ pub fn check_file_all<'a>(
     }
     let mut types = TypeMap::new();
     let t1 = std::time::Instant::now();
-    expr::check_bodies(resolved, &env, &mut types)?;
+    expr::check_bodies(resolved, &env, &mut types)
+        .map_err(|es| hints::improve(es, resolved, &env))?;
     if std::env::var_os("RAVEN_TIMINGS").is_some() {
         eprintln!("  (bodies {:.1} ms)", t1.elapsed().as_secs_f64() * 1000.0);
     }

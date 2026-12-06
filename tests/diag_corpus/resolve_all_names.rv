@@ -1,0 +1,12 @@
+fun main() {
+    let a: int = "x"
+}
+
+fun g() {
+    print(nope1)
+}
+
+fun h() {
+    print(nope2)
+    print(nope3)
+}

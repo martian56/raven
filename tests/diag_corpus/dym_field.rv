@@ -1,0 +1,8 @@
+class P {
+    x: int
+}
+
+fun main() {
+    let p = P(x: 1)
+    print(p.y)
+}

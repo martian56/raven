@@ -1,0 +1,8 @@
+error: `%` is not defined for `str` and `int`
+  ┌─ ty_str_percent.rv:3:11
+  │
+3 │     print("x=%d" % x)
+  │           ^^^^^^^^^^ `str` and `int`
+  │
+  help: Raven strings interpolate: "x=${x}"
+  note: `%` works on int, float, and two matching C integer types

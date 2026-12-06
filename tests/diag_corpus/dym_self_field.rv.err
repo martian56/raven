@@ -1,0 +1,15 @@
+error: cannot find `n` in scope
+  ┌─ dym_self_field.rv:5:16
+  │
+5 │         return n
+  │                ^
+  │
+  help: `n` is a field; write `self.n`
+
+error: cannot find `get` in scope
+  ┌─ dym_self_field.rv:9:16
+  │
+9 │         return get() * 2
+  │                ^^^
+  │
+  help: `get` is a method; write `self.get()`

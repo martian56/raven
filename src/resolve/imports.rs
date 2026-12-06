@@ -199,11 +199,14 @@ fn resolve_one_import(
                 .first()
                 .ok_or_else(|| invalid_import(decl_span, "std import has no module name"))?;
             if !STDLIB_MODULES.contains(&head.as_str()) {
-                return Err(RavenError::resolve(
+                let err = RavenError::resolve(
                     ResolveError::UnresolvedImport(format!("std.{}", segments.join("."))),
                     import.span.clone(),
-                )
-                .with_hint("unknown stdlib module; the standard library modules are listed at https://martian56.github.io/raven/guide/standard-library/"));
+                );
+                return Err(match crate::error::closest_match(head, STDLIB_MODULES.iter().copied()) {
+                    Some(m) => err.with_hint(format!("did you mean `std.{m}`?")),
+                    None => err.with_hint("unknown stdlib module; the standard library modules are listed at https://martian56.github.io/raven/guide/standard-library/"),
+                });
             }
             Ok(ResolvedImport {
                 id,

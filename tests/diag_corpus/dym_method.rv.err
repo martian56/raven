@@ -1,0 +1,7 @@
+error: `str` has no method `upperr`
+  ┌─ dym_method.rv:3:11
+  │
+3 │     print(s.upperr())
+  │           ^^^^^^^^^^ no such method
+  │
+  help: did you mean `upper`?

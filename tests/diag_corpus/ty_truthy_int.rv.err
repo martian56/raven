@@ -1,0 +1,7 @@
+error: this should be `bool`, but it's `int`
+  ┌─ ty_truthy_int.rv:3:8
+  │
+3 │     if n {
+  │        ^ this is `int`
+  │
+  help: Raven has no truthiness; write `n != 0`

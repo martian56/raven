@@ -1,0 +1,9 @@
+class C {
+    n: int
+
+    fun get(self) -> int = self.n
+}
+
+fun main() {
+    let x: int = C(n: 1).get
+}

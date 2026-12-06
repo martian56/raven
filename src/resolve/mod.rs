@@ -66,6 +66,17 @@ pub fn resolve_file_ctx<'a>(
     ctx: Option<&PackageContext>,
     macro_def_sites: crate::macros::DefSites,
 ) -> Result<ResolvedFile<'a>, RavenError> {
+    resolve_file_ctx_all(file, loader, ctx, macro_def_sites).map_err(|mut es| es.remove(0))
+}
+
+/// Resolve `file` like [`resolve_file_ctx`], reporting every unresolved
+/// name in the file instead of only the first.
+pub fn resolve_file_ctx_all<'a>(
+    file: &'a File,
+    loader: &mut dyn SourceLoader,
+    ctx: Option<&PackageContext>,
+    macro_def_sites: crate::macros::DefSites,
+) -> Result<ResolvedFile<'a>, Vec<RavenError>> {
     let mut scope = ScopeStack::new();
     scope.set_def_sites(macro_def_sites);
     let mut map = ResolutionMap::new();
@@ -74,7 +85,7 @@ pub fn resolve_file_ctx<'a>(
     in_progress.insert((*file.span.file).clone());
 
     // Pass 1a: collect every top level item into the module scope.
-    items::collect_items(file, &mut scope)?;
+    items::collect_items(file, &mut scope).map_err(|e| vec![e])?;
 
     // Pass 1b: resolve imports and merge their bindings into the same
     // module scope.
@@ -85,11 +96,20 @@ pub fn resolve_file_ctx<'a>(
         &mut imports_out,
         &mut in_progress,
         ctx,
-    )?;
+    )
+    .map_err(|e| vec![e])?;
     map.imports = imports_out;
 
     // Pass 2: walk every body, binding identifier uses.
-    walk::walk_file(file, &mut scope, &mut map)?;
+    let walked = walk::walk_file(file, &mut scope, &mut map);
+    let mut errors = std::mem::take(&mut scope.errors);
+    if let Err(e) = walked {
+        errors.push(e);
+    }
+    if !errors.is_empty() {
+        errors.sort_by_key(|e| e.span().start);
+        return Err(errors);
+    }
 
     Ok(ResolvedFile {
         file,

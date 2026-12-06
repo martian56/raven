@@ -1,0 +1,7 @@
+error: `get` takes 1 argument, but got 2
+  ┌─ dict_get_default.rv:3:11
+  │
+3 │     print(d.get("b", 0))
+  │           ^^^^^^^^^^^^^ called with 2 here
+  │
+  help: `get` returns an `Option`; write `d.get(key).unwrap_or(default)`
