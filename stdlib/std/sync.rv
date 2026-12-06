@@ -37,7 +37,23 @@ extern "C" {
     fun raven_panic_guard_panicked(id: int) -> bool
     fun raven_panic_guard_message(id: int) -> str
     fun raven_panic_guard_free(id: int)
+    fun raven_sema_new(permits: int) -> str
+    fun raven_sema_acquire(sema: str)
+    fun raven_sema_try_acquire(sema: str) -> bool
+    fun raven_sema_release(sema: str)
+    fun raven_atomic_obj_new(value: int) -> str
+    fun raven_atomic_obj_load(cell: str) -> int
+    fun raven_atomic_obj_store(cell: str, value: int)
+    fun raven_atomic_obj_add(cell: str, delta: int) -> int
+    fun raven_atomic_obj_cas(cell: str, expected: int, new: int) -> bool
+    fun raven_atomic_obj_swap(cell: str, value: int) -> int
+    fun raven_channel_owner(id: int) -> str
+    fun raven_waitgroup_owner(id: int) -> str
 }
+
+// The `str` fields below hold runtime objects (a lock, an atomic, or the
+// owner of a scheduler entry), not text. The collector releases what they
+// hold once nothing refers to them, so these types need no `free`.
 
 // Run `f` on its own goroutine and wait for it. Returns None when `f`
 // finished, or Some(message) when it panicked: the panic runs that goroutine's
@@ -66,19 +82,25 @@ fun catch_panic(f: fun() -> Unit) -> Option[str] {
 
 // A channel of `T` values. Items wait in a Raven list, so the collector sees
 // them; the runtime channel `signal` carries one token per item and does the
-// blocking, and `lock` (a one-token runtime channel) guards the list.
+// blocking, and `lock` guards the list. `owner` releases `signal` once the
+// channel is collected.
 class Channel[T] {
     signal: int
-    lock: int
+    lock: str
+    owner: str
     items: list[T]
     head: int
 }
 
 fun _new_channel[T](signal: int) -> Channel[T] {
-    let lock = raven_channel_new_buffered(1)
-    raven_channel_send(lock, 0)
     let items: list[T] = []
-    return Channel(signal: signal, lock: lock, items: items, head: 0)
+    return Channel(
+        signal: signal,
+        lock: raven_sema_new(1),
+        owner: raven_channel_owner(signal),
+        items: items,
+        head: 0,
+    )
 }
 
 // Create an unbuffered (rendezvous) channel.
@@ -94,9 +116,9 @@ fun channel_buffered[T](cap: int) -> Channel[T] {
 impl[T] Channel[T] {
     // Send `value`, blocking until the channel can accept it.
     fun send(self, value: T) {
-        raven_channel_recv(self.lock)
+        raven_sema_acquire(self.lock)
         self.items.push(value)
-        raven_channel_send(self.lock, 0)
+        raven_sema_release(self.lock)
         raven_channel_send(self.signal, 0)
     }
 
@@ -107,14 +129,14 @@ impl[T] Channel[T] {
     }
 
     fun _take(self) -> T {
-        raven_channel_recv(self.lock)
+        raven_sema_acquire(self.lock)
         let value = self.items[self.head]
         self.head += 1
         if self.head >= 64 and self.head * 2 >= self.items.len() {
             self.items = self.items.slice(self.head, self.items.len())
             self.head = 0
         }
-        raven_channel_send(self.lock, 0)
+        raven_sema_release(self.lock)
         return value
     }
 
@@ -139,11 +161,10 @@ impl[T] Channel[T] {
         return self.recv_timeout(0)
     }
 
-    // Release the channel's runtime registry entries. The channel must not be
-    // used afterward; there is no destructor.
+    // Release the channel's runtime entry now instead of when the channel is
+    // collected. The channel must not be used afterward.
     fun free(self) {
         raven_channel_free(self.signal)
-        raven_channel_free(self.lock)
     }
 }
 
@@ -157,18 +178,16 @@ fun sleep_millis(ms: int) {
     raven_sleep_millis(ms)
 }
 
-// A mutual-exclusion lock built on a one-slot channel that holds a single
-// token: the token present means unlocked, taken means locked. `lock` takes
-// the token (blocking until it is returned), `unlock` returns it.
+// A mutual-exclusion lock. Locking and unlocking a free lock is a single
+// atomic operation; a goroutine that finds it held parks until `unlock`
+// hands the lock to it.
 class Mutex {
-    ch: int
+    sema: str
 }
 
 // Create an unlocked mutex.
 fun mutex() -> Mutex {
-    let m = Mutex(ch: raven_channel_new_buffered(1))
-    raven_channel_send(m.ch, 0)
-    return m
+    return Mutex(sema: raven_sema_new(1))
 }
 
 impl Mutex {
@@ -176,12 +195,15 @@ impl Mutex {
 
     // Acquire the lock, blocking until it is free.
     fun lock(self) {
-        raven_channel_recv(self.ch)
+        raven_sema_acquire(self.sema)
     }
+
+    // Acquire the lock if it is free right now; returns whether it did.
+    fun try_lock(self) -> bool = raven_sema_try_acquire(self.sema)
 
     // Release the lock. Call only while holding it.
     fun unlock(self) {
-        raven_channel_send(self.ch, 0)
+        raven_sema_release(self.sema)
     }
 }
 
@@ -190,11 +212,13 @@ impl Mutex {
 // and `wait` blocks until the count returns to zero.
 class WaitGroup {
     id: int
+    owner: str
 }
 
 // Create a wait group with a zero count.
 fun wait_group() -> WaitGroup {
-    return WaitGroup(id: raven_waitgroup_new())
+    let id = raven_waitgroup_new()
+    return WaitGroup(id: id, owner: raven_waitgroup_owner(id))
 }
 
 impl WaitGroup {
@@ -215,8 +239,8 @@ impl WaitGroup {
         raven_waitgroup_wait(self.id)
     }
 
-    // Release the wait group's runtime registry entry. Call when done to avoid
-    // leaking the entry; there is no destructor.
+    // Release the wait group's runtime entry now instead of when the wait
+    // group is collected. It must not be used afterward.
     fun free(self) {
         raven_waitgroup_free(self.id)
     }
@@ -313,35 +337,33 @@ impl Ticker {
 
 // An integer shared between goroutines, updated without a lock.
 class AtomicInt {
-    cell: int
+    cell: str
 }
 
 impl AtomicInt {
-    fun new(value: int) -> AtomicInt = AtomicInt(cell: raven_atomic_new(value))
+    fun new(value: int) -> AtomicInt = AtomicInt(cell: raven_atomic_obj_new(value))
 
-    fun load(self) -> int = raven_atomic_load(self.cell)
+    fun load(self) -> int = raven_atomic_obj_load(self.cell)
 
     fun store(self, value: int) {
-        raven_atomic_store(self.cell, value)
+        raven_atomic_obj_store(self.cell, value)
     }
 
     // Add `delta` and return the new value.
-    fun add(self, delta: int) -> int = raven_atomic_add(self.cell, delta)
+    fun add(self, delta: int) -> int = raven_atomic_obj_add(self.cell, delta)
 
     // Store `value` and return the previous value.
-    fun swap(self, value: int) -> int = raven_atomic_swap(self.cell, value)
+    fun swap(self, value: int) -> int = raven_atomic_obj_swap(self.cell, value)
 
     // Set to `new` if the current value is `expected`; returns whether it was.
-    fun compare_and_swap(self, expected: int, new: int) -> bool = raven_atomic_cas(
+    fun compare_and_swap(self, expected: int, new: int) -> bool = raven_atomic_obj_cas(
         self.cell,
         expected,
         new,
     )
 
-    // Release the cell. It must not be used afterward.
-    fun free(self) {
-        raven_atomic_free(self.cell)
-    }
+    // Kept for older code: the collector frees the cell.
+    fun free(self) {}
 }
 
 // A lock with shared readers and one exclusive writer. A waiting writer blocks
@@ -411,25 +433,22 @@ impl Once {
 
 // Limits how many goroutines hold a permit at once.
 class Semaphore {
-    ch: int
+    sema: str
 }
 
 impl Semaphore {
-    fun new(permits: int) -> Semaphore {
-        let ch = raven_channel_new_buffered(permits)
-        for _ in range(permits) {
-            raven_channel_send(ch, 0)
-        }
-        return Semaphore(ch: ch)
-    }
+    fun new(permits: int) -> Semaphore = Semaphore(sema: raven_sema_new(permits))
 
     // Take a permit, waiting while none are free.
     fun acquire(self) {
-        raven_channel_recv(self.ch)
+        raven_sema_acquire(self.sema)
     }
+
+    // Take a permit if one is free right now; returns whether it did.
+    fun try_acquire(self) -> bool = raven_sema_try_acquire(self.sema)
 
     // Return a permit.
     fun release(self) {
-        raven_channel_send(self.ch, 0)
+        raven_sema_release(self.sema)
     }
 }

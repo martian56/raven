@@ -1,0 +1,38 @@
+// Uncontended lock throughput: 8 goroutines each lock and unlock a private
+// mutex 500000 times.
+from std.sync import wait_group, mutex, Mutex
+
+class Box {
+    n: int
+}
+
+fun main() {
+    let workers = 8
+    let per = 500000
+    let wg = wait_group()
+    let locks: list[Mutex] = []
+    let boxes: list[Box] = []
+    for w in range(workers) {
+        locks.push(mutex())
+        boxes.push(Box(n: 0))
+    }
+    wg.add(workers)
+    for w in range(workers) {
+        spawn {
+            let m = locks[w]
+            let b = boxes[w]
+            for i in range(per) {
+                m.lock()
+                b.n += 1
+                m.unlock()
+            }
+            wg.done()
+        }
+    }
+    wg.wait()
+    var total = 0
+    for b in boxes {
+        total += b.n
+    }
+    print(total)
+}

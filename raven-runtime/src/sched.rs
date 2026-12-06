@@ -19,7 +19,7 @@ use crate::object::Closure;
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -967,12 +967,110 @@ fn unknown_channel_panic(id: i64) -> ! {
     std::process::exit(101);
 }
 
+// ----- semaphores -----
+
+/// A counting semaphore behind `std.sync`'s `Mutex` and `Semaphore`. Taking
+/// and returning a permit is one atomic operation when nobody waits; the
+/// scheduler lock is only taken to park a goroutine or to hand a permit to a
+/// parked one.
+pub(crate) struct Sema {
+    permits: AtomicI64,
+    /// Goroutines registered to wait, counted before they enqueue so a
+    /// release never misses one (see `release`).
+    waiting: AtomicI64,
+    /// Parked goroutine ids, touched only under the scheduler lock.
+    queue: std::cell::UnsafeCell<VecDeque<usize>>,
+}
+
+// SAFETY: `queue` is only accessed with the scheduler lock held.
+unsafe impl Sync for Sema {}
+
+impl Sema {
+    pub(crate) fn new(permits: i64) -> Sema {
+        Sema {
+            permits: AtomicI64::new(permits),
+            waiting: AtomicI64::new(0),
+            queue: std::cell::UnsafeCell::new(VecDeque::new()),
+        }
+    }
+
+    pub(crate) fn try_acquire(&self) -> bool {
+        let mut n = self.permits.load(Ordering::Relaxed);
+        while n > 0 {
+            match self
+                .permits
+                .compare_exchange_weak(n, n - 1, Ordering::Acquire, Ordering::Relaxed)
+            {
+                Ok(_) => return true,
+                Err(cur) => n = cur,
+            }
+        }
+        false
+    }
+
+    /// Return a permit. The permit is published before `waiting` is read and
+    /// a waiter counts itself before it reads `permits`, both sequentially
+    /// consistent, so either the waiter sees the permit or this sees the
+    /// waiter and hands the permit over.
+    pub(crate) fn release(&self) {
+        self.permits.fetch_add(1, Ordering::SeqCst);
+        if self.waiting.load(Ordering::SeqCst) > 0 {
+            self.hand_off();
+        }
+    }
+
+    #[cold]
+    fn hand_off(&self) {
+        let mut guard = sched_lock();
+        // SAFETY: the scheduler lock is held.
+        let queue = unsafe { &mut *self.queue.get() };
+        if queue.is_empty() || !self.try_acquire() {
+            return;
+        }
+        let id = queue.pop_front().expect("checked non-empty");
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        wake_locked(&mut guard.0, id);
+    }
+}
+
+/// Wait for a permit of `sema`. On wake the permit has already been taken on
+/// this goroutine's behalf.
+#[inline(never)]
+pub(crate) fn sema_acquire_slow(sema: &Sema) {
+    let me = CURRENT_GOROUTINE.with(|c| c.get());
+    {
+        let mut guard = sched_lock();
+        sema.waiting.fetch_add(1, Ordering::SeqCst);
+        if sema.try_acquire() {
+            sema.waiting.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+        // SAFETY: the scheduler lock is held.
+        unsafe { &mut *sema.queue.get() }.push_back(me);
+        guard.0.blocked.insert(me);
+    }
+    park_current(me);
+}
+
+/// Drop the scheduler entries of channels and wait groups whose owning
+/// objects were collected.
+fn drop_released(sched: &mut Scheduler) {
+    for (kind, id) in crate::object::resource::take_released() {
+        if crate::object::resource::is_channel_kind(kind) {
+            sched.channels.remove(&id);
+        } else {
+            sched.wait_groups.remove(&id);
+        }
+    }
+}
+
 // ----- channels -----
 
 /// Create a channel with capacity `cap` and return its id. `cap == 0` is
 /// an unbuffered rendezvous channel.
 fn make_channel(cap: usize) -> i64 {
     with_sched(|sched| {
+        drop_released(sched);
         let id = sched.next_chan;
         sched.next_chan += 1;
         sched.channels.insert(
@@ -1128,6 +1226,7 @@ pub extern "C" fn raven_channel_recv(id: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn raven_waitgroup_new() -> i64 {
     with_sched(|sched| {
+        drop_released(sched);
         let id = sched.next_wg;
         sched.next_wg += 1;
         sched.wait_groups.insert(
