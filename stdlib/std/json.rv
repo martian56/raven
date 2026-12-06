@@ -21,7 +21,6 @@ extern "C" {
     fun raven_json_int(t: int, i: int) -> int
     fun raven_json_float(t: int, i: int) -> float
     fun raven_json_str(t: int, i: int) -> str
-    fun raven_json_key(t: int, i: int) -> str
     fun raven_sb_new() -> int
     fun raven_sb_push(h: int, s: str)
     fun raven_sb_push_int(h: int, n: int)
@@ -71,7 +70,7 @@ fun _build(t: _Tape) -> JsonValue {
         let map: dict[str, JsonValue] = Map.new()
         var j = 0
         while j < n {
-            let key = raven_json_key(t.h, t.pos)
+            let key = raven_json_str(t.h, t.pos)
             t.pos += 1
             map.set(key, _build(t))
             j += 1
@@ -194,6 +193,15 @@ fun _write(h: int, value: JsonValue, indent: int, depth: int) {
         }
     }
 }
+
+// Kept for callers of the old serializer: appends the compact JSON of
+// `value` to `parts`.
+fun write_json(parts: list[str], value: JsonValue) {
+    parts.push(stringify(value))
+}
+
+// `n` spaces.
+fun pretty_indent(n: int) -> str = " " * n
 
 fun _newline(h: int, indent: int, depth: int) {
     if indent >= 0 {

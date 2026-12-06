@@ -34,10 +34,6 @@ pub struct Tape {
     toks: Vec<Tok>,
     text: Vec<u8>,
     error: std::string::String,
-    /// Object keys already handed out, so a key repeated across thousands
-    /// of objects is one string. Each one is reachable from the value being
-    /// built, which holds every key it was given.
-    keys: std::collections::HashMap<Vec<u8>, usize>,
 }
 
 struct Parser<'a> {
@@ -293,10 +289,9 @@ pub extern "C" fn raven_json_scan(text: *const String) -> i64 {
         pos: 0,
         depth: 0,
         tape: Tape {
-            toks: Vec::with_capacity(src.len() / 8 + 1),
-            text: Vec::with_capacity(src.len() / 2),
+            toks: Vec::with_capacity((src.len() / 8 + 1).min(1 << 16)),
+            text: Vec::with_capacity((src.len() / 2).min(1 << 20)),
             error: std::string::String::new(),
-            keys: std::collections::HashMap::new(),
         },
     };
     let result = p.value().and_then(|()| {
@@ -363,26 +358,6 @@ pub extern "C" fn raven_json_str(t: i64, i: i64) -> *mut String {
     raven_string_from_bytes(bytes.as_ptr(), bytes.len())
 }
 
-/// An object key token as a string, shared with earlier equal short keys.
-#[no_mangle]
-pub extern "C" fn raven_json_key(t: i64, i: i64) -> *mut String {
-    let k = tok(t, i);
-    // SAFETY: `t` came from `raven_json_scan` and has not been freed.
-    let tape = unsafe { &mut *(t as *mut Tape) };
-    let bytes = &tape.text[k.a as usize..(k.a + k.b) as usize];
-    if bytes.len() > 32 {
-        return raven_string_from_bytes(bytes.as_ptr(), bytes.len());
-    }
-    if let Some(&s) = tape.keys.get(bytes) {
-        return s as *mut String;
-    }
-    let s = raven_string_from_bytes(bytes.as_ptr(), bytes.len());
-    if tape.keys.len() < 1024 {
-        tape.keys.insert(bytes.to_vec(), s as usize);
-    }
-    s
-}
-
 /// Append `s` as a quoted JSON string. Quote, backslash and control bytes are
 /// escaped, valid UTF-8 passes through, and each byte of an invalid sequence
 /// becomes `\uFFFD`, so the output is always valid JSON.
@@ -434,7 +409,7 @@ pub(crate) fn push_json_number(out: &mut Vec<u8>, value: f64) {
         out.extend_from_slice(b"null");
     } else if value.fract() == 0.0 && value.abs() < 9.2e18 {
         if value == 0.0 && value.is_sign_negative() {
-            out.extend_from_slice(b"-0");
+            out.extend_from_slice(b"-0.0");
         } else {
             push_int(out, value as i64);
         }
