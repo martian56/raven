@@ -2,9 +2,9 @@
   "name": "raven-language",
   "displayName": "Raven Language",
   "description": "Syntax highlighting and language support for the Raven programming language, including concurrency, derive attributes, macros, reflection, and C FFI",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "publisher": "martian56",
-  "icon": "raven.png",
+  "icon": "icons/raven-fullsize.png",
   "engines": {
     "vscode": "^1.74.0"
   },
