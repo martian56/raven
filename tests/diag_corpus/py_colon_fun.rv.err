@@ -1,0 +1,5 @@
+error: Raven blocks use braces, not `:` and indentation: write `fun main() { ... }`
+  ┌─ py_colon_fun.rv:1:11
+  │
+1 │ fun main():
+  │           ^

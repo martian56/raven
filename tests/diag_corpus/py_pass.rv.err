@@ -1,0 +1,7 @@
+error: cannot find `pass` in scope
+  ┌─ py_pass.rv:3:9
+  │
+3 │         pass
+  │         ^^^^
+  │
+  help: an empty block is just `{}`; `pass` is not needed

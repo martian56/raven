@@ -1,0 +1,5 @@
+error: Raven unpacks with a tuple: `let (a, b) = ...` for new names, or `(a, b) = ...` to assign
+  ┌─ py_tuple_assign.rv:4:6
+  │
+4 │     a, b = pair()
+  │      ^

@@ -1,0 +1,5 @@
+fun double(x) -> int {
+    return x * 2
+}
+
+fun main() {}

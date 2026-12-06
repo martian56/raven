@@ -1,0 +1,6 @@
+fun main() {
+    let x: int? = None
+    if x is None {
+        print(1)
+    }
+}

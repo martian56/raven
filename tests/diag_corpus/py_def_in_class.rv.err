@@ -1,0 +1,5 @@
+error: `def` is Python; in Raven write `fun`
+  ┌─ py_def_in_class.rv:3:5
+  │
+3 │     def get(self) -> int {
+  │     ^^^

@@ -1,0 +1,5 @@
+error: assignments do not chain in Raven; assign each name on its own line
+  ┌─ py_chained_assign.rv:4:11
+  │
+4 │     a = b = 0
+  │           ^

@@ -1,0 +1,4 @@
+fun main() {
+    let n = 1000
+    print("${n:,}")
+}

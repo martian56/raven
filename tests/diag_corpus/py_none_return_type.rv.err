@@ -1,0 +1,7 @@
+error: cannot find `None` in scope
+  ┌─ py_none_return_type.rv:1:12
+  │
+1 │ fun f() -> None {
+  │            ^^^^
+  │
+  help: leave out `-> None`: a function without `->` returns nothing

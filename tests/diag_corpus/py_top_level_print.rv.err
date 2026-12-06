@@ -1,0 +1,7 @@
+error: expected top level item, found identifier `print`
+  ┌─ py_top_level_print.rv:1:1
+  │
+1 │ print("top")
+  │ ^^^^^
+  │
+  help: statements run inside a function: put this in `fun main() { ... }`
