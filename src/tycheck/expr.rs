@@ -1136,6 +1136,32 @@ impl<'a, 'b> Checker<'a, 'b> {
                     self.types.record_operator(&stmt.span);
                     return;
                 }
+                // `v += w` on a class with `add` (and `s *= 3`, `xs += ys`)
+                // calls the operator method, like `v = v + w`.
+                if *op != AssignOp::Assign {
+                    let bin = compound_binary_op(*op);
+                    let tr = self.infer.resolve(&target_ty);
+                    if let Some(name) = bin.method_name() {
+                        if operator_overloadable(tr.strip_self(), bin)
+                            && self.type_has_method(tr.strip_self(), name)
+                        {
+                            match self.check_method_call(
+                                target,
+                                name,
+                                &[],
+                                std::slice::from_ref(value),
+                                &stmt.span,
+                            ) {
+                                Ok(t) => {
+                                    self.unify_recover(&target_ty, &t, &stmt.span);
+                                    self.types.record_compound_method(&stmt.span, name);
+                                }
+                                Err(e) => self.push_error(e),
+                            }
+                            return;
+                        }
+                    }
+                }
                 let value_ty = self.check_expr_recover(value);
                 match op {
                     AssignOp::Assign => {
@@ -1231,21 +1257,9 @@ impl<'a, 'b> Checker<'a, 'b> {
                 let l = self.check_expr(lhs)?;
                 if let Some(name) = op.method_name() {
                     let lr = self.infer.resolve(&l);
-                    let overloadable = match lr.strip_self() {
-                        Ty::Struct { .. } | Ty::Enum { .. } => true,
-                        Ty::Str => *op == BinaryOp::Mul,
-                        Ty::List(_) => matches!(
-                            op,
-                            BinaryOp::Add
-                                | BinaryOp::Mul
-                                | BinaryOp::Lt
-                                | BinaryOp::Le
-                                | BinaryOp::Gt
-                                | BinaryOp::Ge
-                        ),
-                        _ => false,
-                    };
-                    if overloadable && self.type_has_method(lr.strip_self(), name) {
+                    if operator_overloadable(lr.strip_self(), *op)
+                        && self.type_has_method(lr.strip_self(), name)
+                    {
                         let t = self.check_method_call(
                             lhs,
                             name,
@@ -4146,6 +4160,24 @@ fn user_type_operator_hint(op: BinaryOp, ty: &Ty) -> String {
             )
         }
         _ => format!("`{}` does not support `{}`", ty, op.symbol()),
+    }
+}
+
+/// Whether `op` on a value of type `t` may call an operator method.
+fn operator_overloadable(t: &Ty, op: BinaryOp) -> bool {
+    match t {
+        Ty::Struct { .. } | Ty::Enum { .. } => true,
+        Ty::Str => op == BinaryOp::Mul,
+        Ty::List(_) => matches!(
+            op,
+            BinaryOp::Add
+                | BinaryOp::Mul
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+        ),
+        _ => false,
     }
 }
 

@@ -1,0 +1,64 @@
+class V {
+    x: int
+
+    fun add(self, o: V) -> V = V(self.x + o.x)
+
+    fun mul(self, k: int) -> V = V(self.x * k)
+}
+
+class Body {
+    pos: V
+}
+
+class E {
+    x: int
+
+    fun eq(self, o: E) -> bool = true
+
+    fun lt(self, o: E) -> bool = true
+}
+
+class Q {
+    x: int
+
+    fun equals(self, o: Q) -> bool = self.x % 10 == o.x % 10
+}
+
+fun main() {
+    var v = V(1)
+    v += V(2)
+    v *= 3
+    print(v.x)
+    let b = Body(V(1))
+    b.pos += V(2)
+    print(b.pos.x)
+    let vs = [V(1)]
+    vs[0] += V(1)
+    print(vs[0].x)
+    var s = "ab"
+    s *= 3
+    var xs = [1, 2]
+    xs *= 2
+    var ys = [1]
+    ys += [2]
+    print(s, xs, ys)
+    print(E(1) == E(2), E(1) != E(2), E(1) < E(2))
+    print(Q(1) == Q(11), Q(1) != Q(2))
+    let g = [1, 2, 3]
+    let k = 1
+    print(g[-1], g[..-k], g[-k])
+    var i = -1
+    print(g[i])
+    g[i] = 7
+    g[i] += 5
+    g[int("-2")] = 9
+    print(g)
+    let n = [[1, 2], [3]]
+    n[0][-1] = 10
+    print(n)
+    n[0][-1] += 10
+    n[-1][0] += 5
+    print(n)
+    let d = {-1: "neg"}
+    print(d[-1])
+}

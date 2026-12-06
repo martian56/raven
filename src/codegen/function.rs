@@ -571,10 +571,14 @@ fn lower_store_index(
     // address arithmetic and the unsigned bounds compare.
     let idx = to_pointer_width(builder, idx, ptr);
 
-    if checked {
+    let idx = if checked {
         let len = call_list_len(cx, builder, list, ptr);
+        let idx = wrap_negative_index(builder, idx, len);
         emit_bounds_check(cx, builder, idx, len, "list index out of bounds");
-    }
+        idx
+    } else {
+        idx
+    };
 
     let elements = call_list_elements(cx, builder, list);
     let offset = builder
@@ -1798,10 +1802,14 @@ fn lower_index_access(
     // address arithmetic and the unsigned bounds compare.
     let idx = to_pointer_width(builder, idx, ptr);
 
-    if checked {
+    let idx = if checked {
         let len = call_list_len(cx, builder, list, ptr);
+        let idx = wrap_negative_index(builder, idx, len);
         emit_bounds_check(cx, builder, idx, len, "list index out of bounds");
-    }
+        idx
+    } else {
+        idx
+    };
 
     let byte = operand_is_byte_list(base, slots);
     let elements = call_list_elements(cx, builder, list);
@@ -2064,6 +2072,15 @@ fn lower_float_builtin(
 
 /// Branch on an unsigned `index < len` check, calling `raven_panic` with
 /// `message` on the out-of-bounds path and continuing otherwise.
+/// `xs[-k]` counts from the end, as in Python: a negative index has the
+/// length added. Branch free; a still negative result fails the bounds check.
+fn wrap_negative_index(builder: &mut FunctionBuilder<'_>, idx: Value, len: Value) -> Value {
+    let ty = builder.func.dfg.value_type(idx);
+    let sign = builder.ins().sshr_imm_s(idx, i64::from(ty.bits()) - 1);
+    let add = builder.ins().band(sign, len);
+    builder.ins().iadd(idx, add)
+}
+
 fn emit_bounds_check(
     cx: &mut ModuleCx,
     builder: &mut FunctionBuilder<'_>,

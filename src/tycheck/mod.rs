@@ -92,6 +92,9 @@ pub struct TypeMap {
     pub for_iter_calls: HashSet<UseKey>,
     /// Operators on class values that call the class's operator method.
     pub operator_calls: HashSet<UseKey>,
+    /// Compound assignments (`v += w`) whose operator calls the target's
+    /// operator method, keyed by the statement span.
+    pub compound_methods: rustc_hash::FxHashMap<UseKey, String>,
     /// `?` sites in `main` with nowhere to propagate to: an `Err` or `None`
     /// stops the program with a message instead, like an uncaught error.
     pub try_panics: HashSet<UseKey>,
@@ -144,6 +147,19 @@ impl TypeMap {
     /// Record that the operator at `span` calls its operand's method.
     pub fn record_operator(&mut self, span: &Span) {
         self.operator_calls.insert(UseKey::from_span(span));
+    }
+
+    /// Record that the compound assignment at `span` calls `method`.
+    pub fn record_compound_method(&mut self, span: &Span, method: &str) {
+        self.compound_methods
+            .insert(UseKey::from_span(span), method.to_string());
+    }
+
+    /// The operator method the compound assignment at `span` calls, if any.
+    pub fn compound_method(&self, span: &Span) -> Option<&str> {
+        self.compound_methods
+            .get(&UseKey::from_span(span))
+            .map(String::as_str)
     }
 
     /// True when the operator at `span` calls its operand's method.
