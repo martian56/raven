@@ -106,9 +106,9 @@
     "watch": "tsc -watch -p ./"
   },
   "devDependencies": {
-    "@types/node": "20.x",
+    "@types/node": "26.x",
     "@types/vscode": "^1.74.0",
-    "typescript": "^5.9.3"
+    "typescript": "^7.0.2"
   },
   "repository": {
     "type": "git",

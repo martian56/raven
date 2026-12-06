@@ -438,7 +438,7 @@ fn link_msvc(
         // environment the registry lookup found.
         let mut cmd = Command::new(&lld);
         cmd.arg("-flavor").arg("link");
-        for (key, value) in tool.env() {
+        for (key, value) in tool.get_envs() {
             cmd.env(key, value);
         }
         push_msvc_args(&mut cmd, object_path, runtime, native, output);

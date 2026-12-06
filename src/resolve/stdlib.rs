@@ -1520,8 +1520,18 @@ type TopLevelNames = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
 type NamesCache = HashMap<(PathBuf, u64), Option<std::rc::Rc<TopLevelNames>>>;
 
 thread_local! {
+    static BUNDLED: std::cell::RefCell<HashMap<String, File>> =
+        std::cell::RefCell::new(HashMap::new());
     static NAMES_CACHE: std::cell::RefCell<NamesCache> =
         std::cell::RefCell::new(HashMap::new());
+}
+
+/// Drop the parse caches. Their spans and the copy ids their parses used
+/// belong to one compilation, so the driver clears them when it resets the
+/// copy id counter.
+pub fn clear_parse_caches() {
+    BUNDLED.with(|c| c.borrow_mut().clear());
+    NAMES_CACHE.with(|c| c.borrow_mut().clear());
 }
 
 /// The function, type, and global names a local module declares, parsed once
@@ -1590,10 +1600,6 @@ pub(crate) fn module_extern_names(module: &str) -> Vec<String> {
 }
 
 fn parse_bundled_module(module: &str) -> Result<File, RavenError> {
-    thread_local! {
-        static BUNDLED: std::cell::RefCell<HashMap<String, File>> =
-            std::cell::RefCell::new(HashMap::new());
-    }
     if let Some(f) = BUNDLED.with(|c| c.borrow().get(module).cloned()) {
         return Ok(f);
     }

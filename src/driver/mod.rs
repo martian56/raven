@@ -170,6 +170,7 @@ impl PhaseTimer {
 /// `main` function and no runtime staticlib. `rvpm build` uses this for a
 /// library, which has no executable entry to compile to a binary.
 pub fn check(source: &str, input: &Path, ctx: Option<&PackageContext>) -> Result<(), DriverError> {
+    begin_compilation();
     let tokens = Lexer::new(source.to_string(), input.to_path_buf())
         .tokenize()
         .map_err(|e| frontend_diag(e, input, source))?;
@@ -202,6 +203,20 @@ pub fn compile_to_object(
     input: &Path,
     ctx: Option<&PackageContext>,
 ) -> Result<Vec<u8>, DriverError> {
+    let mir = lower_to_mir(source, input, ctx)?;
+    let mut t = PhaseTimer::new();
+    let object = codegen::compile_program(&mir).map_err(DriverError::from)?;
+    t.mark("codegen");
+    Ok(object)
+}
+
+/// Run the front and middle ends, stopping at the optimized MIR.
+pub fn lower_to_mir(
+    source: &str,
+    input: &Path,
+    ctx: Option<&PackageContext>,
+) -> Result<crate::mir::MirProgram, DriverError> {
+    begin_compilation();
     let mut t = PhaseTimer::new();
     let tokens = Lexer::new(source.to_string(), input.to_path_buf())
         .tokenize()
@@ -253,9 +268,14 @@ pub fn compile_to_object(
     if std::env::var("RAVEN_DUMP_MIR").is_ok() {
         eprintln!("{}", crate::mir::pretty::pretty_program(&mir));
     }
-    let object = codegen::compile_program(&mir).map_err(DriverError::from)?;
-    t.mark("codegen");
-    Ok(object)
+    Ok(mir)
+}
+
+/// Reset the per-compilation state so a second compile in this process
+/// generates the same names and spans as the first.
+pub fn begin_compilation() {
+    crate::span::reset_copy_ids();
+    crate::resolve::stdlib::clear_parse_caches();
 }
 
 /// An executable needs `fun main()` with no parameters and no return type;
