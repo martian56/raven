@@ -962,12 +962,12 @@ fn inline_lambda_argument_becomes_a_direct_call() {
 fn escaping_closure_keeps_its_allocation() {
     let mut prog = compile(
         r#"
+        class Holder { f: fun(int) -> int }
         fun apply(f: fun(int) -> int, x: int) -> int = f(x)
         fun main() {
             let base = 7
             let f = (x: int) -> int => x + base
-            var fs: list[fun(int) -> int] = []
-            fs.append(f)
+            let h = Holder(f: f)
             let a = apply(f, 1)
         }
         "#,

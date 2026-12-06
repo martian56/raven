@@ -145,7 +145,12 @@ fn find_site(f: &MirFunction, direct: &HashMap<String, Option<String>>) -> Optio
 
 /// Whether block `b` can run more than once in one call of `f`.
 fn in_cycle(f: &MirFunction, b: usize) -> bool {
-    let index: HashMap<_, usize> = f.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let index: HashMap<_, usize> = f
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
     let mut seen = vec![false; f.blocks.len()];
     let mut stack: Vec<usize> = Vec::new();
     let push_succ = |i: usize, stack: &mut Vec<usize>| {
