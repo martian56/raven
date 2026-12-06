@@ -455,7 +455,7 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
 
         let input = OsString::from_vec(b"bad-\xff.rv".to_vec());
-        let opts = parse_build_args(&[input.clone()]).expect("non-UTF-8 path parses");
+        let opts = parse_build_args(std::slice::from_ref(&input)).expect("non-UTF-8 path parses");
         assert_eq!(opts.input.as_os_str(), input.as_os_str());
     }
 }
