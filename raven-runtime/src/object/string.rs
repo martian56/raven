@@ -605,6 +605,14 @@ pub(crate) fn string_slice<'a>(s: *const String) -> &'a [u8] {
     }
 }
 
+/// `str.hash()`: `h = h * 31 + byte` over the bytes, wrapping.
+#[no_mangle]
+pub extern "C" fn raven_str_hash(s: *const String) -> i64 {
+    string_slice(s)
+        .iter()
+        .fold(0i64, |h, &b| h.wrapping_mul(31).wrapping_add(b as i64))
+}
+
 /// Lowercase hex of every byte of `s`.
 #[no_mangle]
 pub extern "C" fn raven_hex_encode(s: *const String) -> *mut String {
@@ -664,74 +672,20 @@ pub extern "C" fn raven_url_encode(s: *const String) -> *mut String {
     raven_string_from_bytes(out.as_ptr(), out.len())
 }
 
-/// Allocate the JSON form of a number. An integral value that fits an int
-/// prints as plain digits (`3`, not `3.0`), so an int round-trips through
-/// JSON unchanged; anything else uses the float's shortest round-trip form
-/// (`0.1`, `1e+300`). Infinity and NaN have no JSON form and become `null`.
+/// Allocate the JSON form of a number; see [`crate::json::push_json_number`].
 #[no_mangle]
 pub extern "C" fn raven_json_number(value: f64) -> *mut String {
-    if !value.is_finite() {
-        return raven_string_from_bytes(b"null".as_ptr(), 4);
-    }
-    let rendered = if value.fract() == 0.0 && value.abs() < 9.2e18 {
-        if value == 0.0 && value.is_sign_negative() {
-            "-0".to_string()
-        } else {
-            format!("{}", value as i64)
-        }
-    } else {
-        float_repr(value)
-    };
-    raven_string_from_bytes(rendered.as_ptr(), rendered.len())
+    let mut out = Vec::new();
+    crate::json::push_json_number(&mut out, value);
+    raven_string_from_bytes(out.as_ptr(), out.len())
 }
 
-/// Allocate `s` as a quoted JSON string. Quote, backslash and control bytes
-/// are escaped (named escapes where JSON has them, `\u00xx` otherwise), valid
-/// UTF-8 passes through, and each byte of an invalid sequence becomes
-/// `�`, so the output is always valid JSON.
+/// Allocate `s` as a quoted JSON string; see [`crate::json::push_json_quoted`].
 #[no_mangle]
 pub extern "C" fn raven_json_quote(s: *const String) -> *mut String {
-    let len = raven_string_len(s) as usize;
-    let ptr = raven_string_bytes(s);
-    let bytes: &[u8] = if ptr.is_null() || len == 0 {
-        &[]
-    } else {
-        // SAFETY: a Raven String holds `len` initialized bytes.
-        unsafe { std::slice::from_raw_parts(ptr, len) }
-    };
-    let plain = bytes
-        .iter()
-        .all(|&b| (32..128).contains(&b) && b != b'"' && b != b'\\');
-    let mut out: Vec<u8> = Vec::with_capacity(len + 2);
-    out.push(b'"');
-    if plain {
-        out.extend_from_slice(bytes);
-    } else {
-        for chunk in bytes.utf8_chunks() {
-            for &b in chunk.valid().as_bytes() {
-                match b {
-                    b'"' => out.extend_from_slice(b"\\\""),
-                    b'\\' => out.extend_from_slice(b"\\\\"),
-                    8 => out.extend_from_slice(b"\\b"),
-                    12 => out.extend_from_slice(b"\\f"),
-                    b'\n' => out.extend_from_slice(b"\\n"),
-                    b'\r' => out.extend_from_slice(b"\\r"),
-                    b'\t' => out.extend_from_slice(b"\\t"),
-                    0..=31 => {
-                        const HEX: &[u8; 16] = b"0123456789abcdef";
-                        out.extend_from_slice(b"\\u00");
-                        out.push(HEX[(b >> 4) as usize]);
-                        out.push(HEX[(b & 15) as usize]);
-                    }
-                    _ => out.push(b),
-                }
-            }
-            for _ in chunk.invalid() {
-                out.extend_from_slice(b"\\uFFFD");
-            }
-        }
-    }
-    out.push(b'"');
+    let bytes = string_slice(s);
+    let mut out = Vec::with_capacity(bytes.len() + 2);
+    crate::json::push_json_quoted(&mut out, bytes);
     raven_string_from_bytes(out.as_ptr(), out.len())
 }
 

@@ -237,8 +237,7 @@ string; `list[T]` to a JSON array; `Option[T]` to `null` or the inner value;
 `dict[str, T]` to a JSON object in the dict's iteration order (insertion
 order, kept across removals);
 and `JsonValue` to itself, so a field can hold arbitrary JSON. An `int`
-round-trips through `float` (JSON has one number type) and loses precision
-beyond 2^53, the IEEE 754 double mantissa. The derive only generates impls for user
+serializes to a JSON integer and round-trips exactly. The derive only generates impls for user
 classes and enums; it never generates impls for the built-in types.
 
 ## Generics
@@ -277,4 +276,5 @@ The bound is required because `equals` on a field of type `A` needs
 * `Debug` reuses the `ToString` field shape with `debug()` formatting rather
   than offering a separate layout.
 * A derived `FromJson` reads only the keys it declares; extra object members
-  are ignored, and a `Number` decodes to `int` by truncation toward zero.
+  are ignored, and an `int` field accepts a JSON integer or a whole-number float, never a
+  fraction.

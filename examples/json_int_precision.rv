@@ -1,0 +1,65 @@
+// JSON integers stay exact ints (#1100), and parse errors keep their
+// messages after the scanner moved into the runtime.
+import std.json
+from std.json import JsonValue, FromJson, ToJson, decode
+
+@derive(FromJson, ToJson)
+class Row {
+    id: int
+    score: float
+}
+
+fun show(text: str) {
+    match json.parse(text) {
+        case Ok(v) { print(json.stringify(v)) }
+        case Err(e) { print("error:", e.message) }
+    }
+}
+
+fun main() {
+    print(json.parse("9007199254740993").unwrap().as_int())
+    show("12345678901234567890")
+    show("-9223372036854775808")
+    show("[1, 1.0, 1e2, -0, 2.5, 1.7976931348623157e308, 5e-324]")
+    match json.parse("[7, 7.5]").unwrap() {
+        case Array(items) {
+            for item in items {
+                match item {
+                    case Int(i) { print("int", i) }
+                    case Number(x) { print("float", x) }
+                    case _ { print("other") }
+                }
+            }
+        }
+        case _ { print("not an array") }
+    }
+    print(json.parse("7").unwrap().as_number(), json.parse("7.9").unwrap().as_int())
+
+    let r: Row = decode("{\"id\": 1311768467294899695, \"score\": 3}").unwrap()
+    print(r.id, r.score, json.stringify(r.to_json()))
+    let bad: Result[Row, Error] = decode("{\"id\": 1.5, \"score\": 3}")
+    print(bad.is_err())
+    let ok: Result[Row, Error] = decode("{\"id\": 2.0, \"score\": 3}")
+    print(ok.unwrap().id)
+
+    show("{\"a\": \"x\\ny\\u00e9\\ud83d\\ude00\", \"b\": [true, false, null, {}, []]}")
+    print(json.stringify_pretty(json.parse("{\"a\": [1, {\"b\": null}], \"c\": {}}").unwrap(), 2))
+    for doc in [
+        "[1,]",
+        "01",
+        "\"abc",
+        "{\"a\" 1}",
+        "1 2",
+        "tru",
+        "[1 2]",
+        "{\"a\":1,}",
+        "\"\\x\"",
+        "\"\\ud800\"",
+        "-",
+        "1.",
+        "1e",
+        "",
+    ] {
+        show(doc)
+    }
+}
