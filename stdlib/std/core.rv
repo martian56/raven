@@ -727,6 +727,95 @@ impl[T] list[T] {
         return out
     }
 
+    // Sort in place by a key: `people.sort_by_key((p: Person) -> int => p.age)`.
+    // The sort is stable.
+    fun sort_by_key[K: Ord](self, key: fun(T) -> K) {
+        let s = self.sorted_by_key(key)
+        var i = 0
+        while i < s.len() {
+            self[i] = s[i]
+            i += 1
+        }
+    }
+
+    fun sorted_by_key[K: Ord](self, key: fun(T) -> K) -> list[T] = self.sorted_by(
+        (a: T, b: T) -> int => key(a).compare(key(b)),
+    )
+
+    // The smallest item by a comparator, or None when empty. The first of
+    // equal items wins.
+    fun min_by(self, cmp: fun(T, T) -> int) -> Option[T] {
+        if self.len() == 0 {
+            return None
+        }
+        var m = self[0]
+        for x in self {
+            if cmp(x, m) < 0 {
+                m = x
+            }
+        }
+        return Some(m)
+    }
+
+    fun max_by(self, cmp: fun(T, T) -> int) -> Option[T] {
+        if self.len() == 0 {
+            return None
+        }
+        var m = self[0]
+        for x in self {
+            if cmp(x, m) > 0 {
+                m = x
+            }
+        }
+        return Some(m)
+    }
+
+    fun min_by_key[K: Ord](self, key: fun(T) -> K) -> Option[T] = self.min_by(
+        (a: T, b: T) -> int => key(a).compare(key(b)),
+    )
+
+    fun max_by_key[K: Ord](self, key: fun(T) -> K) -> Option[T] = self.max_by(
+        (a: T, b: T) -> int => key(a).compare(key(b)),
+    )
+
+    // Consecutive runs of `n` items; the last chunk may be shorter.
+    fun chunks(self, n: int) -> list[list[T]] {
+        if n <= 0 {
+            panic("chunk size must be positive")
+        }
+        let out: list[list[T]] = []
+        var i = 0
+        while i < self.len() {
+            out.push(self.slice(i, i + n))
+            i += n
+        }
+        return out
+    }
+
+    // Every run of `n` adjacent items, overlapping: `[1, 2, 3].windows(2)` is
+    // `[[1, 2], [2, 3]]`.
+    fun windows(self, n: int) -> list[list[T]] {
+        if n <= 0 {
+            panic("window size must be positive")
+        }
+        let out: list[list[T]] = []
+        var i = 0
+        while i + n <= self.len() {
+            out.push(self.slice(i, i + n))
+            i += 1
+        }
+        return out
+    }
+
+    // The items of each list `f` returns, in order.
+    fun flat_map[U](self, f: fun(T) -> list[U]) -> list[U] {
+        let out: list[U] = []
+        for x in self {
+            out.extend(f(x))
+        }
+        return out
+    }
+
     fun sorted_by(self, cmp: fun(T, T) -> int) -> list[T] {
         var out: list[T] = []
         out.extend(self)
@@ -784,6 +873,18 @@ impl[T: Eq] list[T] {
         return None
     }
 
+    // A copy without consecutive repeats: `[1, 1, 2, 1].dedup()` is
+    // `[1, 2, 1]`. Sort first to drop every repeat, or use `unique`.
+    fun dedup(self) -> list[T] {
+        let out: list[T] = []
+        for x in self {
+            if out.len() == 0 or not out[out.len() - 1].equals(x) {
+                out.push(x)
+            }
+        }
+        return out
+    }
+
     // Remove the first item equal to `x`, as in Python; false when absent.
     fun remove(self, x: T) -> bool {
         return match self.index_of(x) {
@@ -797,6 +898,26 @@ impl[T: Eq] list[T] {
 }
 
 impl[T: Ord] list[T] {
+    // The index of `x` in this sorted list, or None when absent. Any match
+    // may be returned when `x` repeats.
+    fun binary_search(self, x: T) -> Option[int] {
+        var lo = 0
+        var hi = self.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let c = self[mid].compare(x)
+            if c == 0 {
+                return Some(mid)
+            }
+            if c < 0 {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return None
+    }
+
     fun sorted(self) -> list[T] = self.sorted_by((a: T, b: T) -> int => a.compare(b))
 
     // Sort largest first, in place: `xs.sort(reverse: true)`.

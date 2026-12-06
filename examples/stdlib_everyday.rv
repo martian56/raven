@@ -1,0 +1,76 @@
+// Everyday str, list, dict, set, iter, math, bytes, regex and env helpers.
+import std.env
+from std.iter import Indexed
+from std.math import is_finite, isclose, factorial, log_base, nan, infinity
+from std.bytes import ByteWriter, ByteReader
+from std.regex import compile
+
+class Person {
+    name: str
+    age: int
+}
+
+fun main() {
+    let s = "key=value=more"
+    print(s.find("="), s.rfind("="), s.find("#"), s.index_of("#"))
+    print(s.splitn("=", 2), s.rsplit("=", 2), s.splitn("=", 0))
+    print(s.partition("="), s.rpartition("="), "abc".partition("#"))
+    print("v1.2".strip_prefix("v"), "v1.2".strip_prefix("x"), "a.rv".strip_suffix(".rv"))
+    print("v1.2".remove_prefix("v"), "a.rv".remove_suffix(".py"))
+    print("123".is_digit(), "12a".is_digit(), "".is_digit(), "abC".is_alpha(), "a1".is_alnum())
+    print("héllo".len(), "héllo".char_count(), "héllo".is_ascii())
+    print("hELLO wORLD".capitalize(), "hello big-world 2x".title())
+    print("straße".to_upper(), "ÉCOLE".to_lower(), "MiXeD".to_lower())
+
+    let people = [
+        Person(name: "b", age: 30),
+        Person(name: "a", age: 25),
+        Person(name: "c", age: 30),
+    ]
+    people.sort_by_key((p: Person) -> int => p.age)
+    print(people.map((p: Person) -> str => p.name))
+    print(people.max_by_key((p: Person) -> int => p.age).unwrap().name)
+    print(people.min_by((x: Person, y: Person) -> int => x.name.compare(y.name)).unwrap().name)
+    print([1, 1, 2, 2, 1].dedup(), [3, 1, 3, 2, 1].unique())
+    print([1, 2, 3, 4, 5].chunks(2), [1, 2, 3].windows(2))
+    print([1, 2].flat_map((x: int) -> list[int] => [x, x * 10]))
+    print([1, 3, 5, 7].binary_search(5), [1, 3, 5, 7].binary_search(4))
+
+    let d = {"a": 1}
+    print(d.pop("a"), d.pop("a"), d.len())
+    print(d.get_or_insert("b", 2), d.setdefault("b", 9), d)
+    d.update({"b": 3, "c": 4})
+    print(d)
+
+    let x = {1, 2, 3}
+    print(x.is_superset({1, 2}), x.is_disjoint({4,}), x.symmetric_difference({3, 4}))
+
+    var total = 0
+    for pair in [1, 2, 3].iter().zip(["a", "b"]) {
+        print(pair)
+    }
+    for v in [1, 2].iter().chain([3].iter()).take_while((v: int) -> bool => v < 3) {
+        total += v
+    }
+    print(total)
+    for v in [1, 2].iter().flat_map((v: int) -> list[int] => [v, v]).enumerate().map(
+        (e: Indexed[int]) -> int => e.index * e.value,
+    ) {
+        print(v)
+    }
+
+    print(is_finite(1.0), is_finite(nan()), is_finite(infinity()))
+    print(isclose(0.1 + 0.2, 0.3), isclose(1.0, 1.1), isclose(1.0, 1.05, abs_tol: 0.1))
+    print(factorial(0), factorial(5), factorial(20), log_base(8.0, 2.0))
+
+    let w = ByteWriter.new().i16_le(-2).i32_le(-3).f32_be(1.5).f64_le(-0.25)
+    let r = ByteReader.new(w.finish())
+    print(r.i16_le().unwrap(), r.i32_le().unwrap(), r.f32_be().unwrap(), r.f64_le().unwrap())
+
+    let re = compile("(?P<key>\\w+)=(?P<val>\\d+)").unwrap()
+    print(re.find_span("x a=1 b=22"), re.find_span("none"))
+    print(re.find_all_spans("a=1 b=22"))
+    print(re.capture_names(), re.named_captures("cost=42"))
+
+    print(env.get("RAVEN_SURELY_UNSET_VAR"), env.get("PATH").is_some())
+}

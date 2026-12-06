@@ -103,6 +103,24 @@ impl[T: Eq + Hash] set[T] {
         return out
     }
 
+    // True when every item of `other` is in this set.
+    fun is_superset(self, other: set[T]) -> bool = other.is_subset(self)
+
+    // True when the sets share no item.
+    fun is_disjoint(self, other: set[T]) -> bool {
+        for x in self.to_list() {
+            if other.contains(x) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // The items in exactly one of the two sets.
+    fun symmetric_difference(self, other: set[T]) -> set[T] = self.difference(other).union(
+        other.difference(self),
+    )
+
     fun is_subset(self, other: set[T]) -> bool {
         for x in self.items {
             if not other.contains(x) {
@@ -413,6 +431,36 @@ impl[K: Eq + Hash, V] dict[K, V] {
     }
 
     // The keys in insertion order.
+    // Remove `k` and return its value, or None when absent.
+    fun pop(self, k: K) -> Option[V] {
+        let v = self.get(k)
+        if v.is_some() {
+            let _ = self.remove(k)
+        }
+        return v
+    }
+
+    // The value at `k`, inserting `default` first when `k` is absent.
+    fun get_or_insert(self, k: K, default: V) -> V {
+        return match self.get(k) {
+            case Some(v) { v }
+            case None {
+                self.set(k, default)
+                default
+            }
+        }
+    }
+
+    // Python's name for `get_or_insert`.
+    fun setdefault(self, k: K, default: V) -> V = self.get_or_insert(k, default)
+
+    // Copy every entry of `other` into this dict, replacing existing keys.
+    fun update(self, other: dict[K, V]) {
+        for e in other.entries() {
+            self.set(e.key, e.value)
+        }
+    }
+
     fun keys(self) -> list[K] {
         let out: list[K] = []
         for k in self.keys_ {
@@ -482,6 +530,23 @@ impl[K: Eq + Hash, V] dict[K, V] {
         }
         self.slots = slots
         self.used = self.keys_.len()
+    }
+}
+
+// ----- list helpers that need hashing -----
+
+impl[T: Eq + Hash] list[T] {
+    // A copy with each item once, in first-seen order.
+    fun unique(self) -> list[T] {
+        let seen: set[T] = set()
+        let out: list[T] = []
+        for x in self {
+            if not seen.contains(x) {
+                seen.add(x)
+                out.push(x)
+            }
+        }
+        return out
     }
 }
 

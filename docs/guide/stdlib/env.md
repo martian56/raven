@@ -39,6 +39,22 @@ fun main() {
 }
 ```
 
+### `get(name: str) -> Option[str]`
+
+The value of `name`, or `None` when it is unset. Unlike `get_env`, this tells
+an unset variable from one set to `""`.
+
+```rust
+import std.env
+
+fun main() {
+    match env.get("HOME") {
+        case Some(home) { print(home) }
+        case None { print("HOME is not set") }
+    }
+}
+```
+
 ### `has_env(name: str) -> bool`
 
 True when `name` is set in the environment, regardless of its value

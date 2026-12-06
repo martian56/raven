@@ -130,8 +130,8 @@ a `0` for zero padding, a width, and a precision: `${x:.2}`, `${s:<10}`,
 `+` joins strings, `+=` appends, and `"ab" * 3` repeats. `s[1..4]` slices by
 byte offset, `"ell" in s` tests for a substring, and `for c in s` (or
 `s.chars()`) visits each character. String methods (`len`, `split`, `strip`, `upper`, `lower`,
-`replace`, `startswith`, `endswith`, `join`, `index_of`, `parse_int`, and
-more) need no import; `" ".join(parts)` joins a list. Triple-quoted strings
+`replace`, `startswith`, `endswith`, `join`, `find`, `index_of`, `partition`,
+`parse_int`, and more) need no import; `" ".join(parts)` joins a list. Triple-quoted strings
 (`"""..."""`) are raw and keep newlines.
 
 ## Operators
@@ -467,11 +467,34 @@ of these names.
 Lists carry `push`, `pop`, `insert(i, x)`, `remove_at(i)`, `clear`, `copy`,
 `len`, `map`, `filter`, `fold`, `each`, `any`, `all`, `find`, `position`,
 `count`, `first`, `last`, `slice`, `take`, `skip`, `reversed`, `extend`,
-`concat`, `sorted_by`, `enumerate`, `zip`, plus `contains`, `index_of`, and
-`remove(x)` (elements with `Eq`), `sorted`, `sort`, `sort_desc` (the same
-as `sort(reverse: true)`), `min`, `max` (elements with `Ord`), `sum`, and
-`join` on `list[str]`. Dicts carry `get` (an `Option`), `get_or`, `set`, `has`, `remove`, `keys`, `values`,
-`items`, and `len`. None of these need an import.
+`concat`, `sorted_by`, `sort_by_key`, `sorted_by_key`, `min_by`, `max_by`,
+`min_by_key`, `max_by_key`, `chunks(n)`, `windows(n)`, `flat_map`,
+`enumerate`, `zip`, plus `contains`, `index_of`, `dedup`, and `remove(x)`
+(elements with `Eq`), `unique` (elements with `Eq + Hash`), `sorted`, `sort`,
+`sort_desc` (the same as `sort(reverse: true)`), `min`, `max`, and
+`binary_search` (elements with `Ord`), `sum`, and `join` on
+`list[str]`. Dicts carry `get` (an `Option`), `get_or`, `set`, `has`,
+`remove`, `pop` (an `Option`), `get_or_insert` (also `setdefault`), `update`,
+`keys`, `values`, `items`, and `len`. None of these need an import.
+
+```rust
+class Person {
+    name: str
+    age: int
+}
+
+fun main() {
+    let people = [Person(name: "b", age: 30), Person(name: "a", age: 25)]
+    people.sort_by_key((p: Person) -> int => p.age)
+    print(people[0].name) // a
+    print([1, 2, 3, 4, 5].chunks(2)) // [[1, 2], [3, 4], [5]]
+    print([1, 2, 3].windows(2)) // [[1, 2], [2, 3]]
+    print([3, 1, 3, 2].unique(), [1, 1, 2, 1].dedup()) // [3, 1, 2] [1, 2, 1]
+    print([1, 3, 5].binary_search(5)) // Some(2)
+    let d = {"a": 1}
+    print(d.pop("a"), d.get_or_insert("b", 2)) // Some(1) 2
+}
+```
 
 ## Option and Result
 

@@ -86,6 +86,11 @@ fun main() {
 }
 ```
 
+### `factorial(n: int) -> int`
+
+`n!` for `n` from 0 to 20. Panics outside that range, since `21!` does not fit
+in an `int`.
+
 ### `sign_int(n: int) -> int`
 
 The sign of an integer: `1` when positive, `-1` when negative, `0` for zero.
@@ -175,6 +180,10 @@ fun main() {
 ### `ln(x: float) -> float`
 
 Natural logarithm (the C `log`).
+
+### `log_base(x: float, base: float) -> float`
+
+The logarithm of `x` in any `base`: `log_base(8.0, 2.0)` is `3.0`.
 
 ### `log2(x: float) -> float`
 
@@ -286,6 +295,25 @@ fun main() {
     print(is_nan(nan())) // true
     print(is_inf(infinity())) // true
     print(is_nan(1.0)) // false
+}
+```
+
+### `is_finite(x: float) -> bool`
+
+True when `x` is neither NaN nor infinite.
+
+### `isclose(a: float, b: float, rel_tol: float = 1e-9, abs_tol: float = 0.0) -> bool`
+
+Whether `a` and `b` are equal within a relative or an absolute tolerance, as
+Python's `math.isclose`. NaN and infinities are close only to themselves.
+
+```rust
+from std.math import isclose, is_finite, nan
+
+fun main() {
+    print(isclose(0.1 + 0.2, 0.3)) // true
+    print(isclose(1.0, 1.05, abs_tol: 0.1)) // true
+    print(is_finite(nan())) // false
 }
 ```
 

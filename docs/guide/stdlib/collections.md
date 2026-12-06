@@ -157,6 +157,18 @@ A new set with the elements of `self` that are not in `other`.
 
 True when every element of `self` is in `other`.
 
+### `is_superset(self, other: set[T]) -> bool`
+
+True when every element of `other` is in `self`.
+
+### `is_disjoint(self, other: set[T]) -> bool`
+
+True when the sets share no element.
+
+### `symmetric_difference(self, other: set[T]) -> set[T]`
+
+The elements in exactly one of the two sets.
+
 ```rust
 fun main() {
     let a = {1, 2, 3}
@@ -166,6 +178,8 @@ fun main() {
     print(a.intersection(b).len()) // 2
     print(a.difference(b).len()) // 1
     print({2, 3}.is_subset(a)) // true
+    print(a.is_superset({1, 2}), a.is_disjoint({9})) // true true
+    print(a.symmetric_difference(b)) // {1, 4}
 }
 ```
 
@@ -266,6 +280,29 @@ fun main() {
     print("a" in m) // true
     print(m.remove("b")) // true
     print(m.remove("z")) // false
+}
+```
+
+### `pop(self, k: K) -> Option[V]`
+
+Remove `k` and return its value, or `None` when it is absent.
+
+### `get_or_insert(self, k: K, default: V) -> V`
+
+The value at `k`, inserting `default` first when `k` is absent. Python's
+name, `setdefault`, works too.
+
+### `update(self, other: dict[K, V])`
+
+Copy every entry of `other` in, replacing the values of existing keys.
+
+```rust
+fun main() {
+    let m = {"a": 1}
+    print(m.pop("a"), m.pop("a")) // Some(1) None
+    print(m.get_or_insert("b", 2)) // 2
+    m.update({"b": 3, "c": 4})
+    print(m) // {"b": 3, "c": 4}
 }
 ```
 

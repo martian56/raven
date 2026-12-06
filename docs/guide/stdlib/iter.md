@@ -196,9 +196,33 @@ fun main() {
 // 2: c
 ```
 
-`enumerate` is a terminal adapter in the chaining methods: it produces an
-`Enumerate[T, S]`, which you hand directly to a consumer rather than chaining
-further adapters onto.
+`enumerate` chains like the other adapters; its items are `Indexed[T]`
+records (import `Indexed` from `std.iter` to name the type in a closure).
+
+### `zip`, `chain`, `take_while`, `flat_map`
+
+- `it.zip(xs)` pairs each item with the item of the list `xs` at the same
+  position, stopping at the shorter one. Its items are tuples.
+- `it.chain(other)` yields the items of `it`, then those of the iterator
+  `other`.
+- `it.take_while(pred)` yields items until the first one `pred` rejects.
+- `it.flat_map(f)` yields the items of each list `f` returns.
+
+Every adapter, these included, has all the adapter methods, so they chain in
+any order.
+
+```rust
+from std.iter import collect
+
+fun main() {
+    for pair in [1, 2, 3].iter().zip(["a", "b"]) {
+        print(pair) // (1, "a"), then (2, "b")
+    }
+    let xs = collect([1, 2].iter().chain([3, 4].iter()).take_while((x: int) -> bool => x < 4))
+    print(xs) // [1, 2, 3]
+    print(collect([1, 2].iter().flat_map((x: int) -> list[int] => [x, x]))) // [1, 1, 2, 2]
+}
+```
 
 ## Consumers
 

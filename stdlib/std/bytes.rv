@@ -5,6 +5,13 @@
 
 import std.error
 
+extern "C" {
+    fun raven_f64_to_bits(x: float) -> int
+    fun raven_f64_from_bits(bits: int) -> float
+    fun raven_f32_to_bits(x: float) -> int
+    fun raven_f32_from_bits(bits: int) -> float
+}
+
 fun bytes_error(msg: str) -> Error {
     return Error(kind: "bytes", message: msg)
 }
@@ -58,6 +65,24 @@ impl ByteWriter {
     fun u16_le(self, v: int) -> ByteWriter = self._le(v, 2)
 
     fun u32_be(self, v: int) -> ByteWriter = self._be(v, 4)
+
+    // Signed values write the same bytes as unsigned ones of that width.
+    fun i16_be(self, v: int) -> ByteWriter = self._be(v, 2)
+
+    fun i16_le(self, v: int) -> ByteWriter = self._le(v, 2)
+
+    fun i32_be(self, v: int) -> ByteWriter = self._be(v, 4)
+
+    fun i32_le(self, v: int) -> ByteWriter = self._le(v, 4)
+
+    // IEEE 754 floats: `f32_*` rounds to single precision.
+    fun f32_be(self, v: float) -> ByteWriter = self._be(raven_f32_to_bits(v), 4)
+
+    fun f32_le(self, v: float) -> ByteWriter = self._le(raven_f32_to_bits(v), 4)
+
+    fun f64_be(self, v: float) -> ByteWriter = self._be(raven_f64_to_bits(v), 8)
+
+    fun f64_le(self, v: float) -> ByteWriter = self._le(raven_f64_to_bits(v), 8)
 
     fun u32_le(self, v: int) -> ByteWriter = self._le(v, 4)
 
@@ -155,6 +180,24 @@ impl ByteReader {
         let v = self._be(4)?
         return Ok(v - 4294967296 if v >= 2147483648 else v)
     }
+
+    fun i16_le(self) -> Result[int, Error] {
+        let v = self._le(2)?
+        return Ok(v - 65536 if v >= 32768 else v)
+    }
+
+    fun i32_le(self) -> Result[int, Error] {
+        let v = self._le(4)?
+        return Ok(v - 4294967296 if v >= 2147483648 else v)
+    }
+
+    fun f32_be(self) -> Result[float, Error] = Ok(raven_f32_from_bits(self._be(4)?))
+
+    fun f32_le(self) -> Result[float, Error] = Ok(raven_f32_from_bits(self._le(4)?))
+
+    fun f64_be(self) -> Result[float, Error] = Ok(raven_f64_from_bits(self._be(8)?))
+
+    fun f64_le(self) -> Result[float, Error] = Ok(raven_f64_from_bits(self._le(8)?))
 
     // The next `n` bytes.
     fun bytes(self, n: int) -> Result[str, Error] {
