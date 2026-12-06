@@ -22,6 +22,7 @@ pub mod codegen;
 pub mod doc;
 pub mod driver;
 pub mod error;
+pub mod exit_status;
 pub mod format;
 pub mod hir;
 pub mod lexer;

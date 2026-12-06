@@ -43,9 +43,25 @@ const INLINE_MAX: u32 = 232;
 /// Bit of `header.cap` marking inline bytes; the low bits hold their capacity,
 /// so the body size is known.
 const INLINE: u32 = 1 << 30;
+/// Longest string the runtime builds. Capacities stay below the INLINE and
+/// SHARED flag bits so they never read as flags.
+pub(crate) const MAX_STRING_LEN: usize = (INLINE - 1) as usize;
+
+#[cold]
+fn too_long() -> ! {
+    crate::fatal("string too long (limit is 1 GiB)")
+}
+
+#[cold]
+fn out_of_memory() -> ! {
+    crate::fatal("out of memory allocating a string")
+}
 
 #[no_mangle]
 pub extern "C" fn raven_string_new(cap: u32) -> *mut String {
+    if cap as usize > MAX_STRING_LEN {
+        too_long();
+    }
     if cap > 0 && cap <= INLINE_MAX {
         let size = size_of_string() + cap as usize;
         let header_ptr = raven_gc_alloc(size, align_of_string(), TAG_STRING) as *mut String;
@@ -72,7 +88,7 @@ pub extern "C" fn raven_string_new(cap: u32) -> *mut String {
     } else {
         let p = raven_alloc(cap as usize, 1);
         if p.is_null() {
-            return ptr::null_mut();
+            out_of_memory();
         }
         // SAFETY: the allocator just gave us `cap` writable bytes.
         unsafe { ptr::write_bytes(p, 0, cap as usize) };
@@ -146,6 +162,12 @@ fn shared_header(bytes: *mut u8) -> *const SharedBuf {
     unsafe { bytes.sub(BUF_HDR) as *const SharedBuf }
 }
 
+/// Capacity of a fresh shared buffer holding `total` bytes: double, for
+/// later appends, but never past `MAX_STRING_LEN`.
+fn grown_cap(total: usize) -> usize {
+    (total * 2).min(MAX_STRING_LEN)
+}
+
 /// A GC `String` object over an existing buffer.
 fn string_over(bytes: *mut u8, len: u32, cap_field: u32) -> *mut String {
     let header_ptr = raven_gc_alloc(size_of_string(), align_of_string(), TAG_STRING) as *mut String;
@@ -179,10 +201,10 @@ pub extern "C" fn raven_string_concat(a: *const String, b: *const String) -> *mu
     let a_len = raven_string_len(a) as usize;
     let b_len = raven_string_len(b) as usize;
     let total = a_len + b_len;
-    let total_u32 = match u32::try_from(total) {
-        Ok(v) if v < SHARED / 2 => v,
-        _ => return ptr::null_mut(),
-    };
+    if total > MAX_STRING_LEN {
+        too_long();
+    }
+    let total_u32 = total as u32;
     if !a.is_null() && b_len > 0 {
         // SAFETY: a is a live String.
         let (a_cap, a_bytes) = unsafe { ((*a).header.cap, (*a).bytes) };
@@ -230,10 +252,10 @@ pub extern "C" fn raven_string_concat(a: *const String, b: *const String) -> *mu
         }
         return out;
     }
-    let cap = (total * 2).min((SHARED - 1) as usize);
+    let cap = grown_cap(total);
     let block = raven_alloc(BUF_HDR + cap, align_of::<SharedBuf>().max(8));
     if block.is_null() {
-        return ptr::null_mut();
+        out_of_memory();
     }
     // SAFETY: block holds BUF_HDR + cap writable bytes; the header is
     // initialised before any string can see it.
@@ -277,10 +299,10 @@ pub extern "C" fn raven_string_concat(a: *const String, b: *const String) -> *mu
 /// zero.
 #[no_mangle]
 pub extern "C" fn raven_string_from_bytes(ptr: *const u8, len: usize) -> *mut String {
-    let len_u32 = match u32::try_from(len) {
-        Ok(v) => v,
-        Err(_) => return ptr::null_mut(),
-    };
+    if len > MAX_STRING_LEN {
+        too_long();
+    }
+    let len_u32 = len as u32;
     let out = raven_string_new(len_u32);
     if out.is_null() {
         return ptr::null_mut();
@@ -1114,6 +1136,35 @@ mod tests {
             drop_string_for_test(a);
         }
     }
+
+    #[test]
+    fn grown_capacity_never_sets_flag_bits() {
+        for total in [GROW_FROM, 512 << 20, (1 << 30) - 1] {
+            let cap = grown_cap(total) as u32;
+            assert!(cap as usize >= total);
+            assert_eq!(cap & (INLINE | SHARED), 0, "total {total}");
+        }
+    }
+
+    crate::raven_panic_test!(new_rejects_capacity_at_inline_bit, "string too long", {
+        raven_string_new(INLINE);
+    });
+
+    crate::raven_panic_test!(new_rejects_capacity_at_shared_bit, "string too long", {
+        raven_string_new(SHARED);
+    });
+
+    crate::raven_panic_test!(from_bytes_rejects_oversized_input, "string too long", {
+        raven_string_from_bytes(ptr::NonNull::<u8>::dangling().as_ptr(), MAX_STRING_LEN + 1);
+    });
+
+    crate::raven_panic_test!(concat_past_limit_panics, "string too long", {
+        let half = String {
+            header: ObjectHeader::new(TAG_STRING, (MAX_STRING_LEN / 2 + 1) as u32, 0),
+            bytes: ptr::null_mut(),
+        };
+        raven_string_concat(&half, &half);
+    });
 
     /// Test-only deallocator. The real free path lands with the GC
     /// (issue #64); for unit tests we want valgrind-clean teardown.
