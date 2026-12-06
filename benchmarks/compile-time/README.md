@@ -52,10 +52,52 @@ runner noise and prints every run plus the best time.
 The issue targets (under 5s and under 30s for the corpus) are tracked
 through the printed time and the absolute ceiling below.
 
-## Gating
+## The CI gate
 
-`run.sh` (Linux, used by CI) and `run.ps1` (local Windows) apply two
-checks against the best measured time:
+CI does not compare against a stored number. The `benchmark` job builds the
+compiler from the pull request and from the tip of `main` on the same runner
+and runs `ab.sh BASE NEW`, which compiles each case with both and compares
+the compiler's own cost:
+
+- With `valgrind` installed (as in CI), the cost is the number of
+  instructions the compiler process retires, counted by cachegrind. The
+  external linker runs as a child process and is not traced. Counts move
+  by well under 1% between runs and runners, so the gate fails when the
+  pull request needs more than 3% more instructions than `main` on any case.
+- Without `valgrind`, the cost is the sum of the `RAVEN_TIMINGS` phases
+  before `link`, from 7 alternating runs of the two compilers, and the
+  allowance is 10%.
+
+The cases cover the paths that grow fastest with program size:
+
+| case | what it is |
+|------|------------|
+| `corpus62` | the committed corpus under `corpus/` |
+| `corpus124` | the same generator at 124 modules, written to a temp dir |
+| `diamond` | 10 layers of 2 modules, each importing both modules below it (`gen_cases.py diamond`) |
+| `samename` | 300 generic classes that all define `get` (`gen_cases.py samename`) |
+
+The gate also fails when the pull request's cost on `corpus124` is more than
+2.3 times its cost on `corpus62`, which catches work that grows faster than
+the program.
+
+```bash
+# compare two builds locally (time mode on Windows)
+PYTHON=python bash benchmarks/compile-time/ab.sh path/to/old/raven path/to/new/raven
+```
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `RAVEN_AB_METRIC` | `instructions` with valgrind, else `time` | What to compare. |
+| `RAVEN_AB_PAIRS` | 1 (instructions), 7 (time) | Runs per compiler and case; the median is kept. |
+| `RAVEN_AB_MAX_RATIO` | 1.03 (instructions), 1.10 (time) | Allowed new/base cost per case. |
+| `RAVEN_AB_MAX_GROWTH` | 2.3 | Allowed cost(124 modules) / cost(62 modules). |
+
+## Wall-clock runner
+
+`run.sh` (Linux) and `run.ps1` (Windows) time the committed corpus and apply
+two checks against the best measured time. They are for local tracking; CI
+uses `ab.sh`:
 
 1. Regression: the best time must stay within the stored baseline scaled
    by the threshold percentage.
@@ -68,17 +110,14 @@ checks pass.
 ### Baseline
 
 The baseline is `baseline.txt`, a single integer in milliseconds taken
-from a Linux CI run. Refresh it after an intentional change that moves
-compile time, by reading the time the CI job prints and writing it here.
+from a Linux run of `run.sh`. Refresh it after an intentional change that
+moves compile time.
 When `baseline.txt` is absent or empty, the regression check is skipped
 and only the ceiling and the printed time apply.
 
-The GitHub-hosted runner is shared, and Linux CI runs of the corpus
-mostly measure 650 to 860 ms, with occasional runs near 1.4 s on slower
-runner hardware. The baseline is 800 ms, and the CI job widens the
-threshold to 80 percent (through `RAVEN_BENCH_THRESHOLD_PCT`), so the
-check fails past 1440 ms: wide enough for runner variance, tight enough
-to catch a real regression. The absolute ceiling backstops both.
+Wall-clock runs of the corpus on GitHub-hosted runners ranged from about
+640 to 1470 ms for the same code, which is why CI compares against `main`
+on the same runner instead of against this number.
 
 ### Environment variables
 
@@ -88,10 +127,6 @@ to catch a real regression. The absolute ceiling backstops both.
 | `RAVEN_BENCH_CEILING_S` | `60` | Absolute wall-clock ceiling, in seconds. |
 | `RAVEN_BENCH_RUNS` | `3` | Number of timed runs; the best is kept. |
 | `RAVEN_BENCH_SKIP_BUILD` | `0` | Set to `1` to reuse an existing release build. |
-
-The ceiling is intentionally generous relative to the under-30s target
-so the job reports and tracks compile time without flaking on a noisy
-shared CI runner.
 
 ## Running locally
 
