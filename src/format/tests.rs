@@ -552,3 +552,64 @@ fn string_escapes_keep_their_spelling() {
 "#;
     assert_eq!(fmt(src), src);
 }
+
+#[test]
+fn comments_survive_formatting_in_corpus_and_stdlib() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in [root.join("tests/fmt_corpus"), root.join("stdlib/std")] {
+        for entry in std::fs::read_dir(&dir).expect("read dir") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().and_then(|e| e.to_str()) == Some("rv") {
+                files.push(path);
+            }
+        }
+    }
+    assert!(!files.is_empty());
+    let texts = |src: &str| {
+        let mut t: Vec<String> = super::comments::scan(src)
+            .into_iter()
+            .map(|c| c.text)
+            .collect();
+        t.sort();
+        t
+    };
+    for path in files {
+        let src = std::fs::read_to_string(&path).expect("read source");
+        let once = format_source(&src).expect("format");
+        assert_eq!(
+            texts(&src),
+            texts(&once),
+            "{}: comments changed",
+            path.display()
+        );
+        let twice = format_source(&once).expect("format twice");
+        assert_eq!(once, twice, "{}: not idempotent", path.display());
+    }
+}
+
+#[test]
+fn comment_after_open_brace_stays_on_its_line() {
+    let src = "fun main() {\n    if true { // c\n        print(1)\n    }\n    // two\n    print(2)\n}\n\n// Doc for helper.\nfun helper() -> int {\n    // body note\n    return 1\n}\n";
+    assert_eq!(fmt(src), src);
+}
+
+#[test]
+fn multiline_block_comment_is_idempotent() {
+    let src = "fun f() {}\n/* a\n       b */\n/* t */\n";
+    assert_eq!(fmt(src), src);
+}
+
+#[test]
+fn crlf_inside_block_comment_is_normalized() {
+    let out = fmt("fun main() {\r\n    /* a\r\n       b */\r\n    let x = 1\r\n}\r\n");
+    assert_eq!(
+        out,
+        "fun main() {\n    /* a\n       b */\n    let x = 1\n}\n"
+    );
+}
+
+#[test]
+fn double_negation_keeps_a_space() {
+    assert_eq!(fmt("let k = - -3\n"), "let k = - -3\n");
+}
