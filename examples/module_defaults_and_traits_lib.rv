@@ -1,0 +1,31 @@
+// golden:skip
+// Helper module imported by module_defaults_and_traits.rv.
+let SEP = "-"
+
+fun base() -> int {
+    return 100
+}
+
+fun tag(name: str, id: int = base(), sep: str = SEP) -> str {
+    return "${name}${sep}${id}"
+}
+
+class Fmt {
+    width: int = base()
+
+    fun show(self, n: int, width: int = base()) -> str {
+        return "${n}/${width}/${self.width}"
+    }
+}
+
+trait Weighed {
+    fun grams(self) -> int
+
+    fun label(self) -> str {
+        return "${self.grams()}${unit()}"
+    }
+}
+
+fun unit() -> str {
+    return " g"
+}

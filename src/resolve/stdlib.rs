@@ -733,6 +733,11 @@ fn merge_module_items(
                 rewrite_generics(&mut s.generics, rename);
                 for field in &mut s.fields {
                     rewrite_type(&mut field.ty, rename);
+                    // A field default runs where the class is built, so it
+                    // names this module's items by their namespaced keys.
+                    if let Some(d) = &mut field.default {
+                        rewrite_expr(d, rename);
+                    }
                 }
             }
             DeclKind::Enum(e) => {
@@ -1473,6 +1478,11 @@ fn rewrite_fn(f: &mut Function, rename: &HashMap<String, String>) {
     rewrite_generics(&mut f.generics, rename);
     for p in &mut f.params {
         rewrite_type(&mut p.ty, rename);
+        // A default value is copied into each call, so it names this
+        // module's items by their namespaced keys.
+        if let Some(d) = &mut p.default {
+            rewrite_expr(d, rename);
+        }
     }
     if let Some(ret) = &mut f.ret {
         rewrite_type(ret, rename);
@@ -1975,20 +1985,19 @@ fn inject_default_methods(items: &mut [Decl]) {
     let mut traits: HashMap<String, Option<Trait>> = HashMap::new();
     for decl in items.iter() {
         if let DeclKind::Trait(t) = &decl.kind {
-            if !t
+            // A trait without defaults is still recorded, so an impl naming
+            // it does not fall back to a same-named trait from elsewhere.
+            let has_default = t
                 .members
                 .iter()
-                .any(|m| !matches!(m.body, FunctionBody::None))
-            {
-                continue;
-            }
+                .any(|m| !matches!(m.body, FunctionBody::None));
             traits
                 .entry(t.name.clone())
                 .and_modify(|e| *e = None)
-                .or_insert_with(|| Some(t.clone()));
+                .or_insert_with(|| has_default.then(|| t.clone()));
         }
     }
-    if traits.is_empty() {
+    if traits.values().all(|t| t.is_none()) {
         return;
     }
     for decl in items.iter_mut() {
@@ -2001,7 +2010,18 @@ fn inject_default_methods(items: &mut [Decl]) {
         let Some(seg) = imp.trait_or_type.segments.last() else {
             continue;
         };
-        let Some(Some(tr)) = traits.get(&seg.name) else {
+        // A trait merged from another module carries its namespaced name
+        // (`loc.<hash>.Weighed`) while the impl may name it as imported.
+        let found = traits.get(&seg.name).or_else(|| {
+            let mut m = traits
+                .iter()
+                .filter(|(k, _)| k.rsplit(NAMESPACE_SEP).next() == Some(seg.name.as_str()));
+            match (m.next(), m.next()) {
+                (Some((_, t)), None) => Some(t),
+                _ => None,
+            }
+        });
+        let Some(Some(tr)) = found else {
             continue;
         };
         let mut subst = HashMap::new();

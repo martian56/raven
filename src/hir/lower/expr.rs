@@ -455,6 +455,15 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                     callee.span.clone(),
                 ),
                 (ExprKind::Ident { name, .. }, None)
+                    if cx.extern_name_at(&callee.span).is_some_and(|c| c != *name) =>
+                {
+                    make_expr(
+                        HirExprKind::Ident(cx.extern_name_at(&callee.span).expect("checked")),
+                        cx.ty_at(&callee.span),
+                        callee.span.clone(),
+                    )
+                }
+                (ExprKind::Ident { name, .. }, None)
                     if name == "panic" && cx.is_unbound_builtin(&callee.span) =>
                 {
                     make_expr(

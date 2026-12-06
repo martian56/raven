@@ -185,6 +185,23 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
+    /// The C name of the `extern` function an identifier at `span` binds
+    /// to, which differs from the source spelling after `import f as g`.
+    pub(crate) fn extern_name_at(&self, span: &Span) -> Option<String> {
+        use crate::resolve::Binding;
+        let Binding::Extern {
+            decl_id,
+            item_index,
+        } = self.resolved.map.lookup(span)?
+        else {
+            return None;
+        };
+        match &self.resolved.file.items.get(decl_id.0)?.kind {
+            crate::ast::DeclKind::Extern(ext) => Some(ext.items.get(*item_index)?.name.clone()),
+            _ => None,
+        }
+    }
+
     /// True when the function name at `span` was recorded by the type
     /// checker as a C-FFI callback (passed where a `CFnPtr` is expected),
     /// so it lowers to the function's raw C address rather than a closure.
