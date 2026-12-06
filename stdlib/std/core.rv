@@ -1414,11 +1414,14 @@ extern "C" {
     fun raven_waitgroup_add(id: int, delta: int)
     fun raven_waitgroup_wait(id: int)
     fun raven_waitgroup_free(id: int)
+    fun raven_waitgroup_owner(id: int) -> str
 }
 
 // A running `spawn { ... }` block. `join()` waits for it to finish.
 class Task {
     wg: int
+    // A runtime object, not text: releases `wg` once the task is collected.
+    owner: str
     joined: bool
 }
 
@@ -1441,5 +1444,5 @@ fun __spawn_task(f: fun() -> Unit) -> Task {
         f()
         raven_waitgroup_add(wg, -1)
     }
-    return Task(wg: wg, joined: false)
+    return Task(wg: wg, owner: raven_waitgroup_owner(wg), joined: false)
 }

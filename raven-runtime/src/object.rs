@@ -16,6 +16,7 @@ pub mod closure;
 pub mod hash;
 pub mod list;
 pub mod map;
+pub mod resource;
 pub mod set;
 pub mod string;
 pub mod structval;
@@ -152,6 +153,7 @@ pub(crate) unsafe fn object_body_layout(header: *const ObjectHeader) -> (usize, 
                 structval::struct_align(),
             )
         }
+        resource::TAG_RESOURCE => (resource::size_of_resource(), resource::align_of_resource()),
         // An unknown tag should never reach the collector. Treat it as a
         // bare header so freeing at least releases the body.
         _ => (
@@ -188,6 +190,9 @@ pub(crate) unsafe fn object_buffer_bytes(header: *mut ObjectHeader) -> usize {
         TAG_MAP => unsafe { map::buffer_bytes(header as *mut Map) },
         TAG_SET => unsafe { set::buffer_bytes(header as *mut Set) },
         TAG_CLOSURE => unsafe { closure::buffer_bytes(header as *mut Closure) },
+        resource::TAG_RESOURCE => unsafe {
+            resource::buffer_bytes(header as *mut resource::Resource)
+        },
         _ => 0,
     }
 }
@@ -202,6 +207,7 @@ pub(crate) unsafe fn free_object_buffers(header: *mut ObjectHeader) {
         TAG_MAP => unsafe { map::free_buffers(header as *mut Map) },
         TAG_SET => unsafe { set::free_buffers(header as *mut Set) },
         TAG_CLOSURE => unsafe { closure::free_buffers(header as *mut Closure) },
+        resource::TAG_RESOURCE => unsafe { resource::finalize(header as *mut resource::Resource) },
         _ => {}
     }
 }

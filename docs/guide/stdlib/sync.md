@@ -198,9 +198,9 @@ fun main() {
 
 ### `free(self)`
 
-Release a channel's runtime resources when you are done with it. A channel is
-otherwise reclaimed when the program exits; `free` is for a long-running program
-that creates many channels over time.
+Release a channel's runtime resources now. You do not need to call it: the
+collector releases them once nothing refers to the channel. `free` only makes
+the release immediate, and the channel must not be used afterward.
 
 ## Sleeping
 
@@ -227,9 +227,15 @@ fun main() {
 A mutex guards a critical section so only one goroutine holds it at a time,
 which matters now that goroutines run in parallel across worker threads.
 
-### `Mutex.new()`, `lock(self)`, `unlock(self)`
+### `Mutex.new()`, `lock(self)`, `unlock(self)`, `try_lock(self)`
 
-`mutex()` is the same constructor as a free function.
+`mutex()` is the same constructor as a free function. Locking a free mutex and
+unlocking one nobody waits for are a single atomic operation each, so
+goroutines that lock different mutexes never slow each other down. A goroutine
+that finds the mutex held parks, and `unlock` hands the mutex straight to the
+longest waiter. `try_lock()` takes the mutex only if it is free and returns
+whether it did. Like every `std.sync` object, a mutex needs no explicit
+release: the collector frees it with the object that holds it.
 
 ```rust
 from std.sync import Mutex
@@ -255,7 +261,8 @@ Create a wait group with a zero counter. `wait_group()` does the same.
 
 `add(n)` raises the counter by `n` (call it before spawning the work),
 `done()` lowers it by one (call it as each unit finishes), `wait()` blocks
-until the counter reaches zero, and `free()` releases the wait group.
+until the counter reaches zero. `free()` releases the wait group at once
+instead of when it is collected.
 
 ```rust
 from std.sync import wait_group, sleep_millis
@@ -342,8 +349,8 @@ fun main() {
 
 `AtomicInt.new(v)` is an integer goroutines update without a lock: `load`,
 `store`, `add(delta)` (returns the new value), `swap(v)` (returns the old
-one), and `compare_and_swap(expected, new)`. Call `free()` when it is no
-longer used.
+one), and `compare_and_swap(expected, new)`. It needs no explicit release;
+`free()` remains for older code and does nothing.
 
 ## Read-write lock, once, and semaphore
 
@@ -353,7 +360,8 @@ longer used.
 - `Once.new()`: `call(f)` runs `f` the first time only, and other callers wait
   until it has finished. `is_done()` reports whether it ran.
 - `Semaphore.new(n)`: at most `n` goroutines hold a permit between
-  `acquire()` and `release()`.
+  `acquire()` and `release()`. `try_acquire()` takes a permit only if one is
+  free and returns whether it did.
 
 ```rust
 from std.sync import Semaphore, WaitGroup, sleep_millis
