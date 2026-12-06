@@ -74,7 +74,7 @@ The cases cover the paths that grow fastest with program size:
 |------|------------|
 | `corpus62` | the committed corpus under `corpus/` |
 | `corpus124` | the same generator at 124 modules, written to a temp dir |
-| `diamond` | 10 layers of 2 modules, each importing both modules below it (`gen_cases.py diamond`) |
+| `diamond` | 10 layers of 2 modules of 10 functions, each importing both modules below it (`gen_cases.py diamond`) |
 | `samename` | 300 generic classes that all define `get` (`gen_cases.py samename`) |
 
 The gate also fails when the pull request's cost on `corpus124` is more than

@@ -1,8 +1,8 @@
 """Generate the scaling cases for the compile-time gate.
 
-    gen_cases.py diamond LAYERS OUT_DIR    layered import graph, 2 modules per
-                                           layer, each importing both modules
-                                           of the layer below
+    gen_cases.py diamond LAYERS OUT_DIR    layered import graph, 2 modules of 10
+                                           functions per layer, each importing
+                                           both modules of the layer below
     gen_cases.py samename CLASSES OUT_DIR  generic classes that all define a
                                            method with the same name
 """
@@ -14,7 +14,10 @@ def diamond(k, d):
     for layer in range(k):
         for side in "ab":
             imps = "" if layer == 0 else f'import "./l{layer-1}a"\nimport "./l{layer-1}b"\n'
-            body = f"fun f{layer}{side}() -> int {{\n    return {layer}\n}}\n"
+            body = "".join(
+                f"fun f{layer}{side}{i}(x: int) -> int {{\n    return x * {i} + {layer}\n}}\n"
+                for i in range(10)
+            )
             with open(f"{d}/l{layer}{side}.rv", "w", newline="\n") as f:
                 f.write(imps + "\n" + body)
     with open(f"{d}/main.rv", "w", newline="\n") as f:
