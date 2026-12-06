@@ -2002,8 +2002,8 @@ fn lower_method_call(
     // user `impl` shadows the name, mirroring the `String` built-ins above.
     // `to_int` truncates toward zero.
     if recv_ty == MirType::Int
-        && name == "to_float"
-        && !prim_has_user_method(cx, name, &MirType::Int)
+        && (name == super::super::PROMOTE_TO_FLOAT
+            || (name == "to_float" && !prim_has_user_method(cx, name, &MirType::Int)))
     {
         let recv = lower_expr(cx, receiver);
         let dst = cx.builder.fresh_temp("tofloat", MirType::Float);

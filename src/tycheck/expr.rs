@@ -1239,7 +1239,10 @@ impl<'a, 'b> Checker<'a, 'b> {
             ExprKind::Cast { .. } | ExprKind::Comprehension { .. } => {
                 unreachable!("surface syntax is desugared after parsing")
             }
-            ExprKind::Paren(inner) => self.check_expr(inner),
+            ExprKind::Paren(inner) => {
+                self.expect = self.cur_hint.take();
+                self.check_expr(inner)
+            }
             ExprKind::NamedArg { value, .. } => self.check_expr(value),
             ExprKind::Ident { name, generics } => self.check_ident(name, generics, &expr.span),
             ExprKind::Array(items) => self.check_array(items, &expr.span),
@@ -2751,16 +2754,19 @@ impl<'a, 'b> Checker<'a, 'b> {
         // `**` desugars to `pow`; an int mixed with a float promotes to
         // float, as for the other arithmetic operators. HIR lowering
         // inserts the conversion.
-        if name == "pow" && args.len() == 1 && matches!(recv_stripped, Ty::Int | Ty::Float) {
+        if name == "pow"
+            && args.len() == 1
+            && matches!(recv_stripped, Ty::Int | Ty::Float)
+            && !matches!(args[0].kind, ExprKind::Lambda { .. })
+        {
             let a = self.check_expr(&args[0])?;
             let a = self.infer.resolve(&a);
-            return match (&recv_stripped, a.strip_self()) {
-                (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => Ok(Ty::Float),
-                (t, _) => {
-                    self.unify(t, &a, &args[0].span)?;
-                    Ok(t.clone())
-                }
-            };
+            if matches!(
+                (&recv_stripped, a.strip_self()),
+                (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int)
+            ) {
+                return Ok(Ty::Float);
+            }
         }
         if matches!(recv_stripped, Ty::Error) {
             // Eat the cascade.

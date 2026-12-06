@@ -21,7 +21,13 @@ fun pick(big: bool) -> Option[dyn Shape] {
     return None
 }
 
+let FOLD_EQ: bool = 9007199254740993 == 9007199254740992.0
+let FOLD_GT: bool = 9007199254740993 > 9007199254740992.0
+let FOLD_LT: bool = 9007199254740992.0 < 9007199254740993
+let FOLD_TOP: bool = 9223372036854775807 >= 9223372036854775808.0
+
 fun main() {
+    print(FOLD_EQ, FOLD_GT, FOLD_LT, FOLD_TOP)
     let big = 9007199254740993
     let f = 9007199254740992.0
     print(big == f, big > f, f < big, f == big, big != f, big >= f, big <= f)
@@ -46,6 +52,8 @@ fun main() {
     let (s0, k) = t
     print(s0.area(), k)
     print(pick(true).unwrap().area())
+    let p: Option[dyn Shape] = (Some(Sq(s: 1.5)))
+    print(p.unwrap().area())
     let r: Result[dyn Shape, str] = Ok(Circ(r: 1.0))
     print(r.unwrap().area())
 }

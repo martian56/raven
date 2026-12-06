@@ -28,6 +28,10 @@ pub use ir::{
     MirUnOp, ReflectField, ReflectType, ReprCField, ReprCFieldKind, ReprCLayout,
 };
 pub use pretty::pretty_program;
+
+/// The method name HIR uses for an implicit int to float promotion (`2 ** 0.5`).
+/// It always lowers to a cast; a user `to_float` never replaces it.
+pub const PROMOTE_TO_FLOAT: &str = "__promote_float";
 pub use ty::{MirFfiTy, MirType};
 
 use crate::error::RavenError;

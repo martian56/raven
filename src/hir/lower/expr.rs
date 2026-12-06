@@ -580,7 +580,7 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                         make_expr(
                             HirExprKind::MethodCall {
                                 receiver: Box::new(e),
-                                name: "to_float".into(),
+                                name: crate::mir::PROMOTE_TO_FLOAT.into(),
                                 args: Vec::new(),
                             },
                             Ty::Float,
@@ -2407,10 +2407,54 @@ fn literal_hir_kind(e: &Expr) -> Option<HirExprKind> {
 /// Fold a binary operation over two already-folded literal operands. Integer
 /// arithmetic matches the runtime: add/sub/mul wrap, shifts saturate, and only
 /// a divide or modulo by zero (which traps at runtime) yields `None`.
+/// An int against a float, compared exactly like codegen does. `None` when
+/// the float is NaN.
+fn cmp_int_float(i: i64, f: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    const LIMIT: f64 = 9223372036854775808.0;
+    if f.is_nan() {
+        return None;
+    }
+    if f >= LIMIT {
+        return Some(Ordering::Less);
+    }
+    if f < -LIMIT {
+        return Some(Ordering::Greater);
+    }
+    let whole = f.floor();
+    Some(match i.cmp(&(whole as i64)) {
+        Ordering::Equal if f > whole => Ordering::Less,
+        o => o,
+    })
+}
+
+/// Apply a comparison operator to an ordering; NaN (`None`) is unequal to
+/// everything.
+fn compare_ord(op: BinaryOp, o: Option<std::cmp::Ordering>) -> bool {
+    use std::cmp::Ordering::*;
+    match (op, o) {
+        (BinaryOp::Ne, None) => true,
+        (_, None) => false,
+        (BinaryOp::Eq, Some(o)) => o == Equal,
+        (BinaryOp::Ne, Some(o)) => o != Equal,
+        (BinaryOp::Lt, Some(o)) => o == Less,
+        (BinaryOp::Le, Some(o)) => o != Greater,
+        (BinaryOp::Gt, Some(o)) => o == Greater,
+        (_, Some(o)) => o != Less,
+    }
+}
+
 fn fold_binary(op: BinaryOp, l: HirExprKind, r: HirExprKind) -> Option<HirExprKind> {
     use BinaryOp::*;
     use HirExprKind::{Bool, Float, Int};
     match (l, r) {
+        (Int(a), Float(b)) if matches!(op, Eq | Ne | Lt | Le | Gt | Ge) => {
+            Some(Bool(compare_ord(op, cmp_int_float(a, b))))
+        }
+        (Float(a), Int(b)) if matches!(op, Eq | Ne | Lt | Le | Gt | Ge) => Some(Bool(compare_ord(
+            op,
+            cmp_int_float(b, a).map(std::cmp::Ordering::reverse),
+        ))),
         (Int(a), Float(b)) if !matches!(op, Pow) => fold_binary(op, Float(a as f64), Float(b)),
         (Float(a), Int(b)) if !matches!(op, Pow) => fold_binary(op, Float(a), Float(b as f64)),
         (Int(a), Int(b)) => match op {
