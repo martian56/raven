@@ -465,22 +465,133 @@ pub extern "C" fn raven_bool_to_string(value: i8) -> *mut String {
     raven_string_from_bytes(s.as_ptr(), s.len())
 }
 
-/// Allocate a GC `String` rendering of an `f64`. A whole number keeps its
-/// `.0` (`7.0`, not `7`) so a float never prints like an int.
+/// Python's `repr` of an `f64`: the shortest digits that round-trip, in
+/// fixed notation when the decimal exponent is in -4..16 (`0.1`, `7.0`) and
+/// scientific otherwise (`1e+300`, `5e-324`, `1e-07`).
+pub(crate) fn float_repr(value: f64) -> std::string::String {
+    if value.is_nan() {
+        return "nan".into();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "inf" } else { "-inf" }.into();
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        }
+        .into();
+    }
+    // `{:e}` gives the shortest round-trip digits as `d.ddde-x`.
+    let sci = format!("{:e}", value.abs());
+    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let digits: std::string::String = mantissa.chars().filter(|c| *c != '.').collect();
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let mut out = std::string::String::with_capacity(digits.len() + 8);
+    if value < 0.0 {
+        out.push('-');
+    }
+    // The value is 0.DIGITS times ten to the `point`.
+    let point = exp + 1;
+    if (-3..=16).contains(&point) {
+        if point <= 0 {
+            out.push_str("0.");
+            out.extend(std::iter::repeat_n('0', (-point) as usize));
+            out.push_str(&digits);
+        } else if point as usize >= digits.len() {
+            out.push_str(&digits);
+            out.extend(std::iter::repeat_n('0', point as usize - digits.len()));
+            out.push_str(".0");
+        } else {
+            out.push_str(&digits[..point as usize]);
+            out.push('.');
+            out.push_str(&digits[point as usize..]);
+        }
+    } else {
+        out.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push('e');
+        out.push(if exp < 0 { '-' } else { '+' });
+        if exp.abs() < 10 {
+            out.push('0');
+        }
+        out.push_str(&exp.abs().to_string());
+    }
+    out
+}
+
+/// Allocate a GC `String` rendering of an `f64` the way Python's `repr` does.
 #[no_mangle]
 pub extern "C" fn raven_float_to_string(value: f64) -> *mut String {
-    let mut rendered = format!("{}", value);
-    if value.is_finite() && !rendered.contains(['.', 'e', 'E']) {
-        rendered.push_str(".0");
-    }
+    let rendered = float_repr(value);
     raven_string_from_bytes(rendered.as_ptr(), rendered.len())
 }
 
-/// The floating-point remainder of `a / b` with the sign of `a` (C `fmod`):
-/// `5.5 % 2.0` is `1.5`, `-5.5 % 2.0` is `-1.5`, and a zero divisor gives NaN.
+/// `a % b` on floats with the sign of the divisor, as in Python:
+/// `-5.5 % 2.0` is `0.5`. A zero divisor gives NaN.
 #[no_mangle]
 pub extern "C" fn raven_float_mod(a: f64, b: f64) -> f64 {
-    a % b
+    let r = a % b;
+    if r == 0.0 {
+        0.0f64.copysign(b)
+    } else if (r < 0.0) != (b < 0.0) {
+        r + b
+    } else {
+        r
+    }
+}
+
+/// `a div b` on floats: the floor of the quotient, computed from the
+/// remainder the way Python does, so `1.0 div 0.1` is `9.0`.
+#[no_mangle]
+pub extern "C" fn raven_float_floordiv(a: f64, b: f64) -> f64 {
+    if b == 0.0 {
+        return (a / b).floor();
+    }
+    let m = a % b;
+    let mut div = (a - m) / b;
+    if m != 0.0 && ((b < 0.0) != (m < 0.0)) {
+        div -= 1.0;
+    }
+    if div == 0.0 {
+        return 0.0f64.copysign(a / b);
+    }
+    let mut q = div.floor();
+    if div - q > 0.5 {
+        q += 1.0;
+    }
+    q
+}
+
+/// Parse a float the way Python's `float()` does (after the caller strips
+/// whitespace): correctly rounded, accepting `inf`, `infinity`, and `nan` in
+/// any case. Returns NaN when the text is not a number; pair it with
+/// `raven_str_is_float` to tell that apart from a parsed `nan`.
+#[no_mangle]
+pub extern "C" fn raven_str_to_float(s: *const String) -> f64 {
+    std::str::from_utf8(string_slice(s))
+        .ok()
+        .and_then(|t| t.parse::<f64>().ok())
+        .unwrap_or(f64::NAN)
+}
+
+/// True when `raven_str_to_float` would parse `s` as a number.
+#[no_mangle]
+pub extern "C" fn raven_str_is_float(s: *const String) -> bool {
+    std::str::from_utf8(string_slice(s))
+        .ok()
+        .is_some_and(|t| t.parse::<f64>().is_ok())
+}
+
+/// `round(x)`: the nearest integral float, halves going to the even
+/// neighbor (Python's banker's rounding).
+#[no_mangle]
+pub extern "C" fn raven_float_round_even(value: f64) -> f64 {
+    value.round_ties_even()
 }
 
 fn string_slice<'a>(s: *const String) -> &'a [u8] {
@@ -553,14 +664,24 @@ pub extern "C" fn raven_url_encode(s: *const String) -> *mut String {
     raven_string_from_bytes(out.as_ptr(), out.len())
 }
 
-/// Allocate the JSON form of a number: `{}` formatting (which never prints a
-/// `.0`) for a finite value, `null` for infinity or NaN.
+/// Allocate the JSON form of a number. An integral value that fits an int
+/// prints as plain digits (`3`, not `3.0`), so an int round-trips through
+/// JSON unchanged; anything else uses the float's shortest round-trip form
+/// (`0.1`, `1e+300`). Infinity and NaN have no JSON form and become `null`.
 #[no_mangle]
 pub extern "C" fn raven_json_number(value: f64) -> *mut String {
     if !value.is_finite() {
         return raven_string_from_bytes(b"null".as_ptr(), 4);
     }
-    let rendered = format!("{}", value);
+    let rendered = if value.fract() == 0.0 && value.abs() < 9.2e18 {
+        if value == 0.0 && value.is_sign_negative() {
+            "-0".to_string()
+        } else {
+            format!("{}", value as i64)
+        }
+    } else {
+        float_repr(value)
+    };
     raven_string_from_bytes(rendered.as_ptr(), rendered.len())
 }
 
@@ -618,7 +739,11 @@ pub extern "C" fn raven_json_quote(s: *const String) -> *mut String {
 /// after the decimal point (clamped to 0..=64), for `"${x:.2}"`.
 #[no_mangle]
 pub extern "C" fn raven_float_fixed(value: f64, places: i64) -> *mut String {
-    let rendered = format!("{:.*}", places.clamp(0, 64) as usize, value);
+    let rendered = if value.is_nan() {
+        "nan".to_string()
+    } else {
+        format!("{:.*}", places.clamp(0, 64) as usize, value)
+    };
     raven_string_from_bytes(rendered.as_ptr(), rendered.len())
 }
 
@@ -943,6 +1068,40 @@ mod tests {
             drop_string_for_test(frac);
             drop_string_for_test(neg);
         }
+    }
+
+    #[test]
+    fn float_repr_matches_python() {
+        let cases: &[(f64, &str)] = &[
+            (0.1, "0.1"),
+            (0.3, "0.3"),
+            (7.0, "7.0"),
+            (-0.0, "-0.0"),
+            (1e300, "1e+300"),
+            (5e-324, "5e-324"),
+            (1e-7, "1e-07"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (1e16, "1e+16"),
+            (1e15, "1000000000000000.0"),
+            (123456789012345680.0, "1.2345678901234568e+17"),
+            (1.5e-10, "1.5e-10"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+            (f64::NAN, "nan"),
+        ];
+        for (v, want) in cases {
+            assert_eq!(float_repr(*v), *want, "repr of {v:?}");
+        }
+    }
+
+    #[test]
+    fn float_mod_and_floordiv_follow_the_divisor() {
+        assert_eq!(raven_float_mod(-5.5, 2.0), 0.5);
+        assert_eq!(raven_float_mod(5.5, -2.0), -0.5);
+        assert_eq!(raven_float_floordiv(7.5, 2.0), 3.0);
+        assert_eq!(raven_float_floordiv(-7.5, 2.0), -4.0);
+        assert_eq!(raven_float_floordiv(1.0, 0.1), 9.0);
     }
 
     #[test]

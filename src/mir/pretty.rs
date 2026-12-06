@@ -448,6 +448,7 @@ fn binop_name(op: MirBinOp) -> &'static str {
         MirBinOp::Sub => "-",
         MirBinOp::Mul => "*",
         MirBinOp::Div => "/",
+        MirBinOp::FloorDiv => "div",
         MirBinOp::Mod => "%",
         MirBinOp::Eq => "==",
         MirBinOp::Ne => "!=",

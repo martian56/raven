@@ -1144,8 +1144,9 @@ fn emit_binop(
         MirBinOp::Sub if is_float => builder.ins().fsub(lhs, rhs),
         MirBinOp::Mul if is_float => builder.ins().fmul(lhs, rhs),
         MirBinOp::Div if is_float => builder.ins().fdiv(lhs, rhs),
-        MirBinOp::Mod if is_float => {
-            // Cranelift has no float remainder; the runtime's is C fmod.
+        MirBinOp::Mod | MirBinOp::FloorDiv if is_float => {
+            // Cranelift has no float remainder or floor division; the runtime
+            // implements both with Python's rounding.
             let (lhs, rhs) = if ty == types::F32 {
                 (
                     builder.ins().fpromote(types::F64, lhs),
@@ -1154,9 +1155,14 @@ fn emit_binop(
             } else {
                 (lhs, rhs)
             };
+            let name = if op == MirBinOp::Mod {
+                intrinsics::RUNTIME_FLOAT_MOD
+            } else {
+                intrinsics::RUNTIME_FLOAT_FLOORDIV
+            };
             let id = cx
-                .runtime_id(intrinsics::RUNTIME_FLOAT_MOD)
-                .expect("float mod declared at module init");
+                .runtime_id(name)
+                .expect("float mod and floordiv declared at module init");
             let f = cx.module().declare_func_in_func(id, builder.func);
             let call = builder.ins().call(f, &[lhs, rhs]);
             let r = builder.inst_results(call)[0];
@@ -1169,13 +1175,38 @@ fn emit_binop(
         MirBinOp::Add => builder.ins().iadd(lhs, rhs),
         MirBinOp::Sub => builder.ins().isub(lhs, rhs),
         MirBinOp::Mul => builder.ins().imul(lhs, rhs),
+        // `/` on two ints is true division and gives a float.
         MirBinOp::Div => {
+            emit_zero_guard(cx, builder, rhs, "division by zero");
+            let l = builder.ins().fcvt_from_sint(types::F64, lhs);
+            let r = builder.ins().fcvt_from_sint(types::F64, rhs);
+            builder.ins().fdiv(l, r)
+        }
+        MirBinOp::FloorDiv => {
             emit_div_guard(cx, builder, lhs, rhs, "division by zero");
-            builder.ins().sdiv(lhs, rhs)
+            let q = builder.ins().sdiv(lhs, rhs);
+            let r = builder.ins().srem(lhs, rhs);
+            let below = emit_sign_mismatch(builder, r, rhs, ty);
+            builder.ins().isub(q, below)
         }
         MirBinOp::Mod => {
-            emit_div_guard(cx, builder, lhs, rhs, "modulo by zero");
-            builder.ins().srem(lhs, rhs)
+            emit_zero_guard(cx, builder, rhs, "modulo by zero");
+            // `x % -1` is 0 for every x, so divide by 1 instead and never hit
+            // the trapping `MIN % -1`.
+            let rhs_safe = match const_int(builder, rhs) {
+                Some(k) if k != -1 => rhs,
+                _ => {
+                    let neg_one = builder.ins().iconst(ty, -1);
+                    let one = builder.ins().iconst(ty, 1);
+                    let is_neg_one = builder.ins().icmp(IntCC::Equal, rhs, neg_one);
+                    builder.ins().select(is_neg_one, one, rhs)
+                }
+            };
+            let r = builder.ins().srem(lhs, rhs_safe);
+            let below = emit_sign_mismatch(builder, r, rhs, ty);
+            let zero = builder.ins().iconst(ty, 0);
+            let shift = builder.ins().select(below, rhs, zero);
+            builder.ins().iadd(r, shift)
         }
         MirBinOp::Eq => emit_compare(builder, op, lhs, rhs, is_float),
         MirBinOp::Ne => emit_compare(builder, op, lhs, rhs, is_float),
@@ -2048,6 +2079,41 @@ fn emit_bounds_check(
 /// overflow both raise a hardware exception on x86 (`#DE`), which aborts the
 /// process with no message. Check for them first and raise a Raven panic
 /// instead, so the program reports the cause rather than crashing raw.
+/// 1 when the truncated remainder `r` is nonzero and its sign differs from
+/// the divisor's, which is when floor division and modulo need adjusting.
+fn emit_sign_mismatch(
+    builder: &mut FunctionBuilder<'_>,
+    r: Value,
+    rhs: Value,
+    ty: types::Type,
+) -> Value {
+    let zero = builder.ins().iconst(ty, 0);
+    let nonzero = builder.ins().icmp(IntCC::NotEqual, r, zero);
+    let signs = builder.ins().bxor(r, rhs);
+    let differ = builder.ins().icmp(IntCC::SignedLessThan, signs, zero);
+    let both = builder.ins().band(nonzero, differ);
+    if ty.bits() > 8 {
+        builder.ins().uextend(ty, both)
+    } else {
+        both
+    }
+}
+
+fn emit_zero_guard(
+    cx: &mut ModuleCx,
+    builder: &mut FunctionBuilder<'_>,
+    rhs: Value,
+    zero_msg: &str,
+) {
+    if matches!(const_int(builder, rhs), Some(k) if k != 0) {
+        return;
+    }
+    let ty = builder.func.dfg.value_type(rhs);
+    let zero = builder.ins().iconst(ty, 0);
+    let nonzero = builder.ins().icmp(IntCC::NotEqual, rhs, zero);
+    emit_status_check(cx, builder, nonzero, zero_msg);
+}
+
 fn emit_div_guard(
     cx: &mut ModuleCx,
     builder: &mut FunctionBuilder<'_>,

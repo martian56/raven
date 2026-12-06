@@ -63,7 +63,9 @@ Every JSON number, integer or not, parses to `Number(float)`. Raven `float`
 is an IEEE 754 double, so integers beyond the 53-bit mantissa (roughly
 9.0e15) lose precision. There is no separate integer JSON type, so a
 whole-number value like `7` comes back as `Number(7.0)` and serializes again
-as `7`.
+as `7`. Parsing is correctly rounded, so every float survives a round trip
+(`5e-324`, `1.7976931348623157e308`), and a number too large for a float
+parses to infinity.
 
 ## Parsing
 
@@ -132,8 +134,9 @@ True only for the `Null` variant.
 
 ### `as_int(self) -> Option[int]`
 
-`Some(i)` for a `Number`, truncated toward zero, else `None`. Use this when
-you want a whole-number field as an `int` rather than the raw `float`.
+`Some(i)` for a `Number`, truncated toward zero, else `None`. A number that
+is out of the `int` range (`1e30`, or an infinity) is also `None`. Use this
+when you want a whole-number field as an `int` rather than the raw `float`.
 
 ```rust
 from std.json import parse
@@ -215,9 +218,10 @@ emitted in insertion order. String escaping is the reverse of parsing:
 shorthands where they exist and `\u00XX` otherwise, and every other byte
 passes through unchanged.
 
-A whole-number `float` renders the way the runtime prints it, so `1.0`
-serializes as `1` and `0.15` serializes as `0.15`. JSON has no NaN or
-infinity, so `NaN`, `inf`, and `-inf` serialize as `null`.
+A whole-number `float` that fits an `int` serializes as plain digits, so `1.0`
+serializes as `1`. Any other number uses the shortest form that reads back as
+the same float: `0.15`, `1e+300`, `5e-324`. Infinity and NaN serialize as
+`null`.
 
 A `JsonValue` also implements `ToString` (the compact text, so `print(v)`
 shows JSON) and `Eq` (structural, with objects compared by key whatever the
@@ -340,7 +344,7 @@ field recursion bottoms out:
 
 An `int` round-trips through `float` (JSON has one number type) and loses
 precision beyond 2^53; a number decodes back to `int` by truncation toward
-zero.
+zero, and a number outside the `int` range is a decode error.
 
 Annotate a class or enum with `@derive(ToJson, FromJson)` to get these
 traits automatically: a class serializes to an object keyed by field name,

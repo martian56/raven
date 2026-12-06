@@ -128,19 +128,19 @@ fun pow_int(base: int, exp: int) -> int {
             // Detect a wrapped product: a correct `result * b` divides back to
             // `result`, a wrapped one does not.
             if b != 0 {
-                if p / b != result {
+                if p div b != result {
                     __panic("pow_int overflow")
                 }
             }
             result = p
         }
-        n = n / 2
+        n = n div 2
         // Square only when another round needs it, so the final unused squaring
         // cannot overflow on its own.
         if n > 0 {
             let sq = b * b
             if b != 0 {
-                if sq / b != b {
+                if sq div b != b {
                     __panic("pow_int overflow")
                 }
             }
@@ -170,10 +170,10 @@ fun lcm(a: int, b: int) -> int {
     if b == 0 {
         return 0
     }
-    let q = a / gcd(a, b)
+    let q = a div gcd(a, b)
     let p = q * b
     if q != 0 {
-        if p / q != b {
+        if p div q != b {
             __panic("lcm overflow")
         }
     }

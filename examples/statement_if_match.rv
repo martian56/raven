@@ -57,7 +57,7 @@ fun first_even(xs: list[int]) -> Result[int, str] {
 
 fun halve(x: int) -> Result[int, str] {
     if x % 2 == 0 {
-        return Ok(x / 2)
+        return Ok(x div 2)
     }
     return Err("odd")
 }

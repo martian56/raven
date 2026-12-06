@@ -28,6 +28,7 @@ pub enum MirBinOp {
     Sub,
     Mul,
     Div,
+    FloorDiv,
     Mod,
     Eq,
     Ne,

@@ -1,5 +1,5 @@
 fun divmod(a: int, b: int) -> (int, int) {
-    return (a / b, a % b)
+    return (a div b, a % b)
 }
 
 fun tuples() {

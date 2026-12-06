@@ -923,6 +923,7 @@ fn lower_binop(op: BinaryOp) -> HirBinaryOp {
         BinaryOp::Sub => HirBinaryOp::Sub,
         BinaryOp::Mul => HirBinaryOp::Mul,
         BinaryOp::Div => HirBinaryOp::Div,
+        BinaryOp::FloorDiv => HirBinaryOp::FloorDiv,
         BinaryOp::Mod => HirBinaryOp::Mod,
         BinaryOp::Eq => HirBinaryOp::Eq,
         BinaryOp::Ne => HirBinaryOp::Ne,
@@ -2326,6 +2327,8 @@ fn fold_binary(op: BinaryOp, l: HirExprKind, r: HirExprKind) -> Option<HirExprKi
     use BinaryOp::*;
     use HirExprKind::{Bool, Float, Int};
     match (l, r) {
+        (Int(a), Float(b)) if !matches!(op, Pow) => fold_binary(op, Float(a as f64), Float(b)),
+        (Float(a), Int(b)) if !matches!(op, Pow) => fold_binary(op, Float(a), Float(b as f64)),
         (Int(a), Int(b)) => match op {
             // Integer arithmetic wraps two's-complement at runtime (`iadd`,
             // `isub`, `imul`), so fold it the same way rather than rejecting an
@@ -2333,10 +2336,28 @@ fn fold_binary(op: BinaryOp, l: HirExprKind, r: HirExprKind) -> Option<HirExprKi
             Add => Some(Int(a.wrapping_add(b))),
             Sub => Some(Int(a.wrapping_sub(b))),
             Mul => Some(Int(a.wrapping_mul(b))),
-            // Division by zero (and `i64::MIN / -1`) traps at runtime, so leave
-            // those unfolded rather than inventing a value.
-            Div => a.checked_div(b).map(Int),
-            Mod => a.checked_rem(b).map(Int),
+            // A zero divisor (and `i64::MIN div -1`) panics at runtime, so
+            // leave those unfolded rather than inventing a value. `%` follows
+            // the divisor's sign and `div` rounds toward negative infinity.
+            Div if b != 0 => Some(Float(a as f64 / b as f64)),
+            Div => None,
+            FloorDiv => {
+                let q = a.checked_div(b)?;
+                Some(Int(if a % b != 0 && (a < 0) != (b < 0) {
+                    q - 1
+                } else {
+                    q
+                }))
+            }
+            Mod if b != 0 => {
+                let r = a.wrapping_rem(b);
+                Some(Int(if r != 0 && (r < 0) != (b < 0) {
+                    r + b
+                } else {
+                    r
+                }))
+            }
+            Mod => None,
             BitAnd => Some(Int(a & b)),
             BitOr => Some(Int(a | b)),
             BitXor => Some(Int(a ^ b)),

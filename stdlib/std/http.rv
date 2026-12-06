@@ -1070,7 +1070,7 @@ extern "C" {
     fun raven_time_monotonic_nanos() -> int
 }
 
-fun _now_ms() -> int = raven_time_monotonic_nanos() / 1000000
+fun _now_ms() -> int = raven_time_monotonic_nanos() div 1000000
 
 impl _Conn {
     fun read(self, max: int) -> Result[str, Error] {
@@ -2121,7 +2121,7 @@ fun _serve_static(server: Server, dir: str, max_age: int, req: Request) -> Respo
     if mtime < 0 or is_dir(path) {
         return missing(req)
     }
-    let secs = mtime / 1000
+    let secs = mtime div 1000
     let last_modified = format_timestamp(secs, _HTTP_DATE)
     var resp = Response.with_body(304, "")
     let since = req.header("if-modified-since")
@@ -2457,7 +2457,7 @@ fun _cookie_encode(value: str) -> str {
         if plain {
             out.push(value.substring(i, i + 1))
         } else {
-            out.push("%".concat(_hex_digit(b / 16)).concat(_hex_digit(b % 16)))
+            out.push("%".concat(_hex_digit(b div 16)).concat(_hex_digit(b % 16)))
         }
         i += 1
     }

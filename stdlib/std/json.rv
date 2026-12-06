@@ -11,6 +11,7 @@ import std.string
 extern "C" {
     fun raven_int_to_float(x: int) -> float
     fun raven_float_to_int(x: float) -> int
+    fun raven_str_to_float(s: str) -> float
     fun raven_json_number(x: float) -> str
     fun raven_json_quote(s: str) -> str
     fun raven_str_first_char(s: str) -> char
@@ -239,24 +240,19 @@ fun parse_string(c: Cursor) -> Result[str, Error] {
 }
 
 // Parse a JSON number into a float. The cursor is positioned at the first
-// byte of the number (an optional minus or a digit). Integer digits build
-// a float through raven_int_to_float; fraction digits divide by powers of
-// ten; an exponent scales the result.
+// byte of the number (an optional minus or a digit). The grammar is checked
+// here and the text converted by the runtime, which rounds correctly.
 fun parse_number(c: Cursor) -> Result[float, Error] {
-    var negative = false
+    let start = c.pos
     if c.peek() == 45 {
-        negative = true
         c.advance()
     }
     if not is_digit(c.peek()) {
         return Err(json_error("invalid number"))
     }
     let lead = c.peek()
-    var int_value = 0.0
     var int_digits = 0
     while is_digit(c.peek()) {
-        let d = c.peek() - 48
-        int_value = int_value * 10.0 + raven_int_to_float(d)
         c.advance()
         int_digits = int_digits + 1
     }
@@ -265,69 +261,29 @@ fun parse_number(c: Cursor) -> Result[float, Error] {
     if lead == 48 and int_digits > 1 {
         return Err(json_error("number has a leading zero"))
     }
-    var value = int_value
     if c.peek() == 46 {
         c.advance()
         if not is_digit(c.peek()) {
             return Err(json_error("invalid fraction"))
         }
-        var scale = 1.0
-        var frac = 0.0
         while is_digit(c.peek()) {
-            let d = c.peek() - 48
-            frac = frac * 10.0 + raven_int_to_float(d)
-            scale = scale * 10.0
             c.advance()
         }
-        value = value + frac / scale
     }
     let e = c.peek()
     if e == 101 or e == 69 {
         c.advance()
-        var exp_negative = false
-        if c.peek() == 43 {
-            c.advance()
-        } else if c.peek() == 45 {
-            exp_negative = true
+        if c.peek() == 43 or c.peek() == 45 {
             c.advance()
         }
         if not is_digit(c.peek()) {
             return Err(json_error("invalid exponent"))
         }
-        // f64 saturates to infinity past about 1e308, so an exponent beyond a
-        // few hundred yields the same result (infinity, or zero for a negative
-        // exponent) as any larger one. Stop accumulating once the value is well
-        // past that point so the digits of a huge exponent like 1e999999999
-        // cannot overflow int and wrap into a small or negative step count.
-        var exp = 0
         while is_digit(c.peek()) {
-            if exp <= 400 {
-                exp = exp * 10 + (c.peek() - 48)
-            }
             c.advance()
         }
-        var steps = exp
-        if steps > 400 {
-            steps = 400
-        }
-        var factor = 1.0
-        var i = 0
-        while i < steps {
-            factor = factor * 10.0
-            i = i + 1
-        }
-        if exp_negative {
-            value = value / factor
-        } else {
-            value = value * factor
-        }
     }
-    if negative {
-        // Multiply by -1 rather than subtract from 0, so `-0` and `-0.0` keep
-        // their sign: `0.0 - 0.0` is `+0.0`, but `0.0 * -1.0` is `-0.0`.
-        value = value * (0.0 - 1.0)
-    }
-    return Ok(value)
+    return Ok(raven_str_to_float(__str_substring(c.text, start, c.pos)))
 }
 
 // True when the next bytes spell `word`; advances over them on a match.
@@ -470,8 +426,8 @@ fun offset_str(n: int) -> str {
     var digits = ""
     var v = n
     while v > 0 {
-        digits = __str_concat(__str_from_byte(48 + (v - (v / 10) * 10)), digits)
-        v = v / 10
+        digits = __str_concat(__str_from_byte(48 + (v - (v div 10) * 10)), digits)
+        v = v div 10
     }
     return digits
 }
@@ -798,7 +754,8 @@ impl JsonValue {
         return array_at(self, i)
     }
 
-    // The number truncated to an int, or None when not a number.
+    // The number truncated to an int, or None when not a number or out of
+    // the int range.
     fun as_int(self) -> Option[int] {
         return value_as_int(self)
     }
@@ -837,9 +794,17 @@ fun value_as_number(value: JsonValue) -> Option[float] {
 
 fun value_as_int(value: JsonValue) -> Option[int] {
     return match value {
-        case Number(n) { Some(raven_float_to_int(n)) }
+        case Number(n) { float_to_int_checked(n) }
         case _ { None }
     }
+}
+
+// `n` truncated to an int, or None when it is NaN, infinite, or out of range.
+fun float_to_int_checked(n: float) -> Option[int] {
+    if n >= -9223372036854776000.0 and n < 9223372036854776000.0 {
+        return Some(raven_float_to_int(n))
+    }
+    return None
 }
 
 fun value_keys(value: JsonValue) -> list[str] {
@@ -981,7 +946,12 @@ impl ToJson for int {
 impl FromJson for int {
     fun from_json(j: JsonValue) -> Result[int, Error] {
         return match j {
-            case Number(n) { Ok(raven_float_to_int(n)) }
+            case Number(n) {
+                match float_to_int_checked(n) {
+                    case Some(i) { Ok(i) }
+                    case None { Err(json_error("number out of range for int")) }
+                }
+            }
             case _ { Err(json_error("expected a number")) }
         }
     }

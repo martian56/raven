@@ -1,7 +1,7 @@
 from std.math import sqrt
 
 fun a(i: int, j: int) -> float {
-    return 1.0 / ((i + j) * (i + j + 1) / 2 + i + 1).to_float()
+    return 1.0 / ((i + j) * (i + j + 1) div 2 + i + 1).to_float()
 }
 
 fun mul_av(v: list[float], out: list[float]) {

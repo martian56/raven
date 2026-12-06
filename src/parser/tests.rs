@@ -68,6 +68,38 @@ fn parses_let_decl_with_initializer() {
 }
 
 #[test]
+fn div_is_floor_division_only_after_an_operand() {
+    let f = parse_ok(
+        "var x = a + b div c * d
+",
+    );
+    let DeclKind::Let(let_decl) = &f.items[0].kind else {
+        panic!("expected let decl");
+    };
+    let ExprKind::Binary { op, rhs, .. } = &let_decl.init.as_ref().unwrap().kind else {
+        panic!("expected binary");
+    };
+    assert_eq!(*op, BinaryOp::Add);
+    let ExprKind::Binary { op, lhs, .. } = &rhs.kind else {
+        panic!("expected binary rhs");
+    };
+    assert_eq!(*op, BinaryOp::Mul);
+    assert!(matches!(
+        lhs.kind,
+        ExprKind::Binary {
+            op: BinaryOp::FloorDiv,
+            ..
+        }
+    ));
+    // `div` is still an ordinary name.
+    parse_ok(
+        "fun div(a: int) -> int = a
+var y = div(div div 2)
+",
+    );
+}
+
+#[test]
 fn parses_let_with_type_annotation() {
     let f = parse_ok("var n: int = 7\n");
     let DeclKind::Let(d) = &f.items[0].kind else {

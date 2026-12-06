@@ -424,15 +424,34 @@ impl Parser {
         )
     }
 
+    /// `div` is floor division. It is a word rather than a symbol because
+    /// `//` starts a comment; like `and` it only means the operator after an
+    /// operand on the same line, so `div` stays usable as a name.
     fn parse_multiplicative(&mut self) -> ParseResult<Expr> {
-        self.parse_left_assoc(
-            Self::parse_cast,
-            &[
-                (TokenKind::Star, BinaryOp::Mul),
-                (TokenKind::Slash, BinaryOp::Div),
-                (TokenKind::Percent, BinaryOp::Mod),
-            ],
-        )
+        let mut lhs = self.parse_cast()?;
+        loop {
+            self.skip_newlines_at_continuation();
+            let op = match self.peek_kind() {
+                TokenKind::Star => BinaryOp::Mul,
+                TokenKind::Slash => BinaryOp::Div,
+                TokenKind::Percent => BinaryOp::Mod,
+                _ if self.peek_word("div") => BinaryOp::FloorDiv,
+                _ => break,
+            };
+            self.advance();
+            self.skip_newlines();
+            let rhs = self.parse_cast()?;
+            let span = merge_spans(&lhs.span, &rhs.span);
+            lhs = Expr {
+                kind: ExprKind::Binary {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+                span,
+            };
+        }
+        Ok(lhs)
     }
 
     /// `value as T`, binding tighter than `*` and looser than unary `-`.

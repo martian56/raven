@@ -9,7 +9,7 @@ fun divide(a: int, b: int) -> Result[int, str] {
     if b == 0 {
         return Err("division by zero")
     }
-    return Ok(a / b)
+    return Ok(a div b)
 }
 
 fun read(x: Option[int]) -> int {

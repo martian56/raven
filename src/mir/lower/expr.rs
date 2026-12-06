@@ -137,7 +137,7 @@ pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
                 );
                 return MirOperand::Copy(dst);
             }
-            let (l, r) = widen_mixed_ffi(cx, l, &lhs.ty, r, &rhs.ty);
+            let (l, r) = widen_operands(cx, l, &lhs.ty, r, &rhs.ty);
             let dst = cx.builder.fresh_temp("bin", ty);
             cx.builder
                 .assign(cx.current, dst, MirRvalue::BinaryOp(map_binary(*op), l, r));
@@ -1198,6 +1198,7 @@ fn simple_cond(e: &HirExpr) -> bool {
                     | HirBinaryOp::Sub
                     | HirBinaryOp::Mul
                     | HirBinaryOp::Div
+                    | HirBinaryOp::FloorDiv
                     | HirBinaryOp::Mod
             ) && simple_cond(lhs)
                 && simple_cond(rhs)
@@ -2159,6 +2160,7 @@ fn map_binary(op: HirBinaryOp) -> MirBinOp {
         HirBinaryOp::Sub => MirBinOp::Sub,
         HirBinaryOp::Mul => MirBinOp::Mul,
         HirBinaryOp::Div => MirBinOp::Div,
+        HirBinaryOp::FloorDiv => MirBinOp::FloorDiv,
         HirBinaryOp::Mod => MirBinOp::Mod,
         HirBinaryOp::Eq => MirBinOp::Eq,
         HirBinaryOp::Ne => MirBinOp::Ne,
@@ -2231,8 +2233,9 @@ fn map_unary(op: HirUnaryOp) -> MirUnOp {
 pub(crate) fn unused_marker(_: MirLocal, _: MirBlockId, _: MirStatement) {}
 
 /// A C number mixed with a native `int` or `float` in a binary operator:
-/// widen the C operand so both sides have the native machine type.
-fn widen_mixed_ffi(
+/// widen the C operand so both sides have the native machine type. An int
+/// mixed with a float is then promoted to float.
+fn widen_operands(
     cx: &mut LowerCx<'_>,
     l: MirOperand,
     lt: &crate::tycheck::Ty,
@@ -2258,9 +2261,15 @@ fn widen_mixed_ffi(
         );
         MirOperand::Copy(dst)
     };
-    match (native(&lm), native(&rm)) {
-        (Some(n), None) if n == rm => (widen(l, n), r),
-        (None, Some(n)) if n == lm => (l, widen(r, n)),
+    let (l, r, lm, rm) = match (native(&lm), native(&rm)) {
+        (Some(n), None) if n == rm => (widen(l, n.clone()), r, n, rm),
+        (None, Some(n)) if n == lm => (l, widen(r, n.clone()), lm, n),
+        _ => (l, r, lm, rm),
+    };
+    // An int mixed with a float is promoted to float.
+    match (lm, rm) {
+        (MirType::Int, MirType::Float) => (widen(l, MirType::Float), r),
+        (MirType::Float, MirType::Int) => (l, widen(r, MirType::Float)),
         _ => (l, r),
     }
 }

@@ -660,6 +660,7 @@ fn binop(op: HirBinaryOp) -> &'static str {
         HirBinaryOp::Sub => "-",
         HirBinaryOp::Mul => "*",
         HirBinaryOp::Div => "/",
+        HirBinaryOp::FloorDiv => "div",
         HirBinaryOp::Mod => "%",
         HirBinaryOp::Eq => "==",
         HirBinaryOp::Ne => "!=",

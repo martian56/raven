@@ -41,7 +41,7 @@ fun main() {
         while i < 5000000 {
             i = i + 1
         }
-        done.send(i / 1000000)
+        done.send(i div 1000000)
     })
     spawn(() -> Unit => {
         var k = 0

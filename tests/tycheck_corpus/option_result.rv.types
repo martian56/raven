@@ -9,7 +9,7 @@
   106..108 "xs" -> list[int]
   106..115 "xs.get(0)" -> int
   113..114 "0" -> int
-  167..252 "{\n    if b == 0 {\n        return Err(\"division by zero\")\n    }\n    return Ok(a / b)\n}" -> ()
+  167..254 "{\n    if b == 0 {\n        return Err(\"division by zero\")\n    }\n    return Ok(a div b)\n}" -> ()
   173..229 "if b == 0 {\n        return Err(\"division by zero\")\n    }" -> ()
   176..177 "b" -> int
   176..182 "b == 0" -> bool
@@ -17,15 +17,15 @@
   183..229 "{\n        return Err(\"division by zero\")\n    }" -> ()
   200..223 "Err(\"division by zero\")" -> Result[int, str]
   204..222 "\"division by zero\"" -> str
-  241..250 "Ok(a / b)" -> Result[int, str]
+  241..252 "Ok(a div b)" -> Result[int, str]
   244..245 "a" -> int
-  244..249 "a / b" -> int
-  248..249 "b" -> int
-  286..367 "{\n    return match x {\n        case None { 0 }\n        case Some(n) { n }\n    }\n}" -> ()
-  299..365 "match x {\n        case None { 0 }\n        case Some(n) { n }\n    }" -> int
-  305..306 "x" -> Option[int]
-  327..332 "{ 0 }" -> int
-  329..330 "0" -> int
-  354..359 "{ n }" -> int
-  356..357 "n" -> int
+  244..251 "a div b" -> int
+  250..251 "b" -> int
+  288..369 "{\n    return match x {\n        case None { 0 }\n        case Some(n) { n }\n    }\n}" -> ()
+  301..367 "match x {\n        case None { 0 }\n        case Some(n) { n }\n    }" -> int
+  307..308 "x" -> Option[int]
+  329..334 "{ 0 }" -> int
+  331..332 "0" -> int
+  356..361 "{ n }" -> int
+  358..359 "n" -> int
 )

@@ -374,8 +374,10 @@ fun main() {
 
 ### `parse_float(self) -> Option[float]`
 
-Parse a floating point number: an optional sign, an integer part, an optional
-`.fraction`, and an optional `e`/`E` exponent. The string is trimmed first.
+Parse a floating point number the way Python's `float()` does: an optional
+sign, digits with an optional `.fraction` and `e`/`E` exponent, or `inf`,
+`infinity`, or `nan` in any case. The string is trimmed first and the result
+is correctly rounded (`"0.3"` parses to the float that prints as `0.3`).
 Returns `None` on any trailing or invalid character.
 
 ```rust

@@ -904,7 +904,7 @@ impl[T: Ord] list[T] {
         var lo = 0
         var hi = self.len()
         while lo < hi {
-            let mid = lo + (hi - lo) / 2
+            let mid = lo + (hi - lo) div 2
             let c = self[mid].compare(x)
             if c == 0 {
                 return Some(mid)
@@ -998,7 +998,7 @@ impl list[str] {
         if b - a == 2 {
             return self[a] + sep + self[a + 1]
         }
-        let mid = a + (b - a) / 2
+        let mid = a + (b - a) div 2
         return self._join_range(sep, a, mid) + sep + self._join_range(sep, mid, b)
     }
 }
@@ -1363,35 +1363,33 @@ impl[A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord] Ord for (A, B, C, D, E, F) 
 }
 
 // `x as int`, `x as float`: numeric conversions. A float converted to int truncates
-// toward zero; a bool is 1 or 0.
+// toward zero and panics when it is NaN, infinite, or out of range; a bool is 1 or 0.
 impl int {
     fun as_int(self) -> int = self
 
     fun as_float(self) -> float = self.to_float()
 
-    fun abs(self) -> int = -self if self < 0 else self
-
-    // `x ** n` for a non-negative `n`.
-    fun pow(self, n: int) -> int {
-        if n < 0 {
-            panic("int ** needs a non-negative exponent; use a float")
-        }
-        var result = 1
-        var base = self
-        var e = n
-        while e > 0 {
-            if e % 2 == 1 {
-                result *= base
+    fun abs(self) -> int {
+        if self < 0 {
+            if self == -9223372036854775807 - 1 {
+                panic("integer overflow in abs")
             }
-            base *= base
-            e = e / 2
+            return -self
         }
-        return result
+        return self
     }
+
+    // `x ** n` for a non-negative `n`. Panics when the result overflows.
+    fun pow(self, n: int) -> int = raven_int_pow(self, n)
 }
 
 impl float {
-    fun as_int(self) -> int = self.to_int()
+    fun as_int(self) -> int {
+        if self >= -9223372036854776000.0 and self < 9223372036854776000.0 {
+            return self.to_int()
+        }
+        panic("cannot convert float ${self} to int")
+    }
 
     fun as_float(self) -> float = self
 
@@ -1400,8 +1398,8 @@ impl float {
     // `x ** y`.
     fun pow(self, y: float) -> float = raven_float_pow(self, y)
 
-    // The nearest int, halves rounding away from zero.
-    fun round(self) -> int = (self + 0.5).to_int() if self >= 0.0 else (self - 0.5).to_int()
+    // The nearest int, halves rounding to the even neighbor as in Python.
+    fun round(self) -> int = raven_float_round_even(self).as_int()
 }
 
 impl bool {
@@ -1410,6 +1408,8 @@ impl bool {
 
 extern "C" {
     fun raven_float_pow(x: float, y: float) -> float
+    fun raven_int_pow(x: int, n: int) -> int
+    fun raven_float_round_even(x: float) -> float
     fun raven_waitgroup_new() -> int
     fun raven_waitgroup_add(id: int, delta: int)
     fun raven_waitgroup_wait(id: int)

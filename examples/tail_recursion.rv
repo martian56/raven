@@ -33,7 +33,7 @@ fun collatz(n: int) -> int {
         return 0
     }
     if n % 2 == 0 {
-        return 1 + collatz(n / 2)
+        return 1 + collatz(n div 2)
     }
     return 1 + collatz(3 * n + 1)
 }
@@ -42,7 +42,7 @@ fun label(n: int) -> str {
     if n < 10 {
         return "small"
     }
-    return label(n / 10)
+    return label(n div 10)
 }
 
 fun main() {

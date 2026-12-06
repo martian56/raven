@@ -458,12 +458,13 @@ impl<'a, 'b> Checker<'a, 'b> {
         if let (Ty::Var(_), Ty::Var(_)) = (&l, &r) {
             use BinaryOp::*;
             match op {
-                Add | Sub | Mul | Div | Mod | Lt | Le | Gt | Ge | Eq | Ne => {
+                Add | Sub | Mul | Div | FloorDiv | Mod | Lt | Le | Gt | Ge | Eq | Ne => {
                     self.unify(&l, &r, span)?;
                     self.deferred_ops
                         .push((l.clone(), r.clone(), op, span.clone()));
                     return Ok(match op {
-                        Add | Sub | Mul | Div | Mod => l,
+                        Div => Ty::Float,
+                        Add | Sub | Mul | FloorDiv | Mod => l,
                         _ => Ty::Bool,
                     });
                 }
@@ -1145,8 +1146,26 @@ impl<'a, 'b> Checker<'a, 'b> {
                         // target = target op value. Reuse the binary
                         // op checker to pin the rule down.
                         let bin = compound_binary_op(*op);
-                        if let Err(e) = self.binary(&target_ty, &value_ty, bin, &stmt.span) {
-                            self.push_error(e);
+                        match self.binary(&target_ty, &value_ty, bin, &stmt.span) {
+                            Ok(Ty::Float) if self.infer.resolve(&target_ty) == Ty::Int => {
+                                let hint = if bin == BinaryOp::Div {
+                                    "`/` always gives a float; write `x = x div n` for integer division"
+                                } else {
+                                    "convert the `float` with `.to_int()`, or make the target a `float`"
+                                };
+                                self.push_error(
+                                    RavenError::ty(
+                                        TypeError::TypeMismatch {
+                                            expected: "int".into(),
+                                            actual: "float".into(),
+                                        },
+                                        stmt.span.clone(),
+                                    )
+                                    .with_hint(hint),
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(e) => self.push_error(e),
                         }
                     }
                 }
@@ -3983,10 +4002,25 @@ pub fn check_binary(l: &Ty, r: &Ty, op: BinaryOp, span: &Span) -> Result<Ty, Rav
     let rs = r.strip_self();
     match op {
         In | NotIn | Pow => unreachable!("membership and `**` are desugared after parsing"),
-        Add | Sub | Mul | Div | Mod => match (ls, rs) {
+        // `/` is true division: it gives a float even for two ints. An int
+        // mixed with a float is promoted to float, as in Python.
+        Div => match (ls, rs) {
+            (Ty::Int | Ty::Float, Ty::Int | Ty::Float) => Ok(Ty::Float),
+            (a, b) if is_int_ffi(a) && (a == b || *b == Ty::Int) => Ok(Ty::Float),
+            (Ty::Int, b) if is_int_ffi(b) => Ok(Ty::Float),
+            (a, Ty::Float) | (Ty::Float, a) if is_float_ffi(a) => Ok(Ty::Float),
+            _ => Err(binary_op_error(
+                op,
+                ls,
+                rs,
+                "int, float, and two matching C integer types",
+                span,
+            )),
+        },
+        Add | Sub | Mul | FloorDiv | Mod => match (ls, rs) {
             (Ty::Int, Ty::Int) => Ok(Ty::Int),
             (Ty::Str, Ty::Str) if op == Add => Ok(Ty::Str),
-            (Ty::Float, Ty::Float) => Ok(Ty::Float),
+            (Ty::Float, Ty::Float) | (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => Ok(Ty::Float),
             // Arithmetic on two equal integer C FFI types stays in that
             // type (the back end emits the op at the type's machine
             // width). This lets an FFI callback such as a `qsort`
@@ -4005,7 +4039,9 @@ pub fn check_binary(l: &Ty, r: &Ty, op: BinaryOp, span: &Span) -> Result<Ty, Rav
         },
         Eq | Ne => {
             let mixed_c = |a: &Ty, b: &Ty| {
-                (is_int_ffi(a) && *b == Ty::Int) || (is_float_ffi(a) && *b == Ty::Float)
+                (is_int_ffi(a) && *b == Ty::Int)
+                    || (is_float_ffi(a) && *b == Ty::Float)
+                    || (*a == Ty::Int && *b == Ty::Float)
             };
             if assignable(ls, rs) || assignable(rs, ls) || mixed_c(ls, rs) || mixed_c(rs, ls) {
                 Ok(Ty::Bool)
@@ -4020,8 +4056,7 @@ pub fn check_binary(l: &Ty, r: &Ty, op: BinaryOp, span: &Span) -> Result<Ty, Rav
             }
         }
         Lt | Le | Gt | Ge => match (ls, rs) {
-            (Ty::Int, Ty::Int)
-            | (Ty::Float, Ty::Float)
+            (Ty::Int | Ty::Float, Ty::Int | Ty::Float)
             | (Ty::Char, Ty::Char)
             | (Ty::Str, Ty::Str) => Ok(Ty::Bool),
             (a, b) if is_int_ffi(a) && (a == b || *b == Ty::Int) => Ok(Ty::Bool),
@@ -4069,14 +4104,10 @@ fn binary_op_error(op: BinaryOp, ls: &Ty, rs: &Ty, accepts: &str, span: &Span) -
         span.clone(),
     );
     match (ls, rs) {
-        // Mixing the two numeric types is the common slip. Point at the
-        // conversion that fits the operator's domain: `.to_float()` where the
-        // operator accepts `Float`, `.to_int()` for the bitwise family. The
-        // logical operators want `Bool`, so no numeric conversion helps there.
+        // Arithmetic promotes an int mixed with a float, so only the bitwise
+        // family can reject the pair. The logical operators want `Bool`, so no
+        // numeric conversion helps there.
         (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => match op {
-            Add | Sub | Mul | Div | Mod | Lt | Le | Gt | Ge => {
-                err.with_hint("convert the `int` with `.to_float()` so both sides are `float`")
-            }
             BitAnd | BitOr | BitXor | Shl | Shr => {
                 err.with_hint("convert the `float` with `.to_int()` so both sides are `int`")
             }
@@ -4103,14 +4134,8 @@ fn user_type_operator_hint(op: BinaryOp, ty: &Ty) -> String {
             ty,
             op.symbol()
         ),
-        Add | Sub | Mul | Div | Mod => {
-            let method = match op {
-                Add => "add",
-                Sub => "sub",
-                Mul => "mul",
-                Div => "div",
-                _ => "mod",
-            };
+        Add | Sub | Mul | Div | FloorDiv | Mod => {
+            let method = op.method_name().unwrap_or("mod");
             format!(
                 "define `fun {}(self, other: {}) -> {}` on `{}` to use `{}`",
                 method,

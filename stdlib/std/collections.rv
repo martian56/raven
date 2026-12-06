@@ -637,7 +637,7 @@ impl[T] Deque[T] {
     // Move half of `from` (its oldest end) onto the empty `to`, reversed.
     fun _refill_front(self) {
         let n = self.back.len()
-        let k = (n + 1) / 2
+        let k = (n + 1) div 2
         let moved = self.back.slice(0, k)
         self.back = self.back.slice(k, n)
         var i = k - 1
@@ -649,7 +649,7 @@ impl[T] Deque[T] {
 
     fun _refill_back(self) {
         let n = self.front.len()
-        let k = (n + 1) / 2
+        let k = (n + 1) div 2
         let moved = self.front.slice(0, k)
         self.front = self.front.slice(k, n)
         var i = k - 1
@@ -734,7 +734,7 @@ impl[T: Ord] PriorityQueue[T] {
         self.items.push(value)
         var i = self.items.len() - 1
         while i > 0 {
-            let parent = (i - 1) / 2
+            let parent = (i - 1) div 2
             if self.items[i].compare(self.items[parent]) >= 0 {
                 break
             }
