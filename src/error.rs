@@ -385,6 +385,18 @@ impl RavenError {
         self
     }
 
+    /// Point this error's span at `file`, for errors raised while parsing
+    /// text under a placeholder name.
+    pub fn set_file(&mut self, file: &std::path::Path) {
+        let sp = match self {
+            RavenError::Lex(_, sp, _)
+            | RavenError::Parse(_, sp, _)
+            | RavenError::Resolve(_, sp, _)
+            | RavenError::Type(_, sp, _) => sp,
+        };
+        sp.file = std::sync::Arc::new(file.to_path_buf());
+    }
+
     /// The span associated with this error.
     pub fn span(&self) -> &Span {
         match self {

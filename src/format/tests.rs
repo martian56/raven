@@ -613,3 +613,30 @@ fn crlf_inside_block_comment_is_normalized() {
 fn double_negation_keeps_a_space() {
     assert_eq!(fmt("let k = - -3\n"), "let k = - -3\n");
 }
+
+#[test]
+fn spawn_of_a_call_keeps_its_source_form_and_comments() {
+    let src = "fun main() {\n    // first\n    spawn work(1, wg)\n    // second\n    spawn work(next(wg), wg)\n    spawn obj.run(f(x))\n    wg.wait()\n}\n";
+    assert_eq!(format_source(src).unwrap(), src);
+}
+
+#[test]
+fn a_top_level_macro_call_formats() {
+    let src = "macro def_point { () => { class Point { x: int, y: int } } }\n\ndef_point!() // trailing\n\nfun main() {\n    let p = Point(x: 1, y: 2)\n}\n";
+    assert_eq!(format_source(src).unwrap(), src);
+}
+
+#[test]
+fn a_parse_error_renders_against_the_file() {
+    let src = "fun main() {\n    let = 1\n}\n";
+    let text = format_source(src)
+        .unwrap_err()
+        .display(std::path::Path::new("m.rv"), src);
+    assert!(text.contains("m.rv:2:9"), "{text}");
+    assert!(text.contains("    let = 1"), "{text}");
+}
+
+#[test]
+fn an_attribute_before_a_macro_call_is_an_error() {
+    assert!(format_source("@derive(Eq)\nmake_type!()\n").is_err());
+}

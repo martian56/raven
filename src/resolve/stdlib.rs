@@ -792,7 +792,10 @@ fn merge_module_items(
                     rewrite_expr(e, rename);
                 }
             }
-            DeclKind::Extern(_) | DeclKind::Import(_) | DeclKind::Macro(_) => {}
+            DeclKind::Extern(_)
+            | DeclKind::Import(_)
+            | DeclKind::Macro(_)
+            | DeclKind::MacroCall(_) => {}
         }
         combined.push(decl);
     }

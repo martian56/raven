@@ -43,6 +43,9 @@ pub enum DeclKind {
     /// produced only by the formatter (which parses un-expanded source); the
     /// compile pipeline never sees it.
     Macro(MacroDef),
+    /// An item-position macro call such as `def_point!()`. Like `Macro`, only
+    /// the formatter sees it; desugar rejects one that reaches the compiler.
+    MacroCall(crate::ast::MacroCall),
 }
 
 /// A declarative macro definition, kept as raw tokens for the formatter to

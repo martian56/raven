@@ -97,7 +97,7 @@ fn walk_decl(
         DeclKind::Import(_) => {
             // Already resolved by the imports pass.
         }
-        DeclKind::Macro(_) => {
+        DeclKind::Macro(_) | DeclKind::MacroCall(_) => {
             // Macros are expanded before the compiler parses; only the
             // formatter produces this node, so resolution has nothing to do.
         }

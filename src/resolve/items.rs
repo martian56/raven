@@ -88,7 +88,7 @@ fn collect_decl(decl: &Decl, id: DeclId, scope: &mut ScopeStack) -> Result<(), R
         }
         // Macros are expanded before the compiler parses; this node only
         // appears in the formatter, so it declares no resolvable name.
-        DeclKind::Macro(_) => {}
+        DeclKind::Macro(_) | DeclKind::MacroCall(_) => {}
     }
     Ok(())
 }

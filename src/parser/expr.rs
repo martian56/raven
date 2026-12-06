@@ -16,10 +16,17 @@ use super::{merge_spans, ParseResult, Parser};
 impl Parser {
     /// Parse a full expression at the lowest precedence.
     pub(crate) fn parse_expr(&mut self) -> ParseResult<Expr> {
+        crate::stack::guard(|| self.parse_expr_inner())
+    }
+
+    fn parse_expr_inner(&mut self) -> ParseResult<Expr> {
         if let Some(lambda) = self.try_parse_arrow_lambda()? {
             return Ok(lambda);
         }
         let value = self.parse_logical_or()?;
+        if self.group_depth > 0 {
+            self.skip_newlines_at_continuation();
+        }
         if !matches!(self.peek_kind(), TokenKind::If) {
             return Ok(value);
         }
@@ -503,6 +510,10 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> ParseResult<Expr> {
+        crate::stack::guard(|| self.parse_unary_inner())
+    }
+
+    fn parse_unary_inner(&mut self) -> ParseResult<Expr> {
         let start = self.peek().span.clone();
         let op = match self.peek_kind() {
             TokenKind::Minus => Some(UnaryOp::Neg),
@@ -705,7 +716,7 @@ impl Parser {
         // imposes for the duration of the arguments, then restore it.
         let saved = self.no_struct_literal;
         self.no_struct_literal = false;
-        let result = self.parse_arg_list_body();
+        let result = self.in_group(Self::parse_arg_list_body);
         self.no_struct_literal = saved;
         result
     }
@@ -952,6 +963,19 @@ impl Parser {
     }
 
     fn parse_paren_or_tuple(&mut self) -> ParseResult<Expr> {
+        self.in_group(Self::parse_paren_or_tuple_inner)
+    }
+
+    /// Run `f` inside a `(` or `[` group, where newlines do not end an
+    /// expression.
+    pub(crate) fn in_group<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.group_depth += 1;
+        let r = f(self);
+        self.group_depth -= 1;
+        r
+    }
+
+    fn parse_paren_or_tuple_inner(&mut self) -> ParseResult<Expr> {
         let lparen = self.advance();
         self.skip_newlines();
         if matches!(self.peek_kind(), TokenKind::RParen) {
@@ -1000,6 +1024,10 @@ impl Parser {
     /// first element; the empty map uses the explicit `[:]` form so the
     /// bare `[]` stays an empty list.
     fn parse_array_lit(&mut self) -> ParseResult<Expr> {
+        self.in_group(Self::parse_array_lit_inner)
+    }
+
+    fn parse_array_lit_inner(&mut self) -> ParseResult<Expr> {
         let lb = self.advance();
         self.skip_newlines();
         if matches!(self.peek_kind(), TokenKind::Colon)
@@ -1101,6 +1129,13 @@ impl Parser {
     /// expression. The distinguisher is an `Arrow` token at depth 0
     /// before any statement separator outside parens or brackets.
     fn parse_brace_primary(&mut self) -> ParseResult<Expr> {
+        let saved = std::mem::replace(&mut self.group_depth, 0);
+        let r = self.parse_brace_primary_inner();
+        self.group_depth = saved;
+        r
+    }
+
+    fn parse_brace_primary_inner(&mut self) -> ParseResult<Expr> {
         if self.is_shorthand_lambda() {
             return self.parse_lambda_shorthand();
         }
@@ -1335,7 +1370,7 @@ impl Parser {
     /// Parse a macro invocation `name!(...)` / `name![...]` / `name!{...}`
     /// after the name has been consumed. The `!` is at the cursor. The
     /// argument tokens are captured raw for the formatter to render.
-    fn parse_macro_call(&mut self, name: String, name_span: Span) -> ParseResult<Expr> {
+    pub(crate) fn parse_macro_call(&mut self, name: String, name_span: Span) -> ParseResult<Expr> {
         self.expect(&TokenKind::Bang, "`!`")?;
         let (delim, open, close) = match self.peek_kind() {
             TokenKind::LParen => (MacroDelim::Paren, TokenKind::LParen, TokenKind::RParen),
@@ -1681,6 +1716,13 @@ impl Parser {
 
     /// Parse a `{...}` block expression.
     pub(crate) fn parse_block(&mut self) -> ParseResult<Block> {
+        let saved = std::mem::replace(&mut self.group_depth, 0);
+        let r = self.parse_block_inner();
+        self.group_depth = saved;
+        r
+    }
+
+    fn parse_block_inner(&mut self) -> ParseResult<Block> {
         let lb = self.expect(&TokenKind::LBrace, "`{`")?;
         self.skip_separators();
         let (stmts, trailing) = self.parse_block_body_until_rbrace()?;
@@ -1769,6 +1811,9 @@ impl Parser {
     }
 
     fn is_continuation_token(&self) -> bool {
+        if self.group_depth > 0 && self.is_group_continuation_token() {
+            return true;
+        }
         // `+` and `-` are deliberately absent: a line that begins with one is a
         // new statement over a signed value (`-1`), not a continuation of the
         // line above. Treating them as continuations silently merged two
@@ -1800,6 +1845,20 @@ impl Parser {
                 | TokenKind::LParen
                 | TokenKind::LBracket
         )
+    }
+
+    /// Operators that may begin a continuation line only inside `(...)` or
+    /// `[...]`, where a newline cannot end a statement.
+    fn is_group_continuation_token(&self) -> bool {
+        match self.peek_kind() {
+            TokenKind::Plus | TokenKind::Minus | TokenKind::In | TokenKind::If => true,
+            TokenKind::Identifier(w) => match w.as_str() {
+                "and" | "or" | "div" => true,
+                "not" => matches!(self.peek_kind_at(1), TokenKind::In),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 }
 

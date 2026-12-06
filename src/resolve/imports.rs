@@ -375,7 +375,10 @@ fn resolve_local_import(
             }
             // A macro exports no importable module name, and only appears in
             // formatter-parsed source anyway.
-            DeclKind::Impl(_) | DeclKind::Import(_) | DeclKind::Macro(_) => {}
+            DeclKind::Impl(_)
+            | DeclKind::Import(_)
+            | DeclKind::Macro(_)
+            | DeclKind::MacroCall(_) => {}
         }
     }
 

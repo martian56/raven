@@ -32,15 +32,28 @@ const DEFAULT_INDENT_WIDTH: u32 = 4;
 /// understand.
 #[derive(Debug)]
 pub enum FormatError {
-    /// The source failed to lex or parse. The inner message is the
-    /// underlying compiler diagnostic.
-    Parse(String),
+    /// The source failed to lex or parse.
+    Parse(Box<crate::error::RavenError>),
+}
+
+impl FormatError {
+    /// The diagnostic rendered against `src` the way `raven check` shows it,
+    /// with `path` as the file name.
+    pub fn display(&self, path: &std::path::Path, src: &str) -> String {
+        match self {
+            FormatError::Parse(e) => {
+                let mut e = (**e).clone();
+                e.set_file(path);
+                e.display(src)
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for FormatError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            FormatError::Parse(msg) => write!(f, "{}", msg),
+            FormatError::Parse(e) => write!(f, "{}", e),
         }
     }
 }
@@ -74,13 +87,13 @@ pub fn format_source_with_opts(
 ) -> Result<String, FormatError> {
     let tokens = Lexer::new(src, "<fmt>")
         .tokenize()
-        .map_err(|e| FormatError::Parse(e.to_string()))?;
+        .map_err(|e| FormatError::Parse(Box::new(e)))?;
     // Macro definitions (`macro name { ... }`) and invocations (`name!(...)`)
     // are parsed into dedicated AST nodes here (the formatter parses
     // un-expanded source, unlike the compile pipeline, which expands macros
     // at the token level first) and rendered by `macro_decl` / the
     // `MacroCall` expression arm.
-    let file = parse(&tokens).map_err(|e| FormatError::Parse(e.to_string()))?;
+    let file = parse(&tokens).map_err(|e| FormatError::Parse(Box::new(e)))?;
     let comments = comments::scan(src);
     let indent_unit = " ".repeat(indent_width as usize);
     let mut p = Printer::new(src, comments, indent_unit, wrap_width as usize);
@@ -372,6 +385,18 @@ impl Printer<'_> {
     fn decl(&mut self, decl: &Decl) -> Option<String> {
         match &decl.kind {
             DeclKind::Macro(m) => self.macro_decl(m),
+            DeclKind::MacroCall(m) => {
+                let (open, close) = macro_delim_chars(m.delim);
+                let text = format!(
+                    "{}!{}{}{}",
+                    m.name,
+                    open,
+                    self.render_macro_tokens(&m.tokens),
+                    close
+                );
+                self.line(&text);
+                self.take_trailing_comment(self.line_of(decl.span.end))
+            }
             DeclKind::Function(f) => self.function(f, ""),
             DeclKind::Struct(s) => self.struct_decl(s),
             DeclKind::Trait(t) => self.trait_decl(t),
@@ -996,6 +1021,11 @@ impl Printer<'_> {
                         body: LambdaBody::Block(b),
                         ..
                     } if params.is_empty() => format!("spawn {}", self.render_block(b, 0)),
+                    ExprKind::Call { .. } | ExprKind::MethodCall { .. }
+                        if std::ptr::eq(inner, e) =>
+                    {
+                        format!("spawn {}", self.render_expr_col(e, "spawn ".len()))
+                    }
                     _ => format!("spawn({})", self.render_expr_col(inner, "spawn(".len())),
                 };
                 self.emit_multiline(&text);
@@ -2158,9 +2188,12 @@ fn macro_space_before(prev: &TokenKind, cur: &TokenKind) -> bool {
     use TokenKind::*;
     if matches!(
         cur,
-        Comma | Semi | RParen | RBracket | RBrace | Dot | ColonColon | Question | Colon | Bang
+        Comma | Semi | RParen | RBracket | Dot | ColonColon | Question | Colon | Bang
     ) {
         return false;
+    }
+    if matches!(cur, RBrace) {
+        return !matches!(prev, LBrace);
     }
     if matches!(prev, LParen | LBracket | Dot | ColonColon | Dollar | Bang) {
         return false;
