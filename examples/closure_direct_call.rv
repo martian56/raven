@@ -1,0 +1,51 @@
+// Closures passed straight to a small higher-order function. The optimizer
+// inlines `apply` and calls the lambda body directly; each case checks that
+// the captured values are the ones the closure saw when it was created.
+fun apply(f: fun(int) -> int, x: int) -> int = f(x)
+
+fun twice(f: fun(int) -> int, x: int) -> int = f(f(x))
+
+fun pick(flag: bool, f: fun(int) -> int, g: fun(int) -> int, x: int) -> int {
+    if flag {
+        return f(x)
+    }
+    return g(x)
+}
+
+fun main() {
+    let base = 7
+    var acc = 0
+    for i in range(10) {
+        acc += apply(x => x * base + 1, i) % 13
+    }
+    print(acc)
+
+    // A captured variable changed after the closure exists keeps its old
+    // value inside the closure.
+    var k = 2
+    let add_k = (x: int) -> int => x + k
+    k = 100
+    print(apply(add_k, 1))
+
+    // A capture that changes every iteration.
+    var total = 0
+    var step = 0
+    while step < 5 {
+        total += twice(x => x + step, 10)
+        step += 1
+    }
+    print(total)
+
+    // A closure capturing a list sees later appends through the shared list.
+    var xs: list[int] = [1, 2]
+    let count = (x: int) -> int => len(xs) + x
+    xs.append(3)
+    print(apply(count, 0))
+
+    print(pick(true, x => x * 2, x => x * 3, 5))
+    print(pick(false, x => x * 2, x => x * 3, 5))
+
+    // Nested lambdas.
+    let outer = 4
+    print(apply(x => apply(y => y + outer, x) * 2, 1))
+}

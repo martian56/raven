@@ -921,3 +921,96 @@ fn reflect_metadata_grounds_generic_struct_fields() {
     assert!(prog.reflect_types.contains_key(&int_box));
     assert!(prog.reflect_types.contains_key(&str_box));
 }
+
+fn has_rvalue(f: &MirFunction, pred: &dyn Fn(&MirRvalue) -> bool) -> bool {
+    f.blocks.iter().any(|b| {
+        b.statements
+            .iter()
+            .any(|st| matches!(st, MirStatement::Assign { rvalue, .. } if pred(rvalue)))
+    })
+}
+
+#[test]
+fn inline_lambda_argument_becomes_a_direct_call() {
+    let mut prog = compile(
+        r#"
+        fun apply(f: fun(int) -> int, x: int) -> int = f(x)
+        fun main() {
+            let base = 7
+            var acc = 0
+            var i = 0
+            while i < 10 {
+                acc = acc + apply(x => x * base + 1, i)
+                i = i + 1
+            }
+        }
+        "#,
+    );
+    crate::mir::inline::inline_small_functions(&mut prog);
+    let main = find_fn(&prog, "main");
+    assert!(
+        !has_rvalue(main, &|r| matches!(
+            r,
+            MirRvalue::ClosureCreate { .. } | MirRvalue::ClosureCall { .. }
+        )),
+        "the closure should be called directly and not allocated:\n{}",
+        crate::mir::pretty::pretty_program(&prog)
+    );
+}
+
+#[test]
+fn escaping_closure_keeps_its_allocation() {
+    let mut prog = compile(
+        r#"
+        fun apply(f: fun(int) -> int, x: int) -> int = f(x)
+        fun main() {
+            let base = 7
+            let f = (x: int) -> int => x + base
+            var fs: list[fun(int) -> int] = []
+            fs.append(f)
+            let a = apply(f, 1)
+        }
+        "#,
+    );
+    crate::mir::inline::inline_small_functions(&mut prog);
+    let main = find_fn(&prog, "main");
+    assert!(has_rvalue(main, &|r| matches!(
+        r,
+        MirRvalue::ClosureCreate { .. }
+    )));
+}
+
+#[test]
+fn generic_method_resolves_on_its_own_receiver_among_same_named_methods() {
+    let prog = compile(
+        r#"
+        class A[T] { v: T }
+        impl[T] A[T] { fun get(self) -> T = self.v }
+        class B[T] { v: T }
+        impl[T] B[T] { fun get(self) -> T = self.v }
+        class C[T] { v: T }
+        impl[T] C[T] { fun get(self) -> T = self.v }
+        fun main() {
+            let b = B(v: true)
+            let x = b.get()
+            let c = C(v: 1)
+            let y = c.get()
+        }
+        "#,
+    );
+    let main = find_fn(&prog, "main");
+    let callees: Vec<String> = main
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|st| match st {
+            MirStatement::Assign {
+                rvalue: MirRvalue::Call { callee, .. },
+                ..
+            } => Some(callee.mangled.clone()),
+            _ => None,
+        })
+        .filter(|n| n.ends_with("$get"))
+        .collect();
+    assert_eq!(callees, ["B_Bool$get", "C_Int$get"]);
+}
