@@ -1,0 +1,248 @@
+//! End to end checks for raven and rvpm command line behavior: flag handling,
+//! exit codes, package discovery, and test runner reporting.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use raven::lock::{LockFile, LOCK_FILE_NAME};
+use raven::pkg;
+use raven::resolve::GithubPath;
+
+fn raven(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_raven"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run raven")
+}
+
+fn rvpm(dir: &Path, cache: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rvpm"))
+        .args(args)
+        .current_dir(dir)
+        .env("RVPM_CACHE_DIR", cache)
+        .env("RVPM_OFFLINE", "1")
+        .output()
+        .expect("run rvpm")
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "status: {:?}\nstdout: {}\nstderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn workdir() -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let p = std::env::temp_dir().join(format!(
+        "raven-cli-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).expect("create workdir");
+    p
+}
+
+fn seed(cache: &Path, source: &str, version: &str, files: &[(&str, &str)]) {
+    let gh = GithubPath::parse(source).expect("github path");
+    let dir = pkg::cache_dir_in(cache, &gh.host, &gh.user, &gh.repo, version);
+    std::fs::create_dir_all(&dir).expect("create cache dir");
+    for (rel, contents) in files {
+        std::fs::write(dir.join(rel), contents).expect("write seed file");
+    }
+}
+
+const APP: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+
+#[test]
+fn raven_fmt_check_and_flags() {
+    let dir = workdir();
+    std::fs::write(dir.join("messy.rv"), "fun  main ( ) {\nlet   x=1\n}").unwrap();
+    let out = raven(&dir, &["fmt", "--check", "messy.rv"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        out.stdout.is_empty(),
+        "--check prints no source: {}",
+        text(&out)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("messy.rv"));
+
+    let out = raven(&dir, &["fmt", "--bogus", "messy.rv"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+
+    // [fmt] in the nearest rv.toml applies.
+    std::fs::write(
+        dir.join("rv.toml"),
+        format!("{}\n[fmt]\nindent_width = 2\n", APP),
+    )
+    .unwrap();
+    let out = raven(&dir, &["fmt", "messy.rv"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("\n  let x = 1\n"),
+        "{}",
+        text(&out)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn raven_check_help_and_version() {
+    let dir = workdir();
+    std::fs::write(dir.join("ok.rv"), "fun main() {\n}\n").unwrap();
+    let out = raven(&dir, &["check", "ok.rv", "missing.rv"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    for args in [
+        &["check", "--help"][..],
+        &["build", "--help"],
+        &["run", "--help"],
+        &["fmt", "--help"],
+        &["version"],
+    ] {
+        let out = raven(&dir, args);
+        assert!(out.status.success(), "{:?}: {}", args, text(&out));
+    }
+    assert_eq!(raven(&dir, &["nope"]).status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rvpm_help_for_a_command_and_unknown_subcommand() {
+    let dir = workdir();
+    let cache = dir.join("cache");
+    let out = rvpm(&dir, &cache, &["help", "build"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("Usage: rvpm build"));
+    assert_eq!(rvpm(&dir, &cache, &["nope"]).status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rvpm_init_suggests_a_name_for_an_invalid_directory() {
+    let root = workdir();
+    let dir = root.join("My.App");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = rvpm(&dir, &root.join("cache"), &["init"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("rvpm init my_app"), "{}", text(&out));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cache_clean_validates_arguments_and_cleans_one_version() {
+    let dir = workdir();
+    let cache = dir.join("cache");
+    seed(&cache, "github.com/acme/foo", "v1.0.0", &[("lib.rv", "")]);
+    seed(&cache, "github.com/acme/foo", "v2.0.0", &[("lib.rv", "")]);
+
+    let out = rvpm(&dir, &cache, &["cache", "clean", "--dry-run"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    let out = rvpm(
+        &dir,
+        &cache,
+        &["cache", "clean", "github.com/acme/foo", "extra"],
+    );
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(cache.join("github.com/acme/foo@v1.0.0").exists());
+
+    let out = rvpm(
+        &dir,
+        &cache,
+        &["cache", "clean", "github.com/acme/foo@v1.0.0"],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!cache.join("github.com/acme/foo@v1.0.0").exists());
+    assert!(cache.join("github.com/acme/foo@v2.0.0").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn add_and_remove_work_from_a_subdirectory() {
+    let dir = workdir();
+    let cache = dir.join("cache");
+    let project = dir.join("app");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("rv.toml"), APP).unwrap();
+    seed(&cache, "github.com/acme/foo", "v1.0.0", &[("lib.rv", "")]);
+
+    let out = rvpm(
+        &project.join("src"),
+        &cache,
+        &["add", "github.com/acme/foo@v1.0.0"],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(std::fs::read_to_string(project.join("rv.toml"))
+        .unwrap()
+        .contains("github.com/acme/foo"));
+    assert!(!project.join("src/rv.toml").exists());
+    assert_eq!(
+        LockFile::load(project.join(LOCK_FILE_NAME))
+            .unwrap()
+            .packages
+            .len(),
+        1
+    );
+
+    let out = rvpm(
+        &project.join("src"),
+        &cache,
+        &["remove", "github.com/acme/foo"],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!std::fs::read_to_string(project.join("rv.toml"))
+        .unwrap()
+        .contains("github.com/acme/foo"));
+    assert!(LockFile::load(project.join(LOCK_FILE_NAME))
+        .unwrap()
+        .packages
+        .is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_runner_times_out_and_shows_failing_output() {
+    let dir = workdir();
+    let cache = dir.join("cache");
+    std::fs::write(dir.join("rv.toml"), APP).unwrap();
+    std::fs::write(
+        dir.join("slow_test.rv"),
+        "from std.test import assert_true\n\nfun test_passes() {\n    assert_true(true)\n}\n\nfun test_hangs() {\n    while true {\n    }\n}\n\nfun test_fails_loudly() {\n    print(\"marker-from-test\")\n    assert_true(false)\n}\n",
+    )
+    .unwrap();
+    let out = rvpm(&dir, &cache, &["test", "--timeout", "3"]);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(stdout.contains("ok   test_passes"), "{}", text(&out));
+    assert!(
+        stdout.contains("FAIL test_hangs (timed out after 3s)"),
+        "{}",
+        text(&out)
+    );
+    assert!(stdout.contains("FAIL test_fails_loudly"), "{}", text(&out));
+    assert!(stdout.contains("| marker-from-test"), "{}", text(&out));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rvpm_run_describes_a_crash() {
+    let dir = workdir();
+    let cache = dir.join("cache");
+    std::fs::write(dir.join("rv.toml"), APP).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/main.rv"),
+        "fun deep(n: int) -> int {\n    return deep(n + 1) + 1\n}\n\nfun main() {\n    print(deep(0))\n}\n",
+    )
+    .unwrap();
+    let out = rvpm(&dir, &cache, &["run"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("the program crashed"), "{}", text(&out));
+    let _ = std::fs::remove_dir_all(&dir);
+}

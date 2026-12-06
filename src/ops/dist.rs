@@ -77,7 +77,10 @@ pub fn dist_in(
 
     let targets = resolve_targets(&opts.targets, &dist_cfg.targets);
     let out_rel = opts.out_dir.as_deref().unwrap_or(&dist_cfg.out_dir);
-    let out_dir = project_dir.join(out_rel);
+    // Join component by component so the path uses one separator style.
+    let out_dir = Path::new(out_rel)
+        .components()
+        .fold(project_dir.to_path_buf(), |p, c| p.join(c));
     let work_dir = out_dir.join("work");
 
     let ctx = DistContext {
@@ -149,6 +152,11 @@ fn resolve_targets(overrides: &[String], manifest_targets: &[String]) -> Vec<Str
 }
 
 /// The architecture label most formats use.
+/// The host OS as it appears in archive names (`linux`, `windows`).
+fn host_os() -> &'static str {
+    std::env::consts::OS
+}
+
 fn host_arch() -> &'static str {
     std::env::consts::ARCH
 }
@@ -282,13 +290,14 @@ fn mark_executable(_path: &Path) -> Result<(), OpError> {
 // Archive backends
 // ---------------------------------------------------------------------------
 
-/// `tar`: a `.tar.gz` holding a `<name>-<version>-<arch>/` top directory,
+/// `tar`: a `.tar.gz` holding a `<name>-<version>-<os>-<arch>/` top directory,
 /// the same layout the Raven toolchain archives use.
 fn dist_tar(ctx: &DistContext) -> Result<PathBuf, OpError> {
     let top = format!(
-        "{}-{}-{}",
+        "{}-{}-{}-{}",
         ctx.name,
         plain_version(&ctx.version),
+        host_os(),
         host_arch()
     );
     let stage = ctx.work_dir.join("tar");
@@ -310,9 +319,10 @@ fn dist_zip(ctx: &DistContext) -> Result<PathBuf, OpError> {
     let stage = ctx.work_dir.join("zip");
     stage_tree(ctx, &stage, "", "")?;
     let artifact = ctx.out_dir.join(format!(
-        "{}-{}-{}.zip",
+        "{}-{}-{}-{}.zip",
         ctx.name,
         plain_version(&ctx.version),
+        host_os(),
         host_arch()
     ));
     remove_if_present(&artifact)?;
@@ -545,7 +555,12 @@ fn dist_msi(ctx: &DistContext) -> Result<(PathBuf, Option<String>), OpError> {
         .arg(&wxs_path);
     run_tool(compile, "candle.exe", WIX_HINT)?;
     let mut link = Command::new(&light);
-    link.arg("-nologo").arg("-out").arg(&artifact).arg(&wixobj);
+    // -spdb: no .wixpdb debug file beside the installer.
+    link.arg("-nologo")
+        .arg("-spdb")
+        .arg("-out")
+        .arg(&artifact)
+        .arg(&wixobj);
     run_tool(link, "light.exe", WIX_HINT)?;
     Ok((artifact, note))
 }
@@ -1267,6 +1282,9 @@ add_to_path = true
             .unwrap()
             .to_string_lossy()
             .to_string();
-        assert_eq!(name, format!("demo-1.2.0-{}.tar.gz", host_arch()));
+        assert_eq!(
+            name,
+            format!("demo-1.2.0-{}-{}.tar.gz", host_os(), host_arch())
+        );
     }
 }
