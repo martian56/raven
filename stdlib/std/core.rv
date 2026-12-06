@@ -904,7 +904,7 @@ impl[T: Ord] list[T] {
         var lo = 0
         var hi = self.len()
         while lo < hi {
-            let mid = lo + (hi - lo) / 2
+            let mid = lo + (hi - lo) div 2
             let c = self[mid].compare(x)
             if c == 0 {
                 return Some(mid)

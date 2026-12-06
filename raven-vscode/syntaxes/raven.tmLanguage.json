@@ -264,6 +264,10 @@
         {
           "name": "keyword.operator.cast.raven",
           "match": "\\b(as)\\b"
+        },
+        {
+          "name": "keyword.operator.arithmetic.raven",
+          "match": "(?<=[\\w\\)\\]] )\\bdiv\\b(?=\\s+[^=\\s])"
         }
       ]
     },
