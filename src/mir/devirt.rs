@@ -93,24 +93,17 @@ fn find_site(f: &MirFunction, direct: &HashMap<String, Option<String>>) -> Optio
                 continue;
             };
             // Walk `c = copy d` links back to the creation. Every link must be
-            // the only assignment of its local and sit later in the same block
-            // than the one it copies, so the closure the call reads is always
-            // the one built by the latest run of the creation.
+            // the only assignment of its local.
             let mut cur = *c;
-            let mut last: Option<(usize, usize)> = None;
+            let mut links: Vec<(usize, usize)> = Vec::new();
             let found = loop {
-                if defs.count.get(&cur) != Some(&1) {
+                if defs.count.get(&cur) != Some(&1) || links.len() > f.locals.len() {
                     break None;
                 }
                 let Some(&(db, ds)) = defs.site.get(&cur) else {
                     break None;
                 };
-                if let Some((lb, ls)) = last {
-                    if db != lb || ds >= ls {
-                        break None;
-                    }
-                }
-                last = Some((db, ds));
+                links.push((db, ds));
                 let MirStatement::Assign { rvalue, .. } = &f.blocks[db].statements[ds] else {
                     break None;
                 };
@@ -126,19 +119,52 @@ fn find_site(f: &MirFunction, direct: &HashMap<String, Option<String>>) -> Optio
             if matches!(direct.get(&fn_name), Some(None)) {
                 continue;
             }
-            // A call in the creation's block must come after the whole chain.
-            let (fb, fs) = defs.site[c];
-            if fb == bi && fs >= si {
-                continue;
+            let create = *links.last().expect("the chain ends at a creation");
+            // The captures are read where the closure is created, so the call
+            // must see the closure from the latest run of that creation. That
+            // holds when the creation runs at most once, or when it and every
+            // copy sit in one block, in order, ahead of the call.
+            if in_cycle(f, create.0) {
+                let ordered = links
+                    .windows(2)
+                    .all(|w| w[0].0 == w[1].0 && w[0].1 > w[1].1);
+                let (fb, fs) = links[0];
+                if !ordered || fb != create.0 || (bi == fb && si <= fs) {
+                    continue;
+                }
             }
             return Some(Site {
                 call: (bi, si),
-                create: last.expect("the chain ends at a creation"),
+                create,
                 fn_name,
             });
         }
     }
     None
+}
+
+/// Whether block `b` can run more than once in one call of `f`.
+fn in_cycle(f: &MirFunction, b: usize) -> bool {
+    let index: HashMap<_, usize> = f.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let mut seen = vec![false; f.blocks.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    let push_succ = |i: usize, stack: &mut Vec<usize>| {
+        for s in f.blocks[i].terminator.successors() {
+            if let Some(&j) = index.get(&s) {
+                stack.push(j);
+            }
+        }
+    };
+    push_succ(b, &mut stack);
+    while let Some(i) = stack.pop() {
+        if i == b {
+            return true;
+        }
+        if !std::mem::replace(&mut seen[i], true) {
+            push_succ(i, &mut stack);
+        }
+    }
+    false
 }
 
 /// A copy of the lifted body `lifted` whose env parameter is replaced by one
