@@ -1,0 +1,60 @@
+// time parsing with offsets and date-only patterns, DateTime.of validation,
+// Duration fractions, and the hash, list, log and fmt fixes.
+import std.list
+from std.time import parse_timestamp, DateTime, seconds, milliseconds, minutes, hours
+from std.hash import hash_int
+from std.log import Logger, DEBUG
+from std.fmt import pad_left, pad_right, center
+
+fun show(r: Result[int, Error]) {
+    match r {
+        case Ok(ts) { print(ts) }
+        case Err(e) { print("error: ${e.message()}") }
+    }
+}
+
+fun try_date(y: int, mo: int, d: int, h: int, mi: int, s: int) {
+    match DateTime.try_of(y, mo, d, h, mi, s) {
+        case Ok(dt) { print(dt) }
+        case Err(e) { print("${e.kind()}: ${e.message()}") }
+    }
+}
+
+fun main() {
+    show(parse_timestamp("2024-01-15T10:00:00+02:00", "%Y-%m-%dT%H:%M:%S%z"))
+    show(parse_timestamp("2024-01-15T10:00:00", "%Y-%m-%dT%H:%M:%S"))
+    show(parse_timestamp("2024-01-15", "%Y-%m-%d"))
+    show(parse_timestamp("nope", "%Y-%m-%d"))
+
+    print(DateTime.of(2024, 2, 29, 23, 59, 59))
+    try_date(2024, 2, 30, 0, 0, 0)
+    try_date(2024, 13, 1, 0, 0, 0)
+    try_date(2023, 2, 29, 0, 0, 0)
+    try_date(2024, 1, 1, 24, 0, 0)
+    try_date(2024, 1, 1, 12, 0, 60)
+
+    print(seconds(90).plus(milliseconds(500)))
+    print(minutes(1).plus(milliseconds(5)))
+    print(hours(1))
+    print(hours(2).plus(seconds(3)).plus(milliseconds(250)))
+
+    print(hash_int(7046029254386353131) == hash_int(7046029254386353130))
+    print(hash_int(0), hash_int(1))
+
+    let xs = [1, 2, 3, 4]
+    print(list.slice(xs, 0, -1), xs.slice(0, -1))
+    print(list.slice(xs, -2, 10))
+    print(list.remove_at(xs, -1), list.remove_at(xs, 9))
+    print(list.insert(xs, -1, 9))
+    print(list.index_of(xs, 3), list.index_of(xs, 7))
+    print(list.reverse(xs), list.first(xs), list.last(xs), xs)
+
+    let base = Logger.new("app")
+    let verbose = base.with_level(DEBUG())
+    let structured = base.with_json(true)
+    print(base.level, verbose.level, base.json, structured.json)
+
+    print("[" + pad_left("é", 3, " ") + "]", "[${"é":>3}]")
+    print("[" + pad_right("日本", 4, "·") + "]")
+    print("[" + center("ü", 5, "*") + "]")
+}

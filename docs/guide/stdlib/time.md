@@ -140,8 +140,11 @@ fun main() {
 
 ### `parse_timestamp(text: str, pattern: str) -> Result[int, Error]`
 
-Parse `text` as a UTC datetime by the given pattern and return the Unix
-timestamp in seconds. Parsing is fallible: on failure it returns an `Err`
+Parse `text` by the given pattern and return the Unix timestamp in seconds.
+A `%z` in the pattern applies the offset in the text
+(`"2024-01-15T10:00:00+02:00"` with `"%Y-%m-%dT%H:%M:%S%z"` is 08:00 UTC);
+without one the text is read as UTC, and a date-only pattern such as
+`"%Y-%m-%d"` gives midnight. Parsing is fallible: on failure it returns an `Err`
 holding a `std.error` `Error` tagged with kind `"time"`. Handle the `Result`
 with a `match` or the `?` operator.
 
@@ -205,7 +208,8 @@ fun main() {
 ## Calendar arithmetic
 
 `is_leap_year(year)`, `days_in_month(year, month)`,
-`date_to_timestamp(year, month, day)` (midnight UTC), `start_of_day(ts)`,
+`date_to_timestamp(year, month, day)` (midnight UTC; panics on a month or
+day out of range), `start_of_day(ts)`,
 `add_days(ts, n)`, and `add_months(ts, n)`. Adding months keeps the time of
 day and clamps the day to the target month, so January 31 plus one month is
 the last day of February. All of these work in UTC.
@@ -234,6 +238,7 @@ fun main() {
     print(milliseconds(1500)) // 1.5s
     print(milliseconds(250)) // 250ms
     print(minutes(2).plus(seconds(5))) // 2m5s
+    print(seconds(90).plus(milliseconds(500))) // 1m30.5s
 }
 ```
 
@@ -263,6 +268,9 @@ A `DateTime` is an instant plus the UTC offset its calendar fields are shown
 at, like Python's `datetime` with a time zone. Make one with
 `DateTime.now()`, `now_local()`, `of(year, month, day, hour, minute,
 second)` (UTC), `from_seconds`, `from_millis`, or `parse(rfc3339_text)`.
+`of` panics when a field is out of range (`DateTime.of(2024, 2, 30, 0, 0, 0)`);
+`try_of` takes the same arguments and returns a `Result[DateTime, Error]`
+instead.
 
 - Fields: `year()`, `month()`, `day()`, `hour()`, `minute()`, `second()`,
   `weekday()` (0 is Sunday), `timestamp()`, `timestamp_millis()`, and the

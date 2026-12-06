@@ -1,5 +1,5 @@
 // std.fmt: string formatting helpers and a Debug trait. Padding widths
-// count UTF-8 bytes, matching the byte-oriented str model. There is no
+// count characters, the same as `${s:>8}`. There is no
 // printf-style format function: string interpolation "${expr}" is the
 // placeholder mechanism, and these are the building blocks. See
 // docs/guide/stdlib/fmt.md.
@@ -15,14 +15,28 @@ fun repeat(s: str, n: int) -> str {
     return s.repeat(n)
 }
 
-// Repeat `fill` just enough whole times to span at least `width` bytes. A
-// non-positive width or an empty fill yields the empty string. The result
-// overshoots `width` by at most fill.len() - 1 bytes.
+// The number of characters (UTF-8 code points) in `s`.
+fun _width(s: str) -> int {
+    let n = __str_len(s)
+    var count = 0
+    var i = 0
+    while i < n {
+        if (__str_byte_at(s, i) & 192) != 128 {
+            count += 1
+        }
+        i += 1
+    }
+    return count
+}
+
+// Repeat `fill` just enough whole times to span at least `width` characters.
+// A non-positive width or an empty fill yields the empty string. The result
+// overshoots `width` by at most the fill's length minus one.
 fun fill_span(width: int, fill: str) -> str {
     if width <= 0 {
         return ""
     }
-    let flen = __str_len(fill)
+    let flen = _width(fill)
     if flen == 0 {
         return ""
     }
@@ -33,30 +47,30 @@ fun fill_span(width: int, fill: str) -> str {
     return repeat(fill, copies)
 }
 
-// Left-pad `s` with `fill` until its byte length is at least `width`. A
-// multi-byte `fill` overshoots by at most its length minus one. `width` is
-// compared before any subtraction so a very negative width cannot wrap.
+// Left-pad `s` with `fill` until it is at least `width` characters long. A
+// multi-character `fill` overshoots by at most its length minus one. `width`
+// is compared before any subtraction so a very negative width cannot wrap.
 fun pad_left(s: str, width: int, fill: str) -> str {
-    let len = __str_len(s)
+    let len = _width(s)
     if width <= len {
         return s
     }
     return __str_concat(fill_span(width - len, fill), s)
 }
 
-// Right-pad `s` with `fill` until its byte length is at least `width`.
+// Right-pad `s` with `fill` until it is at least `width` characters long.
 fun pad_right(s: str, width: int, fill: str) -> str {
-    let len = __str_len(s)
+    let len = _width(s)
     if width <= len {
         return s
     }
     return __str_concat(s, fill_span(width - len, fill))
 }
 
-// Center `s` in a field of byte width `width`, padding with `fill`. An
-// odd amount of padding puts the extra byte on the right.
+// Center `s` in a field `width` characters wide, padding with `fill`. An
+// odd amount of padding puts the extra character on the right.
 fun center(s: str, width: int, fill: str) -> str {
-    let len = __str_len(s)
+    let len = _width(s)
     if width <= len {
         return s
     }
