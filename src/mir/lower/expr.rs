@@ -141,7 +141,16 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
                 );
                 return MirOperand::Copy(dst);
             }
-            let (l, r) = widen_operands(cx, l, &lhs.ty, r, &rhs.ty);
+            let compare = matches!(
+                op,
+                HirBinaryOp::Eq
+                    | HirBinaryOp::Ne
+                    | HirBinaryOp::Lt
+                    | HirBinaryOp::Le
+                    | HirBinaryOp::Gt
+                    | HirBinaryOp::Ge
+            );
+            let (l, r) = widen_operands(cx, l, &lhs.ty, r, &rhs.ty, compare);
             let dst = cx.builder.fresh_temp("bin", ty);
             cx.builder
                 .assign(cx.current, dst, MirRvalue::BinaryOp(map_binary(*op), l, r));
@@ -810,8 +819,10 @@ fn lower_variant_field_types(
             .get(name.as_str())
             .map(|e| {
                 let mut subst: super::SubstMap = super::SubstMap::new();
-                for (p, a) in enum_generic_params(e).iter().zip(args.iter()) {
-                    subst.insert(p.clone(), a.clone());
+                for p in enum_generic_params(e) {
+                    if let Some(a) = args.get(p.index) {
+                        subst.insert(p, a.clone());
+                    }
                 }
                 e.variants
                     .iter()
@@ -1646,7 +1657,7 @@ pub(super) fn struct_generic_params(s: &crate::hir::HirStruct) -> Vec<crate::tyc
 /// The generic parameters of an enum declaration, in `ParamId` order. Like
 /// `struct_generic_params` but gathered across every variant's payload field
 /// types, so an enum's instantiation can ground its variant payloads.
-fn enum_generic_params(e: &crate::hir::HirEnum) -> Vec<crate::tycheck::ty::ParamId> {
+pub(super) fn enum_generic_params(e: &crate::hir::HirEnum) -> Vec<crate::tycheck::ty::ParamId> {
     let mut found: Vec<crate::tycheck::ty::ParamId> = Vec::new();
     for v in &e.variants {
         for (_, ty, _) in &v.fields {
@@ -1991,8 +2002,8 @@ fn lower_method_call(
     // user `impl` shadows the name, mirroring the `String` built-ins above.
     // `to_int` truncates toward zero.
     if recv_ty == MirType::Int
-        && name == "to_float"
-        && !prim_has_user_method(cx, name, &MirType::Int)
+        && (name == super::super::PROMOTE_TO_FLOAT
+            || (name == "to_float" && !prim_has_user_method(cx, name, &MirType::Int)))
     {
         let recv = lower_expr(cx, receiver);
         let dst = cx.builder.fresh_temp("tofloat", MirType::Float);
@@ -2264,13 +2275,15 @@ pub(crate) fn unused_marker(_: MirLocal, _: MirBlockId, _: MirStatement) {}
 
 /// A C number mixed with a native `int` or `float` in a binary operator:
 /// widen the C operand so both sides have the native machine type. An int
-/// mixed with a float is then promoted to float.
+/// mixed with a float is then promoted to float, except in a comparison:
+/// codegen compares an int with a float exactly, as Python does.
 fn widen_operands(
     cx: &mut LowerCx<'_>,
     l: MirOperand,
     lt: &crate::tycheck::Ty,
     r: MirOperand,
     rt: &crate::tycheck::Ty,
+    compare: bool,
 ) -> (MirOperand, MirOperand) {
     let lm = mir_ty(lt, cx.subst);
     let rm = mir_ty(rt, cx.subst);
@@ -2296,8 +2309,8 @@ fn widen_operands(
         (None, Some(n)) if n == lm => (l, widen(r, n.clone()), lm, n),
         _ => (l, r, lm, rm),
     };
-    // An int mixed with a float is promoted to float.
     match (lm, rm) {
+        _ if compare => (l, r),
         (MirType::Int, MirType::Float) => (widen(l, MirType::Float), r),
         (MirType::Float, MirType::Int) => (l, widen(r, MirType::Float)),
         _ => (l, r),

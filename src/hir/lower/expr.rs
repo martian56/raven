@@ -126,6 +126,38 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
         ExprKind::SelfLower => HirExprKind::SelfValue,
         ExprKind::SelfUpper => HirExprKind::Ident("Self".into()),
         ExprKind::Ident { name, .. } if name == "None" => HirExprKind::NoneCtor,
+        ExprKind::Ident { name, .. }
+            if matches!(name.as_str(), "Some" | "Ok" | "Err")
+                && cx.is_unbound_builtin(&expr.span) =>
+        {
+            let Ty::Function { params, ret } = &ty else {
+                return Err(super::ty_error(
+                    "internal error: built-in constructor value without a function type",
+                    &span,
+                ));
+            };
+            let arg = cx.fresh("ctor_arg");
+            let arg_ty = params.first().cloned().unwrap_or(Ty::Error);
+            let inner = Box::new(make_expr(
+                HirExprKind::Ident(arg.clone()),
+                arg_ty.clone(),
+                span.clone(),
+            ));
+            let create = make_expr(
+                match name.as_str() {
+                    "Some" => HirExprKind::SomeCtor(inner),
+                    "Ok" => HirExprKind::OkCtor(inner),
+                    _ => HirExprKind::ErrCtor(inner),
+                },
+                (**ret).clone(),
+                span.clone(),
+            );
+            HirExprKind::Lambda {
+                params: vec![(arg, arg_ty, span.clone())],
+                ret: (**ret).clone(),
+                body: block_of_tail(create),
+            }
+        }
         ExprKind::Ident { name, .. } => {
             // A reference to a mutable module-level `let` reads its global
             // data slot.
@@ -536,10 +568,33 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                     args: lowered,
                 }
             } else {
-                let r = lower_expr(receiver, &Ty::Error, cx)?;
+                let mut r = lower_expr(receiver, &Ty::Error, cx)?;
                 let mut lowered = Vec::with_capacity(args.len());
                 for a in args {
                     lowered.push(lower_expr(a, &Ty::Error, cx)?);
+                }
+                // `2 ** 0.5` and `2.0 ** 3`: promote the int side to float.
+                if name == "pow" && lowered.len() == 1 {
+                    let to_float = |e: HirExpr| {
+                        let span = e.span.clone();
+                        make_expr(
+                            HirExprKind::MethodCall {
+                                receiver: Box::new(e),
+                                name: crate::mir::PROMOTE_TO_FLOAT.into(),
+                                args: Vec::new(),
+                            },
+                            Ty::Float,
+                            span,
+                        )
+                    };
+                    match (r.ty.strip_self(), lowered[0].ty.strip_self()) {
+                        (Ty::Int, Ty::Float) => r = to_float(r),
+                        (Ty::Float, Ty::Int) => {
+                            let a = lowered.pop().expect("one argument");
+                            lowered.push(to_float(a));
+                        }
+                        _ => {}
+                    }
                 }
                 HirExprKind::MethodCall {
                     receiver: Box::new(r),
@@ -2352,10 +2407,54 @@ fn literal_hir_kind(e: &Expr) -> Option<HirExprKind> {
 /// Fold a binary operation over two already-folded literal operands. Integer
 /// arithmetic matches the runtime: add/sub/mul wrap, shifts saturate, and only
 /// a divide or modulo by zero (which traps at runtime) yields `None`.
+/// An int against a float, compared exactly like codegen does. `None` when
+/// the float is NaN.
+fn cmp_int_float(i: i64, f: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    const LIMIT: f64 = 9223372036854775808.0;
+    if f.is_nan() {
+        return None;
+    }
+    if f >= LIMIT {
+        return Some(Ordering::Less);
+    }
+    if f < -LIMIT {
+        return Some(Ordering::Greater);
+    }
+    let whole = f.floor();
+    Some(match i.cmp(&(whole as i64)) {
+        Ordering::Equal if f > whole => Ordering::Less,
+        o => o,
+    })
+}
+
+/// Apply a comparison operator to an ordering; NaN (`None`) is unequal to
+/// everything.
+fn compare_ord(op: BinaryOp, o: Option<std::cmp::Ordering>) -> bool {
+    use std::cmp::Ordering::*;
+    match (op, o) {
+        (BinaryOp::Ne, None) => true,
+        (_, None) => false,
+        (BinaryOp::Eq, Some(o)) => o == Equal,
+        (BinaryOp::Ne, Some(o)) => o != Equal,
+        (BinaryOp::Lt, Some(o)) => o == Less,
+        (BinaryOp::Le, Some(o)) => o != Greater,
+        (BinaryOp::Gt, Some(o)) => o == Greater,
+        (_, Some(o)) => o != Less,
+    }
+}
+
 fn fold_binary(op: BinaryOp, l: HirExprKind, r: HirExprKind) -> Option<HirExprKind> {
     use BinaryOp::*;
     use HirExprKind::{Bool, Float, Int};
     match (l, r) {
+        (Int(a), Float(b)) if matches!(op, Eq | Ne | Lt | Le | Gt | Ge) => {
+            Some(Bool(compare_ord(op, cmp_int_float(a, b))))
+        }
+        (Float(a), Int(b)) if matches!(op, Eq | Ne | Lt | Le | Gt | Ge) => Some(Bool(compare_ord(
+            op,
+            cmp_int_float(b, a).map(std::cmp::Ordering::reverse),
+        ))),
         (Int(a), Float(b)) if !matches!(op, Pow) => fold_binary(op, Float(a as f64), Float(b)),
         (Float(a), Int(b)) if !matches!(op, Pow) => fold_binary(op, Float(a), Float(b as f64)),
         (Int(a), Int(b)) => match op {

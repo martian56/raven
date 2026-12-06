@@ -175,6 +175,12 @@ fn analyze(f: &MirFunction, body: usize, math: &HashSet<String>) -> Option<Plan>
         })
         .collect();
     let (cmp, index, bound, exit) = loop_test(&f.blocks[latch], body)?;
+    // An int compared with a float bound is not a plain index test.
+    if let MirOperand::Copy(b) = &bound {
+        if f.locals[b.0 as usize].ty != MirType::Int {
+            return None;
+        }
+    }
     // The latch only recomputes the test.
     if f.blocks[latch].statements.len() != 1 {
         return None;

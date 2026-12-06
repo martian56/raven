@@ -108,8 +108,11 @@ The same conversions are methods: `x.as_int()` and `x.as_float()` on
 
 Numbers behave like Python's, with a fixed 64-bit `int`.
 
-- An `int` mixed with a `float` in arithmetic or a comparison is promoted to
-  `float`: `1 + 2.5` is `3.5` and `3 == 3.0` is true.
+- An `int` mixed with a `float` in arithmetic, including `**`, is promoted to
+  `float`: `1 + 2.5` is `3.5` and `2 ** 0.5` is `1.4142135623730951`.
+- An `int` compared with a `float` compares the exact values, as in Python:
+  `3 == 3.0` is true, and `2 ** 53 + 1 > 2.0 ** 53` is true even though the
+  int does not fit a float exactly.
 - `/` is true division and always gives a `float`: `7 / 2` is `3.5`.
 - `a div b` is floor division. It rounds toward negative infinity, so
   `7 div 2` is `3` and `-7 div 2` is `-4`. On floats it gives the floor as a
@@ -560,6 +563,8 @@ fun main() {
 `is_ok`/`is_err`, `unwrap`, `expect(msg)`, `unwrap_or`, `unwrap_or_else`,
 `map`, `and_then`, `or_else`, `ok_or` (Option), `map_err`, `ok`, `err`
 (Result). `unwrap` and `expect` panic on the empty case.
+`Some`, `Ok` and `Err` are also functions: `[1, 2].map(Some)` is
+`[Some(1), Some(2)]`.
 
 ```rust
 fun port(text: str) -> Result[int, Error] {
@@ -619,6 +624,28 @@ fun total(shapes: list[Shape]) -> float {
 
 fun main() {
     print(total([Circle(1.0), Rect(2.0, 3.0)]))
+}
+```
+
+A value converts to the trait type wherever the expected type asks for it:
+a `let` with a type, an argument, a `return`, and the parts of a list, a
+tuple, a dict literal, or `Some`/`Ok`/`Err`:
+
+```rust
+trait Shape {
+    fun area(self) -> float
+}
+
+class Sq: Shape {
+    s: float
+
+    fun area(self) -> float = self.s * self.s
+}
+
+fun main() {
+    let o: Option[Shape] = Some(Sq(3.0))
+    let byname: dict[str, Shape] = {"a": Sq(2.0)}
+    print(o.unwrap().area(), byname["a"].area())
 }
 ```
 

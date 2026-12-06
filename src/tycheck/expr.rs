@@ -163,6 +163,7 @@ fn check_decl_body(
                 if let Ty::List(elem) = &expected {
                     cx.array_hint = Some((**elem).clone());
                 }
+                cx.expect_dyn(&expected);
                 let actual = cx.check_expr_recover(init);
                 if !matches!(expected, Ty::Error) {
                     cx.unify_recover(&expected, &actual, &init.span);
@@ -307,6 +308,12 @@ struct Checker<'a, 'b> {
     /// binding's declared `List<T>` type while its initializer is checked.
     /// An empty `[]` has no element to infer from, so it adopts this hint.
     array_hint: Option<Ty>,
+    /// The expected type of the next checked expression when it holds a
+    /// `dyn Trait`, so `Some(x)`, a tuple or a dict literal can convert
+    /// their parts. `check_expr` moves it into `cur_hint` for that one
+    /// expression.
+    expect: Option<Ty>,
+    cur_hint: Option<Ty>,
     /// Accumulated diagnostics for this body. Statement and item checking
     /// recover at their boundaries (binding a failed value to `Ty::Error`)
     /// and push the error here instead of returning it, so one compile can
@@ -396,6 +403,8 @@ impl<'a, 'b> Checker<'a, 'b> {
             param_bounds: HashMap::new(),
             infer,
             array_hint: None,
+            expect: None,
+            cur_hint: None,
             errors: Vec::new(),
             const_locals: std::collections::HashSet::new(),
             recorded: Vec::new(),
@@ -426,10 +435,18 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
             }
         }
+        self.expect_dyn(expected);
         let r = self.check_expr(arg);
         self.array_hint = prev_hint;
         self.lambda_hint = None;
         r
+    }
+
+    fn expect_dyn(&mut self, expected: &Ty) {
+        let t = self.infer.resolve(expected);
+        if t.has_dyn() {
+            self.expect = Some(t);
+        }
     }
 
     /// An unsolved operand takes the other operand's type.
@@ -1000,6 +1017,9 @@ impl<'a, 'b> Checker<'a, 'b> {
                 if let Some(Ty::List(elem)) = &declared {
                     self.array_hint = Some((**elem).clone());
                 }
+                if let Some(d) = &declared {
+                    self.expect_dyn(&d.clone());
+                }
                 let init_ty = init.as_ref().map(|e| self.check_expr_recover(e));
                 self.array_hint = prev_hint;
                 let final_ty = match (declared, init_ty) {
@@ -1024,11 +1044,14 @@ impl<'a, 'b> Checker<'a, 'b> {
                 self.record(&stmt.span, final_ty);
             }
             StmtKind::Return(e) => {
+                let ret = self.return_ty.clone();
                 let actual = match e {
-                    Some(expr) => self.check_expr_recover(expr),
+                    Some(expr) => {
+                        self.expect_dyn(&ret);
+                        self.check_expr_recover(expr)
+                    }
                     None => Ty::Unit,
                 };
-                let ret = self.return_ty.clone();
                 self.unify_recover(&ret, &actual, &stmt.span);
                 self.diverges = true;
             }
@@ -1179,6 +1202,7 @@ impl<'a, 'b> Checker<'a, 'b> {
     }
 
     fn check_expr(&mut self, expr: &Expr) -> Result<Ty, RavenError> {
+        self.cur_hint = self.expect.take();
         let ty = crate::stack::guard(|| self.check_expr_inner(expr))?;
         self.record(&expr.span, ty.clone());
         Ok(ty)
@@ -1215,7 +1239,10 @@ impl<'a, 'b> Checker<'a, 'b> {
             ExprKind::Cast { .. } | ExprKind::Comprehension { .. } => {
                 unreachable!("surface syntax is desugared after parsing")
             }
-            ExprKind::Paren(inner) => self.check_expr(inner),
+            ExprKind::Paren(inner) => {
+                self.expect = self.cur_hint.take();
+                self.check_expr(inner)
+            }
             ExprKind::NamedArg { value, .. } => self.check_expr(value),
             ExprKind::Ident { name, generics } => self.check_ident(name, generics, &expr.span),
             ExprKind::Array(items) => self.check_array(items, &expr.span),
@@ -1533,7 +1560,28 @@ impl<'a, 'b> Checker<'a, 'b> {
             let v = self.infer.fresh(span.clone());
             return Ok(Ty::Option(Box::new(Ty::Var(v))));
         }
-        if let Some(binding) = self.resolved.map.lookup(span).cloned() {
+        let binding = self.resolved.map.lookup(span).cloned();
+        // `Some`, `Ok` and `Err` used as values (`xs.map(Some)`) are
+        // functions; HIR lowering wraps the constructor in a lambda.
+        if binding.is_none() && matches!(name, "Some" | "Ok" | "Err") {
+            let a = Ty::Var(self.infer.fresh(span.clone()));
+            let ret = match name {
+                "Some" => Ty::Option(Box::new(a.clone())),
+                "Ok" => {
+                    let e = Ty::Var(self.infer.fresh(span.clone()));
+                    Ty::Result(Box::new(a.clone()), Box::new(e))
+                }
+                _ => {
+                    let t = Ty::Var(self.infer.fresh(span.clone()));
+                    Ty::Result(Box::new(t), Box::new(a.clone()))
+                }
+            };
+            return Ok(Ty::Function {
+                params: vec![a],
+                ret: Box::new(ret),
+            });
+        }
+        if let Some(binding) = binding {
             // Resolve any explicit type arguments first. We pass them
             // through to the instantiation step below.
             let mut explicit_args = Vec::with_capacity(generics.len());
@@ -1831,13 +1879,22 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// with every value type. The `Eq` bound on `Map`'s key parameter
     /// rides along on the fresh key argument variable.
     fn check_map_lit(&mut self, pairs: &[(Expr, Expr)], span: &Span) -> Result<Ty, RavenError> {
+        let hint = self.cur_hint.take();
         let (id, args) = self.instantiate_named_struct("Map", span)?;
+        if let Some(h) = hint {
+            let lit = Ty::Struct {
+                id,
+                name: "Map".to_string(),
+                args: args.clone(),
+            };
+            let _ = self.infer.unify(&h, &lit, span);
+        }
         let key_ty = args.first().cloned().unwrap_or(Ty::Error);
         let val_ty = args.get(1).cloned().unwrap_or(Ty::Error);
         for (k, v) in pairs {
-            let kt = self.check_expr(k)?;
+            let kt = self.check_arg(k, &key_ty)?;
             self.unify(&key_ty, &kt, &k.span)?;
-            let vt = self.check_expr(v)?;
+            let vt = self.check_arg(v, &val_ty)?;
             self.unify(&val_ty, &vt, &v.span)?;
         }
         Ok(Ty::Struct {
@@ -1890,6 +1947,7 @@ impl<'a, 'b> Checker<'a, 'b> {
     }
 
     fn check_call(&mut self, callee: &Expr, args: &[Expr], span: &Span) -> Result<Ty, RavenError> {
+        let hint = self.cur_hint.take();
         // Special case: enum variant construction via a bare ident
         // resolved to an `Enum` binding plus a chained `.variant`
         // method shape would need path parsing. For our scope, the
@@ -1898,6 +1956,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         // without a resolver binding.
         if let ExprKind::Ident { name, generics } = &callee.kind {
             if self.resolved.map.lookup(&callee.span).is_none() {
+                self.cur_hint = hint;
                 return self.check_builtin_constructor_call(
                     name,
                     generics,
@@ -1919,6 +1978,14 @@ impl<'a, 'b> Checker<'a, 'b> {
                 ));
             }
         };
+        // A generic result such as a tuple `(dyn Shape, int)`: bind its
+        // type variables from the expected type first, so each argument
+        // converts to `dyn Trait` where the parameter calls for it.
+        if let Some(h) = hint {
+            if self.infer.resolve(&ret).has_var() {
+                let _ = self.infer.unify(&h, &ret, span);
+            }
+        }
         // A variadic `extern` C function accepts extra C-FFI arguments after
         // its fixed parameters; look the flag up from the callee's signature.
         let extern_variadic = match self.resolved.map.lookup(&callee.span) {
@@ -2120,6 +2187,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         args: &[Expr],
         span: &Span,
     ) -> Result<Ty, RavenError> {
+        let hint = self.cur_hint.take().map(|h| h.strip_self().clone());
         match name {
             "type_name"
             | "field_names"
@@ -2146,6 +2214,11 @@ impl<'a, 'b> Checker<'a, 'b> {
                         span.clone(),
                     ));
                 }
+                if let Some(Ty::Option(want)) = hint {
+                    let a = self.check_arg(&args[0], &want)?;
+                    self.unify(&want, &a, &args[0].span)?;
+                    return Ok(Ty::Option(want));
+                }
                 let inner = self.check_expr(&args[0])?;
                 Ok(Ty::Option(Box::new(inner)))
             }
@@ -2159,6 +2232,11 @@ impl<'a, 'b> Checker<'a, 'b> {
                         },
                         span.clone(),
                     ));
+                }
+                if let Some(Ty::Result(want, e)) = hint {
+                    let a = self.check_arg(&args[0], &want)?;
+                    self.unify(&want, &a, &args[0].span)?;
+                    return Ok(Ty::Result(want, e));
                 }
                 let t = self.check_expr(&args[0])?;
                 let e = Ty::Var(self.infer.fresh(span.clone()));
@@ -2174,6 +2252,11 @@ impl<'a, 'b> Checker<'a, 'b> {
                         },
                         span.clone(),
                     ));
+                }
+                if let Some(Ty::Result(t, want)) = hint {
+                    let a = self.check_arg(&args[0], &want)?;
+                    self.unify(&want, &a, &args[0].span)?;
+                    return Ok(Ty::Result(t, want));
                 }
                 let e = self.check_expr(&args[0])?;
                 let t = Ty::Var(self.infer.fresh(span.clone()));
@@ -2667,6 +2750,23 @@ impl<'a, 'b> Checker<'a, 'b> {
             && (name == "as_int" || name == "as_float")
         {
             return Ok(if name == "as_int" { Ty::Int } else { Ty::Float });
+        }
+        // `**` desugars to `pow`; an int mixed with a float promotes to
+        // float, as for the other arithmetic operators. HIR lowering
+        // inserts the conversion.
+        if name == "pow"
+            && args.len() == 1
+            && matches!(recv_stripped, Ty::Int | Ty::Float)
+            && !matches!(args[0].kind, ExprKind::Lambda { .. })
+        {
+            let a = self.check_expr(&args[0])?;
+            let a = self.infer.resolve(&a);
+            if matches!(
+                (&recv_stripped, a.strip_self()),
+                (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int)
+            ) {
+                return Ok(Ty::Float);
+            }
         }
         if matches!(recv_stripped, Ty::Error) {
             // Eat the cascade.
@@ -3768,6 +3868,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         fields: &[FieldInit],
         span: &Span,
     ) -> Result<Ty, RavenError> {
+        let hint = self.cur_hint.take();
         // Look up the struct binding the resolver recorded under the
         // literal's span (resolver binds the literal's whole span to
         // the struct decl).
@@ -3803,6 +3904,17 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
             subst.insert(p.id.clone(), Ty::Var(v));
         }
+        // An expected `(dyn Shape, int)` fixes the type arguments up front,
+        // so a field value converts to the trait object.
+        if let Some(Ty::Struct { id: hid, args, .. }) = hint.as_ref().map(|h| h.strip_self()) {
+            if *hid == id && args.len() == sig.generics.len() {
+                for (p, a) in sig.generics.iter().zip(args) {
+                    if let Some(v) = subst.get(&p.id) {
+                        let _ = self.infer.unify(a, v, span);
+                    }
+                }
+            }
+        }
 
         let mut seen = std::collections::HashSet::new();
         for fi in fields {
@@ -3816,7 +3928,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 )
             })?;
             let field_ty_inst = substitute(field_ty, &subst);
-            let value_ty = self.check_expr(&fi.value)?;
+            let value_ty = self.check_arg(&fi.value, &field_ty_inst)?;
             // An integer-class C FFI field (`CInt`, `CLong`, `CSize`)
             // accepts a native `Int` literal, the same coercion a C call
             // applies, so a `@repr(C)` struct can be built with plain

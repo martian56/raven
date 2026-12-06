@@ -1,0 +1,14 @@
+false true true false
+false true true false true true false
+false true true
+false false true true true true true
+1.4142135623730951
+8.0
+3.0 81 2.25
+[Some(1), Some(2)] [Ok(3)] [Err("bad")]
+Some("x")
+9.0 3.0 4.0
+12.0 1
+25.0
+2.25
+3.0

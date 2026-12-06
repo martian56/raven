@@ -1137,6 +1137,20 @@ fn emit_binop(
     rhs: Value,
 ) -> Value {
     let ty = builder.func.dfg.value_type(lhs);
+    let rty = builder.func.dfg.value_type(rhs);
+    if ty == types::I64 && rty == types::F64 {
+        return emit_int_float_compare(builder, op, lhs, rhs);
+    }
+    if ty == types::F64 && rty == types::I64 {
+        let flipped = match op {
+            MirBinOp::Lt => MirBinOp::Gt,
+            MirBinOp::Le => MirBinOp::Ge,
+            MirBinOp::Gt => MirBinOp::Lt,
+            MirBinOp::Ge => MirBinOp::Le,
+            other => other,
+        };
+        return emit_int_float_compare(builder, flipped, rhs, lhs);
+    }
     let is_float = ty == types::F64 || ty == types::F32;
     let is_bool = ty == types::I8;
     match op {
@@ -1241,6 +1255,30 @@ fn emit_binop(
             builder.ins().sshr(lhs, amount)
         }
     }
+}
+
+/// Compare an int with a float exactly. Converting the int rounds above
+/// 2**53, but rounding is monotonic, so the float compare is right whenever
+/// the rounded int differs from `f`. When they are equal, `f` is a whole
+/// number: compare as ints, or, at 2**63 (past `int.MAX`), the int is less.
+fn emit_int_float_compare(
+    builder: &mut FunctionBuilder<'_>,
+    op: MirBinOp,
+    i: Value,
+    f: Value,
+) -> Value {
+    let fi = builder.ins().fcvt_from_sint(types::F64, i);
+    let by_float = emit_compare(builder, op, fi, f, true);
+    let same = builder.ins().fcmp(FloatCC::Equal, fi, f);
+    let limit = builder.ins().f64const(9223372036854775808.0);
+    let big = builder.ins().fcmp(FloatCC::GreaterThanOrEqual, f, limit);
+    let f_int = builder.ins().fcvt_to_sint_sat(types::I64, f);
+    let zero = builder.ins().iconst(types::I64, 0);
+    let one = builder.ins().iconst(types::I64, 1);
+    let a = builder.ins().select(big, zero, i);
+    let b = builder.ins().select(big, one, f_int);
+    let by_int = emit_compare(builder, op, a, b, false);
+    builder.ins().select(same, by_int, by_float)
 }
 
 fn emit_compare(

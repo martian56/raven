@@ -772,19 +772,34 @@ fn payload_type_at(scrut_ty: &Ty, variant: Option<&str>, index: usize, cx: &Lowe
         Ty::Option(inner) if variant == Some("Some") && index == 0 => (**inner).clone(),
         Ty::Result(t, _) if variant == Some("Ok") && index == 0 => (**t).clone(),
         Ty::Result(_, e) if variant == Some("Err") && index == 0 => (**e).clone(),
-        Ty::Enum { name, .. } => {
+        Ty::Enum { name, args, .. } => {
             let Some(vname) = variant else {
                 return Ty::Error;
             };
             let Some(decl) = cx.decls.enums.get(name) else {
                 return Ty::Error;
             };
-            decl.variants
+            let Some(fty) = decl
+                .variants
                 .iter()
                 .find(|v| v.name == vname)
                 .and_then(|v| v.fields.get(index))
-                .map(|(_, ty, _)| ty.clone())
-                .unwrap_or(Ty::Error)
+                .map(|(_, ty, _)| ty)
+            else {
+                return Ty::Error;
+            };
+            let params = super::expr::enum_generic_params(decl);
+            if params.is_empty() || args.is_empty() {
+                return fty.clone();
+            }
+            let mut subst = super::SubstMap::new();
+            for p in params {
+                let Some(arg) = args.get(p.index) else {
+                    return Ty::Error;
+                };
+                subst.insert(p, arg.clone());
+            }
+            super::substitute(fty, &subst)
         }
         // A plain struct scrutinee: the field type comes from the struct
         // declaration, grounded under the scrutinee's generic arguments.
