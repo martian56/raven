@@ -1,0 +1,211 @@
+// std.http routing and response helpers against a server on port 0: Result
+// handlers with on_error, routers with their own middleware, use_at, wrap,
+// cors, forms, req.ip, query helpers, status builders, all/not_found, and
+// static files with index.html, MIME types, HEAD, and Last-Modified.
+from std.http import Server, Router, Request, Response, wrap, cors
+from std.net import connect
+from std.error import error_kind
+from std.fs import create_dir_all, write, remove_file, remove_dir, temp_dir
+import std.string
+
+@derive(ToJson, FromJson)
+class User {
+    name: str
+    age: int
+}
+
+fun raw(port: int, request: str) -> str {
+    match connect("127.0.0.1:${port}") {
+        case Ok(s) {
+            s.set_read_timeout_ms(5000)
+            let _ = s.write(request)
+            let out = s.read_all().unwrap_or("")
+            s.close()
+            return out
+        }
+        case Err(e) {
+            return "connect failed: ${e.message}"
+        }
+    }
+}
+
+fun get(port: int, path: str, extra: str) -> str {
+    return raw(port, "GET ${path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n${extra}\r\n")
+}
+
+fun send(port: int, method: str, path: str, extra: str, body: str) -> str {
+    let head = "${method} ${path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: ${body.length()}\r\n"
+    return raw(port, head + extra + "\r\n" + body)
+}
+
+fun status(resp: str) -> str {
+    let end = resp.index_of("\r\n")
+    let line = resp if end < 0 else resp.substring(0, end)
+    return line.substring(9, line.length())
+}
+
+fun header(resp: str, name: str) -> str {
+    for line in resp.split("\r\n") {
+        if line.to_lower().starts_with(name.to_lower() + ":") {
+            return line.substring(name.length() + 1, line.length()).trim()
+        }
+    }
+    return "-"
+}
+
+fun body(resp: str) -> str {
+    let i = resp.index_of("\r\n\r\n")
+    return "" if i < 0 else resp.substring(i + 4, resp.length())
+}
+
+fun create_user(req: Request) -> Result[Response, Error] {
+    let user: User = req.json()?
+    if user.age < 0 {
+        return Err(error_kind("bad_request", "age must not be negative"))
+    }
+    if user.name == "root" {
+        return Err(error_kind("database", "disk on fire"))
+    }
+    return Ok(Response.created_json(user))
+}
+
+fun tag_api(req: Request, next: fun(Request) -> Response) -> Response {
+    return next(req).header("X-Api", "yes")
+}
+
+fun router_mw(req: Request, next: fun(Request) -> Response) -> Response {
+    req.set_value("seen_id", req.param("id"))
+    return next(req)
+}
+
+fun admin_only(req: Request, next: fun(Request) -> Response) -> Response {
+    if req.header("x-admin") != "1" {
+        return Response.forbidden("admins only")
+    }
+    return next(req)
+}
+
+fun show_item(req: Request) -> Response {
+    return Response.text(
+        "item ${req.param_int("id").unwrap_or(-1)} seen ${req.value("seen_id").unwrap_or("?")}",
+    )
+}
+
+fun search(req: Request) -> Response {
+    let tags = ",".join(req.query_all("tag"))
+    let limit = req.query_int("limit").unwrap_or(10)
+    let q = req.query_opt("q").unwrap_or("none")
+    return Response.text("tags=${tags} limit=${limit} q=${q} raw=${req.query_string()}")
+}
+
+fun form(req: Request) -> Response {
+    let f = req.form()
+    return Response.text("${f.get_or("name", "?")} ${f.get_or("note", "?")}")
+}
+
+fun whoami(req: Request) -> Response = Response.text(req.ip)
+
+fun custom_404(req: Request) -> Response = Response.status(404).json_body(
+    "no route for ${req.path}",
+)
+
+fun main() {
+    let dir = temp_dir() + "/raven_http_features"
+    let _ = create_dir_all(dir + "/docs")
+    let _ = write(dir + "/index.html", "<h1>home</h1>")
+    let _ = write(dir + "/docs/index.html", "<h1>docs</h1>")
+    let _ = write(dir + "/LOGO.PNG", "png bytes")
+    let _ = write(dir + "/app.wasm", "wasm")
+
+    let app = Server.new().with_logging(false)
+    app.use(cors("https://ok.example"))
+    app.use_at("/api", tag_api)
+    app.post("/api/users", app.handle(create_user))
+    let items = Router.new()
+    items.use(router_mw)
+    items.get("/:id", show_item)
+    app.mount("/api/items", items)
+    app.get("/admin", wrap(admin_only, (req: Request) -> Response => Response.text("dashboard")))
+    app.get("/search", search)
+    app.post("/form", form)
+    app.get("/ip", whoami)
+    app.all("/any", (req: Request) -> Response => Response.text("any ${req.method}"))
+    app.get(
+        "/teapot",
+        (req: Request) -> Response => Response.status(418).text_body("short and stout").append_header(
+            "X-A",
+            "1",
+        ).append_header("x-a", "2"),
+    )
+    app.get("/moved", (req: Request) -> Response => Response.redirect_with(301, "/new"))
+    app.get("/limited", (req: Request) -> Response => Response.too_many_requests("slow down"))
+    app.static_with("/", dir, 60)
+    app.not_found(custom_404)
+    spawn {
+        let _ = app.listen(0)
+    }
+    let port = app.wait_listening().unwrap().port
+
+    let ok = send(port, "POST", "/api/users", "", "{\"name\":\"ada\",\"age\":36}")
+    print("create: ${status(ok)} ${body(ok)} api=${header(ok, "X-Api")}")
+    print("bad json: ${status(send(port, "POST", "/api/users", "", "{nope"))}")
+    let neg = send(port, "POST", "/api/users", "", "{\"name\":\"x\",\"age\":-1}")
+    print("bad request: ${status(neg)} ${body(neg)}")
+    print(
+        "server error: ${status(send(port, "POST", "/api/users", "", "{\"name\":\"root\",\"age\":1}"))}",
+    )
+
+    print("router: ${body(get(port, "/api/items/42", ""))}")
+    print("use_at skips /apis: ${header(get(port, "/apis", ""), "X-Api")}")
+    print(
+        "wrap denied: ${status(get(port, "/admin", ""))}, allowed: ${body(get(port, "/admin", "X-Admin: 1\r\n"))}",
+    )
+
+    let pre = raw(
+        port,
+        "OPTIONS /api/users HTTP/1.1\r\nHost: t\r\nConnection: close\r\nOrigin: https://ok.example\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: content-type\r\n\r\n",
+    )
+    print(
+        "preflight: ${status(pre)} origin=${header(pre, "Access-Control-Allow-Origin")} headers=${header(pre, "Access-Control-Allow-Headers")} vary=${header(pre, "Vary")}",
+    )
+    let simple = get(port, "/search", "Origin: https://ok.example\r\n")
+    print(
+        "cors simple: ${header(simple, "Access-Control-Allow-Origin")}, other origin: ${header(get(port, "/search", "Origin: https://evil.example\r\n"), "Access-Control-Allow-Origin")}",
+    )
+
+    print("query: ${body(get(port, "/search?tag=a&tag=b%20c&limit=5", ""))}")
+    let form_type = "Content-Type: application/x-www-form-urlencoded\r\n"
+    let posted = send(port, "POST", "/form", form_type, "name=Ada+L&note=hi%21")
+    print("form: ${body(posted)}")
+    print("ip: ${body(get(port, "/ip", ""))}")
+    print("all: ${body(send(port, "PUT", "/any", "", ""))} / ${body(get(port, "/any", ""))}")
+    let tea = get(port, "/teapot", "")
+    print("status builder: ${status(tea)} ${body(tea)} x-a=${header(tea, "X-A")}")
+    let moved = get(port, "/moved", "")
+    print("redirect: ${status(moved)} ${header(moved, "Location")}")
+    print("too many: ${status(get(port, "/limited", ""))}")
+    let missing = get(port, "/missing/page", "")
+    print("not found: ${status(missing)} ${body(missing)}")
+
+    print("root index: ${body(get(port, "/", ""))}")
+    print("dir index: ${body(get(port, "/docs", ""))}")
+    let png = get(port, "/LOGO.PNG", "")
+    print("png: ${header(png, "Content-Type")} cache=${header(png, "Cache-Control")}")
+    print("wasm: ${header(get(port, "/app.wasm", ""), "Content-Type")}")
+    let head = raw(port, "HEAD /index.html HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+    print(
+        "head: ${status(head)} length=${header(head, "Content-Length")} body=${body(head).length()}",
+    )
+    let lm = header(get(port, "/index.html", ""), "Last-Modified")
+    print("last-modified ends in GMT: ${lm.ends_with(" GMT")}")
+    print("if-modified-since: ${status(get(port, "/index.html", "If-Modified-Since: ${lm}\r\n"))}")
+
+    app.shutdown()
+    let _ = remove_file(dir + "/index.html")
+    let _ = remove_file(dir + "/docs/index.html")
+    let _ = remove_file(dir + "/LOGO.PNG")
+    let _ = remove_file(dir + "/app.wasm")
+    let _ = remove_dir(dir + "/docs")
+    let _ = remove_dir(dir)
+    print("done")
+}
