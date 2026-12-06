@@ -7,6 +7,7 @@
 // runtime's thread-local last-error slot. See docs/guide/stdlib/time.md.
 
 from std.error import error_kind
+from std.json import JsonValue, ToJson, FromJson
 
 class Date {
     year: int
@@ -503,5 +504,55 @@ impl Ord for DateTime {
             return -1
         }
         return 1 if self.millis > other.millis else 0
+    }
+}
+
+// Hashes the instant, matching `==`.
+impl Hash for DateTime {
+    fun hash(self) -> int = self.millis
+}
+
+// A DateTime is a JSON string in RFC 3339, with its offset.
+impl ToJson for DateTime {
+    fun to_json(self) -> JsonValue = JsonValue.Str(self.to_rfc3339())
+}
+
+impl FromJson for DateTime {
+    fun from_json(j: JsonValue) -> Result[DateTime, Error] {
+        return match j {
+            case Str(s) {
+                let ms = parse_rfc3339_millis(s)?
+                Ok(_at(ms, _rfc3339_offset(s)))
+            }
+            case _ { Err(Error(kind: "json", message: "expected a DateTime string")) }
+        }
+    }
+}
+
+// The offset in minutes at the end of a valid RFC 3339 text: `Z` or `+HH:MM`.
+fun _rfc3339_offset(text: str) -> int {
+    let n = text.length()
+    if n < 6 or text.ends_with("Z") or text.ends_with("z") {
+        return 0
+    }
+    let sign = text.substring(n - 6, n - 5)
+    if sign != "+" and sign != "-" {
+        return 0
+    }
+    let minutes = text.substring(n - 5, n - 3).as_int() * 60 + text.substring(n - 2, n).as_int()
+    return 0 - minutes if sign == "-" else minutes
+}
+
+// A Duration is a JSON number of nanoseconds.
+impl ToJson for Duration {
+    fun to_json(self) -> JsonValue = JsonValue.Number(self.nanos.as_float())
+}
+
+impl FromJson for Duration {
+    fun from_json(j: JsonValue) -> Result[Duration, Error] {
+        return match j {
+            case Number(n) { Ok(Duration(nanos: n.as_int())) }
+            case _ { Err(Error(kind: "json", message: "expected a number of nanoseconds")) }
+        }
     }
 }

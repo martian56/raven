@@ -2,6 +2,7 @@
 // write query strings. See docs/guide/stdlib/url.md.
 
 import std.error
+from std.json import JsonValue, ToJson, FromJson
 
 fun url_error(msg: str) -> Error {
     return Error(kind: "url", message: msg)
@@ -447,5 +448,19 @@ impl QueryParams {
             parts.push("${encode_component(p.key)}=${encode_component(p.value)}")
         }
         return "&".join(parts)
+    }
+}
+
+// A Url is a JSON string.
+impl ToJson for Url {
+    fun to_json(self) -> JsonValue = JsonValue.Str(self.to_string())
+}
+
+impl FromJson for Url {
+    fun from_json(j: JsonValue) -> Result[Url, Error] {
+        return match j {
+            case Str(s) { parse(s) }
+            case _ { Err(Error(kind: "json", message: "expected a Url string")) }
+        }
     }
 }

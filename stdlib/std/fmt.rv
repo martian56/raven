@@ -379,3 +379,62 @@ impl Debug for str {
         return __str_concat(__str_concat("\"", self), "\"")
     }
 }
+
+// Containers show their items with `debug`, so strings inside are quoted.
+impl[T: Debug] Debug for list[T] {
+    fun debug(self) -> str = "[" + self.map((x: T) -> str => x.debug()).join(", ") + "]"
+}
+
+impl[T: Debug] Debug for Option[T] {
+    fun debug(self) -> str = match self {
+        case Some(v) { "Some(" + v.debug() + ")" }
+        case None { "None" }
+    }
+}
+
+impl[T: Debug, E: Debug] Debug for Result[T, E] {
+    fun debug(self) -> str = match self {
+        case Ok(v) { "Ok(" + v.debug() + ")" }
+        case Err(e) { "Err(" + e.debug() + ")" }
+    }
+}
+
+impl[K: Eq + Hash + Debug, V: Debug] Debug for dict[K, V] {
+    fun debug(self) -> str {
+        let parts: list[str] = []
+        for e in self.entries() {
+            parts.push(e.key.debug() + ": " + e.value.debug())
+        }
+        return "{" + parts.join(", ") + "}"
+    }
+}
+
+impl[T: Eq + Hash + Debug] Debug for set[T] {
+    fun debug(self) -> str {
+        let parts: list[str] = []
+        for x in self.to_list() {
+            parts.push(x.debug())
+        }
+        return "{" + parts.join(", ") + "}"
+    }
+}
+
+impl[A: Debug, B: Debug] Debug for (A, B) {
+    fun debug(self) -> str = "(" + self.0.debug() + ", " + self.1.debug() + ")"
+}
+
+impl[A: Debug, B: Debug, C: Debug] Debug for (A, B, C) {
+    fun debug(self) -> str = "(" + self.0.debug() + ", " + self.1.debug() + ", " + self.2.debug() + ")"
+}
+
+impl[A: Debug, B: Debug, C: Debug, D: Debug] Debug for (A, B, C, D) {
+    fun debug(self) -> str = "(" + self.0.debug() + ", " + self.1.debug() + ", " + self.2.debug() + ", " + self.3.debug() + ")"
+}
+
+impl[A: Debug, B: Debug, C: Debug, D: Debug, E: Debug] Debug for (A, B, C, D, E) {
+    fun debug(self) -> str = "(" + self.0.debug() + ", " + self.1.debug() + ", " + self.2.debug() + ", " + self.3.debug() + ", " + self.4.debug() + ")"
+}
+
+impl[A: Debug, B: Debug, C: Debug, D: Debug, E: Debug, F: Debug] Debug for (A, B, C, D, E, F) {
+    fun debug(self) -> str = "(" + self.0.debug() + ", " + self.1.debug() + ", " + self.2.debug() + ", " + self.3.debug() + ", " + self.4.debug() + ", " + self.5.debug() + ")"
+}

@@ -269,7 +269,9 @@ that string to `std.fs` to actually read or write it.
 `Path.new(text)` is a path as a value, like Python's `pathlib.Path`. It has
 `join(part)`, `parent()`, `name()`, `stem()`, `extension()`,
 `with_extension(ext)`, `with_name(name)`, `components()`, `normalize()`, and
-`is_absolute()`. Two paths are equal when they normalize to the same text.
+`is_absolute()`. Two paths are equal when they normalize to the same text;
+they hash and sort by that normalized text too, so a `Path` can be a dict key
+and a `list[Path]` can be sorted.
 It works on the text only, so `to_string()` it for `std.fs` calls.
 
 ```rust

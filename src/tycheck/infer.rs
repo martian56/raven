@@ -524,11 +524,7 @@ fn check_bound_eager(
         },
         bound.span.clone(),
     )
-    .with_hint(format!(
-        "`{ty}` must implement `{tr}`; add `@derive({tr})` to its definition, or write an `impl {tr} for {ty}`",
-        ty = ty_name,
-        tr = bound.trait_name
-    )))
+    .with_hint(super::wf::missing_impl_hint(ty, &bound.trait_name)))
 }
 
 /// Substitute `subst` into `ty`. Walks recursively. `subst` maps each

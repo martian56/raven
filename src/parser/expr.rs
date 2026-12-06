@@ -614,7 +614,7 @@ impl Parser {
                                     ParseError::Custom(format!(
                                         "module-qualified type names like `{module}.{name}` are \
                                          not supported; import the type with a selector, for \
-                                         example `import std/<module> {{ {name} }}`"
+                                         example `from std.{module} import {name}`"
                                     )),
                                     name_span,
                                 ));

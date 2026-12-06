@@ -1,0 +1,53 @@
+// ToJson and FromJson for char, set, tuples, Result, dict[int, T], Error,
+// Uuid, Url, DateTime and Duration.
+from std.json import stringify, decode, ToJson, FromJson
+from std.uuid import Uuid, parse as parse_uuid
+from std.url import Url, parse as parse_url
+from std.time import DateTime, Duration, milliseconds
+from std.error import error_kind
+
+@derive(ToJson, FromJson)
+class Record {
+    id: Uuid
+    home: Url
+    at: DateTime
+    took: Duration
+    grade: char
+    tags: set[str]
+    point: (int, str)
+    outcome: Result[int, str]
+    by_code: dict[int, str]
+    failure: Option[Error]
+}
+
+fun main() {
+    let r = Record(
+        id: parse_uuid("123e4567-e89b-12d3-a456-426614174000").unwrap(),
+        home: parse_url("https://example.com/a?b=1").unwrap(),
+        at: DateTime.of(2024, 1, 15, 8, 0, 0).with_offset(120),
+        took: milliseconds(1500),
+        grade: 'A',
+        tags: {"x",},
+        point: (3, "p"),
+        outcome: Err("late"),
+        by_code: {200: "ok", 404: "missing"},
+        failure: Some(error_kind("io", "disk full")),
+    )
+    let text = stringify(r.to_json())
+    print(text)
+    let back: Record = decode(text).unwrap()
+    print(stringify(back.to_json()) == text, back.id == r.id, back.at == r.at, back.took == r.took)
+    print(back.grade, back.point, back.outcome, back.by_code, back.failure)
+
+    print(stringify(('a', 1.5, true, "s", [1], Some(2)).to_json()))
+    let triple: Result[(int, int, int), Error] = decode("[1, 2, 3]")
+    print(triple)
+    let short: Result[(int, int, int), Error] = decode("[1, 2]")
+    print(short.is_err())
+    let ok: Result[Result[int, str], Error] = decode("{\"tag\": \"Ok\", \"values\": [7]}")
+    print(ok)
+    let bad_key: Result[dict[int, int], Error] = decode("{\"x\": 1}")
+    print(bad_key.is_err())
+    let two_chars: Result[char, Error] = decode("\"ab\"")
+    print(two_chars.is_err())
+}

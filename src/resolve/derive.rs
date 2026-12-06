@@ -188,9 +188,20 @@ fn impl_head(name: &str, generics: &[GenericParam], trait_name: &str) -> (String
     if generics.is_empty() {
         return (String::new(), name.to_string());
     }
+    // Keep the type's own bounds too: `Set[T: Eq + Hash]` derives as
+    // `impl[T: Eq + Hash + ToString]`.
     let bounds: Vec<String> = generics
         .iter()
-        .map(|g| format!("{}: {trait_name}", g.name))
+        .map(|g| {
+            let mut names: Vec<String> = g
+                .bounds
+                .iter()
+                .filter_map(|b| b.segments.last().map(|s| s.name.clone()))
+                .filter(|b| b != trait_name)
+                .collect();
+            names.push(trait_name.to_string());
+            format!("{}: {}", g.name, names.join(" + "))
+        })
         .collect();
     let args: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
     (
@@ -939,19 +950,79 @@ mod tests {
     }
 }
 
-/// Derive `Eq`, `Hash`, and `ToString` for every type whose fields support them.
-pub fn add_implicit_derives(items: &mut [Decl]) {
+/// For each implicitly derived trait, the type names that implement it.
+pub type TraitTable = std::collections::HashMap<String, std::collections::HashSet<String>>;
+
+const IMPLICIT: [&str; 3] = ["Eq", "Hash", "ToString"];
+
+/// Derive `Eq`, `Hash`, and `ToString` for every type whose fields support
+/// them. `known` lists types declared elsewhere (the stdlib, other modules)
+/// that already implement each trait.
+pub fn add_implicit_derives(items: &mut [Decl], known: &TraitTable) {
     if std::env::var_os("RAVEN_EXPERIMENT_NO_IMPLICIT").is_some() {
         return;
     }
-    for trait_name in ["Eq", "Hash", "ToString"] {
-        add_implicit(items, trait_name);
+    for trait_name in IMPLICIT {
+        add_implicit(items, trait_name, known);
     }
 }
 
-fn add_implicit(items: &mut [Decl], trait_name: &str) {
+/// Record which types in `items` implement each implicitly derived trait,
+/// through an impl or a derive request.
+pub fn extend_trait_table(table: &mut TraitTable, items: &[Decl]) {
+    for trait_name in IMPLICIT {
+        let set = table.entry(trait_name.to_string()).or_default();
+        for d in items {
+            match &d.kind {
+                DeclKind::Struct(s) if s.derives.iter().any(|t| t == trait_name) => {
+                    set.insert(s.name.clone());
+                }
+                DeclKind::Enum(e) if e.derives.iter().any(|t| t == trait_name) => {
+                    set.insert(e.name.clone());
+                }
+                DeclKind::Impl(i) => {
+                    let is_trait = i
+                        .trait_or_type
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.name == trait_name);
+                    if let (true, Some(target)) = (is_trait, &i.for_type) {
+                        if let Some(seg) = target.segments.last() {
+                            set.insert(seg.name.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+// The classes behind `dict`, `set`, and tuples. Their impls are written by
+// hand in the stdlib, and a generated impl could not name them anyway.
+fn is_builtin_spelled(name: &str) -> bool {
+    matches!(name, "Map" | "Set") || name.starts_with("Tuple")
+}
+
+fn add_implicit(items: &mut [Decl], trait_name: &str, known: &TraitTable) {
     use std::collections::{HashMap, HashSet};
     let mut has: HashSet<String> = HashSet::new();
+    if let Some(names) = known.get(trait_name) {
+        let local: HashSet<&str> = items
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DeclKind::Struct(s) => Some(s.name.as_str()),
+                DeclKind::Enum(e) => Some(e.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        has.extend(
+            names
+                .iter()
+                .filter(|n| !local.contains(n.as_str()))
+                .cloned(),
+        );
+    }
     let method = match trait_name {
         "Eq" => "equals",
         "Hash" => "hash",
@@ -985,7 +1056,7 @@ fn add_implicit(items: &mut [Decl], trait_name: &str) {
             DeclKind::Struct(s) => {
                 if s.derives.iter().any(|t| t == trait_name) {
                     has.insert(s.name.clone());
-                } else if !s.repr_c {
+                } else if !s.repr_c && !is_builtin_spelled(&s.name) {
                     let gens = s.generics.iter().map(|g| g.name.clone()).collect();
                     let tys = s.fields.iter().map(|f| f.ty.clone()).collect();
                     fields.insert(s.name.clone(), (gens, tys));
@@ -1046,9 +1117,7 @@ fn type_supports(
     has: &std::collections::HashSet<String>,
 ) -> bool {
     match &t.kind {
-        TypeKind::Optional(inner) => {
-            trait_name != "Hash" && type_supports(inner, trait_name, gens, eligible, has)
-        }
+        TypeKind::Optional(inner) => type_supports(inner, trait_name, gens, eligible, has),
         TypeKind::Path(p) if p.segments.len() == 1 => {
             let seg = &p.segments[0];
             let args_ok = || {
@@ -1060,14 +1129,15 @@ fn type_supports(
                 "Hash" => &["Int", "Bool", "Char", "String"],
                 _ => &["Int", "Float", "Bool", "Char", "String"],
             };
-            let containers: &[&str] = match trait_name {
-                "Hash" => &[],
-                "ToString" => &["List", "Option", "Result"],
-                _ => &["List", "Option", "Result", "Map", "Set"],
+            let containers: &[&str] = &["List", "Option", "Result", "Map", "Set"];
+            let is_tuple = |n: &str| {
+                n.strip_prefix("Tuple")
+                    .and_then(|k| k.parse::<usize>().ok())
+                    .is_some_and(|k| (2..=6).contains(&k))
             };
             match seg.name.as_str() {
                 n if builtin.contains(&n) => true,
-                n if containers.contains(&n) => args_ok(),
+                n if containers.contains(&n) || is_tuple(n) => args_ok(),
                 n if gens.iter().any(|g| g == n) => true,
                 n if eligible.contains(n) || has.contains(n) => args_ok(),
                 _ => false,

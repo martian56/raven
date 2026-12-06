@@ -281,8 +281,11 @@ instead.
 - `plus(duration)`, `minus(duration)`, `add_days(n)`, `add_months(n)` (the day
   clamps to the month), `start_of_day()`, and `since(earlier)`, which returns a
   `Duration`.
-- `is_before`, `is_after`, `==`, and `compare` work on the instant, so the
-  same moment at two offsets is equal.
+- `is_before`, `is_after`, `==`, `compare`, and `hash` work on the instant,
+  so the same moment at two offsets is equal and is one set element.
+- `ToJson` writes an RFC 3339 string with the offset, and `FromJson` reads it
+  back at that offset. A `Duration` is a JSON number of nanoseconds.
+  `Duration`, `Date`, and `Time` are `==` and hashable by their fields.
 - `format(pattern)` (strftime on the local fields) and `to_rfc3339()`.
 
 ```rust

@@ -5,6 +5,7 @@
 // docs/guide/stdlib/uuid.md.
 
 import std.error
+from std.json import JsonValue, ToJson, FromJson
 
 extern "C" {
     fun raven_crypto_random_bytes(n: int) -> str
@@ -196,4 +197,18 @@ impl Ord for Uuid {
 
 impl Hash for Uuid {
     fun hash(self) -> int = self.text.hash()
+}
+
+// A Uuid is a JSON string.
+impl ToJson for Uuid {
+    fun to_json(self) -> JsonValue = JsonValue.Str(self.to_string())
+}
+
+impl FromJson for Uuid {
+    fun from_json(j: JsonValue) -> Result[Uuid, Error] {
+        return match j {
+            case Str(s) { parse(s) }
+            case _ { Err(Error(kind: "json", message: "expected a Uuid string")) }
+        }
+    }
 }

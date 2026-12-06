@@ -211,3 +211,11 @@ impl ToString for Path {
 impl Eq for Path {
     fun equals(self, other: Path) -> bool = normalize(self.text) == normalize(other.text)
 }
+
+impl Hash for Path {
+    fun hash(self) -> int = normalize(self.text).hash()
+}
+
+impl Ord for Path {
+    fun compare(self, other: Path) -> int = normalize(self.text).compare(normalize(other.text))
+}

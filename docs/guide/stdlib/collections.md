@@ -40,15 +40,18 @@ classes behind the two types are named `Set` and `Map`; write `set[T]` and
 
 ## Supported key types
 
-`Hash` is implemented for `int`, `bool`, `char`, `str`, and tuples of those.
-A class or enum whose fields all hash gets `Eq` and `Hash` automatically, so it
-works as an element or key too. `float` does not implement `Hash`, so
+`Hash` is implemented for `int`, `bool`, `char`, `str`, and for tuples,
+`list`, `Option`, `Result`, `set`, and `dict` of hashable types. A set or dict
+hashes the same whatever its insertion order. A class or enum whose fields all
+hash gets `Eq` and `Hash` automatically, so it works as an element or key too;
+that includes stdlib types such as `Duration`, `DateTime`, `Path`, `Uuid`,
+`Url`, and `Error`. `float` does not implement `Hash`, so
 `set[float]` and dicts keyed on a float do not satisfy the bound.
 
 | Key type | Usable as `set[T]` / `dict[K, _]` |
 |----------|----------------------------------|
 | `int`, `bool`, `char`, `str` | yes |
-| tuples of hashable types | yes |
+| tuples, `list`, `Option`, `Result`, `set`, `dict` of hashable types | yes |
 | a class or enum whose fields hash | yes |
 | `float` | no (not hashable) |
 
@@ -318,16 +321,22 @@ fun main() {
     d.push_front(1)
     d.push_back(3)
     print(d.to_list()) // [1, 2, 3]
+    print(d) // Deque([1, 2, 3])
     print(d.pop_front().unwrap()) // 1
 }
 ```
+
+Two deques are `==` when they hold equal items in the same order.
 
 ## PriorityQueue[T: Ord]
 
 A binary heap that pops its smallest item first by `Ord.compare`. `push` and
 `pop` take logarithmic time; `peek` looks at the smallest without removing
 it. For largest first, give the items an `Ord` that compares in reverse.
-Items that compare equal come out in no guaranteed order.
+Items that compare equal come out in no guaranteed order. `to_list` returns
+the items smallest first without changing the queue, a queue prints as
+`PriorityQueue([1, 2, 3])`, and two queues are `==` when they hold the same
+items, whatever order they were pushed in.
 
 ```rust
 from std.collections import PriorityQueue

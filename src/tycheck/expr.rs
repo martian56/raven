@@ -837,11 +837,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                             },
                             b.span.clone(),
                         )
-                        .with_hint(format!(
-                            "`{ty}` does not implement `{tr}`; add `@derive({tr})` to its definition, or write an `impl {tr} for {ty}`",
-                            ty = resolved,
-                            tr = b.trait_name
-                        )),
+                        .with_hint(super::wf::missing_impl_hint(&resolved, &b.trait_name)),
                     );
                 }
             }
@@ -1219,7 +1215,15 @@ impl<'a, 'b> Checker<'a, 'b> {
                     let overloadable = match lr.strip_self() {
                         Ty::Struct { .. } | Ty::Enum { .. } => true,
                         Ty::Str => *op == BinaryOp::Mul,
-                        Ty::List(_) => matches!(op, BinaryOp::Add | BinaryOp::Mul),
+                        Ty::List(_) => matches!(
+                            op,
+                            BinaryOp::Add
+                                | BinaryOp::Mul
+                                | BinaryOp::Lt
+                                | BinaryOp::Le
+                                | BinaryOp::Gt
+                                | BinaryOp::Ge
+                        ),
                         _ => false,
                     };
                     if overloadable && self.type_has_method(lr.strip_self(), name) {
@@ -1776,7 +1780,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         let Some((id, generics)) = found else {
             return Err(RavenError::ty(
                 TypeError::Custom(format!(
-                    "`{}` literal requires the collections module; add `import std/collections`",
+                    "`{}` literal requires the collections module; add `import std.collections`",
                     name
                 )),
                 span.clone(),
