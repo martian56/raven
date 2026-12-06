@@ -263,6 +263,15 @@ pub fn substitute(ty: &Ty, subst: &SubstMap) -> Ty {
         Ty::Ffi(crate::tycheck::FfiTy::CPtr(inner)) => Ty::Ffi(crate::tycheck::FfiTy::CPtr(
             Box::new(substitute(inner, subst)),
         )),
+        Ty::Dyn {
+            name,
+            methods,
+            args,
+        } => Ty::Dyn {
+            name: name.clone(),
+            methods: methods.clone(),
+            args: args.iter().map(|a| substitute(a, subst)).collect(),
+        },
         other => other.clone(),
     }
 }
