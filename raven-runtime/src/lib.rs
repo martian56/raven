@@ -537,6 +537,25 @@ pub extern "C" fn raven_float_pow(x: f64, y: f64) -> f64 {
     x.powf(y)
 }
 
+/// `x ** n` on ints. Panics when the result does not fit an int.
+#[no_mangle]
+pub extern "C" fn raven_int_pow(x: i64, n: i64) -> i64 {
+    if n < 0 {
+        let msg = "int ** needs a non-negative exponent; use a float";
+        raven_panic(msg.as_ptr(), msg.len());
+    }
+    match u32::try_from(n).ok().and_then(|n| x.checked_pow(n)) {
+        Some(v) => v,
+        // 0, 1 and -1 never overflow, whatever the exponent.
+        None if x == 0 || x == 1 => x,
+        None if x == -1 => 1 - 2 * (n & 1),
+        None => {
+            let msg = "integer overflow in **";
+            raven_panic(msg.as_ptr(), msg.len());
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn raven_alloc(size: usize, align: usize) -> *mut u8 {
     let Ok(layout) = Layout::from_size_align(size, align) else {

@@ -1,4 +1,4 @@
-// Integer and float arithmetic. Integer division truncates toward zero.
+// Integer and float arithmetic. `/` gives a float; `div` floors.
 fun main() {
     let x = 10
     let y = 5
@@ -6,6 +6,7 @@ fun main() {
     print(x - y)
     print(x * y)
     print(x / y)
+    print(x div y)
 
     let a = 3.14
     let b = 2.0

@@ -211,10 +211,11 @@ fun main() {
 
 ### `format_float(x: float, decimals: int) -> str`
 
-`x` rendered with exactly `decimals` digits after the decimal point, rounded
-half up. A `decimals` of `0` or less produces no fractional part and no point.
-Very large precision requests are clamped before the internal scale would
-overflow; the result stays bounded instead of hanging on finite input.
+`x` rendered with exactly `decimals` digits after the decimal point, the same
+as `"${x:.N}"`. Rounding is correct for the exact binary value, so
+`format_float(2.675, 2)` is `2.67` (2.675 is stored slightly below) and a tie
+such as `2.5` rounds to even. A `decimals` of `0` or less produces no
+fractional part and no point; precision is capped at 64 digits.
 
 ```rust
 from std.fmt import format_float
@@ -222,7 +223,7 @@ from std.fmt import format_float
 fun main() {
     print(format_float(3.14159, 2)) // 3.14
     print(format_float(1.0, 3)) // 1.000
-    print(format_float(2.5, 0)) // 3
+    print(format_float(2.5, 0)) // 2
 }
 ```
 

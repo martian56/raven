@@ -1,23 +1,12 @@
 // std.string: byte-oriented str methods. Indices, lengths, and slices
 // count UTF-8 bytes, not code points. Case mapping is ASCII only.
 
-// Convert a single decimal digit (0..9) to a float without any FFI, so this
-// module declares no extern symbols that could collide with another stdlib
-// module's. Used by `parse_float`.
-fun digit_to_float(d: int) -> float {
-    var f = 0.0
-    var k = 0
-    while k < d {
-        f = f + 1.0
-        k = k + 1
-    }
-    return f
-}
-
 extern "C" {
     fun raven_float_fixed(x: float, places: int) -> str
     fun raven_str_to_upper(s: str) -> str
     fun raven_str_to_lower(s: str) -> str
+    fun raven_str_to_float(s: str) -> float
+    fun raven_str_is_float(s: str) -> bool
 }
 
 // `"${x:.2}"`: `x` with exactly `places` decimals.
@@ -38,7 +27,7 @@ fun __fmt_pad(s: str, width: int, align: str, fill: str) -> str {
     if align == ">" {
         left = pad
     } else if align == "^" {
-        left = pad / 2
+        left = pad div 2
     }
     let out: list[str] = []
     var i = 0
@@ -125,14 +114,18 @@ impl str {
     // is not one; use parse_int or parse_float for an Option.
     fun as_int(self) -> int {
         match self.strip().parse_int() {
-            case Some(n) { return n }
+            case Some(n) {
+                return n
+            }
             case None { panic("not an int: \"${self}\"") }
         }
     }
 
     fun as_float(self) -> float {
         match self.strip().parse_float() {
-            case Some(x) { return x }
+            case Some(x) {
+                return x
+            }
             case None { panic("not a float: \"${self}\"") }
         }
     }
@@ -160,11 +153,7 @@ impl str {
         while i < n {
             let b = __str_byte_at(self, i)
             if b >= 97 {
-                if b <= 122 {
-                    out.push(__str_from_byte(b - 32))
-                } else {
-                    out.push(__str_from_byte(b))
-                }
+                out.push(__str_from_byte(b - 32)) if b <= 122 else out.push(__str_from_byte(b))
             } else {
                 out.push(__str_from_byte(b))
             }
@@ -183,11 +172,7 @@ impl str {
         while i < n {
             let b = __str_byte_at(self, i)
             if b >= 65 {
-                if b <= 90 {
-                    out.push(__str_from_byte(b + 32))
-                } else {
-                    out.push(__str_from_byte(b))
-                }
+                out.push(__str_from_byte(b + 32)) if b <= 90 else out.push(__str_from_byte(b))
             } else {
                 out.push(__str_from_byte(b))
             }
@@ -440,7 +425,7 @@ impl str {
             if k % 2 == 1 {
                 out.push(piece)
             }
-            k = k / 2
+            k = k div 2
             if k > 0 {
                 piece = __str_concat(piece, piece)
             }
@@ -747,12 +732,12 @@ impl str {
             }
             let d = b - 48
             if neg {
-                if acc < (min + d) / 10 {
+                if acc < (min + d + 9) div 10 {
                     return None
                 }
                 acc = acc * 10 - d
             } else {
-                if acc > (max - d) / 10 {
+                if acc > (max - d) div 10 {
                     return None
                 }
                 acc = acc * 10 + d
@@ -762,123 +747,16 @@ impl str {
         return Some(acc)
     }
 
-    // Parse a floating point number: an optional sign, an integer part, an
-    // optional `.fraction`, and an optional `e`/`E` exponent. Returns `None`
-    // on any trailing or invalid character.
+    // Parse a float the way Python's `float()` does: an optional sign, digits
+    // with an optional `.fraction` and `e` exponent, or `inf`, `infinity`, or
+    // `nan` in any case. The result is correctly rounded. Returns `None` when
+    // the trimmed string is not a number.
     fun parse_float(self) -> Option[float] {
         let s = self.trim()
-        let n = __str_len(s)
-        if n == 0 {
+        if not raven_str_is_float(s) {
             return None
         }
-        var i = 0
-        var neg = false
-        let b0 = __str_byte_at(s, 0)
-        if b0 == 45 {
-            neg = true
-            i = 1
-        } else {
-            if b0 == 43 {
-                i = 1
-            }
-        }
-        let ten = 10.0
-        var value = 0.0
-        var saw_digit = false
-        while i < n {
-            let b = __str_byte_at(s, i)
-            if b < 48 {
-                break
-            }
-            if b > 57 {
-                break
-            }
-            value = value * ten + digit_to_float(b - 48)
-            saw_digit = true
-            i = i + 1
-        }
-        if i < n {
-            if __str_byte_at(s, i) == 46 {
-                i = i + 1
-                var scale = 1.0
-                while i < n {
-                    let b = __str_byte_at(s, i)
-                    if b < 48 {
-                        break
-                    }
-                    if b > 57 {
-                        break
-                    }
-                    scale = scale / ten
-                    value = value + digit_to_float(b - 48) * scale
-                    saw_digit = true
-                    i = i + 1
-                }
-            }
-        }
-        if saw_digit == false {
-            return None
-        }
-        if i < n {
-            let e = __str_byte_at(s, i)
-            if e == 101 or e == 69 {
-                i = i + 1
-                var exp_neg = false
-                if i < n {
-                    let es = __str_byte_at(s, i)
-                    if es == 45 {
-                        exp_neg = true
-                        i = i + 1
-                    } else {
-                        if es == 43 {
-                            i = i + 1
-                        }
-                    }
-                }
-                var exp = 0
-                var exp_digit = false
-                while i < n {
-                    let b = __str_byte_at(s, i)
-                    if b < 48 {
-                        break
-                    }
-                    if b > 57 {
-                        break
-                    }
-                    exp = exp * 10 + (b - 48)
-                    // Clamp the exponent: a float overflows to infinity (or
-                    // underflows to zero) well before 1e400, so a larger value
-                    // changes nothing but would make the apply loop below run
-                    // billions of times (a DoS) and could overflow `exp` itself.
-                    if exp > 400 {
-                        exp = 400
-                    }
-                    exp_digit = true
-                    i = i + 1
-                }
-                if exp_digit == false {
-                    return None
-                }
-                var k = 0
-                while k < exp {
-                    if exp_neg {
-                        value = value / ten
-                    } else {
-                        value = value * ten
-                    }
-                    k = k + 1
-                }
-            }
-        }
-        if i < n {
-            return None
-        }
-        if neg {
-            // Multiply by -1 rather than subtract from 0, so a value of 0.0 keeps
-            // its sign: `0.0 - 0.0` is `+0.0`, but `0.0 * -1.0` is `-0.0`.
-            return Some(value * (0.0 - 1.0))
-        }
-        return Some(value)
+        return Some(raven_str_to_float(s))
     }
 }
 

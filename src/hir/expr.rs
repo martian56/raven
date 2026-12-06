@@ -88,6 +88,7 @@ pub enum HirBinaryOp {
     Sub,
     Mul,
     Div,
+    FloorDiv,
     Mod,
     Eq,
     Ne,

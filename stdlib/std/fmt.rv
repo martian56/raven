@@ -5,7 +5,10 @@
 // docs/guide/stdlib/fmt.md.
 
 import std.string
-from std.math import floor, fabs
+
+extern "C" {
+    fun raven_float_fixed(x: float, places: int) -> str
+}
 
 // `s` repeated `n` times. A non-positive `n` yields the empty string.
 fun repeat(s: str, n: int) -> str {
@@ -40,7 +43,7 @@ fun fill_span(width: int, fill: str) -> str {
     if flen == 0 {
         return ""
     }
-    var copies = width / flen
+    var copies = width div flen
     if copies * flen < width {
         copies = copies + 1
     }
@@ -75,7 +78,7 @@ fun center(s: str, width: int, fill: str) -> str {
         return s
     }
     let pad = width - len
-    let left = pad / 2
+    let left = pad div 2
     let right = pad - left
     return __str_concat(__str_concat(fill_span(left, fill), s), fill_span(right, fill))
 }
@@ -125,9 +128,16 @@ fun to_radix(n: int, base: int) -> str {
     }
     var out = ""
     while m < 0 {
-        let d = 0 - (m % base)
+        // `%` and `div` floor, so step toward zero by hand.
+        let r = m % base
+        var d = 0
+        var q = m div base
+        if r != 0 {
+            d = base - r
+            q = q + 1
+        }
         out = __str_concat(__str_from_byte(radix_digit(d)), out)
-        m = m / base
+        m = q
     }
     if neg {
         out = __str_concat("-", out)
@@ -212,12 +222,12 @@ fun from_radix(s: str, base: int) -> Option[int] {
             return None
         }
         if neg {
-            if acc < (min + v) / base {
+            if acc < (min + v + base - 1) div base {
                 return None
             }
             acc = acc * base - v
         } else {
-            if acc > (max - v) / base {
+            if acc > (max - v) div base {
                 return None
             }
             acc = acc * base + v
@@ -232,107 +242,15 @@ fun from_hex(s: str) -> Option[int] {
     return from_radix(s, 16)
 }
 
-// Map a float digit (0.0..9.0) to its character, with no int conversion.
-fun float_digit_char(d: float) -> str {
-    if d < 0.5 {
-        return "0"
-    }
-    if d < 1.5 {
-        return "1"
-    }
-    if d < 2.5 {
-        return "2"
-    }
-    if d < 3.5 {
-        return "3"
-    }
-    if d < 4.5 {
-        return "4"
-    }
-    if d < 5.5 {
-        return "5"
-    }
-    if d < 6.5 {
-        return "6"
-    }
-    if d < 7.5 {
-        return "7"
-    }
-    if d < 8.5 {
-        return "8"
-    }
-    return "9"
-}
-
-// Format `x` with exactly `decimals` digits after the decimal point when the
-// requested scale stays finite, rounded half up. `format_float(3.14159, 2)` is
-// "3.14"; `format_float(-2.5, 0)` is "-3". Excessive precision is clamped
-// before the scale or scaled value would become infinite.
+// Format `x` with exactly `decimals` digits after the decimal point, the
+// same as `"${x:.N}"`: rounded correctly from the exact binary value, so
+// `format_float(3.14159, 2)` is "3.14" and `format_float(2.675, 2)` is "2.67"
+// (2.675 is stored a hair below). A negative `decimals` counts as 0.
 fun format_float(x: float, decimals: int) -> str {
-    // Non-finite values have no decimal form: NaN compares false everywhere
-    // (so the scaling loop would never run and pad to "0.00") and infinity
-    // never falls below 1.0 (so the digit loop would spin forever). `x != x`
-    // is true only for NaN; `x * 0.0` is NaN for an infinity and 0 otherwise.
-    if x != x {
-        return "NaN"
+    if decimals < 0 {
+        return raven_float_fixed(x, 0)
     }
-    if x * 0.0 != 0.0 {
-        if x < 0.0 {
-            return "-inf"
-        }
-        return "inf"
-    }
-    var neg = x < 0.0
-    let v = fabs(x)
-    var places = decimals
-    if places < 0 {
-        places = 0
-    }
-    var scale = 1.0
-    var i = 0
-    while i < places {
-        let next = scale * 10.0
-        if next * 0.0 != 0.0 {
-            places = i
-        } else if (v * next) * 0.0 != 0.0 {
-            places = i
-        } else {
-            scale = next
-            i = i + 1
-        }
-    }
-    let scaled = floor(v * scale + 0.5)
-    var digits = ""
-    var count = 0
-    if scaled < 1.0 {
-        digits = "0"
-        count = 1
-    } else {
-        var w = scaled
-        while w >= 1.0 {
-            let last = w - floor(w / 10.0) * 10.0
-            digits = __str_concat(float_digit_char(last), digits)
-            w = floor(w / 10.0)
-            count = count + 1
-        }
-    }
-    while count <= places {
-        digits = __str_concat("0", digits)
-        count = count + 1
-    }
-    var result = ""
-    if places <= 0 {
-        result = digits
-    } else {
-        let cut = count - places
-        let int_part = digits.substring(0, cut)
-        let frac_part = digits.substring(cut, count)
-        result = __str_concat(__str_concat(int_part, "."), frac_part)
-    }
-    if neg {
-        result = __str_concat("-", result)
-    }
-    return result
+    return raven_float_fixed(x, decimals)
 }
 
 // Decimal `n` zero-padded to byte width `width`. For a negative `n` the

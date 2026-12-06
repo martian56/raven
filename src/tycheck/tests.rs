@@ -204,15 +204,18 @@ fn binary_op_on_one_user_type_names_it_once() {
 fn binary_op_on_mixed_types_names_both_sides() {
     // When the operands differ, both types appear and the help names the
     // conversion that fixes it.
-    let src = "fun main() {\n    let c = 1 + 2.0\n}\n";
+    let src = "fun main() {
+    let c = 1.5 & 2
+}
+";
     let err = check(src).unwrap_err();
     let rendered = err.render(src, false);
     assert!(
-        rendered.contains("`+` is not defined for `int` and `float`"),
+        rendered.contains("`&` is not defined for `float` and `int`"),
         "got: {}",
         rendered
     );
-    assert!(rendered.contains("to_float()"), "got: {}", rendered);
+    assert!(rendered.contains("to_int()"), "got: {}", rendered);
 }
 
 #[test]
@@ -442,19 +445,54 @@ fn reassigning_a_let_local_is_allowed() {
 }
 
 #[test]
-fn mixed_int_float_arithmetic_is_rejected() {
-    // Still rejected; the diagnostic moved from `TypeMismatch` to the
-    // operator-specific variant in issue #895, since the operator, not just
-    // one operand's type, is what the message needs to name.
-    let err = check("fun f() -> float = 1 + 2.0\n").unwrap_err();
-    match err {
-        RavenError::Type(b, _, _) => assert!(
-            matches!(*b, TypeError::BinaryOpUnsupported { ref op, .. } if op == "+"),
-            "got: {:?}",
-            b
-        ),
-        other => panic!("expected BinaryOpUnsupported, got {:?}", other),
-    }
+fn mixed_int_float_arithmetic_promotes_to_float() {
+    check(
+        "fun f() -> float = 1 + 2.0
+",
+    )
+    .unwrap();
+    check(
+        "fun f(a: int, b: float) -> bool = a < b and a == b
+",
+    )
+    .unwrap();
+    check(
+        "fun f(a: int, b: int) -> float = a / b
+",
+    )
+    .unwrap();
+    check(
+        "fun f(a: int, b: int) -> int = a div b + a % b
+",
+    )
+    .unwrap();
+    check(
+        "fun f(a: float, b: int) -> float = a div b
+",
+    )
+    .unwrap();
+    assert!(check(
+        "fun f(a: int, b: int) -> int = a / b
+"
+    )
+    .is_err());
+    assert!(check(
+        "fun f() {
+    var x = 7
+    x /= 2
+}
+"
+    )
+    .is_err());
+    check(
+        "fun f() {
+    var x = 7.0
+    x /= 2
+    x += 1
+}
+",
+    )
+    .unwrap();
 }
 
 #[test]

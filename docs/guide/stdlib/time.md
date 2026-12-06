@@ -86,7 +86,7 @@ from std.time import now, now_millis
 fun main() {
     let secs = now()
     let millis = now_millis()
-    print(millis / 1000 - secs) // 0 (same instant, different units)
+    print(millis div 1000 - secs) // 0 (same instant, different units)
 }
 ```
 

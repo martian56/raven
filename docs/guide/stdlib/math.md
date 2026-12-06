@@ -131,8 +131,8 @@ Square root.
 
 ### `fmod(a: float, b: float) -> float`
 
-Floating-point remainder of `a / b`, with the sign of `a`. The `%` operator
-does not work on `float`, so this is the way to take a float remainder.
+Floating-point remainder of `a / b`, with the sign of `a` (C `fmod`). The `%`
+operator on floats takes the sign of the divisor instead, as in Python.
 
 ```rust
 from std.math import fmod

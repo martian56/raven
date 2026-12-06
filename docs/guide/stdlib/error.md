@@ -14,7 +14,7 @@ fun divide(a: int, b: int) -> Result[int, Error] {
     if b == 0 {
         return Err(error("divide by zero"))
     }
-    return Ok(a / b)
+    return Ok(a div b)
 }
 
 fun main() {
@@ -221,7 +221,7 @@ fun divide(a: int, b: int) -> Result[int, Error] {
     if b == 0 {
         return Err(error("divide by zero"))
     }
-    return Ok(a / b)
+    return Ok(a div b)
 }
 
 fun main() {
@@ -247,7 +247,7 @@ fun divide(a: int, b: int) -> Result[int, Error] {
     if b == 0 {
         return Err(error("divide by zero"))
     }
-    return Ok(a / b)
+    return Ok(a div b)
 }
 
 fun main() {

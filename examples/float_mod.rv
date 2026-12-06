@@ -1,4 +1,4 @@
-// The remainder of float division keeps the sign of the dividend, like C fmod.
+// The remainder of float division takes the sign of the divisor, as in Python.
 fun main() {
     let a = 5.5
     print(a % 2.0)

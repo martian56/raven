@@ -82,20 +82,55 @@ fun record() {
 `T?` is shorthand for `Option[T]`. Integer literals accept `0xff`, `0b1010`,
 `0o17`, and `_` separators such as `1_000_000`.
 
-There are no implicit numeric conversions. Convert with `x as float`,
-`x as int` (truncates toward zero), and `x as str`, or with the builtins
-`float(x)`, `int(x)`, and `str(x)`. `int("42")` and `float("3.5")` parse text
-and panic on bad input; `"42".parse_int()` and `"3.5".parse_float()` return an
-`Option` instead. A float always prints with its point: `5.0`. The same
-conversions are methods: `x.as_int()` and `x.as_float()` on `int` and
-`float`, `b.as_int()` on `bool`, and `s.as_int()` and `s.as_float()` on a
-`str` (which panic like `int(s)` and `float(s)`).
+Convert with `x as float`, `x as int` (truncates toward zero), and `x as str`,
+or with the builtins `float(x)`, `int(x)`, and `str(x)`. `int("42")` and
+`float("3.5")` parse text and panic on bad input; `"42".parse_int()` and
+`"3.5".parse_float()` return an `Option` instead. See [Numbers](#numbers) for
+how arithmetic mixes the two.
+The same conversions are methods: `x.as_int()` and `x.as_float()` on
+`int` and `float`, `b.as_int()` on `bool`, and `s.as_int()` and
+`s.as_float()` on a `str` (which panic like `int(s)` and `float(s)`).
+
+## Numbers
+
+Numbers behave like Python's, with a fixed 64-bit `int`.
+
+- An `int` mixed with a `float` in arithmetic or a comparison is promoted to
+  `float`: `1 + 2.5` is `3.5` and `3 == 3.0` is true.
+- `/` is true division and always gives a `float`: `7 / 2` is `3.5`.
+- `a div b` is floor division. It rounds toward negative infinity, so
+  `7 div 2` is `3` and `-7 div 2` is `-4`. On floats it gives the floor as a
+  `float`: `7.5 div 2.0` is `3.0`. (`//` starts a comment, so floor division
+  is a word, like `and` and `or`.)
+- `%` takes the sign of the divisor, so `a == (a div b) * b + a % b`:
+  `-7 % 3` is `2` and `7 % -3` is `-2`. The same holds for floats.
+- An int `/`, `div`, or `%` by zero panics. Float division by zero follows
+  IEEE 754 (`1.0 / 0.0` is `inf`).
+- `**` and `abs()` on ints panic when the result does not fit; `+`, `-`, and
+  `*` wrap. `int(x)` of a float panics when `x` is NaN, infinite, or out of
+  range, and `int(s)` panics when the text is not an int that fits.
+- `float(s)` and `parse_float` are correctly rounded (`float("0.3")` is
+  `0.3`) and accept `inf`, `-inf`, and `nan`.
+- `x.round()` rounds to the nearest int with halves going to the even
+  neighbor: `0.5.round()` is `0`, `1.5.round()` and `2.5.round()` are `2`.
+- A float prints with the shortest digits that read back as the same value,
+  and with an exponent when it is very large or small: `0.1`, `5.0`,
+  `1e+300`, `1e-07`.
+
+```rust
+print(7 / 2)                 // 3.5
+print(7 div 2, -7 div 2)     // 3 -4
+print(-7 % 3)                // 2
+print(1 + 0.5)               // 1.5
+print(float("0.1") * 3)      // 0.30000000000000004
+print(2.5.round())           // 2
+```
 
 ## Tuples
 
 ```rust
 fun divmod(a: int, b: int) -> (int, int) {
-    return (a / b, a % b)
+    return (a div b, a % b)
 }
 
 let (q, r) = divmod(17, 5)
@@ -136,7 +171,8 @@ byte offset, `"ell" in s` tests for a substring, and `for c in s` (or
 
 ## Operators
 
-- Arithmetic: `+ - * / %`, and `**` for powers (`2 ** 10`, `x ** 0.5`)
+- Arithmetic: `+ - * / %`, `div` for floor division, and `**` for powers
+  (`2 ** 10`, `x ** 0.5`)
 - Comparison: `== != < <= > >=`. Comparisons do not chain.
 - Logic: `and`, `or`, `not`
 - Membership: `x in xs` and `x not in xs` (lists, sets, dict keys, substrings)
@@ -154,7 +190,7 @@ are not covered by this: one supports `==` only where its module implements
 `Eq` (for example `Path`, `Uuid`, and `DateTime`, but not `Duration`).
 
 A class supports an operator by defining its method: `add`, `sub`, `mul`,
-`div`, `mod`, and `neg` for arithmetic, `index` and `set_index` for `x[i]`
+`div` (for `/`), `floordiv` (for `div`), `mod`, and `neg` for arithmetic, `index` and `set_index` for `x[i]`
 and `x[i] = v`. Implementing `Ord` (its `compare` method) gives `<`, `<=`,
 `>`, and `>=`.
 
