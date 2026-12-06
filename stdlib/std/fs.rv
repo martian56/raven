@@ -213,22 +213,11 @@ fun walk(path: str) -> Result[list[str], Error] {
 // `list` (not a one-element list of ""), so an empty directory listing maps
 // to an empty list.
 fun split_lines(s: str) -> list[str] {
-    let out: list[str] = []
-    if s.length() == 0 {
+    if s.is_empty() {
+        let out: list[str] = []
         return out
     }
-    let n = s.length()
-    var start = 0
-    var i = 0
-    while i < n {
-        if s.char_at(i).starts_with("\n") {
-            out.push(s.substring(start, i))
-            start = i + 1
-        }
-        i = i + 1
-    }
-    out.push(s.substring(start, n))
-    return out
+    return s.split("\n")
 }
 
 // Path helpers kept for `from std.fs import join`; std.path does the work.

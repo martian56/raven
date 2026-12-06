@@ -1139,6 +1139,22 @@ impl<'a, 'b> Checker<'a, 'b> {
                     }
                 }
                 let target_ty = self.check_expr_recover(target);
+                if let ExprKind::Index { receiver, .. } = &target.kind {
+                    let recv = self
+                        .types
+                        .lookup(&receiver.span)
+                        .map(|t| self.infer.resolve(t));
+                    if matches!(recv.as_ref().map(|t| t.strip_self()), Some(Ty::Str)) {
+                        self.push_error(
+                            RavenError::ty(
+                                TypeError::Custom("cannot assign through an index into a `str`".into()),
+                                target.span.clone(),
+                            )
+                            .with_hint("a str is immutable; build a new one, for example with slices and `+`"),
+                        );
+                        return;
+                    }
+                }
                 let class_receiver = match &target.kind {
                     ExprKind::Index { receiver, .. } => self
                         .types
@@ -3612,8 +3628,12 @@ impl<'a, 'b> Checker<'a, 'b> {
     ) -> Result<Ty, RavenError> {
         let recv = self.check_expr(receiver)?;
         let rt = self.infer.resolve(&recv);
-        if matches!(rt.strip_self(), Ty::Struct { .. } | Ty::Enum { .. })
-            && self.type_has_method(rt.strip_self(), "index")
+        // `s[i]` on a `str` is the `index` method from std.string, which
+        // counts characters.
+        if matches!(
+            rt.strip_self(),
+            Ty::Struct { .. } | Ty::Enum { .. } | Ty::Str
+        ) && self.type_has_method(rt.strip_self(), "index")
         {
             let t =
                 self.check_method_call(receiver, "index", &[], std::slice::from_ref(index), span)?;
@@ -3625,23 +3645,11 @@ impl<'a, 'b> Checker<'a, 'b> {
         let recv_resolved = self.infer.resolve(&recv);
         match recv_resolved.strip_self() {
             Ty::List(t) => Ok(*t.clone()),
-            // A `String` is a byte string, so `s[i]` has no well defined
-            // element type: `length()` counts bytes and `char_at` is a byte
-            // offset, but `Char` is a Unicode scalar, and one byte of a
-            // multi-byte encoding is not one. Indexing used to type check as
-            // `Char` here while the back end had no `String` case, so the
-            // index lowered through the list layout and read the string
-            // header as a list header, segfaulting at run time. Point at the
-            // byte-oriented accessors, which are unambiguous.
             Ty::Str => Err(RavenError::ty(
                 TypeError::Custom("cannot index into a `str`".to_string()),
                 span.clone(),
             )
-            .with_hint(
-                "a str is a byte string: use `char_at(i)` for the one-byte \
-                 substring at byte offset `i`, or `byte_at(i)` for that byte \
-                 as an `int`; both come from `std/string`",
-            )),
+            .with_hint("`s[i]` needs std.string, which provides `str.index`")),
             Ty::Error => Ok(Ty::Error),
             Ty::Var(_) => {
                 // Unify the receiver with a list of fresh element type.

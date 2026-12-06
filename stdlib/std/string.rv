@@ -1,5 +1,7 @@
-// std.string: byte-oriented str methods. Indices, lengths, and slices
-// count UTF-8 bytes, not code points. Case mapping is ASCII only.
+// std.string: str methods. Like Python, `len`, `s[i]`, slices, and every
+// index these methods take or return count characters (code points); the
+// `byte_*` methods count UTF-8 bytes. An ASCII string, the common case,
+// indexes in O(1); other strings are walked from the start.
 
 extern "C" {
     fun raven_float_fixed(x: float, places: int) -> str
@@ -15,6 +17,12 @@ extern "C" {
     fun raven_str_matches_at(s: str, needle: str, at: int) -> bool
     fun raven_str_chars(s: str) -> list[str]
     fun raven_str_is_ascii(s: str) -> bool
+    fun raven_str_char_len(s: str) -> int
+    fun raven_str_char_index(s: str, i: int) -> str
+    fun raven_str_char_slice(s: str, start: int, end: int) -> str
+    fun raven_str_byte_to_char(s: str, byte: int) -> int
+    fun raven_str_char_to_byte(s: str, i: int) -> int
+    fun raven_str_reverse(s: str) -> str
 }
 
 // `"${x:.2}"`: `x` with exactly `places` decimals.
@@ -23,7 +31,7 @@ fun __fmt_float(x: float, places: int) -> str = raven_float_fixed(x, places)
 // `"${s:>8}"`: `s` padded with `fill` to `width` characters. `align` is
 // "<", ">", or "^". Zero fill keeps a leading minus sign in front.
 fun __fmt_pad(s: str, width: int, align: str, fill: str) -> str {
-    let n = s.iter().len()
+    let n = raven_str_char_len(s)
     if n >= width {
         return s
     }
@@ -52,16 +60,18 @@ fun __fmt_pad(s: str, width: int, align: str, fill: str) -> str {
 }
 
 impl str {
-    fun len(self) -> int = __str_len(self)
+    // `len(s)`: the number of characters.
+    fun len(self) -> int = raven_str_char_len(self)
 
-    // `s[start..end]`: the bytes in `start..end`, clamped to the string.
-    // `s[a..b]` by byte offset. Negative bounds count from the end.
-    fun slice(self, start: int, end: int) -> str {
-        let n = __str_len(self)
-        let lo = start + n if start < 0 else start
-        let hi = end + n if end < 0 else end
-        return __str_substring(self, lo, hi)
-    }
+    // `s[i]`: the character at `i` as a one-character string. A negative `i`
+    // counts from the end; out of range panics.
+    fun index(self, i: int) -> str = raven_str_char_index(self, i)
+
+    fun __from_end(self, k: int) -> str = raven_str_char_index(self, -k)
+
+    // `s[start..end]`: the characters in `start..end`, clamped to the string.
+    // Negative bounds count from the end.
+    fun slice(self, start: int, end: int) -> str = raven_str_char_slice(self, start, end)
 
     // The characters as one-character strings, for `list(s)` and `s.chars()`.
     fun to_list(self) -> list[str] = self.iter()
@@ -70,24 +80,45 @@ impl str {
 
     fun iter(self) -> list[str] = raven_str_chars(self)
 
-    fun length(self) -> int {
-        return __str_len(self)
-    }
+    fun length(self) -> int = raven_str_char_len(self)
 
     fun is_empty(self) -> bool {
         return __str_len(self) == 0
     }
 
-    // Byte offset, not codepoint: for a multi-byte character this returns
-    // one byte of the encoding. Out of range yields the empty string.
-    fun char_at(self, i: int) -> str {
-        return __str_substring(self, i, i + 1)
+    // The character at `i`, or "" when `i` is out of range.
+    fun char_at(self, i: int) -> str = raven_str_char_slice(self, i, i + 1) if i >= 0 else ""
+
+    // Characters `start..end`, clamped to 0..len. A start past end yields
+    // the empty string. Unlike `slice`, a negative bound clamps to 0.
+    fun substring(self, start: int, end: int) -> str {
+        return raven_str_char_slice(self, start if start > 0 else 0, end if end > 0 else 0)
     }
 
-    // Half-open byte range, clamped to 0..length. A start past end yields
-    // the empty string.
-    fun substring(self, start: int, end: int) -> str {
-        return __str_substring(self, start, end)
+    // ----- bytes -----
+    // The length in UTF-8 bytes.
+    fun byte_len(self) -> int = __str_len(self)
+
+    // Bytes `start..end` as a string, clamped; negative bounds count from the
+    // end. A range that cuts a character in half gives a string that is not
+    // valid UTF-8.
+    fun byte_slice(self, start: int, end: int) -> str {
+        let n = __str_len(self)
+        let lo = start + n if start < 0 else start
+        let hi = end + n if end < 0 else end
+        return __str_substring(self, lo, hi)
+    }
+
+    // Byte offset of the first `needle`, or -1.
+    fun byte_index_of(self, needle: str) -> int = raven_str_find(self, needle, 0)
+
+    // Byte offset of the last `needle`, or -1.
+    fun byte_last_index_of(self, needle: str) -> int = raven_str_rfind(self, needle)
+
+    // Byte offset of the first `needle`, or None.
+    fun byte_find(self, needle: str) -> Option[int] {
+        let i = raven_str_find(self, needle, 0)
+        return Some(i) if i >= 0 else None
     }
 
     fun concat(self, other: str) -> str {
@@ -139,14 +170,14 @@ impl str {
     // True when every byte is ASCII (the empty string included).
     fun is_ascii(self) -> bool = raven_str_is_ascii(self)
 
-    // Byte index of the first occurrence of `needle`, or None when absent.
+    // Index of the first occurrence of `needle`, or None when absent.
     // `index_of` is the same but returns -1.
     fun find(self, needle: str) -> Option[int] {
         let i = self.index_of(needle)
         return Some(i) if i >= 0 else None
     }
 
-    // Byte index of the last occurrence of `needle`, or None when absent.
+    // Index of the last occurrence of `needle`, or None when absent.
     fun rfind(self, needle: str) -> Option[int] {
         let i = self.last_index_of(needle)
         return Some(i) if i >= 0 else None
@@ -162,7 +193,7 @@ impl str {
         let out: list[str] = []
         var rest = self
         while out.len() < limit - 1 {
-            let i = rest.index_of(sep)
+            let i = raven_str_find(rest, sep, 0)
             if i < 0 {
                 break
             }
@@ -182,7 +213,7 @@ impl str {
         let out: list[str] = []
         var rest = self
         while out.len() < limit - 1 {
-            let i = rest.last_index_of(sep)
+            let i = raven_str_rfind(rest, sep)
             if i < 0 {
                 break
             }
@@ -197,7 +228,7 @@ impl str {
     // Split at the first `sep`: (before, sep, after), or (self, "", "") when
     // `sep` is absent, as in Python.
     fun partition(self, sep: str) -> (str, str, str) {
-        let i = self.index_of(sep)
+        let i = raven_str_find(self, sep, 0)
         if i < 0 or __str_len(sep) == 0 {
             return (self, "", "")
         }
@@ -207,7 +238,7 @@ impl str {
 
     // Split at the last `sep`: (before, sep, after), or ("", "", self).
     fun rpartition(self, sep: str) -> (str, str, str) {
-        let i = self.last_index_of(sep)
+        let i = raven_str_rfind(self, sep)
         if i < 0 or __str_len(sep) == 0 {
             return ("", "", self)
         }
@@ -276,19 +307,8 @@ impl str {
         return true
     }
 
-    // The number of characters (Unicode code points); `len` counts bytes.
-    fun char_count(self) -> int {
-        let n = __str_len(self)
-        var count = 0
-        var i = 0
-        while i < n {
-            if (__str_byte_at(self, i) & 192) != 128 {
-                count += 1
-            }
-            i += 1
-        }
-        return count
-    }
+    // The number of characters, the same as `len`.
+    fun char_count(self) -> int = raven_str_char_len(self)
 
     // The first character upper case and the rest lower case.
     fun capitalize(self) -> str {
@@ -378,18 +398,21 @@ impl str {
         return "".join(out)
     }
 
-    // True when the bytes of `needle` occur starting at byte index `at`.
-    fun matches_at(self, needle: str, at: int) -> bool = raven_str_matches_at(self, needle, at)
+    // True when `needle` occurs starting at character index `at`.
+    fun matches_at(self, needle: str, at: int) -> bool {
+        return raven_str_matches_at(self, needle, raven_str_char_to_byte(self, at))
+    }
 
-    // Byte index of the first occurrence of `needle`, or -1 when absent.
-    // An empty needle matches at 0.
-    fun index_of(self, needle: str) -> int = raven_str_find(self, needle, 0)
+    // Index of the first occurrence of `needle`, or -1 when absent. An empty
+    // needle matches at 0.
+    fun index_of(self, needle: str) -> int = raven_str_byte_to_char(
+        self,
+        raven_str_find(self, needle, 0),
+    )
 
     fun contains(self, needle: str) -> bool = raven_str_find(self, needle, 0) >= 0
 
-    fun starts_with(self, prefix: str) -> bool {
-        return self.matches_at(prefix, 0)
-    }
+    fun starts_with(self, prefix: str) -> bool = raven_str_matches_at(self, prefix, 0)
 
     fun ends_with(self, suffix: str) -> bool {
         let n = __str_len(self)
@@ -397,7 +420,7 @@ impl str {
         if m > n {
             return false
         }
-        return self.matches_at(suffix, n - m)
+        return raven_str_matches_at(self, suffix, n - m)
     }
 
     // Replace every non-overlapping occurrence of `from`, left to right.
@@ -415,25 +438,18 @@ impl str {
         return __str_byte_at(self, i)
     }
 
-    // Byte index of the last occurrence of `needle`, or -1 when absent.
-    fun last_index_of(self, needle: str) -> int = raven_str_rfind(self, needle)
+    // Index of the last occurrence of `needle`, or -1 when absent.
+    fun last_index_of(self, needle: str) -> int = raven_str_byte_to_char(
+        self,
+        raven_str_rfind(self, needle),
+    )
 
     // The number of non-overlapping occurrences of `needle`. An empty needle
     // counts as 0.
     fun count(self, needle: str) -> int = raven_str_count(self, needle)
 
-    // The string with its bytes reversed. Safe for ASCII; a multi-byte
-    // character's encoding is reversed byte-wise.
-    fun reverse(self) -> str {
-        let n = __str_len(self)
-        let out: list[str] = []
-        var i = n - 1
-        while i >= 0 {
-            out.push(__str_substring(self, i, i + 1))
-            i = i - 1
-        }
-        return "".join(out)
-    }
+    // The characters in reverse order.
+    fun reverse(self) -> str = raven_str_reverse(self)
 
     // Remove leading ASCII whitespace only.
     fun trim_start(self) -> str {

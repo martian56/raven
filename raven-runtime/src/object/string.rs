@@ -43,13 +43,21 @@ const INLINE_MAX: u32 = 232;
 /// Bit of `header.cap` marking inline bytes; the low bits hold their capacity,
 /// so the body size is known.
 const INLINE: u32 = 1 << 30;
-/// Longest string the runtime builds. Capacities stay below the INLINE and
-/// SHARED flag bits so they never read as flags.
-pub(crate) const MAX_STRING_LEN: usize = (INLINE - 1) as usize;
+/// Bit of `header.cap` set once the bytes are known to be all ASCII, so
+/// character indexing can use byte offsets. Clear means "not known".
+pub(crate) const ASCII: u32 = 1 << 29;
+/// Longest string the runtime builds. Capacities stay below the flag bits
+/// so they never read as flags.
+pub(crate) const MAX_STRING_LEN: usize = (ASCII - 1) as usize;
+const FLAGS: u32 = INLINE | SHARED | ASCII;
+
+/// Strings up to this long have their ASCII bit worked out when they are
+/// built; longer ones are scanned on first use.
+const SCAN_ON_BUILD: usize = 64;
 
 #[cold]
 fn too_long() -> ! {
-    crate::fatal("string too long (limit is 1 GiB)")
+    crate::fatal("string too long (limit is 512 MiB)")
 }
 
 #[cold]
@@ -208,7 +216,7 @@ pub extern "C" fn raven_string_concat(a: *const String, b: *const String) -> *mu
     if !a.is_null() && b_len > 0 {
         // SAFETY: a is a live String.
         let (a_cap, a_bytes) = unsafe { ((*a).header.cap, (*a).bytes) };
-        if a_cap & SHARED != 0 && total <= (a_cap & !SHARED) as usize {
+        if a_cap & SHARED != 0 && total <= (a_cap & !FLAGS) as usize {
             let buf = shared_header(a_bytes);
             // SAFETY: a shared String's bytes always have a SharedBuf header.
             let claimed = unsafe {
@@ -224,7 +232,7 @@ pub extern "C" fn raven_string_concat(a: *const String, b: *const String) -> *mu
                     ptr::copy_nonoverlapping(raven_string_bytes(b), a_bytes.add(a_len), b_len);
                     (*buf).refs.fetch_add(1, Ordering::AcqRel);
                 }
-                let out = string_over(a_bytes, total_u32, a_cap);
+                let out = string_over(a_bytes, total_u32, (a_cap & !ASCII) | ascii_bit(a, b));
                 if out.is_null() {
                     // SAFETY: undo the reference taken for the failed object.
                     unsafe { (*buf).refs.fetch_sub(1, Ordering::AcqRel) };
@@ -249,6 +257,7 @@ pub extern "C" fn raven_string_concat(a: *const String, b: *const String) -> *mu
                 ptr::copy_nonoverlapping(raven_string_bytes(b), dst.add(a_len), b_len);
             }
             (*out).header.len = total_u32;
+            (*out).header.cap |= ascii_bit(a, b);
         }
         return out;
     }
@@ -276,7 +285,7 @@ pub extern "C" fn raven_string_concat(a: *const String, b: *const String) -> *mu
         }
         bytes
     };
-    let out = string_over(bytes, total_u32, SHARED | cap as u32);
+    let out = string_over(bytes, total_u32, SHARED | cap as u32 | ascii_bit(a, b));
     if out.is_null() {
         raven_dealloc(block, BUF_HDR + cap, align_of::<SharedBuf>().max(8));
     }
@@ -313,9 +322,57 @@ pub extern "C" fn raven_string_from_bytes(ptr: *const u8, len: usize) -> *mut St
         unsafe {
             ptr::copy_nonoverlapping(ptr, (*out).bytes, len);
             (*out).header.len = len_u32;
+            if std::slice::from_raw_parts(ptr, len).is_ascii() {
+                (*out).header.cap |= ASCII;
+            }
         }
     }
     out
+}
+
+/// True when the ASCII bit of `s` is set, or `s` is short and all ASCII.
+fn cheap_ascii(s: *const String) -> bool {
+    if s.is_null() {
+        return true;
+    }
+    // SAFETY: `s` is a live String.
+    let cap = unsafe { (*s).header.cap };
+    if cap & ASCII != 0 {
+        return true;
+    }
+    let bytes = string_slice(s);
+    bytes.len() <= SCAN_ON_BUILD && bytes.is_ascii()
+}
+
+/// The ASCII bit for the concatenation of `a` and `b`.
+fn ascii_bit(a: *const String, b: *const String) -> u32 {
+    if cheap_ascii(a) && cheap_ascii(b) {
+        ASCII
+    } else {
+        0
+    }
+}
+
+/// Whether every byte of `s` is ASCII. The answer is cached in the header
+/// the first time it is worked out, so an ASCII string pays for one scan.
+pub(crate) fn string_is_ascii(s: *const String) -> bool {
+    if s.is_null() {
+        return true;
+    }
+    // SAFETY: `s` is a live String; setting the bit is idempotent, and the
+    // atomic `or` leaves the other bits alone if two threads race here.
+    unsafe {
+        if (*s).header.cap & ASCII != 0 {
+            return true;
+        }
+        if !string_slice(s).is_ascii() {
+            return false;
+        }
+        let cap =
+            std::sync::atomic::AtomicU32::from_ptr(std::ptr::addr_of!((*s).header.cap) as *mut u32);
+        cap.fetch_or(ASCII, std::sync::atomic::Ordering::Relaxed);
+    }
+    true
 }
 
 /// Return the byte at index `i` of `s` as a value in `0..=255`, or `-1`
@@ -764,7 +821,7 @@ pub(crate) unsafe fn body_size(s: *const String) -> usize {
     // SAFETY: caller guarantees `s` is a live String.
     let cap = unsafe { (*s).header.cap };
     if cap & INLINE != 0 {
-        size_of_string() + (cap & !INLINE) as usize
+        size_of_string() + (cap & !FLAGS) as usize
     } else {
         size_of_string()
     }
@@ -775,23 +832,23 @@ pub(crate) unsafe fn buffer_bytes(s: *mut String) -> usize {
     // SAFETY: caller guarantees `s` is a live String.
     let cap = unsafe { (*s).header.cap };
     let bytes = unsafe { (*s).bytes };
-    if bytes.is_null() || cap == 0 || cap & INLINE != 0 {
+    if bytes.is_null() || cap & !ASCII == 0 || cap & INLINE != 0 {
         return 0;
     }
     if cap & SHARED != 0 {
         let buf = shared_header(bytes);
         // SAFETY: a shared String's bytes always have a SharedBuf header.
         let refs = unsafe { (*buf).refs.load(std::sync::atomic::Ordering::Relaxed) }.max(1);
-        return (BUF_HDR + (cap & !SHARED) as usize) / refs as usize;
+        return (BUF_HDR + (cap & !FLAGS) as usize) / refs as usize;
     }
-    cap as usize
+    (cap & !FLAGS) as usize
 }
 
 pub(crate) unsafe fn free_buffers(s: *mut String) {
     // SAFETY: caller guarantees `s` is a live String.
     let cap = unsafe { (*s).header.cap };
     let bytes = unsafe { (*s).bytes };
-    if bytes.is_null() || cap == 0 || cap & INLINE != 0 {
+    if bytes.is_null() || cap & !ASCII == 0 || cap & INLINE != 0 {
         return;
     }
     if cap & SHARED != 0 {
@@ -804,7 +861,7 @@ pub(crate) unsafe fn free_buffers(s: *mut String) {
                 .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
         } == 1;
         if last {
-            let data = (cap & !SHARED) as usize;
+            let data = (cap & !FLAGS) as usize;
             raven_dealloc(
                 buf as *mut u8,
                 BUF_HDR + data,
@@ -813,7 +870,7 @@ pub(crate) unsafe fn free_buffers(s: *mut String) {
         }
         return;
     }
-    raven_dealloc(bytes, cap as usize, 1);
+    raven_dealloc(bytes, (cap & !FLAGS) as usize, 1);
 }
 
 #[cfg(test)]
@@ -1244,7 +1301,7 @@ mod tests {
         let a = raven_string_from_bytes(b"ab".as_ptr(), 2);
         let ab = raven_string_concat(a, a);
         unsafe {
-            assert_eq!((*ab).header.cap, INLINE | 4);
+            assert_eq!((*ab).header.cap, INLINE | ASCII | 4);
             drop_string_for_test(ab);
             drop_string_for_test(a);
         }
@@ -1252,10 +1309,10 @@ mod tests {
 
     #[test]
     fn grown_capacity_never_sets_flag_bits() {
-        for total in [GROW_FROM, 512 << 20, (1 << 30) - 1] {
+        for total in [GROW_FROM, 256 << 20, MAX_STRING_LEN] {
             let cap = grown_cap(total) as u32;
             assert!(cap as usize >= total);
-            assert_eq!(cap & (INLINE | SHARED), 0, "total {total}");
+            assert_eq!(cap & FLAGS, 0, "total {total}");
         }
     }
 

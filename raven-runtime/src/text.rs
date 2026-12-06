@@ -4,7 +4,10 @@
 
 use crate::gc::{raven_gc_pop_roots, raven_gc_push_root};
 use crate::object::list::{raven_list_new, raven_list_push, List};
-use crate::object::string::{raven_string_new, string_slice, String, MAX_STRING_LEN};
+use crate::object::string::{
+    raven_string_len, raven_string_new, string_is_ascii, string_slice, String, ASCII,
+    MAX_STRING_LEN,
+};
 use crate::object::{ObjectHeader, TAG_STRING};
 use memchr::memmem;
 use std::ptr;
@@ -43,7 +46,7 @@ pub(crate) fn ascii_char(b: u8) -> *mut String {
         (0..128)
             .map(|i| {
                 let s = Box::new(String {
-                    header: ObjectHeader::new(TAG_STRING, 1, 1),
+                    header: ObjectHeader::new(TAG_STRING, 1, 1 | ASCII),
                     bytes: bytes[i..].as_ptr() as *mut u8,
                 });
                 Box::leak(s) as *mut String as usize
@@ -237,6 +240,127 @@ pub(crate) fn utf8_width(b: u8) -> usize {
     }
 }
 
+/// Character (code point) count of `bytes`.
+fn count_chars(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| (b as i8) >= -0x40).count()
+}
+
+/// Byte offset of character `i` (0..=char count) in non-ASCII `bytes`, or
+/// `bytes.len()` when `i` is past the end.
+fn char_offset(bytes: &[u8], i: usize) -> usize {
+    let mut seen = 0;
+    for (pos, &b) in bytes.iter().enumerate() {
+        if (b as i8) >= -0x40 {
+            if seen == i {
+                return pos;
+            }
+            seen += 1;
+        }
+    }
+    bytes.len()
+}
+
+/// `len(s)`: the number of characters.
+#[no_mangle]
+pub extern "C" fn raven_str_char_len(s: *const String) -> i64 {
+    if string_is_ascii(s) {
+        return raven_string_len(s) as i64;
+    }
+    count_chars(string_slice(s)) as i64
+}
+
+/// The byte range of characters `start..end` (already clamped to
+/// `0..=char_len`).
+fn char_range(s: *const String, start: usize, end: usize) -> (usize, usize) {
+    if string_is_ascii(s) {
+        return (start, end);
+    }
+    let bytes = string_slice(s);
+    let a = char_offset(bytes, start);
+    let b = a + char_offset(&bytes[a..], end - start);
+    (a, b)
+}
+
+fn substring_bytes(s: *const String, a: usize, b: usize) -> *mut String {
+    let bytes = string_slice(s);
+    if b == a + 1 && bytes[a] < 0x80 {
+        return ascii_char(bytes[a]);
+    }
+    string_from_parts(&[&bytes[a..b]])
+}
+
+/// `s[i]`: the character at index `i`, counting from the end when `i` is
+/// negative. Panics when `i` is out of range.
+#[no_mangle]
+pub extern "C" fn raven_str_char_index(s: *const String, i: i64) -> *mut String {
+    let n = raven_str_char_len(s);
+    let k = if i < 0 { i + n } else { i };
+    if k < 0 || k >= n {
+        crate::fatal(&format!("string index {i} out of range for length {n}"));
+    }
+    let (a, b) = char_range(s, k as usize, k as usize + 1);
+    substring_bytes(s, a, b)
+}
+
+/// Characters `start..end`, Python slice style: a negative bound counts
+/// from the end and both are clamped to the string.
+#[no_mangle]
+pub extern "C" fn raven_str_char_slice(s: *const String, start: i64, end: i64) -> *mut String {
+    let n = raven_str_char_len(s);
+    let fix = |x: i64| if x < 0 { (x + n).max(0) } else { x.min(n) };
+    let (lo, hi) = (fix(start), fix(end));
+    if lo >= hi {
+        return raven_string_new(0);
+    }
+    let (a, b) = char_range(s, lo as usize, hi as usize);
+    substring_bytes(s, a, b)
+}
+
+/// Character index of byte offset `byte` (a character boundary), or -1 for
+/// a negative offset.
+#[no_mangle]
+pub extern "C" fn raven_str_byte_to_char(s: *const String, byte: i64) -> i64 {
+    if byte < 0 || string_is_ascii(s) {
+        return byte;
+    }
+    let bytes = string_slice(s);
+    count_chars(&bytes[..(byte as usize).min(bytes.len())]) as i64
+}
+
+/// Byte offset of character index `i`, or -1 when `i` is negative or past
+/// the end. The end itself (`i == len(s)`) maps to the byte length.
+#[no_mangle]
+pub extern "C" fn raven_str_char_to_byte(s: *const String, i: i64) -> i64 {
+    if i < 0 || i > raven_str_char_len(s) {
+        return -1;
+    }
+    if string_is_ascii(s) {
+        return i;
+    }
+    char_offset(string_slice(s), i as usize) as i64
+}
+
+/// The characters of `s` in reverse order.
+#[no_mangle]
+pub extern "C" fn raven_str_reverse(s: *const String) -> *mut String {
+    let bytes = string_slice(s);
+    let mut out = Vec::with_capacity(bytes.len());
+    if string_is_ascii(s) {
+        out.extend(bytes.iter().rev());
+    } else {
+        let mut end = bytes.len();
+        while end > 0 {
+            let mut start = end - 1;
+            while start > 0 && (bytes[start] as i8) < -0x40 {
+                start -= 1;
+            }
+            out.extend_from_slice(&bytes[start..end]);
+            end = start;
+        }
+    }
+    string_from_parts(&[&out])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +387,44 @@ mod tests {
         assert_eq!(raven_str_count(rs("aaaa"), rs("aa")), 2);
         assert_eq!(raven_str_count(h, rs("")), 0);
     }
+
+    #[test]
+    fn character_indexing() {
+        for text in ["hello", "héllo wörld"] {
+            let s = rs(text);
+            let chars: Vec<char> = text.chars().collect();
+            let n = chars.len() as i64;
+            assert_eq!(raven_str_char_len(s), n);
+            assert_eq!(read(raven_str_char_index(s, 1)), chars[1].to_string());
+            assert_eq!(
+                read(raven_str_char_index(s, -1)),
+                chars[chars.len() - 1].to_string()
+            );
+            let mid: std::string::String = chars[1..4].iter().collect();
+            assert_eq!(read(raven_str_char_slice(s, 1, 4)), mid);
+            let tail: std::string::String = chars[chars.len() - 2..].iter().collect();
+            assert_eq!(read(raven_str_char_slice(s, -2, 99)), tail);
+            assert_eq!(read(raven_str_char_slice(s, 3, 1)), "");
+            let rev: std::string::String = chars.iter().rev().collect();
+            assert_eq!(read(raven_str_reverse(s)), rev);
+            assert_eq!(raven_str_char_to_byte(s, n), text.len() as i64);
+            assert_eq!(raven_str_char_to_byte(s, n + 1), -1);
+            assert_eq!(raven_str_byte_to_char(s, text.len() as i64), n);
+        }
+        let s = rs("aé€😀b");
+        assert_eq!(raven_str_char_to_byte(s, 4), 10);
+        assert_eq!(raven_str_byte_to_char(s, 10), 4);
+        assert!(string_is_ascii(rs("plain")));
+        assert!(!string_is_ascii(s));
+    }
+
+    crate::raven_panic_test!(
+        char_index_out_of_range_panics,
+        "string index 5 out of range",
+        {
+            raven_str_char_index(rs("héllo"), 5);
+        }
+    );
 
     #[test]
     fn replace_and_concat() {

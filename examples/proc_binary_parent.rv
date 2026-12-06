@@ -28,9 +28,9 @@ fun main() {
     // The child's binary stdout is captured byte for byte.
     match run(child, no_args) {
         case Ok(out) {
-            println("${out.stdout.length()}")
+            println("${out.stdout.byte_len()}")
             var i = 0
-            while i < out.stdout.length() {
+            while i < out.stdout.byte_len() {
                 println("${__str_byte_at(out.stdout, i)}")
                 i = i + 1
             }

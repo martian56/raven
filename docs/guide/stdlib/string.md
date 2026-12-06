@@ -26,25 +26,43 @@ Two methods are built into the compiler and need **no** import:
 
 | Built in | Meaning |
 |----------|---------|
-| `str.len()` | byte length (alias of `length`) |
+| `str.len()` | character count (alias of `length`) |
 | `str.is_empty()` | `len() == 0` |
 
 Everything else (`concat`, `to_upper`, `substring`, `replace`, ...) comes
 from `import std.string`.
 
-## A note on bytes
+## Characters and bytes
 
-Indices, lengths, and slices count **UTF-8 bytes**, not Unicode code points.
-For plain ASCII text a byte is a character, so this rarely matters; for text
-with multi-byte characters, an index addresses one byte of the encoding.
-Case mapping (`to_upper` / `to_lower`) is ASCII only and leaves other bytes
-unchanged.
+As in Python, `len(s)`, `s[i]`, `s[a..b]`, and every index a method takes or
+returns (`find`, `index_of`, `substring`, `char_at`, `matches_at`, regex spans)
+count **characters** (Unicode code points), so they never cut a character in
+half. The `byte_*` methods count UTF-8 bytes, for protocols and file formats
+that measure in bytes.
+
+```rust
+fun main() {
+    let s = "héllo"
+    print(len(s), s.byte_len()) // 5 6
+    print(s[1], s[1..3], s.reverse()) // é él olléh
+    print(s.index_of("l"), s.byte_index_of("l")) // 2 3
+}
+```
+
+A string remembers whether it is pure ASCII, so for ASCII text (the usual
+case) indexing is O(1). For other text `s[i]` walks from the start, so a loop
+over indices is quadratic; iterate with `for c in s` instead.
+
+Before Raven 3.11 these methods counted bytes. To keep byte offsets, switch
+`len`/`length` to `byte_len`, `substring`/`slice` to `byte_slice`, `index_of`
+and `last_index_of` to `byte_index_of` and `byte_last_index_of`, and `find` to
+`byte_find`.
 
 ## Inspecting
 
 ### `length(self) -> int`
 
-The number of UTF-8 bytes in the string. `len` is a built-in alias.
+The number of characters in the string, like `len`.
 
 ```rust
 import std.string
@@ -57,7 +75,7 @@ fun main() {
 
 ### `is_empty(self) -> bool`
 
-True when the string has no bytes. Also available built in.
+True when the string is empty. Also available built in.
 
 ### `is_blank(self) -> bool`
 
@@ -77,14 +95,14 @@ fun main() {
 
 ### `char_at(self, i: int) -> str`
 
-The single byte at index `i`, returned as a one-byte string. An out-of-range
-index yields the empty string. (For multi-byte characters this returns one
-byte of the encoding, not the whole character.)
+The character at index `i` as a one-character string. An out-of-range or
+negative index yields the empty string; `s[i]` is the same but counts a
+negative index from the end and panics when out of range.
 
 ### `byte_at(self, i: int) -> int`
 
-The raw byte value (0..255) at index `i`, or `-1` when `i` is out of range.
-Where `char_at` gives a one-byte string, `byte_at` gives the numeric byte.
+The raw byte value (0..255) at byte offset `i`, or `-1` when `i` is out of
+range.
 
 ```rust
 import std.string
@@ -97,8 +115,9 @@ fun main() {
 
 ### `substring(self, start: int, end: int) -> str`
 
-The half-open byte range `[start, end)`, clamped to `0..length`. A `start`
-at or past `end` yields the empty string.
+The characters in the half-open range `[start, end)`, clamped to
+`0..length`. A `start` at or past `end` yields the empty string. `s[a..b]`
+and `slice(a, b)` are the same but count negative bounds from the end.
 
 ```rust
 import std.string
@@ -106,6 +125,26 @@ import std.string
 fun main() {
     print("raven".substring(1, 4)) // ave
     print("raven".char_at(0)) // r
+}
+```
+
+### Byte methods
+
+| Method | Result |
+|---|---|
+| `byte_len()` | the length in UTF-8 bytes |
+| `byte_at(i)` | the byte at offset `i` as an int, or `-1` |
+| `byte_slice(start, end)` | bytes `start..end` as a str; negative bounds count from the end |
+| `byte_index_of(needle)`, `byte_last_index_of(needle)` | byte offset of a match, or `-1` |
+| `byte_find(needle)` | byte offset of the first match, or `None` |
+
+A byte range that cuts a multi-byte character gives a str that is not valid
+UTF-8, so use these where the bytes matter, such as an HTTP `Content-Length`.
+
+```rust
+fun main() {
+    let body = "naïve"
+    print(body.byte_len(), body.byte_slice(0, 2), body.byte_find("v")) // 6 na Some(4)
 }
 ```
 
@@ -131,8 +170,8 @@ and every character is an ASCII digit, ASCII letter, or either.
 
 ### `char_count(self) -> int`
 
-The number of characters (Unicode code points). `length` and `len` count
-bytes: `"héllo".len()` is 6 and `"héllo".char_count()` is 5.
+The number of characters, the same as `len`: `"héllo".char_count()` is 5.
+`byte_len()` counts UTF-8 bytes (6 here).
 
 ### `trim(self) -> str`
 
@@ -176,8 +215,8 @@ fun main() {
 
 ### `reverse(self) -> str`
 
-The string with its bytes reversed. For ASCII this reverses characters; a
-multi-byte character's encoding is reversed byte-wise.
+The string with its characters in reverse order: `"héllo".reverse()` is
+`"olléh"`.
 
 ```rust
 import std.string
@@ -191,7 +230,7 @@ fun main() {
 
 ### `find(self, needle: str) -> Option[int]` and `rfind(self, needle: str) -> Option[int]`
 
-The byte index of the first (or last) occurrence of `needle`, or `None` when
+The index of the first (or last) occurrence of `needle`, or `None` when
 it is absent. These are `index_of` and `last_index_of` with an `Option`
 instead of `-1`.
 
@@ -204,12 +243,12 @@ fun main() {
 
 ### `index_of(self, needle: str) -> int`
 
-The byte index of the first occurrence of `needle`, or `-1` when it is
-absent. An empty needle matches at `0`.
+The index of the first occurrence of `needle`, or `-1` when it is absent.
+An empty needle matches at `0`.
 
 ### `last_index_of(self, needle: str) -> int`
 
-The byte index of the last occurrence of `needle`, or `-1` when it is absent.
+The index of the last occurrence of `needle`, or `-1` when it is absent.
 An empty needle matches at `length`.
 
 ### `count(self, needle: str) -> int`
@@ -236,9 +275,8 @@ Prefix and suffix tests, compared by bytes.
 
 ### `matches_at(self, needle: str, at: int) -> bool`
 
-True when the bytes of `needle` occur starting at byte index `at`. The
-building block the other search methods use; handy for hand-written
-scanning.
+True when `needle` occurs starting at character index `at`; false when
+`at` is out of range. Handy for hand-written scanning.
 
 ```rust
 import std.string

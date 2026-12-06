@@ -14,9 +14,9 @@ from std.io import println
 
 fun main() {
     let line = read_line()
-    println("${line.length()}")
+    println("${line.byte_len()}")
     var i = 0
-    while i < line.length() {
+    while i < line.byte_len() {
         println("${__str_byte_at(line, i)}")
         i = i + 1
     }

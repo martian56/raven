@@ -83,7 +83,7 @@ fun main() {
     print(
         b.timestamp_millis().unwrap() > 1700000000000,
         a.timestamp_millis().is_err(),
-        len(a.bytes()),
+        a.bytes().byte_len(),
         a.is_rfc_variant(),
     )
     print(

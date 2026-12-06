@@ -178,20 +178,9 @@ fun reachable(addr: str) -> bool {
 // Split `s` on `\n` into a list. An empty string yields an empty list (not
 // a one-element list of ""), so an empty lookup maps to an empty list.
 fun split_lines(s: str) -> list[str] {
-    var out: list[str] = []
-    if s.length() == 0 {
+    if s.is_empty() {
+        let out: list[str] = []
         return out
     }
-    let n = s.length()
-    var start = 0
-    var i = 0
-    while i < n {
-        if s.char_at(i).starts_with("\n") {
-            out.push(s.substring(start, i))
-            start = i + 1
-        }
-        i = i + 1
-    }
-    out.push(s.substring(start, n))
-    return out
+    return s.split("\n")
 }

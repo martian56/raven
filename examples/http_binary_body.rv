@@ -21,9 +21,9 @@ fun main() {
     match post(url, body) {
         case Ok(resp) {
             println("${resp.status_code}")
-            println("len ${resp.body.length()}")
+            println("len ${resp.body.byte_len()}")
             var i = 0
-            while i < resp.body.length() {
+            while i < resp.body.byte_len() {
                 println("${__str_byte_at(resp.body, i)}")
                 i = i + 1
             }
