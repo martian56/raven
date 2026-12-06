@@ -87,7 +87,7 @@ This installs the `raven` compiler and the `rvpm` package manager and adds them 
 A Docker image with the toolchain and a C linker is published for every release, as `ghcr.io/martian56/raven:<version>` and `:latest`. Build in it and copy the binary into a small runtime image:
 
 ```dockerfile
-FROM ghcr.io/martian56/raven:3.3 AS build
+FROM ghcr.io/martian56/raven:3.8 AS build
 COPY . /app
 RUN rvpm build
 

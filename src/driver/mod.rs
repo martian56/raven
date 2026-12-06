@@ -258,7 +258,8 @@ pub fn compile_to_object(
 }
 
 /// Locate the `raven-runtime` staticlib next to the compiler binary, in
-/// the current directory's `target/`, or via `RAVEN_RUNTIME_LIB`.
+/// `../lib/raven/` relative to it, in the current directory's `target/`, or
+/// via `RAVEN_RUNTIME_LIB`.
 pub fn locate_runtime_staticlib() -> Result<RuntimeStaticLib, DriverError> {
     if let Ok(p) = std::env::var("RAVEN_RUNTIME_LIB") {
         let pb = PathBuf::from(p);
@@ -292,6 +293,11 @@ fn candidate_runtime_paths() -> Vec<PathBuf> {
             ]
         }) {
             out.push(dir.join(lib_name));
+        }
+        // The Linux packages install binaries to /usr/bin and the runtime to
+        // /usr/lib/raven.
+        if let Some(prefix) = exe.parent().and_then(|d| d.parent()) {
+            out.push(prefix.join("lib").join("raven").join(lib_name));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
