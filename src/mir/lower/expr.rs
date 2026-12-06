@@ -463,10 +463,15 @@ pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
         HirExprKind::FnTrampoline => {
             // A closure passed where a C `CFnPtr` is expected: emit the
             // address of a generated trampoline whose last argument is the
-            // userdata pointer (the closure object) C threads back.
+            // userdata pointer (the closure object) C threads back. The
+            // result is a code address, so it must not be typed as the
+            // closure: a `Function` slot is a GC root and the collector
+            // would trace the address as an object.
             match super::closure::lower_fn_trampoline(cx, &expr.ty, &expr.span) {
                 Some(rvalue) => {
-                    let dst = cx.builder.fresh_temp("trampoline", ty);
+                    let dst = cx
+                        .builder
+                        .fresh_temp("trampoline", MirType::Ffi(MirFfiTy::CFnPtr));
                     cx.builder.assign(cx.current, dst, rvalue);
                     MirOperand::Copy(dst)
                 }
