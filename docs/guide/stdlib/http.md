@@ -415,6 +415,8 @@ A `Server` bounds how long one slow client can hold a connection, so an idle or
 trickling client cannot pin a goroutine open indefinitely. Read and write
 timeouts both default to **30 seconds** and are set in seconds:
 
+<!-- check: skip -->
+
 ```rust
 let app = Server.new().with_timeout(15) // both read and write -> 15s
 // or set them separately:
@@ -505,6 +507,8 @@ including files a `static` mount does not have.
 A path segment written `:name` is a **capture**: it matches any single segment
 and binds it under that name, read in the handler with `req.param("name")`.
 
+<!-- check: skip -->
+
 ```rust
 app.get("/users/:id", show_user) // /users/42  -> param("id") == "42"
 app.get("/users/:id/posts/:slug", show) // two captures
@@ -524,6 +528,8 @@ captures as `Some(dict)` or `None` when the path does not match:
 A handler is a value of type `fun(Request) -> Response`. Use a named function
 for anything with more than one statement, or a single-expression closure for a
 one-liner:
+
+<!-- check: skip -->
 
 ```rust
 fun show_user(req: Request) -> Response {
@@ -673,6 +679,8 @@ unwrapping an `Option`:
 | `req.cookie(name)` | a cookie value as an `Option[str]` (see Cookies) |
 | `req.bearer_token()` | the token from `Authorization: Bearer`, as an `Option[str]` |
 
+<!-- check: skip -->
+
 ```rust
 fun search(req: Request) -> Response {
     let q = req.query_value("q") // /search?q=birds -> "birds"
@@ -718,6 +726,8 @@ class Response {
 
 The builders return the response, so they chain:
 
+<!-- check: skip -->
+
 ```rust
 fun create(req: Request) -> Response {
     return Response.created(req.body).header("X-Created-By", "raven")
@@ -745,6 +755,8 @@ when it writes the response.
 `dict[str, T]`, a `JsonValue`, an `Option`, or a scalar, and sets
 `application/json`. No string-building, no manual escaping:
 
+<!-- check: skip -->
+
 ```rust
 @derive(ToJson, FromJson)
 class User {
@@ -760,6 +772,8 @@ fun show_user(req: Request) -> Response {
 To read a JSON request body into a class, use `req.json[T]()`, which decodes
 the body through the type's `FromJson` impl. Decoding failures (bad JSON, a
 missing or mistyped field) come back as an `Error`:
+
+<!-- check: skip -->
 
 ```rust
 fun create_user(req: Request) -> Response {

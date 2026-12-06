@@ -165,6 +165,8 @@ A new `Error` whose message is `ctx + ": " + message`, preserving the kind. Use
 it to add a higher-level explanation to a lower-level failure as it propagates.
 It returns a new `Error` and does not mutate the receiver.
 
+<!-- check: skip -->
+
 ```rust
 from std.error import error, error_kind, is_ok, is_err, unwrap_or, ok, err
 

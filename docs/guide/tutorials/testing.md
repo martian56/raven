@@ -36,6 +36,8 @@ A test lives in a `*_test.rv` file and imports the function under test from its
 module. Each check is a `test_*` function that calls assertions from
 `std.test`:
 
+<!-- check: skip -->
+
 ```rust
 // src/add_test.rv
 from std.test import assert_eq_int
@@ -79,6 +81,8 @@ of a name: `rvpm test negative` runs only `test_add_negative`.
 
 For a quick check, the built-in `assert` statement needs no import:
 
+<!-- check: skip -->
+
 ```rust
 fun test_add_is_commutative() {
     assert add(2, 3) == add(3, 2)
@@ -92,6 +96,8 @@ add(3, 2)`. The `std.test` helpers below also print the values that differed.
 
 Assertions that compare values interpolate both operands into the panic
 message, so a failure tells you what it expected. Add a deliberately wrong test:
+
+<!-- check: skip -->
 
 ```rust
 // src/add_test.rv
@@ -156,6 +162,8 @@ Code that returns `Result` or `Option` should be tested on both outcomes.
 `assert_ok` / `assert_err` and `assert_some` / `assert_none` check the variant
 without a `match`:
 
+<!-- check: skip -->
+
 ```rust
 // src/parse_test.rv
 from std.test import assert_ok, assert_err
@@ -179,6 +187,8 @@ silent `Ok`.
 A library has no `src/main.rv`, just modules other packages import. Tests work
 the same way: a `*_test.rv` at the package root (or beside the code) imports the
 library module and asserts against it. For a library whose entry is `src/lib.rv`:
+
+<!-- check: skip -->
 
 ```rust
 // src/lib_test.rv

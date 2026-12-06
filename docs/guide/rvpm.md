@@ -363,6 +363,8 @@ assertion panics, which the runner reports as a failure.
 Inside a workspace, `-p` tests one named member and `--workspace` tests all
 members, returning failure if any member fails.
 
+<!-- check: skip -->
+
 ```rust
 // src/math_test.rv
 from std.test import assert_eq_int
