@@ -2,6 +2,56 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.9.0] - 2026-12-06
+
+This release changes how numbers behave and how a server starts listening. Both changes break existing code; the migration notes below cover them.
+
+### Breaking changes
+
+- Numbers follow Python. `/` always returns a float, and integer floor division is written `a div b`. `%` takes the sign of the divisor. An `int` mixed with a `float` is promoted to `float`. Integer `**` and `abs` panic on overflow, and `round` rounds halves to even.
+- `std.http`: `listen(port)` binds 127.0.0.1, `listen_on(host, port)` takes a host, and `listen_addr("host:port")` keeps the old string form. All three return `Result[Listening, Error]`, so a failed bind is an error the caller sees.
+- `list.index_of` in `std.list` returns `Option[int]`, like the method.
+- `DateTime.of` panics on an out-of-range field; `DateTime.try_of` returns a `Result`.
+
+Migration: replace integer `a / b` with `a div b`, and `app.listen("127.0.0.1:8080")` with `app.listen(8080)?` (or `listen_addr`).
+
+### Language
+
+- `float("0.3")` and `json.parse` parse numbers exactly; floats print in their shortest form (`0.1`, `1e+300`).
+- Methods take named arguments and default values when every method with that name has the same parameters. Classes reached through a module alias take named arguments (`geo.Point(x: 1)`) and static methods (`time.DateTime.of(...)`).
+- `case Some(None)` and other nested unit variants in patterns match the variant instead of binding a name.
+- `let (a, b) = value` checks the tuple size, and `f()[-1]` works.
+- A missing or malformed `main`, `==` on a type holding something without `Eq`, and a generic bound on a nested type are reported as errors instead of crashing the code generator.
+- Builds are reproducible: the same source gives the same object file.
+
+### Standard library
+
+- `std.http`: HEAD, OPTIONS and 405 handling, percent-decoded path captures, routers with `mount` and scoped middleware, `cors`, handlers that return `Result`, `req.form()`, `req.ip`, static file caching, and a panicking handler answers 500 instead of stopping the server.
+- `std.sync.catch_panic` runs a function and returns the panic message, if any.
+- JSON for `set`, tuples, `Result`, `char`, `Uuid`, `Url`, `DateTime`, `Duration`, `Error` and `dict[int, T]`.
+- Stdlib types get `==`, hashing and printing like user types; `Option`, `Result` and lists can be hashed and sorted.
+- New string, list, dict, set, iterator, math, bytes, regex and env functions, such as `str.find`, `partition`, `list.sort_by_key`, `chunks`, `dict.pop` and `iter.zip`.
+- `time.parse_timestamp` honors `%z` offsets and accepts dates without a time.
+
+### Runtime
+
+- Deferred calls that block no longer crash when the goroutine moves to another thread.
+- Strings and lists past their size limits raise a panic instead of leaking or wrapping.
+- TLS reads and writes on one connection no longer block each other or a collection.
+
+### Tooling
+
+- `rvpm` pins every dependency to a commit in `rv.lock`, rejects unsafe refs and names, prunes removed dependencies, and adds `rvpm remove` and `--locked`.
+- `raven fmt` keeps comments where they were and has `--check`.
+- `rvpm test` has a per-test timeout and shows a failing test's output.
+- Linux packages install the runtime library under `/usr/lib/raven`; installers are smoke tested before a release is published.
+
+## [3.8.0] - 2026-12-03
+
+### Standard library
+
+- `ToJson` and `FromJson` for `dict[str, T]` and `JsonValue`, so `Response.json(map)` works.
+
 ## [3.7.2] - 2026-11-24
 
 ### Performance
