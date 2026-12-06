@@ -101,7 +101,7 @@ jobs:
     - name: Build
       run: cargo build --workspace --locked
     - name: Run tests
-      run: cargo test --workspace --locked
+      run: cargo test --workspace --locked --no-fail-fast
 
   benchmark:
     needs: changes
