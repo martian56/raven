@@ -632,17 +632,15 @@ fun write_json(parts: list[str], value: JsonValue) {
         }
         case Object(map) {
             parts.push("{")
-            let keys = map.keys_
-            let values = map.vals
-            var i = 0
-            while i < keys.len() {
-                if i > 0 {
+            var first = true
+            for (k, v) in map {
+                if not first {
                     parts.push(",")
                 }
-                parts.push(raven_json_quote(keys[i]))
+                first = false
+                parts.push(raven_json_quote(k))
                 parts.push(":")
-                write_json(parts, values[i])
-                i += 1
+                write_json(parts, v)
             }
             parts.push("}")
         }

@@ -484,7 +484,7 @@ let empty_set: set[str] = set()
 and `[0] * n` repeats one. `d[k]` reads a dict (and panics on a missing key;
 `d.get(k)` returns an `Option`), and `d[k] = v` and `d[k] += 1` write it.
 `for (k, v) in d` visits a dict's pairs and `for x in s` a set's items, both
-in insertion order.
+in insertion order, which removals do not disturb.
 
 Comprehensions build a collection from a loop:
 
@@ -1032,8 +1032,8 @@ Runtime reflection works over a value whose type is not known statically.
 its class fields, `get_field(a, name)` reads one field back as an
 `Option[Any]`, and `cast[T](a)` recovers a concrete value as an
 `Option[T]` (`None` for the wrong `T`). A field whose declared type is a
-type parameter, such as `value: T` in `Box[T]`, is not yet boxed with its
-concrete type, so `cast` on it returns `None`.
+type parameter, such as `value: T` in `Box[T]`, is boxed with its
+instantiated type, so `cast[int]` recovers it from a `Box[int]`.
 
 ```rust
 class User { id: int, name: str }

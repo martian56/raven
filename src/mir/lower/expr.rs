@@ -496,53 +496,61 @@ pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
     }
 }
 
-/// Record runtime reflection metadata for `mty` (and transitively any
-/// struct field types) into the function's accumulator, keyed by the
-/// mangled type name. Idempotent: a type already recorded is skipped, so
-/// the recursion over field types terminates on cycles.
-fn record_reflect_type(cx: &mut LowerCx<'_>, mty: &MirType) {
+/// Record runtime reflection metadata for the ground type `t` (and
+/// transitively any struct field types) into the function's accumulator,
+/// keyed by the mangled type name. Idempotent: a type already recorded is
+/// skipped, so the recursion over field types terminates on cycles. A
+/// generic struct's field types are grounded with the instance's type
+/// arguments, so `value: T` in `Box[int]` records the `int` type id.
+fn record_reflect_type(cx: &mut LowerCx<'_>, t: &crate::tycheck::Ty) {
+    let mty = MirType::from_ty(t);
     let key = mty.mangle();
     if cx.reflect_types.contains_key(&key) {
         return;
     }
-    let (is_struct, fields) = match mty {
-        MirType::Struct { name, .. } => {
-            let decl = cx.decls.structs.get(name.as_str());
-            let fields: Vec<ReflectField> = decl
-                .map(|s| {
-                    s.fields
-                        .iter()
-                        .map(|(fname, fty, _)| {
-                            let fmty = mir_ty(fty, cx.subst);
-                            ReflectField {
-                                name: fname.clone(),
-                                type_mangle: fmty.mangle(),
-                                is_gc_ptr: crate::codegen::layout::is_gc_pointer(&fmty),
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            (true, fields)
-        }
-        _ => (false, Vec::new()),
+    let field_tys: Vec<(String, crate::tycheck::Ty)> = match (&mty, t.strip_self()) {
+        (MirType::Struct { name, .. }, crate::tycheck::Ty::Struct { args, .. }) => cx
+            .decls
+            .structs
+            .get(name.as_str())
+            .map(|s| {
+                let mut subst: super::SubstMap = super::SubstMap::new();
+                for (p, a) in struct_generic_params(s).iter().zip(args.iter()) {
+                    subst.insert(p.clone(), a.clone());
+                }
+                s.fields
+                    .iter()
+                    .map(|(fname, fty, _)| {
+                        let fty = super::substitute(&super::substitute(fty, &subst), cx.subst);
+                        (fname.clone(), fty)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
     };
+    let fields: Vec<ReflectField> = field_tys
+        .iter()
+        .map(|(fname, fty)| {
+            let fmty = MirType::from_ty(fty);
+            ReflectField {
+                name: fname.clone(),
+                type_mangle: fmty.mangle(),
+                is_gc_ptr: crate::codegen::layout::is_gc_pointer(&fmty),
+            }
+        })
+        .collect();
     // Insert before recursing so a self-referential struct stops.
     cx.reflect_types.insert(
         key,
         ReflectType {
             name: format!("{}", mty),
-            is_struct,
-            fields: fields.clone(),
+            is_struct: matches!(mty, MirType::Struct { .. }),
+            fields,
         },
     );
-    if let MirType::Struct { name, .. } = mty {
-        if let Some(decl) = cx.decls.structs.get(name.as_str()).copied() {
-            for (_, fty, _) in &decl.fields {
-                let fmty = mir_ty(fty, cx.subst);
-                record_reflect_type(cx, &fmty);
-            }
-        }
+    for (_, fty) in &field_tys {
+        record_reflect_type(cx, fty);
     }
 }
 
@@ -560,8 +568,10 @@ fn lower_reflect_builtin(
     let ops: Vec<MirOperand> = args.iter().map(|a| lower_expr(cx, a)).collect();
     match op {
         ReflectBuiltinOp::ToAny => {
-            let value_ty = mir_ty(type_arg.expect("to_any carries a type argument"), cx.subst);
-            record_reflect_type(cx, &value_ty);
+            let value_t =
+                super::substitute(type_arg.expect("to_any carries a type argument"), cx.subst);
+            record_reflect_type(cx, &value_t);
+            let value_ty = MirType::from_ty(&value_t);
             let dst = cx.builder.fresh_temp("any_box", ty);
             cx.builder.assign(
                 cx.current,
@@ -574,8 +584,10 @@ fn lower_reflect_builtin(
             MirOperand::Copy(dst)
         }
         ReflectBuiltinOp::Cast => {
-            let target_ty = mir_ty(type_arg.expect("cast carries a type argument"), cx.subst);
-            record_reflect_type(cx, &target_ty);
+            let target_t =
+                super::substitute(type_arg.expect("cast carries a type argument"), cx.subst);
+            record_reflect_type(cx, &target_t);
+            let target_ty = MirType::from_ty(&target_t);
             let dst = cx.builder.fresh_temp("any_cast", ty.clone());
             cx.builder.assign(
                 cx.current,

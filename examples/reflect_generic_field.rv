@@ -1,0 +1,59 @@
+// get_field on a field whose declared type is a type parameter returns an
+// Any that carries the instantiated type, so cast recovers the value.
+class Box[T] {
+    value: T
+}
+
+class Pair[A, B] {
+    first: A
+    second: B
+}
+
+fun show(a: Any) {
+    for f in field_names_of(a) {
+        match get_field(a, f) {
+            case Some(v) {
+                match cast[int](v) {
+                    case Some(n) { print("${f}: int ${n}") }
+                    case None {
+                        match cast[str](v) {
+                            case Some(s) { print("${f}: str ${s}") }
+                            case None { print("${f}: ${type_name_of(v)}") }
+                        }
+                    }
+                }
+            }
+            case None { print("${f}: missing") }
+        }
+    }
+}
+
+fun boxed[T](x: T) -> Any {
+    return to_any[Box[T]](Box(value: x))
+}
+
+fun main() {
+    show(to_any[Box[int]](Box(value: 5)))
+    show(to_any[Box[str]](Box(value: "five")))
+    show(to_any[Pair[str, int]](Pair(first: "a", second: 1)))
+    show(boxed[int](42))
+
+    let nested = Box(value: Box(value: 9))
+    match get_field(to_any[Box[Box[int]]](nested), "value") {
+        case Some(inner) {
+            print(type_name_of(inner))
+            show(inner)
+        }
+        case None { print("missing") }
+    }
+
+    match get_field(to_any[Box[int]](Box(value: 5)), "value") {
+        case Some(v) {
+            match cast[str](v) {
+                case Some(_) { print("wrong cast succeeded") }
+                case None { print("cast[str] on an int field is None") }
+            }
+        }
+        case None { print("missing") }
+    }
+}
