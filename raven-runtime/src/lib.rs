@@ -1521,7 +1521,7 @@ pub extern "C" fn raven_time_format(
     object::raven_string_from_bytes(value.as_ptr(), value.len())
 }
 
-/// Parse `text` as a UTC datetime by the chrono strftime `pattern`,
+/// Parse `text` by the chrono strftime `pattern` (honoring a `%z` offset),
 /// returning the Unix timestamp in seconds. On failure stores the parse
 /// error in the last-error slot and returns 0.
 ///
@@ -1534,9 +1534,7 @@ pub extern "C" fn raven_time_parse(
     pattern: *const object::String,
 ) -> i64 {
     let parsed = match (env_name(text), env_name(pattern)) {
-        (Some(t), Some(p)) => chrono::NaiveDateTime::parse_from_str(t, p)
-            .map_err(|e| e.to_string())
-            .map(|dt| dt.and_utc().timestamp()),
+        (Some(t), Some(p)) => time_parse_any(t, p),
         _ => Err("text or pattern is not valid UTF-8".to_string()),
     };
     match parsed {
@@ -1548,6 +1546,21 @@ pub extern "C" fn raven_time_parse(
             time_set_error(msg);
             0
         }
+    }
+}
+
+// A pattern with `%z` keeps its offset, one without is UTC, and a date-only
+// pattern means midnight.
+fn time_parse_any(t: &str, p: &str) -> Result<i64, String> {
+    if let Ok(dt) = chrono::DateTime::parse_from_str(t, p) {
+        return Ok(dt.timestamp());
+    }
+    match chrono::NaiveDateTime::parse_from_str(t, p) {
+        Ok(dt) => Ok(dt.and_utc().timestamp()),
+        Err(e) => match chrono::NaiveDate::parse_from_str(t, p) {
+            Ok(d) => Ok(d.and_time(chrono::NaiveTime::MIN).and_utc().timestamp()),
+            Err(_) => Err(e.to_string()),
+        },
     }
 }
 

@@ -87,7 +87,7 @@ adapter's `next` pulls from its source on demand.
 
 ### `map`
 
-```rust
+```text
 fun map[U](self, f: fun(T) -> U) -> MapIter[T, U, Self]
 ```
 
@@ -108,7 +108,7 @@ fun main() {
 
 ### `filter`
 
-```rust
+```text
 fun filter(self, pred: fun(T) -> bool) -> Filter[T, Self]
 ```
 
@@ -129,7 +129,7 @@ fun main() {
 
 ### `take`
 
-```rust
+```text
 fun take(self, n: int) -> Take[T, Self]
 ```
 
@@ -149,7 +149,7 @@ fun main() {
 
 ### `skip`
 
-```rust
+```text
 fun skip(self, n: int) -> Skip[T, Self]
 ```
 
@@ -168,13 +168,12 @@ fun main() {
 
 ### `enumerate`
 
-```rust
+```text
 fun enumerate(self) -> Enumerate[T, Self]
 ```
 
-Pair each element with its running index, starting at `0`. Raven has no tuples
-yet, so `enumerate` yields an `Indexed[T]` record instead of a `(int, T)`
-pair:
+Pair each element with its running index, starting at `0`. The adapter yields
+an `Indexed[T]` record rather than a `(int, T)` tuple:
 
 ```rust
 class Indexed[T] {

@@ -29,14 +29,18 @@ fun djb2(s: str) -> int {
     h
 }
 
-// splitmix64-style integer bit-mix so sequential ints scatter.
+// The splitmix64 finalizer, so sequential ints scatter. It is a bijection:
+// distinct inputs never collide.
 fun hash_int(n: int) -> int {
     var x = n + -7046029254386353131
-    x = (x ^ (x >> 30)) * -4658895280553007687
-    x = (x ^ (x >> 27)) * -7723592293110705685
-    x = x ^ (x >> 31)
+    x = (x ^ _ushr(x, 30)) * -4658895280553007687
+    x = (x ^ _ushr(x, 27)) * -7723592293110705685
+    x = x ^ _ushr(x, 31)
     x
 }
+
+// Logical right shift: `>>` on int fills with the sign bit.
+fun _ushr(x: int, n: int) -> int = (x >> n) & ((1 << (64 - n)) - 1)
 
 // Combine two hashes into one (boost hash_combine). The constant
 // 2654435769 is the 32-bit golden ratio.

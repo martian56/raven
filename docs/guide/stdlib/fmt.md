@@ -43,14 +43,12 @@ fun main() {
 }
 ```
 
-## A note on bytes
+## A note on widths
 
-A Raven `str` is a byte buffer. Padding widths and `to_radix` digit counts
-are measured in **UTF-8 bytes**, not code points. For ASCII text a byte equals
-a displayed character; for multi-byte text the width is the encoded byte
-length. The `fill` argument to the padding functions is assumed to be a
-single-byte string; a multi-byte `fill` can overshoot the target width by up
-to its length minus one. See [std.string](string.md) for the same byte model.
+Padding widths count characters (UTF-8 code points), the same as the
+`${s:>8}` format spec, so `pad_left("é", 3, " ")` adds two spaces. A `fill`
+of more than one character can overshoot the target width by up to its
+length minus one.
 
 ## String helpers
 
@@ -69,12 +67,12 @@ fun main() {
 
 ### `pad_left(s: str, width: int, fill: str) -> str`
 
-Left-pad `s` with `fill` until its byte length is at least `width`. A `width`
+Left-pad `s` with `fill` until it is at least `width` characters long. A `width`
 that does not exceed the current length returns `s` unchanged.
 
 ### `pad_right(s: str, width: int, fill: str) -> str`
 
-Right-pad `s` with `fill` until its byte length is at least `width`.
+Right-pad `s` with `fill` until it is at least `width` characters long.
 
 ```rust
 from std.fmt import pad_left, pad_right
@@ -87,8 +85,8 @@ fun main() {
 
 ### `center(s: str, width: int, fill: str) -> str`
 
-Center `s` in a field of byte width `width`, padding with `fill`. An odd
-amount of padding puts the extra byte on the right.
+Center `s` in a field `width` characters wide, padding with `fill`. An odd
+amount of padding puts the extra character on the right.
 
 ```rust
 from std.fmt import center

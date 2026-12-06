@@ -74,10 +74,11 @@ When `baseline.txt` is absent or empty, the regression check is skipped
 and only the ceiling and the printed time apply.
 
 The GitHub-hosted runner is shared, and Linux CI runs of the corpus
-measure about 1.05 s. The baseline is 1100 ms, and the CI job widens the
-threshold to 60 percent (through `RAVEN_BENCH_THRESHOLD_PCT`), so the
-check fails past about 1760 ms: wide enough for runner variance, tight
-enough to catch a real regression. The absolute ceiling backstops both.
+mostly measure 650 to 860 ms, with occasional runs near 1.4 s on slower
+runner hardware. The baseline is 800 ms, and the CI job widens the
+threshold to 80 percent (through `RAVEN_BENCH_THRESHOLD_PCT`), so the
+check fails past 1440 ms: wide enough for runner variance, tight enough
+to catch a real regression. The absolute ceiling backstops both.
 
 ### Environment variables
 

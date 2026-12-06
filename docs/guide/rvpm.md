@@ -155,10 +155,10 @@ winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait
 ```
 
 A MinGW `gcc` will not work for the prebuilt Windows release: it emits GNU-ABI
-objects that do not link into the MSVC-targeted build. On **Linux and macOS**,
-any `cc`, `gcc`, or `clang` on `PATH` is used. Packages with no `[ffi]` sources
-need only a linker, which the release ships with, so they build with no extra
-toolchain.
+objects that do not link into the MSVC-targeted build. On **Linux**, any `cc`,
+`gcc`, or `clang` on `PATH` is used. Packages with no `[ffi]` sources need only
+the system linker that every Raven build uses; the release does not ship one
+(see [Getting started](getting-started.md#install)).
 
 ## Dependencies
 
@@ -176,7 +176,9 @@ root. A subpath such as `github.com/acme/greet/util/text` resolves to
 
 Version constraint ranges (semver) are future work. For now the
 constraint string is treated as the literal git ref to fetch, so the
-resolved version equals what you write.
+resolved version equals what you write. `rv.lock` records the commit each
+ref named when it was locked, so a branch dependency stays pinned until you
+run `rvpm update`.
 
 ## Commands
 
@@ -209,22 +211,36 @@ rvpm add github.com/<user>/<repo>[@<version>]
 ```
 
 Records the dependency in `rv.toml`, then resolves and writes `rv.lock`,
-populating the cache. An existing entry is updated in place. Prefer
-passing `@<version>`; omitting it records the placeholder `latest`, which
-does not resolve until a concrete ref is supplied. The manifest edit
-preserves comments and formatting.
+populating the cache. An existing entry is updated in place. Without
+`@<version>`, rvpm asks the remote for its tags (`git ls-remote --tags`) and
+records the newest semver release tag (a stable release wins over a
+pre-release). If no such tag exists, or resolution fails for any reason,
+neither `rv.toml` nor `rv.lock` is touched. The manifest edit preserves
+comments and formatting.
+
+The path must name a whole repository: `github.com/<user>/<repo>`. Import a
+subpath from source instead. GitHub paths ignore case, so adding
+`github.com/Acme/Lib` when `github.com/acme/lib` is already a dependency is
+rejected; keep one spelling.
 
 ### rvpm install
 
 ```bash
-rvpm install
+rvpm install [--locked]
 ```
 
-Resolves `rv.toml` against `rv.lock` and fills the cache. When the lock
-covers every direct dependency, it validates each pinned entry by
-re-hashing its fetched tree; a hash mismatch aborts. When the lock is
-missing or incomplete, it resolves the full transitive set fresh and
-writes `rv.lock`.
+Resolves `rv.toml` against `rv.lock` and fills the cache. rvpm walks the
+dependency graph from `rv.toml` through the lock's pins. When every package
+the graph needs is locked, each one is fetched and its tree re-hashed; a
+hash mismatch aborts. Entries the graph no longer reaches (for example a
+dependency you deleted from `rv.toml`) are removed from `rv.lock` and are
+never fetched. When the lock is missing or incomplete, the graph is resolved
+and `rv.lock` written, keeping the pinned commit of every entry that is
+still wanted.
+
+With `--locked`, `rv.lock` is never written: a missing lock, a lock that
+does not cover `rv.toml`, or one with unused entries is an error. Use it in
+CI. `build`, `run`, `test`, and `lock` accept `--locked` too.
 
 ### rvpm update
 
@@ -232,9 +248,11 @@ writes `rv.lock`.
 rvpm update [github.com/<user>/<repo>]
 ```
 
-Re-resolves and rewrites `rv.lock`. With no path, every entry is
-refreshed. With a path, only that dependency's subgraph is refreshed. To
-bump a dependency, edit its ref in `rv.toml`, then run `update`.
+Re-resolves and rewrites `rv.lock`. With no path, every ref is resolved
+again to the commit it names now, so a branch dependency moves to the
+branch's current head. With a path, only that dependency's subgraph is
+refreshed and every other entry keeps its pin. To bump a dependency, edit its
+ref in `rv.toml`, then run `update`.
 
 ### rvpm fetch
 
@@ -250,13 +268,14 @@ dependencies.
 ### rvpm lock
 
 ```bash
-rvpm lock
+rvpm lock [--locked]
 ```
 
-Generates `rv.lock` when it is missing or incomplete. If the lock already
-covers the manifest, the command validates every cached package against its
-recorded tree hash. `install` and `build` perform the same lock maintenance
-automatically; `lock` is useful for CI and explicit verification.
+Generates `rv.lock` when it is missing or does not hold the whole transitive
+graph. If the lock is complete, the command verifies every package the graph
+reaches against its recorded tree hash and drops entries nothing reaches.
+`install` and `build` perform the same lock maintenance automatically; `lock`
+is useful for explicit verification, and `rvpm lock --locked` only verifies.
 
 ### rvpm build
 
@@ -426,24 +445,48 @@ Fetched dependencies live in a shared cache, one directory per resolved
 version:
 
 ```
-<cache_root>/github.com/<user>/<repo>@<version>/
+<cache_root>/github.com/<user>/<repo>@<version>~<commit>/
 ```
 
 The cache root is `$RVPM_CACHE_DIR` if set, otherwise
-`${HOME}/.rvpm/cache` (`%USERPROFILE%` on Windows). A populated entry is
-reused and never re-fetched. A new version is downloaded as a gzip tarball
-(a single HTTP GET, no history), falling back to a shallow `git clone` when
-that is unavailable; either way the cache stores only working-tree content.
-The dependencies of one install are fetched concurrently, and each version's
-tree hash is recorded in a sidecar so a warm install does not re-hash an
-unchanged tree. Commands that fetch print a line per package (downloaded or
-cached) and a short summary. Use `rvpm cache list` to see what is cached and
+`${HOME}/.rvpm/cache` (`%USERPROFILE%` on Windows). When rvpm resolves a
+dependency it asks the remote which commit the ref names
+(`git ls-remote`) and keys the cache entry on that commit, so a branch that
+moves upstream lands in a new entry instead of reusing a stale one. A
+populated entry is reused and never re-fetched. A new entry is downloaded as
+a gzip tarball (a single HTTP GET, no history), falling back to git when that
+is unavailable; either way the cache stores only working-tree content, and
+symlinks in the fetched tree are removed. git runs without credential
+prompts and without line-ending conversion, so a clone hashes the same as
+the tarball. The dependencies of one install are fetched concurrently.
+Commands that fetch print a line per package (downloaded or cached) and a
+short summary. Use `rvpm cache list` to see what is cached and
 `rvpm cache clean` to clear it.
 
-`rv.lock` pins every transitive dependency by `(source, version)` plus a
-SHA-256 tree content hash, sorted deterministically so the file is stable
-across runs. The hash normalizes path separators and ignores file modes
-and timestamps, so the same tree hashes identically on Windows and Linux.
-Check `rv.lock` in next to `rv.toml` for reproducible builds: a later
-install or build fetches the pinned refs and verifies each tree still
-hashes to the recorded value.
+Set `RVPM_OFFLINE=1` to keep rvpm off the network: dependencies are served
+from the cache only, refs are not resolved to commits, and `add` without a
+version fails.
+
+`rv.lock` pins every transitive dependency by `(source, version)`, the
+`commit` that version named when it was locked, and a SHA-256 tree content
+hash, sorted deterministically so the file is stable across runs. The hash
+normalizes path separators and ignores file modes and timestamps, so the
+same tree hashes identically on Windows and Linux. Check `rv.lock` in next
+to `rv.toml` for reproducible builds: a later install or build fetches the
+pinned commits and verifies each tree still hashes to the recorded value.
+Validation re-hashes every reached dependency on each install and build;
+that is the integrity check, so there is no hash cache to trust.
+
+A lock written by an older rvpm has no `commit` lines. It still loads; on
+the next install each entry's ref is resolved to its commit, and when that
+commit's tree matches the locked hash the commit is recorded. If the hash
+does not match, the error says how to recover: `rvpm cache clean <pkg>` when
+the cached copy is damaged, or `rvpm update <pkg>` when the upstream ref was
+moved on purpose.
+
+Everything in `rv.lock`, `rv.toml`, and command arguments is validated before
+it reaches a path, a URL, or a git command line: user and repository names
+use only `[A-Za-z0-9._-]`, refs follow `git check-ref-format` and may not
+start with `-`, and commits are full hexadecimal SHAs. A dependency's
+`[ffi].libs` and `[ffi].link_args` reach the linker, so each build names the
+dependencies that add linker inputs.
