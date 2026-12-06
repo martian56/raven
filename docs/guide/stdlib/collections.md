@@ -33,6 +33,11 @@ fun main() {
 }
 ```
 
+`empty_set()` and `empty_map()`, imported from `std.collections`, are older
+spellings of `set()` and `{}` kept for code that still imports them. The
+classes behind the two types are named `Set` and `Map`; write `set[T]` and
+`dict[K, V]` in types.
+
 ## Supported key types
 
 `Hash` is implemented for `int`, `bool`, `char`, `str`, and tuples of those.

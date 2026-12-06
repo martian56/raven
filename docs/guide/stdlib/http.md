@@ -360,8 +360,6 @@ timeouts both default to **30 seconds** and are set in seconds:
 let app = Server.new().with_timeout(15) // both read and write -> 15s
 // or set them separately:
 let app2 = Server.new().with_read_timeout(10).with_write_timeout(30)
-// waiting for the request
-// sending the response
 ```
 
 `0` disables a timeout (the connection may then block forever on a slow
@@ -426,6 +424,11 @@ app.get("/users/:id", show_user) // /users/42  -> param("id") == "42"
 app.get("/users/:id/posts/:slug", show) // two captures
 ```
 
+Each registered route is a `Route` (`method`, `pattern`, and `handler`). The
+matcher is exported as `match_path(pattern, path)`, which returns the
+captures as `Some(dict)` or `None` when the path does not match:
+`match_path("/users/:id", "/users/42")` is `Some({"id": "42"})`.
+
 ### Handlers
 
 A handler is a value of type `fun(Request) -> Response`. Use a named function
@@ -444,7 +447,7 @@ app.get("/ping", (req: Request) -> Response => Response.text("pong"))
 
 ### `class Request`
 
-```rust
+```text
 class Request {
     method: Method
     path: str
@@ -580,7 +583,10 @@ fun main() {
 }
 ```
 
-Paths are relative to the process's working directory.
+Paths are relative to the process's working directory. The handler that
+`static` registers calls `serve_from(dir, req)`, which serves the request's
+`file` capture from `dir`; a route of your own written with a `*file` segment
+can call it too and gets the same path checks.
 
 ### `enum Method`
 
@@ -598,7 +604,9 @@ enum Method {
 ```
 
 `req.method` is one of these. `Unknown` stands for any verb the server does not
-model and never matches a registered route. The enum derives `Eq` and
+model and never matches a registered route. `parse_method(s)` turns a method
+token into a `Method`, ignoring case (`parse_method("get")` is `Get`, and an
+unrecognized token is `Unknown`). The enum derives `Eq` and
 `ToString`, so you can compare it or print it.
 
 ### A goroutine per connection

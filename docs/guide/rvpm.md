@@ -155,10 +155,10 @@ winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait
 ```
 
 A MinGW `gcc` will not work for the prebuilt Windows release: it emits GNU-ABI
-objects that do not link into the MSVC-targeted build. On **Linux and macOS**,
-any `cc`, `gcc`, or `clang` on `PATH` is used. Packages with no `[ffi]` sources
-need only a linker, which the release ships with, so they build with no extra
-toolchain.
+objects that do not link into the MSVC-targeted build. On **Linux**, any `cc`,
+`gcc`, or `clang` on `PATH` is used. Packages with no `[ffi]` sources need only
+the system linker that every Raven build uses; the release does not ship one
+(see [Getting started](getting-started.md#install)).
 
 ## Dependencies
 
