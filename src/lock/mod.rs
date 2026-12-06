@@ -794,7 +794,7 @@ fn checked_fetch(
     Ok(fetched.dir)
 }
 
-// Compute the deterministic content hash of the file tree rooted at
+/// Compute the deterministic content hash of the file tree rooted at
 /// `dir`.
 ///
 /// Every regular file and symlink under `dir` (recursively) is collected,

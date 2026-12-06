@@ -609,7 +609,7 @@ pub fn update_in(
     }
 }
 
-// The conventional application entry source, relative to the project root.
+/// The conventional application entry source, relative to the project root.
 pub const ENTRY_FILE: &str = "src/main.rv";
 
 /// The conventional library entry source, at the project root. This is the file
