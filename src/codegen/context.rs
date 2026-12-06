@@ -173,13 +173,15 @@ pub const NO_LOC: u32 = u32::MAX;
 
 /// `file` as a panic report shows it: relative to the directory the compiler
 /// ran in when it is inside it, with forward slashes.
-fn display_path(file: &std::path::Path, cwd: Option<&std::path::Path>) -> String {
+/// `cwd` lists the directory as given and canonicalized, since the file may
+/// be spelled either way (a Windows temp path can be a short 8.3 name).
+fn display_path(file: &std::path::Path, cwd: &[PathBuf]) -> String {
     let plain = |p: &std::path::Path| {
         let s = p.to_string_lossy().replace('\\', "/");
         s.strip_prefix("//?/").map(str::to_string).unwrap_or(s)
     };
     let file = plain(file);
-    if let Some(dir) = cwd.map(plain) {
+    for dir in cwd.iter().map(|d| plain(d)) {
         let dir = dir.trim_end_matches('/');
         if let Some(rest) = file.strip_prefix(dir).and_then(|r| r.strip_prefix('/')) {
             return rest.to_string();
@@ -1271,7 +1273,11 @@ impl ModuleCx {
     /// Emit the table `raven_panic_at` reads to name functions and lines.
     /// The layout is documented in the runtime's `debug.rs`.
     fn define_debug_table(&mut self) -> Result<DataId, CodegenError> {
-        let cwd = std::env::current_dir().ok();
+        let cwd: Vec<PathBuf> = std::env::current_dir()
+            .into_iter()
+            .flat_map(|d| [d.canonicalize().ok(), Some(d)])
+            .flatten()
+            .collect();
         let mut strings: Vec<u8> = Vec::new();
         let mut seen: HashMap<String, (u32, u32)> = HashMap::new();
         let mut intern = |s: String| -> (u32, u32) {
@@ -1313,7 +1319,7 @@ impl ModuleCx {
             }
         }
         for (i, (file, line, func)) in self.locs.iter().enumerate() {
-            let (off, len) = intern(display_path(file, cwd.as_deref()));
+            let (off, len) = intern(display_path(file, &cwd));
             let (func_off, func_len) = intern(func.to_string());
             let l = locs_off + 24 * i;
             put32(&mut bytes, l, off);
