@@ -29,7 +29,7 @@ fun serve() {
     let app = Server.new()
     app.get("/slow", slow)
     app.get("/big", big)
-    app.listen("127.0.0.1:8193")
+    let _ = app.listen(8193)
 }
 
 // The server binds in a goroutine; retry until it answers.

@@ -34,6 +34,9 @@ enum Suspend {
     Blocked,
     /// The body finished; retire the goroutine.
     Finished,
+    /// The body panicked under a panic guard; drop the goroutine without
+    /// running the rest of its stack.
+    Panicked,
 }
 
 /// The yielder a running goroutine uses to suspend back to the scheduler.
@@ -66,6 +69,9 @@ struct Goroutine {
     /// slot stays stale, crashing the next suspend. Null until the first run, and
     /// for goroutine 0 (main), which suspends via a condvar, not a yielder.
     yielder: *const GoYielder,
+    /// The panic guard this goroutine runs under (see `raven_panic_guard_arm`),
+    /// 0 for none.
+    panic_guard: i64,
 }
 
 /// A channel: a bounded queue of pointer-width value slots plus the wait
@@ -186,6 +192,9 @@ const MAX_WORKERS: usize = 512;
 /// How long an idle worker above the target stays before it retires.
 const WORKER_LINGER: Duration = Duration::from_secs(2);
 
+/// Goroutine stack size, corosensei's default.
+const GOROUTINE_STACK: usize = 1024 * 1024;
+
 /// The steady-state worker count: one per core, capped at [`MAX_WORKERS`] so the
 /// initial pool also honors the ceiling on a host with more cores than the cap.
 /// Cached after the first read so the idle loop does not query the OS each pass.
@@ -213,8 +222,12 @@ pub(crate) fn worker_block_begin() {
     let live = LIVE_WORKERS.load(Ordering::SeqCst);
     if live.saturating_sub(blocked) < worker_target() && live < MAX_WORKERS {
         LIVE_WORKERS.fetch_add(1, Ordering::SeqCst);
-        std::thread::spawn(worker_loop);
-        WORK_CV.notify_one();
+        if spawn_worker() {
+            WORK_CV.notify_one();
+        } else {
+            // Out of threads: block without a replacement.
+            LIVE_WORKERS.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -253,8 +266,18 @@ thread_local! {
 /// Run `f` with exclusive access to the scheduler. The lock is never held
 /// across a coroutine resume or suspend (that would deadlock); callers take it
 /// only for queue and channel bookkeeping.
+/// Lock the scheduler. A panic that poisoned the lock already reported
+/// itself; carrying on beats turning it into a second abort.
+fn sched_lock() -> std::sync::MutexGuard<'static, SchedState> {
+    SCHED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn timers_lock() -> std::sync::MutexGuard<'static, Timers> {
+    TIMERS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn with_sched<R>(f: impl FnOnce(&mut Scheduler) -> R) -> R {
-    let mut guard = SCHED.lock().unwrap();
+    let mut guard = sched_lock();
     f(&mut guard.0)
 }
 
@@ -286,6 +309,7 @@ impl Scheduler {
                 roots: (Vec::new(), Vec::new(), Vec::new(), std::ptr::null_mut()),
                 spawn_root: std::ptr::null_mut(),
                 yielder: std::ptr::null(),
+                panic_guard: 0,
             },
         );
         Scheduler {
@@ -353,7 +377,9 @@ pub extern "C" fn raven_go_spawn(closure: *mut Closure) {
     let fn_addr = fn_ptr as usize;
     let env_addr = env as usize;
 
-    let coro = Coroutine::new(move |yielder: &GoYielder, _input: ()| {
+    let stack = corosensei::stack::DefaultStack::new(GOROUTINE_STACK)
+        .unwrap_or_else(|_| crate::fatal("out of memory allocating a goroutine stack"));
+    let coro = Coroutine::with_stack(stack, move |yielder: &GoYielder, _input: ()| {
         // Publish this goroutine's yielder so its channel ops and `yield_now`
         // can suspend back to the scheduler. Set the per-thread slot for this
         // first run, and record the (stable) pointer in the goroutine so the
@@ -392,6 +418,7 @@ pub extern "C" fn raven_go_spawn(closure: *mut Closure) {
                 // while the goroutine runs.
                 spawn_root: closure as *mut u8,
                 yielder: std::ptr::null(),
+                panic_guard: 0,
             },
         );
         push_ready(sched, id);
@@ -420,9 +447,22 @@ fn ensure_pool() {
     }
     let n = worker_target();
     LIVE_WORKERS.store(n, Ordering::SeqCst);
+    let mut started = 0;
     for _ in 0..n {
-        std::thread::spawn(worker_loop);
+        if spawn_worker() {
+            started += 1;
+        }
     }
+    if started == 0 {
+        crate::fatal("could not start a goroutine worker thread");
+    }
+    LIVE_WORKERS.fetch_sub(n - started, Ordering::SeqCst);
+}
+
+/// Start a worker thread, reporting failure instead of panicking across the
+/// C ABI.
+fn spawn_worker() -> bool {
+    std::thread::Builder::new().spawn(worker_loop).is_ok()
 }
 
 /// Whether every live goroutine (including main) is blocked with nothing ready
@@ -440,7 +480,7 @@ fn worker_loop() {
     IS_WORKER.with(|w| w.set(true));
     loop {
         let id = {
-            let mut guard = SCHED.lock().unwrap();
+            let mut guard = sched_lock();
             let mut idle_since: Option<std::time::Instant> = None;
             let mut spun = false;
             loop {
@@ -503,13 +543,13 @@ fn worker_loop() {
                         }
                     }
                     SPINNING_WORKERS.fetch_sub(1, Ordering::SeqCst);
-                    guard = SCHED.lock().unwrap();
+                    guard = sched_lock();
                     continue;
                 }
                 IDLE_WORKERS.fetch_add(1, Ordering::SeqCst);
                 guard = WORK_CV
                     .wait_timeout(guard, Duration::from_millis(500))
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .0;
                 IDLE_WORKERS.fetch_sub(1, Ordering::SeqCst);
                 spun = false;
@@ -566,6 +606,23 @@ fn run_goroutine(id: usize) {
     // running state, so once the collector may proceed the saved chain is
     // authoritative again.
     let live = take_root_chain();
+    if let CoroutineResult::Yield(Suspend::Panicked) = result {
+        // The chain points into the abandoned stack; drop it before the stack.
+        drop(live);
+        with_sched(|sched| {
+            sched.goroutines.remove(&id);
+            sched.running.remove(&id);
+        });
+        // SAFETY: the stack holds only Raven frames, which own nothing that
+        // needs Drop, and runtime frames that at worst leak a small buffer
+        // (see `isolate_panic`). Resetting frees it without unwinding through
+        // `extern "C"` frames, which would abort.
+        unsafe { coro.force_reset() };
+        drop(coro);
+        raven_gc_exit_running();
+        CURRENT_GOROUTINE.with(|c| c.set(0));
+        return;
+    }
     with_sched(|sched| {
         if let Some(g) = sched.goroutines.get_mut(&id) {
             g.coro = Some(coro);
@@ -591,6 +648,7 @@ fn run_goroutine(id: usize) {
             CoroutineResult::Yield(Suspend::Finished) | CoroutineResult::Return(()) => {
                 sched.goroutines.remove(&id);
             }
+            CoroutineResult::Yield(Suspend::Panicked) => unreachable!(),
         }
     });
     raven_gc_exit_running();
@@ -654,7 +712,7 @@ fn park_current(me: usize) {
             raven_gc_exit_running();
         }
         {
-            let mut guard = SCHED.lock().unwrap();
+            let mut guard = sched_lock();
             // Committing main to block may complete a deadlock. A waker may also
             // have already cleared the block in the gap since registration, in
             // which case the predicate is false and main does not wait (no lost
@@ -666,7 +724,7 @@ fn park_current(me: usize) {
                     drop(guard);
                     deadlock_panic();
                 }
-                guard = MAIN_CV.wait(guard).unwrap();
+                guard = MAIN_CV.wait(guard).unwrap_or_else(|e| e.into_inner());
             }
         }
         if was_running {
@@ -683,7 +741,7 @@ fn park_current(me: usize) {
 /// it and nudge a worker, or signal main's condvar. A no-op if `id` was already
 /// woken, which keeps two counterparts from double-waking it.
 fn wake(id: usize) {
-    let mut guard = SCHED.lock().unwrap();
+    let mut guard = sched_lock();
     wake_locked(&mut guard.0, id);
 }
 
@@ -726,7 +784,7 @@ pub(crate) fn on_goroutine() -> bool {
 pub(crate) fn park_io(register: impl FnOnce(usize) -> bool) -> bool {
     let me = CURRENT_GOROUTINE.with(|c| c.get());
     {
-        let mut guard = SCHED.lock().unwrap();
+        let mut guard = sched_lock();
         if !register(me) {
             return false;
         }
@@ -742,13 +800,134 @@ pub(crate) fn wake_io_batch(ids: &[usize]) {
     if ids.is_empty() {
         return;
     }
-    let mut guard = SCHED.lock().unwrap();
+    let mut guard = sched_lock();
     for &id in ids {
         if guard.0.blocked.contains(&id) {
             guard.0.pending_wakers = guard.0.pending_wakers.saturating_sub(1);
         }
         wake_locked(&mut guard.0, id);
     }
+}
+
+// ----- panic guards -----
+
+/// What a panic guard knows: the wait group to release when its goroutine
+/// panics, and the panic message once it has.
+struct PanicGuard {
+    wait_group: i64,
+    message: Option<std::string::String>,
+}
+
+static PANIC_GUARDS: LazyLock<Mutex<(i64, HashMap<i64, PanicGuard>)>> =
+    LazyLock::new(|| Mutex::new((1, HashMap::new())));
+
+/// Create a panic guard that lowers wait group `wait_group` by one when the
+/// goroutine armed with it panics. Returns the guard id.
+#[no_mangle]
+pub extern "C" fn raven_panic_guard_new(wait_group: i64) -> i64 {
+    let mut guards = PANIC_GUARDS.lock().unwrap();
+    let id = guards.0;
+    guards.0 += 1;
+    guards.1.insert(
+        id,
+        PanicGuard {
+            wait_group,
+            message: None,
+        },
+    );
+    id
+}
+
+/// Arm guard `id` on the calling goroutine: a later Raven panic on it ends only
+/// this goroutine (see `isolate_panic`). A no-op on the main goroutine, which
+/// has no coroutine to drop.
+#[no_mangle]
+pub extern "C" fn raven_panic_guard_arm(id: i64) {
+    if !on_goroutine() {
+        return;
+    }
+    let me = CURRENT_GOROUTINE.with(|c| c.get());
+    with_sched(|sched| {
+        if let Some(g) = sched.goroutines.get_mut(&me) {
+            g.panic_guard = id;
+        }
+    });
+}
+
+/// Whether the goroutine guarded by `id` panicked.
+#[no_mangle]
+pub extern "C" fn raven_panic_guard_panicked(id: i64) -> bool {
+    PANIC_GUARDS
+        .lock()
+        .unwrap()
+        .1
+        .get(&id)
+        .is_some_and(|g| g.message.is_some())
+}
+
+/// The panic message recorded by guard `id`, or "".
+#[no_mangle]
+pub extern "C" fn raven_panic_guard_message(id: i64) -> *mut crate::object::String {
+    let msg = PANIC_GUARDS
+        .lock()
+        .unwrap()
+        .1
+        .get(&id)
+        .and_then(|g| g.message.clone())
+        .unwrap_or_default();
+    crate::object::raven_string_from_bytes(msg.as_ptr(), msg.len())
+}
+
+/// Release guard `id`.
+#[no_mangle]
+pub extern "C" fn raven_panic_guard_free(id: i64) {
+    PANIC_GUARDS.lock().unwrap().1.remove(&id);
+}
+
+/// End the current goroutine for a Raven panic with `msg` when it runs under a
+/// panic guard; returns only when it does not, so the caller exits the process
+/// as before.
+///
+/// The goroutine's open defers run first (so a `defer mu.unlock()` still
+/// releases its lock), then the message is recorded, the guard's wait group is
+/// released, and the coroutine suspends for good; the worker drops its stack
+/// without unwinding. A panic inside one of those defers skips the remaining
+/// defers and keeps the first message.
+///
+/// Sound because `raven_panic` is only called from compiled Raven code, which
+/// keeps no Rust values with destructors on the stack. The runtime frames that
+/// can sit between the guard and the panic are the coroutine entry (nothing to
+/// drop) and `raven_defer_run_frame`, whose popped frame `Vec` then leaks.
+/// Locks held by the dropped frames other than through `defer` stay held.
+#[inline(never)]
+pub(crate) fn isolate_panic(msg: &str) {
+    if !on_goroutine() {
+        return;
+    }
+    let me = CURRENT_GOROUTINE.with(|c| c.get());
+    let guard = with_sched(|sched| sched.goroutines.get(&me).map_or(0, |g| g.panic_guard));
+    if guard == 0 {
+        return;
+    }
+    // Copy the message before the defers run: it may live in a GC string that
+    // their allocations could collect.
+    let wait_group = {
+        let mut guards = PANIC_GUARDS.lock().unwrap();
+        match guards.1.get_mut(&guard) {
+            Some(g) if g.message.is_none() => {
+                g.message = Some(msg.to_string());
+                g.wait_group
+            }
+            Some(_) => 0,
+            None => return,
+        }
+    };
+    if wait_group != 0 {
+        crate::gc::run_all_defer_frames();
+        raven_waitgroup_add(wait_group, -1);
+    }
+    suspend_current(Suspend::Panicked);
+    unreachable!("a panicked goroutine was resumed");
 }
 
 /// Report an all-goroutines-blocked deadlock and exit, matching Go.
@@ -1135,11 +1314,18 @@ pub extern "C" fn raven_select_recv(set_id: i64) -> i64 {
                 for r in receivers {
                     wake(r);
                 }
-                SELECT_VALUE.with(|c| c.set(value));
+                set_select_value(value);
                 return index;
             }
         }
     }
+}
+
+/// Out of line because `raven_select_recv` loops across a park and may
+/// resume on another worker.
+#[inline(never)]
+fn set_select_value(value: i64) {
+    SELECT_VALUE.with(|c| c.set(value));
 }
 
 /// The value taken by the most recent `raven_select_recv` on this thread.
@@ -1180,7 +1366,7 @@ pub extern "C" fn raven_waitgroup_free(id: i64) {
 /// signal thread) and wake one receiver. A full channel drops the value, as a
 /// Go ticker drops ticks nobody read. `release` ends one pending waker.
 fn deliver(id: i64, value: i64, release: bool) {
-    let mut guard = SCHED.lock().unwrap();
+    let mut guard = sched_lock();
     let sched = &mut guard.0;
     if release {
         sched.pending_wakers = sched.pending_wakers.saturating_sub(1);
@@ -1243,12 +1429,17 @@ static TIMERS: LazyLock<Mutex<Timers>> = LazyLock::new(|| {
 static TIMER_CV: Condvar = Condvar::new();
 
 fn timer_loop() {
-    let mut timers = TIMERS.lock().unwrap();
+    let mut timers = timers_lock();
     loop {
         let now = std::time::Instant::now();
         match timers.heap.peek().map(|e| e.due) {
-            None => timers = TIMER_CV.wait(timers).unwrap(),
-            Some(due) if due > now => timers = TIMER_CV.wait_timeout(timers, due - now).unwrap().0,
+            None => timers = TIMER_CV.wait(timers).unwrap_or_else(|e| e.into_inner()),
+            Some(due) if due > now => {
+                timers = TIMER_CV
+                    .wait_timeout(timers, due - now)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
             Some(_) => {
                 let entry = timers.heap.pop().unwrap();
                 if let Some(period) = entry.period {
@@ -1263,7 +1454,7 @@ fn timer_loop() {
                 }
                 drop(timers);
                 deliver(entry.chan, 1, entry.period.is_none());
-                timers = TIMERS.lock().unwrap();
+                timers = timers_lock();
             }
         }
     }
@@ -1273,7 +1464,7 @@ fn add_timer(ms: i64, periodic: bool) -> i64 {
     let ms = ms.max(i64::from(periodic)) as u64;
     let chan = make_channel(1);
     with_sched(|sched| sched.pending_wakers += 1);
-    let mut timers = TIMERS.lock().unwrap();
+    let mut timers = timers_lock();
     if !timers.started {
         timers.started = true;
         std::thread::Builder::new()
@@ -1312,7 +1503,7 @@ pub extern "C" fn raven_timer_ticker(ms: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn raven_timer_stop(chan: i64) -> bool {
     let removed = {
-        let mut timers = TIMERS.lock().unwrap();
+        let mut timers = timers_lock();
         let before = timers.heap.len();
         timers.heap.retain(|e| e.chan != chan);
         before - timers.heap.len()
@@ -1488,6 +1679,38 @@ mod tests {
             }
         }
         raven_go_spawn(closure);
+    }
+
+    extern "C" fn panicking_body(env: *mut u8) {
+        let guard = unsafe { *(env as *const i64) };
+        raven_panic_guard_arm(guard);
+        let msg = "index out of bounds";
+        crate::raven_panic(msg.as_ptr(), msg.len());
+    }
+
+    #[test]
+    fn a_guarded_panic_ends_only_its_goroutine() {
+        isolated(|| {
+            for _ in 0..3 {
+                let wg = raven_waitgroup_new();
+                raven_waitgroup_add(wg, 1);
+                let guard = raven_panic_guard_new(wg);
+                spawn_with_env(panicking_body, &[guard]);
+                raven_waitgroup_wait(wg);
+                assert!(raven_panic_guard_panicked(guard));
+                let msg = raven_panic_guard_message(guard);
+                let len = crate::object::raven_string_len(msg) as usize;
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(crate::object::raven_string_bytes(msg), len)
+                };
+                assert_eq!(bytes, b"index out of bounds");
+                raven_panic_guard_free(guard);
+                raven_waitgroup_free(wg);
+            }
+            while with_sched(|s| s.goroutines.len()) > 1 {
+                std::thread::yield_now();
+            }
+        });
     }
 
     #[test]

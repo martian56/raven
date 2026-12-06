@@ -99,6 +99,18 @@ fn fs_clear_error() {
 
 /// Record the result of a fallible fs op: clear the last error on success,
 /// store the OS message on failure.
+/// Refuse data too large for a Raven String, so a huge read is an `Err`
+/// instead of a panic in the String constructor.
+fn fits_string(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+    if bytes.len() > object::string::MAX_STRING_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "data is too large for a string (limit is 1 GiB)",
+        ));
+    }
+    Ok(bytes)
+}
+
 fn fs_record<T>(r: io::Result<T>) -> Option<T> {
     match r {
         Ok(v) => {
@@ -568,7 +580,8 @@ pub extern "C" fn raven_dealloc(ptr: *mut u8, size: usize, align: usize) {
 ///
 /// Writes `raven panic: <msg>\n` to standard error and exits with
 /// status 101 (the same code Rust uses for unwinding panics that hit
-/// `abort`). Does not unwind.
+/// `abort`). Does not unwind. A goroutine running under a panic guard
+/// (`std.sync.catch_panic`) ends alone instead; see `sched::isolate_panic`.
 ///
 /// # Safety
 ///
@@ -583,6 +596,7 @@ pub extern "C" fn raven_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
         let bytes = unsafe { slice::from_raw_parts(msg_ptr, msg_len) };
         std::str::from_utf8(bytes).unwrap_or("<invalid utf-8>")
     };
+    sched::isolate_panic(msg);
     let stderr = io::stderr();
     let mut handle = stderr.lock();
     // Best-effort write; we are about to exit either way.
@@ -590,6 +604,49 @@ pub extern "C" fn raven_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
     let _ = handle.flush();
     process::exit(101);
 }
+
+/// Raise a Raven panic from inside the runtime.
+#[cold]
+pub(crate) fn fatal(msg: &str) -> ! {
+    raven_panic(msg.as_ptr(), msg.len())
+}
+
+/// Run `body` in a child copy of the test binary and assert it raised a Raven
+/// panic whose message contains `msg`. A Raven panic exits the process, so it
+/// cannot be caught in place. `test` is the calling test's full path.
+#[cfg(test)]
+pub(crate) fn expect_raven_panic(test: &str, msg: &str, body: impl FnOnce()) {
+    const CHILD: &str = "RAVEN_PANIC_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        body();
+        process::exit(0);
+    }
+    let test = test.split_once("::").map_or(test, |(_, rest)| rest);
+    let out = process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stderr = std::string::String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(101), "stderr: {stderr}");
+    assert!(stderr.contains(msg), "stderr: {stderr}");
+}
+
+#[cfg(test)]
+macro_rules! raven_panic_test {
+    ($name:ident, $msg:expr, $body:block) => {
+        #[test]
+        fn $name() {
+            $crate::expect_raven_panic(
+                concat!(module_path!(), "::", stringify!($name)),
+                $msg,
+                || $body,
+            );
+        }
+    };
+}
+#[cfg(test)]
+pub(crate) use raven_panic_test;
 
 /// Write a byte slice to standard output without a trailing newline.
 ///
@@ -1174,6 +1231,7 @@ pub extern "C" fn raven_fs_read(path: *const object::String) -> *mut object::Str
         env_name(path)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path is not valid UTF-8"))
             .and_then(std::fs::read)
+            .and_then(fits_string)
     });
     let value = fs_record(contents).unwrap_or_default();
     object::raven_string_from_bytes(value.as_ptr(), value.len())
@@ -1835,6 +1893,37 @@ pub extern "C" fn raven_net_set_write_timeout_ms(stream_id: i64, ms: i64) {
         }
         Err(_) => net_set_error("unknown socket id".to_string()),
     }
+}
+
+fn net_addr_string(result: io::Result<std::net::SocketAddr>) -> *mut object::String {
+    match result {
+        Ok(addr) => {
+            net_clear_error();
+            let text = addr.to_string();
+            object::raven_string_from_bytes(text.as_ptr(), text.len())
+        }
+        Err(e) => {
+            net_set_error(e.to_string());
+            object::raven_string_from_bytes(std::ptr::null(), 0)
+        }
+    }
+}
+
+/// The local address of the listener or stream `id` as "host:port" (an IPv6
+/// host is bracketed). On failure sets the last error and returns "".
+#[no_mangle]
+pub extern "C" fn raven_net_local_addr(id: i64) -> *mut object::String {
+    net_addr_string(net_get(id).and_then(|sock| match sock {
+        Socket::Listener(l) => l.io.local_addr(),
+        Socket::Stream(s) => s.io.local_addr(),
+    }))
+}
+
+/// The remote address of the stream `id` as "host:port". On failure sets the
+/// last error and returns "".
+#[no_mangle]
+pub extern "C" fn raven_net_peer_addr(id: i64) -> *mut object::String {
+    net_addr_string(net_get_stream(id).and_then(|s| s.io.peer_addr()))
 }
 
 /// Resolve `host` to its IP addresses, newline-joined. On failure stores
@@ -2970,8 +3059,9 @@ pub extern "C" fn raven_process_close_stdin(id: i64) -> i64 {
             None => return 0,
         }
     };
-    // Dropping the ChildStdin closes the pipe.
-    *handle.lock().unwrap() = None;
+    // Dropping the ChildStdin closes the pipe. A writer blocked on a full
+    // pipe holds the lock, so wait for it outside the collector's running set.
+    crate::gc::blocking(|| *handle.lock().unwrap_or_else(|e| e.into_inner()) = None);
     1
 }
 
@@ -3412,7 +3502,7 @@ pub extern "C" fn raven_file_read_line(id: i64) -> *mut object::String {
         FileHandle::Read(r) => {
             let mut buf = Vec::new();
             r.read_until(b'\n', &mut buf)?;
-            Ok(buf)
+            fits_string(buf)
         }
         FileHandle::Write(_) => Err(not_readable()),
     })
@@ -3618,6 +3708,38 @@ mod tests {
             Some(Socket::Listener(l)) => l.io.local_addr().unwrap().port(),
             _ => panic!("listener not registered"),
         }
+    }
+
+    fn rv_str(s: *mut object::String) -> std::string::String {
+        let ptr = object::raven_string_bytes(s);
+        let len = object::raven_string_len(s) as usize;
+        if len == 0 {
+            return std::string::String::new();
+        }
+        std::string::String::from_utf8_lossy(unsafe { slice::from_raw_parts(ptr, len) })
+            .into_owned()
+    }
+
+    #[test]
+    fn local_and_peer_addr_report_the_bound_ports() {
+        let lid = raven_net_listen(rv_string("127.0.0.1:0"));
+        assert!(lid > 0, "listen failed");
+        let port = listener_port(lid);
+        assert_eq!(
+            rv_str(raven_net_local_addr(lid)),
+            format!("127.0.0.1:{port}")
+        );
+        let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let sid = raven_net_accept(lid);
+        assert!(sid > 0);
+        assert_eq!(
+            rv_str(raven_net_peer_addr(sid)),
+            client.local_addr().unwrap().to_string()
+        );
+        assert_eq!(rv_str(raven_net_peer_addr(lid)), "");
+        raven_net_close(sid);
+        raven_net_close(lid);
+        assert_eq!(rv_str(raven_net_local_addr(lid)), "");
     }
 
     #[test]

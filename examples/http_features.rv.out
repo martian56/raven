@@ -1,0 +1,25 @@
+create: 201 Created {"name":"ada","age":36} api=yes
+bad json: 400 Bad Request
+bad request: 400 Bad Request age must not be negative
+server error: 500 Internal Server Error
+router: item 42 seen 42
+use_at skips /apis: -
+wrap denied: 403 Forbidden, allowed: dashboard
+preflight: 204 No Content origin=https://ok.example headers=content-type vary=Origin
+cors simple: https://ok.example, other origin: -
+query: tags=a,b c limit=5 q=none raw=tag=a&tag=b%20c&limit=5
+form: Ada L hi!
+ip: 127.0.0.1
+all: any Put / any Get
+status builder: 418 Client Error short and stout x-a=1, 2
+redirect: 301 Moved Permanently /new
+too many: 429 Too Many Requests
+not found: 404 Not Found "no route for /missing/page"
+root index: <h1>home</h1>
+dir index: <h1>docs</h1>
+png: image/png cache=public, max-age=60
+wasm: application/wasm
+head: 200 OK length=13 body=0
+last-modified ends in GMT: true
+if-modified-since: 304 Not Modified
+done

@@ -206,6 +206,9 @@ pub enum LockError {
     ConflictingVersions {
         source: String,
         versions: Vec<String>,
+        /// Who asks for each version, parallel to `versions` (`rv.toml` or a
+        /// `source@version`); empty when not known.
+        required_by: Vec<Vec<String>>,
     },
 }
 
@@ -248,12 +251,28 @@ impl fmt::Display for LockError {
                  hint: if the cached copy is damaged, run `rvpm cache clean {source}` and retry; \
                  if the upstream ref was moved on purpose, run `rvpm update {source}`",
             ),
-            LockError::ConflictingVersions { source, versions } => write!(
-                f,
-                "dependency '{}' is required at conflicting versions ({}); a single version must be selected per package",
+            LockError::ConflictingVersions {
                 source,
-                versions.join(", ")
-            ),
+                versions,
+                required_by,
+            } => {
+                let listed: Vec<String> = versions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| match required_by.get(i) {
+                        Some(who) if !who.is_empty() => {
+                            format!("{} (required by {})", v, who.join(", "))
+                        }
+                        _ => v.clone(),
+                    })
+                    .collect();
+                write!(
+                    f,
+                    "dependency '{}' is required at conflicting versions: {}; a single version must be selected per package",
+                    source,
+                    listed.join("; ")
+                )
+            }
         }
     }
 }
@@ -404,8 +423,13 @@ pub fn resolve_and_lock_pinned_in(
     let mut seen: BTreeMap<(String, String), LockedPackage> = BTreeMap::new();
     let mut queued: BTreeSet<(String, String)> = BTreeSet::new();
     let mut wave: Vec<(String, String)> = Vec::new();
+    let mut requirers: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for dep in &manifest.dependencies {
         let key = (dep.path.clone(), resolved_ref(dep)?);
+        requirers
+            .entry(key.clone())
+            .or_default()
+            .insert("rv.toml".to_string());
         if queued.insert(key.clone()) {
             wave.push(key);
         }
@@ -425,8 +449,13 @@ pub fn resolve_and_lock_pinned_in(
         for result in results {
             let (package, sub_deps) = result?;
             let key = (package.source.clone(), package.version.clone());
+            let requirer = format!("{}@{}", package.source, package.version);
             seen.insert(key, package);
             for dep in sub_deps {
+                requirers
+                    .entry(dep.clone())
+                    .or_default()
+                    .insert(requirer.clone());
                 if !seen.contains_key(&dep) && queued.insert(dep.clone()) {
                     wave.push(dep);
                 }
@@ -437,7 +466,23 @@ pub fn resolve_and_lock_pinned_in(
     let mut packages: Vec<LockedPackage> = seen.into_values().collect();
     sort_packages(&mut packages);
     if let Some((source, versions)) = conflicting_versions(&packages) {
-        return Err(LockError::ConflictingVersions { source, versions });
+        let required_by = versions
+            .iter()
+            .map(|v| {
+                requirers
+                    .iter()
+                    .filter(|((s, ver), _)| s.eq_ignore_ascii_case(&source) && ver == v)
+                    .flat_map(|(_, who)| who.iter().cloned())
+                    .collect::<BTreeSet<String>>()
+                    .into_iter()
+                    .collect()
+            })
+            .collect();
+        return Err(LockError::ConflictingVersions {
+            source,
+            versions,
+            required_by,
+        });
     }
     Ok(LockFile {
         version: LOCK_VERSION,
@@ -639,7 +684,11 @@ pub fn validate_lock(lock: &LockFile) -> Result<(), LockError> {
 /// [`LockError::HashMismatch`] naming the package.
 pub fn validate_lock_in(lock: &LockFile, cache_root: &Path) -> Result<(), LockError> {
     if let Some((source, versions)) = conflicting_versions(&lock.packages) {
-        return Err(LockError::ConflictingVersions { source, versions });
+        return Err(LockError::ConflictingVersions {
+            source,
+            versions,
+            required_by: Vec::new(),
+        });
     }
     let results = par_map(lock.packages.clone(), |entry| {
         verify_entry(cache_root, &entry)
@@ -672,7 +721,11 @@ pub fn check_lock_in(
     cache_root: &Path,
 ) -> Result<LockCheck, LockError> {
     if let Some((source, versions)) = conflicting_versions(&lock.packages) {
-        return Err(LockError::ConflictingVersions { source, versions });
+        return Err(LockError::ConflictingVersions {
+            source,
+            versions,
+            required_by: Vec::new(),
+        });
     }
     let index: BTreeMap<(String, String), &LockedPackage> = lock
         .packages
@@ -1522,9 +1575,21 @@ mod tests {
         ]);
         let err = resolve_and_lock_in(&manifest, &cache.root).unwrap_err();
         match err {
-            LockError::ConflictingVersions { source, versions } => {
+            err @ LockError::ConflictingVersions { .. } => {
+                let text = err.to_string();
+                let LockError::ConflictingVersions {
+                    source, versions, ..
+                } = err
+                else {
+                    unreachable!()
+                };
                 assert_eq!(source, "github.com/acme/shared");
                 assert_eq!(versions, vec!["v1.0.0".to_string(), "v2.0.0".to_string()]);
+                assert!(
+                    text.contains("v1.0.0 (required by github.com/acme/a@v1.0.0)")
+                        && text.contains("v2.0.0 (required by github.com/acme/b@v1.0.0)"),
+                    "{text}"
+                );
             }
             other => panic!("expected ConflictingVersions, got {:?}", other),
         }

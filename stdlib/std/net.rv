@@ -27,6 +27,8 @@ extern "C" {
     fun raven_net_close(stream_id: int)
     fun raven_net_set_read_timeout_ms(stream_id: int, ms: int)
     fun raven_net_set_write_timeout_ms(stream_id: int, ms: int)
+    fun raven_net_local_addr(id: int) -> str
+    fun raven_net_peer_addr(id: int) -> str
     fun raven_dns_lookup(host: str) -> str
     fun raven_net_reachable(addr: str) -> bool
 }
@@ -74,10 +76,25 @@ impl TcpListener {
         return Ok(TcpStream(id: id))
     }
 
-    // Close the listener, releasing the bound port so it can be reused.
+    // The bound address as "host:port", with the real port when bound to
+    // port 0. An IPv6 host is bracketed, as in "[::1]:8080".
+    fun local_addr(self) -> Result[str, Error] = _addr_result(
+        raven_net_local_addr(self.id),
+        "local_addr",
+    )
+
+    // Close the listener, releasing the bound port so it can be reused. An
+    // accept blocked on it returns an Err.
     fun close(self) {
         raven_net_close(self.id)
     }
+}
+
+fun _addr_result(addr: str, ctx: str) -> Result[str, Error] {
+    if addr.length() == 0 {
+        return Err(net_error(ctx))
+    }
+    return Ok(addr)
 }
 
 impl TcpStream {
@@ -124,6 +141,18 @@ impl TcpStream {
     fun set_write_timeout_ms(self, ms: int) {
         raven_net_set_write_timeout_ms(self.id, ms)
     }
+
+    // This end's address as "host:port".
+    fun local_addr(self) -> Result[str, Error] = _addr_result(
+        raven_net_local_addr(self.id),
+        "local_addr",
+    )
+
+    // The remote end's address as "host:port".
+    fun peer_addr(self) -> Result[str, Error] = _addr_result(
+        raven_net_peer_addr(self.id),
+        "peer_addr",
+    )
 
     // Close the stream, releasing the runtime-side socket.
     fun close(self) {

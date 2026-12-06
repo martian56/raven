@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use raven::exit_status::{crash_description, exit_byte};
 use raven::format::format_source_with_opts;
 use raven::lock::{self, LOCK_FILE_NAME};
 use raven::manifest::init::{init_project, name_from_dir, InitError, ProjectKind};
@@ -55,6 +56,17 @@ fn dispatch() -> ExitCode {
         }
     }
     match args.first().map(String::as_str) {
+        Some("help") if args.len() > 1 => match command_usage(&args[1]) {
+            Some(usage) => {
+                println!("{}", usage);
+                ExitCode::SUCCESS
+            }
+            None => {
+                eprintln!("rvpm: unknown subcommand '{}'", args[1]);
+                eprintln!("Run 'rvpm help' for usage.");
+                ExitCode::from(2)
+            }
+        },
         None | Some("help") | Some("--help") | Some("-h") => {
             print_usage();
             ExitCode::SUCCESS
@@ -65,7 +77,7 @@ fn dispatch() -> ExitCode {
         }
         Some("init") => {
             let result = reject_extra_args(&args[1..], "init", &["--help", "-h", "--lib"], 1)
-                .and_then(|()| cmd_init(&args[1..]).map_err(|e| e.to_string()));
+                .and_then(|()| cmd_init(&args[1..]));
             match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
@@ -96,6 +108,7 @@ fn dispatch() -> ExitCode {
             }
         },
         Some("add") => run(cmd_add(&args[1..])),
+        Some("remove") => run(cmd_remove(&args[1..])),
         Some("install") => run(cmd_install(&args[1..])),
         Some("update") => run(cmd_update(&args[1..])),
         Some("build") => run(cmd_build(&args[1..])),
@@ -115,17 +128,17 @@ fn dispatch() -> ExitCode {
         Some(other) => {
             eprintln!("rvpm: unknown subcommand '{}'", other);
             eprintln!("Run 'rvpm help' for usage.");
-            ExitCode::from(1)
+            ExitCode::from(2)
         }
     }
 }
 
-fn cmd_init(args: &[String]) -> Result<(), InitError> {
+fn cmd_init(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{}", init_usage());
         return Ok(());
     }
-    let cwd = std::env::current_dir().map_err(InitError::Io)?;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let kind = if args.iter().any(|a| a == "--lib") {
         ProjectKind::Lib
     } else {
@@ -134,10 +147,20 @@ fn cmd_init(args: &[String]) -> Result<(), InitError> {
     // The name is the first non-flag argument; default to the directory name.
     let name = match args.iter().find(|a| !a.starts_with('-')) {
         Some(n) => n.clone(),
-        None => name_from_dir(&cwd),
+        None => {
+            let name = name_from_dir(&cwd);
+            if !raven::manifest::is_valid_package_name(&name) {
+                return Err(format!(
+                    "{}\nhint: the name comes from the directory name; pass one explicitly, for example `rvpm init {}`",
+                    InitError::InvalidName(name.clone()),
+                    suggested_name(&name)
+                ));
+            }
+            name
+        }
     };
     let dir = PathBuf::from(".");
-    init_project(&dir, &name, kind)?;
+    init_project(&dir, &name, kind).map_err(|e| e.to_string())?;
     let label = match kind {
         ProjectKind::App => "package",
         ProjectKind::Lib => "library",
@@ -150,6 +173,24 @@ fn cmd_init(args: &[String]) -> Result<(), InitError> {
         ProjectKind::Lib => println!("  lib.rv"),
     }
     Ok(())
+}
+
+/// A valid package name close to `name`: other characters become `_`.
+fn suggested_name(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if out.is_empty() || out.starts_with('-') {
+        out.insert_str(0, "app");
+    }
+    out
 }
 
 /// Scaffold a new package in a fresh `<name>/` directory (vs `init`, which
@@ -301,35 +342,35 @@ fn cache_list() -> Result<(), String> {
     Ok(())
 }
 
-/// Remove the whole cache, or every cached version of one package given as a
-/// `github.com/<user>/<repo>` argument.
+/// Remove the whole cache, every cached version of one package
+/// (`github.com/<user>/<repo>`), or one version (`github.com/<user>/<repo>@<v>`).
 fn cache_clean(args: &[String]) -> Result<(), String> {
+    reject_extra_args(args, "cache clean", &[], 1)?;
     let root = pkg::cache_root();
-    match args.iter().find(|a| !a.starts_with('-')) {
+    match args.first() {
         Some(spec) => {
-            let gh = GithubPath::parse(spec)
-                .ok_or_else(|| format!("'{}' is not a 'github.com/<user>/<repo>' path", spec))?;
+            let (path, version) = match spec.rsplit_once('@') {
+                Some((p, v)) => (p, Some(v)),
+                None => (spec.as_str(), None),
+            };
+            let gh = GithubPath::parse(path)
+                .filter(|gh| gh.subpath.is_empty())
+                .ok_or_else(|| format!("'{}' is not a 'github.com/<user>/<repo>' path", path))?;
+            if let Some(v) = version {
+                if !pkg::is_safe_ref(v) {
+                    return Err(format!("'{}' is not a valid git tag or branch name", v));
+                }
+            }
             let user_dir = root.join(&gh.host).join(&gh.user);
             if !user_dir.exists() {
                 println!("nothing cached for {}", spec);
                 return Ok(());
             }
-            let prefix = format!("{}@", gh.repo);
             let mut removed = 0;
             for name in dir_names(&user_dir)? {
-                if name == gh.repo || name.starts_with(&prefix) {
+                if cache_entry_matches(&name, &gh.repo, version) {
                     std::fs::remove_dir_all(user_dir.join(&name)).map_err(|e| e.to_string())?;
                     removed += 1;
-                }
-            }
-            // Remove the tree-hash sidecar files (`<repo>@<version>.rvpm-hash`)
-            // that sit beside the version directories.
-            for entry in std::fs::read_dir(&user_dir).map_err(|e| e.to_string())? {
-                let entry = entry.map_err(|e| e.to_string())?;
-                if let Some(name) = entry.file_name().to_str() {
-                    if name.ends_with(".rvpm-hash") && name.starts_with(&prefix) {
-                        let _ = std::fs::remove_file(entry.path());
-                    }
                 }
             }
             println!("removed {} cached version(s) of {}", removed, spec);
@@ -343,6 +384,24 @@ fn cache_clean(args: &[String]) -> Result<(), String> {
             std::fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
             println!("removed the package cache ({})", root.display());
             Ok(())
+        }
+    }
+}
+
+/// Whether the cache directory `name` holds `repo` (at `version`, when given).
+/// Entries are `<repo>@<version>` or `<repo>@<version>~<commit>`.
+fn cache_entry_matches(name: &str, repo: &str, version: Option<&str>) -> bool {
+    let Some(rest) = name.strip_prefix(repo).and_then(|r| r.strip_prefix('@')) else {
+        return false;
+    };
+    match version {
+        None => true,
+        Some(v) => {
+            let encoded = pkg::encode_cache_version(v);
+            rest == encoded
+                || rest
+                    .strip_prefix(encoded.as_str())
+                    .is_some_and(|r| r.starts_with('~'))
         }
     }
 }
@@ -396,11 +455,11 @@ fn cmd_lock(args: &[String]) -> Result<(), String> {
         println!("{}", lock_usage());
         return Ok(());
     }
-    reject_extra_args(args, "lock", &["--help", "-h", "--locked"], 0)?;
-    ops::set_locked(args.iter().any(|a| a == "--locked"));
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let (project, args) = package_dir(args)?;
+    reject_extra_args(&args, "lock", &["--help", "-h", "--locked"], 0)?;
+    take_locked_flag(&args);
     let (outcome, report) =
-        with_fetch_progress(|| ops::install(&cwd)).map_err(|e| e.to_string())?;
+        with_fetch_progress(|| ops::install(&project)).map_err(|e| e.to_string())?;
     match outcome {
         ops::InstallOutcome::Validated => {
             println!("rv.lock is up to date and verified");
@@ -443,6 +502,16 @@ fn run(result: Result<Vec<String>, String>) -> ExitCode {
 /// as it is fetched (downloaded or served from cache) and a one-line summary
 /// afterward. Used by the commands that resolve or validate dependencies.
 fn with_fetch_progress<T>(f: impl FnOnce() -> T) -> T {
+    fetch_progress(false, f)
+}
+
+/// Like [`with_fetch_progress`], but silent unless something is downloaded,
+/// so `rvpm run` does not wrap the program's output in cache lines.
+fn with_quiet_fetch_progress<T>(f: impl FnOnce() -> T) -> T {
+    fetch_progress(true, f)
+}
+
+fn fetch_progress<T>(quiet: bool, f: impl FnOnce() -> T) -> T {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
@@ -460,6 +529,9 @@ fn with_fetch_progress<T>(f: impl FnOnce() -> T) -> T {
             *l.lock().unwrap() = Some(Instant::now());
             let status = if was_cached {
                 c.fetch_add(1, Ordering::Relaxed);
+                if quiet {
+                    return;
+                }
                 "cached"
             } else {
                 d.fetch_add(1, Ordering::Relaxed);
@@ -476,7 +548,7 @@ fn with_fetch_progress<T>(f: impl FnOnce() -> T) -> T {
 
     let dn = downloaded.load(Ordering::Relaxed);
     let cn = cached.load(Ordering::Relaxed);
-    if dn + cn > 0 {
+    if dn > 0 || (!quiet && cn > 0) {
         let secs = last
             .lock()
             .unwrap()
@@ -490,10 +562,47 @@ fn with_fetch_progress<T>(f: impl FnOnce() -> T) -> T {
     result
 }
 
+/// Split `-p/--package <name>` out of `args` and find the package a command
+/// acts on the way build, run, and test do: the selected or enclosing
+/// workspace member, or the nearest `rv.toml` above the current directory.
+fn package_dir(args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+    let mut rest = Vec::new();
+    let mut requested: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let name = if a == "-p" || a == "--package" {
+            i += 1;
+            Some(
+                args.get(i)
+                    .cloned()
+                    .ok_or_else(|| "-p/--package requires a package name".to_string())?,
+            )
+        } else {
+            a.strip_prefix("--package=").map(str::to_string)
+        };
+        match name {
+            Some(n) if n.is_empty() => return Err("--package requires a package name".to_string()),
+            Some(n) => {
+                if requested.replace(n).is_some() {
+                    return Err("a package may be selected only once".to_string());
+                }
+            }
+            None => rest.push(args[i].clone()),
+        }
+        i += 1;
+    }
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let dir = workspace::resolve_package(&cwd, requested.as_deref()).map_err(|e| e.to_string())?;
+    Ok((dir, rest))
+}
+
 fn cmd_add(args: &[String]) -> Result<Vec<String>, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return Ok(vec![add_usage()]);
     }
+    let (project, args) = package_dir(args)?;
+    let args = &args[..];
     reject_extra_args(args, "add", &["--help", "-h"], 1)?;
     let spec = args
         .first()
@@ -502,9 +611,22 @@ fn cmd_add(args: &[String]) -> Result<Vec<String>, String> {
         Some((p, v)) => (p, Some(v)),
         None => (spec.as_str(), None),
     };
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let report =
-        with_fetch_progress(|| ops::add(&cwd, path, version)).map_err(|e| e.to_string())?;
+        with_fetch_progress(|| ops::add(&project, path, version)).map_err(|e| e.to_string())?;
+    Ok(report.outcome_lines)
+}
+
+/// Remove a dependency from rv.toml and drop what only it needed from rv.lock.
+fn cmd_remove(args: &[String]) -> Result<Vec<String>, String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return Ok(vec![remove_usage()]);
+    }
+    let (project, args) = package_dir(args)?;
+    reject_extra_args(&args, "remove", &[], 1)?;
+    let spec = args
+        .first()
+        .ok_or_else(|| format!("remove needs a package argument\n{}", remove_usage()))?;
+    let report = with_fetch_progress(|| ops::remove(&project, spec)).map_err(|e| e.to_string())?;
     Ok(report.outcome_lines)
 }
 
@@ -551,11 +673,11 @@ fn cmd_install(args: &[String]) -> Result<Vec<String>, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return Ok(vec![install_usage()]);
     }
-    reject_extra_args(args, "install", &["--help", "-h", "--locked"], 0)?;
-    take_locked_flag(args);
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let (project, args) = package_dir(args)?;
+    reject_extra_args(&args, "install", &["--help", "-h", "--locked"], 0)?;
+    take_locked_flag(&args);
     let (_outcome, report) =
-        with_fetch_progress(|| ops::install(&cwd)).map_err(|e| e.to_string())?;
+        with_fetch_progress(|| ops::install(&project)).map_err(|e| e.to_string())?;
     Ok(report.outcome_lines)
 }
 
@@ -564,10 +686,11 @@ fn cmd_update(args: &[String]) -> Result<Vec<String>, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return Ok(vec![update_usage()]);
     }
-    reject_extra_args(args, "update", &["--help", "-h"], 1)?;
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let (project, args) = package_dir(args)?;
+    reject_extra_args(&args, "update", &["--help", "-h"], 1)?;
     let package = args.first().map(String::as_str);
-    let report = with_fetch_progress(|| ops::update(&cwd, package)).map_err(|e| e.to_string())?;
+    let report =
+        with_fetch_progress(|| ops::update(&project, package)).map_err(|e| e.to_string())?;
     Ok(report.outcome_lines)
 }
 
@@ -605,6 +728,8 @@ fn cmd_dist(args: &[String]) -> Result<Vec<String>, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return Ok(vec![dist_usage()]);
     }
+    let (project, args) = package_dir(args)?;
+    let args = &args[..];
     let mut opts = ops::dist::DistOptions::default();
     let mut i = 0;
     while i < args.len() {
@@ -645,8 +770,8 @@ fn cmd_dist(args: &[String]) -> Result<Vec<String>, String> {
         }
         i += 1;
     }
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let report = with_fetch_progress(|| ops::dist::dist(&cwd, opts)).map_err(|e| e.to_string())?;
+    let report =
+        with_fetch_progress(|| ops::dist::dist(&project, opts)).map_err(|e| e.to_string())?;
     Ok(report.outcome_lines)
 }
 
@@ -744,10 +869,12 @@ fn cmd_run(args: &[String]) -> ExitCode {
             }
             (project, program_args)
         };
-    match with_fetch_progress(|| ops::run_package(&project, &prog_args)) {
-        Ok(code) => {
-            let code: u8 = code.try_into().unwrap_or(1);
-            ExitCode::from(code)
+    match with_quiet_fetch_progress(|| ops::run_package(&project, &prog_args)) {
+        Ok(status) => {
+            if let Some(msg) = crash_description(&status) {
+                eprintln!("rvpm: the program crashed: {msg}");
+            }
+            ExitCode::from(exit_byte(&status))
         }
         Err(e) => {
             eprintln!("rvpm: {}", e);
@@ -766,10 +893,30 @@ fn cmd_test(args: &[String]) -> ExitCode {
     let owned = take_locked_flag(args);
     let args = &owned[..];
     let mut filter: Option<String> = None;
+    let mut opts = ops::TestOptions::default();
     let mut rest: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
+        if a == "--nocapture" {
+            opts.nocapture = true;
+            i += 1;
+            continue;
+        }
+        if a == "--timeout" {
+            let secs = args.get(i + 1).and_then(|v| v.parse::<f64>().ok());
+            match secs {
+                Some(secs) if secs > 0.0 && secs.is_finite() => {
+                    opts.timeout = std::time::Duration::from_secs_f64(secs);
+                }
+                _ => {
+                    eprintln!("rvpm: --timeout needs a positive number of seconds");
+                    return ExitCode::from(1);
+                }
+            }
+            i += 2;
+            continue;
+        }
         if a == "-p" || a == "--package" {
             rest.push(a.clone());
             if let Some(v) = args.get(i + 1) {
@@ -786,7 +933,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
         i += 1;
     }
     let args = &rest[..];
-    let filter = filter.as_deref();
+    opts.filter = filter;
     let selection = match parse_package_selection(args, "test", true) {
         Ok(selection) => selection,
         Err(e) => {
@@ -816,7 +963,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
         let mut failed = 0usize;
         for member in workspace.members() {
             println!("package {}", member.name);
-            match ops::test(&member.root, filter) {
+            match ops::test(&member.root, &opts) {
                 Ok(report) => {
                     failed += report.failed;
                     for line in report.outcome_lines {
@@ -842,7 +989,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match ops::test(&project, filter) {
+    match ops::test(&project, &opts) {
         Ok(report) => {
             for line in &report.outcome_lines {
                 println!("{}", line);
@@ -942,9 +1089,9 @@ fn cmd_doc(args: &[String]) -> Result<Vec<String>, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return Ok(vec![doc_usage()]);
     }
-    reject_extra_args(args, "doc", &["--help", "-h"], 0)?;
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let report = raven::doc::generate(&cwd).map_err(|e| e.to_string())?;
+    let (project, args) = package_dir(args)?;
+    reject_extra_args(&args, "doc", &["--help", "-h"], 0)?;
+    let report = raven::doc::generate(&project).map_err(|e| e.to_string())?;
     Ok(report.outcome_lines)
 }
 
@@ -958,15 +1105,43 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
         println!("{}", fmt_usage());
         return ExitCode::SUCCESS;
     }
-    if let Err(e) = reject_unknown_options(args, "fmt", &["--help", "-h", "--check"]) {
+    if let Err(e) = reject_unknown_options(
+        args,
+        "fmt",
+        &[
+            "--help",
+            "-h",
+            "--check",
+            "--write",
+            "-w",
+            "-p",
+            "--package",
+        ],
+    ) {
         eprintln!("rvpm: {}", e);
         return ExitCode::from(1);
     }
     let check = args.iter().any(|a| a == "--check");
-    let paths: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    if check && args.iter().any(|a| a == "--write" || a == "-w") {
+        eprintln!("rvpm: --write and --check cannot be combined");
+        return ExitCode::from(1);
+    }
+    let selects_package = args.iter().any(|a| a == "-p" || a == "--package");
+    let (project, rest) = match package_dir(args) {
+        Ok((dir, rest)) => (Some(dir), rest),
+        Err(e) if selects_package => {
+            eprintln!("rvpm: {}", e);
+            return ExitCode::from(1);
+        }
+        // Explicit paths can be formatted outside any package.
+        Err(_) => (None, args.to_vec()),
+    };
+    let paths: Vec<&String> = rest.iter().filter(|a| !a.starts_with('-')).collect();
 
     let files = if paths.is_empty() {
-        match collect_package_rv_files() {
+        // Outside any package, format the current directory.
+        let root = project.as_deref().unwrap_or(Path::new("."));
+        match collect_package_rv_files(root) {
             Ok(f) => f,
             Err(e) => {
                 eprintln!("rvpm: {}", e);
@@ -999,9 +1174,14 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
 
     // Honor `[fmt].indent_width` and `[fmt].wrap_width` from the project
     // manifest when there is one; fall back to the defaults outside a project.
-    let (indent_width, wrap_width) = Manifest::load("rv.toml")
+    let (indent_width, wrap_width) = project
+        .as_ref()
+        .and_then(|p| Manifest::load(p.join("rv.toml")).ok())
         .map(|m| (m.fmt.indent_width, m.fmt.wrap_width))
-        .unwrap_or((4, raven::format::DEFAULT_WRAP_WIDTH));
+        .unwrap_or((
+            raven::manifest::DEFAULT_INDENT_WIDTH,
+            raven::format::DEFAULT_WRAP_WIDTH,
+        ));
 
     let mut changed: Vec<PathBuf> = Vec::new();
     let mut errored = false;
@@ -1060,15 +1240,13 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Recursively collect `.rv` files under `dir`, sorted for deterministic
-/// output.
-/// Collect the `.rv` files to format by default: every `.rv` under the current
-/// directory, skipping the build output and hidden or VCS directories. This
-/// covers an application (`src/main.rv`) and a library (`lib.rv` at the root)
-/// alike, plus any test and example sources.
-fn collect_package_rv_files() -> Result<Vec<PathBuf>, String> {
+/// Collect the `.rv` files to format by default: every `.rv` under the package
+/// root, skipping the build output and hidden or VCS directories. This covers
+/// an application (`src/main.rv`) and a library (`lib.rv` at the root) alike,
+/// plus any test and example sources.
+fn collect_package_rv_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
-    collect_rv_excluding(Path::new("."), &mut out)?;
+    collect_rv_excluding(root, &mut out)?;
     out.sort();
     Ok(out)
 }
@@ -1133,7 +1311,7 @@ fn fetch_usage() -> String {
 }
 
 fn lock_usage() -> String {
-    "Usage: rvpm lock [--locked]".to_string()
+    "Usage: rvpm lock [--locked] [-p <package>]".to_string()
 }
 
 fn new_usage() -> String {
@@ -1141,11 +1319,11 @@ fn new_usage() -> String {
 }
 
 fn cache_usage() -> String {
-    "Usage: rvpm cache <dir | list | clean [github.com/<user>/<repo>]>".to_string()
+    "Usage: rvpm cache <dir | list | clean [github.com/<user>/<repo>[@<version>]]>".to_string()
 }
 
 fn fmt_usage() -> String {
-    "Usage: rvpm fmt [--check] [paths...]".to_string()
+    "Usage: rvpm fmt [--check | --write] [-p <package>] [paths...]".to_string()
 }
 
 fn build_usage() -> String {
@@ -1154,7 +1332,7 @@ fn build_usage() -> String {
 
 fn dist_usage() -> String {
     [
-        "Usage: rvpm dist [--target <t1,t2>] [--out-dir <dir>]",
+        "Usage: rvpm dist [--target <t1,t2>] [--out-dir <dir>] [-p <package>]",
         "",
         "Build the application, then package it into distributable artifacts",
         "under target/dist. Targets: tar, zip, deb, rpm, msi, inno.",
@@ -1172,9 +1350,11 @@ fn run_usage() -> String {
 }
 
 fn test_usage() -> String {
-    "Usage: rvpm test [NAME] [--locked] [-p <package> | --workspace]
+    "Usage: rvpm test [NAME] [--timeout <secs>] [--nocapture] [--locked] [-p <package> | --workspace]
 
-Runs `fun test_*` functions in `*_test.rv` files; with NAME, only tests whose name contains it."
+Runs `fun test_*` functions in `*_test.rv` files; with NAME, only tests whose name contains it.
+Each test runs in its own process and is stopped after --timeout seconds (default 60).
+Output of failing tests is shown; --nocapture shows it for passing tests too."
         .to_string()
 }
 
@@ -1183,19 +1363,48 @@ fn workspace_usage() -> String {
 }
 
 fn doc_usage() -> String {
-    "Usage: rvpm doc".to_string()
+    "Usage: rvpm doc [-p <package>]".to_string()
 }
 
 fn add_usage() -> String {
-    "Usage: rvpm add github.com/<user>/<repo>[@<version>]".to_string()
+    "Usage: rvpm add github.com/<user>/<repo>[@<version>] [-p <package>]".to_string()
+}
+
+fn remove_usage() -> String {
+    "Usage: rvpm remove github.com/<user>/<repo> [-p <package>]".to_string()
+}
+
+/// The usage text for `rvpm help <command>`.
+fn command_usage(cmd: &str) -> Option<String> {
+    Some(match cmd {
+        "init" => init_usage(),
+        "new" => new_usage(),
+        "add" => add_usage(),
+        "remove" => remove_usage(),
+        "install" => install_usage(),
+        "update" => update_usage(),
+        "build" => build_usage(),
+        "dist" => dist_usage(),
+        "run" => run_usage(),
+        "test" => test_usage(),
+        "doc" => doc_usage(),
+        "fmt" => fmt_usage(),
+        "fetch" => fetch_usage(),
+        "lock" => lock_usage(),
+        "cache" => cache_usage(),
+        "workspace" => workspace_usage(),
+        "version" => "Usage: rvpm version".to_string(),
+        "help" => "Usage: rvpm help [command]".to_string(),
+        _ => return None,
+    })
 }
 
 fn install_usage() -> String {
-    "Usage: rvpm install [--locked]".to_string()
+    "Usage: rvpm install [--locked] [-p <package>]".to_string()
 }
 
 fn update_usage() -> String {
-    "Usage: rvpm update [github.com/<user>/<repo>]".to_string()
+    "Usage: rvpm update [github.com/<user>/<repo>] [-p <package>]".to_string()
 }
 
 fn print_usage() {
@@ -1208,6 +1417,7 @@ fn print_usage() {
     println!("  init [name]    Scaffold a new package here (--lib for a library, lib.rv)");
     println!("  new <name>     Scaffold a new package in a fresh <name>/ directory (--lib)");
     println!("  add <pkg>      Add a dependency to rv.toml, then resolve and write rv.lock");
+    println!("  remove <pkg>   Remove a dependency from rv.toml and prune rv.lock");
     println!("  install        Resolve rv.toml against rv.lock and fill the cache");
     println!("  update [pkg]   Re-resolve rv.toml and rewrite rv.lock for one package or all");
     println!("  build          Compile src/main.rv to a binary, or type-check a lib.rv library");
@@ -1220,10 +1430,11 @@ fn print_usage() {
     println!("  lock           Generate or validate rv.lock for the current package");
     println!("  cache <sub>    Inspect or clear the shared package cache (dir/list/clean)");
     println!("  workspace      List workspace packages and registered commands");
-    println!("  help           Print this message");
+    println!("  help [cmd]     Print this message, or one command's usage");
     println!("  version        Print the rvpm version (also --version, -V)");
     println!();
-    println!("Package arguments use the 'github.com/<user>/<repo>' form.");
+    println!("Package arguments use the 'github.com/<user>/<repo>' form. Commands act on");
+    println!("the package around the current directory; -p <name> selects a workspace member.");
     println!("For 'add', append '@<version>' to pin a git tag or branch; without it");
     println!("the newest semver release tag is used.");
     println!("install, build, run, test, and lock accept --locked: fail instead of");

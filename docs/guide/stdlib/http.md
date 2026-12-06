@@ -204,7 +204,9 @@ when the body should be consumed as it arrives.
 
 `Client.new(base_url)` holds a base URL, default headers, and a timeout, like
 a `requests.Session`. Paths are joined to the base URL. `with_header`,
-`with_bearer(token)`, and `with_timeout_ms` set defaults; `get`, `delete`,
+`with_bearer(token)`, and `with_timeout_ms` return a new client with that
+default and leave the original unchanged, so `api.with_bearer(t).get(path)`
+adds the token for that call only; `get`, `delete`,
 `post`, `put`, and `patch` send a request (the last three send their body as
 JSON), and `send(method, path, body, extra_headers)` covers the rest. A gzip
 response is decoded for you.
@@ -319,18 +321,72 @@ fun main() {
     app.get("/", (req: Request) -> Response => Response.html("<h1>Raven[/h1]"))
     app.get("/hello/:name", hello)
     app.post("/echo", (req: Request) -> Response => Response.json_raw(req.body))
-    app.listen("127.0.0.1:8080")
+    match app.listen(8080) {
+        case Ok(_) {}
+        case Err(e) { print(e.message) }
+    }
 }
 ```
 
 `listen` binds the address and blocks, accepting connections and serving each
 in its own goroutine, so connections are handled concurrently.
 
+### Listening
+
+| Method | Binds |
+|--------|-------|
+| `app.listen(port)` | `127.0.0.1:port` |
+| `app.listen_on(host, port)` | `host:port`; use `"0.0.0.0"` for every interface, and an IPv6 host such as `"::"` needs no brackets |
+| `app.listen_addr(addr)` | an address string, `"host:port"` or `"[v6]:port"` |
+
+Each returns `Result[Listening, Error]`. A failed bind (the port is taken, the
+host is not local) is an `Err` right away. Once bound, the server prints
+`listening on http://127.0.0.1:8080` to stderr and blocks until `shutdown`, then
+returns `Ok` with where it listened:
+
+```rust
+class Listening {
+    host: str
+    port: int
+}
+```
+
+`Listening.url()` gives the base URL. Port `0` asks the system for a free port.
+Since `listen` blocks, read the real port from another goroutine with
+`app.wait_listening()`, which waits for the bind and returns the same
+`Listening` (or the bind error):
+
+```rust
+from std.http import Server, Request, Response, get
+
+fun main() {
+    let app = Server.new()
+    app.get("/", (req: Request) -> Response => Response.text("ok"))
+    spawn {
+        let _ = app.listen(0)
+    }
+    match app.wait_listening() {
+        case Ok(at) {
+            match get(at.url()) {
+                case Ok(r) { print(r.body) }
+                case Err(e) { print(e.message) }
+            }
+        }
+        case Err(e) { print(e.message) }
+    }
+    app.shutdown()
+}
+```
+
+`with_logging(false)` silences the server's own stderr lines: the `listening
+on` line, accept errors (the accept loop backs off from 5 ms up to 1 s while
+they persist), and failed handlers.
+
 ### Access log
 
-`with_access_log()` turns on a one-line-per-request log to stdout, returning the
-server so it chains onto `Server.new()`. Each served request prints its method,
-path, and status code:
+`with_access_log()` turns on a one-line-per-request log to stderr, returning
+the server so it chains onto `Server.new()`. Each served request prints its
+method, target, status code, body size, and how long the handler chain took:
 
 ```rust
 from std.http import Server, Request, Response
@@ -338,13 +394,16 @@ from std.http import Server, Request, Response
 fun main() {
     let app = Server.new().with_access_log()
     app.get("/", (req: Request) -> Response => Response.text("ok"))
-    app.listen("127.0.0.1:8080")
+    match app.listen(8080) {
+        case Ok(_) {}
+        case Err(e) { print(e.message) }
+    }
 }
 ```
 
 ```text
-GET / 200
-GET /missing 404
+GET / 200 2B 0ms
+GET /missing?x=1 404 9B 0ms
 ```
 
 The log is written at the single point every request passes through, so it
@@ -363,9 +422,17 @@ let app2 = Server.new().with_read_timeout(10).with_write_timeout(30)
 ```
 
 `0` disables a timeout (the connection may then block forever on a slow
-client). The read timeout bounds reading the request line, headers, and body;
-the write timeout bounds writing the response. When a read times out the server
-closes the connection instead of waiting.
+client). The read timeout bounds each read of the request line, headers, and
+body; the write timeout bounds each write of the response. When a read times
+out the server closes the connection instead of waiting.
+
+`with_request_timeout(seconds)` bounds reading a whole request, headers and
+body together (60 seconds by default), so a client that trickles one byte at a
+time cannot hold a connection open. A body that misses it is answered with
+`408 Request Timeout`.
+
+A client that sends `Expect: 100-continue` gets `100 Continue` before the
+server reads the body, so it does not wait out its own timer first.
 
 ### Keep-alive
 
@@ -398,12 +465,14 @@ fun main() {
         sleep_millis(5000)
         app.shutdown()
     }
-    app.listen("127.0.0.1:8080") // returns once in-flight requests drain
+    let _ = app.listen(8080) // returns once in-flight requests drain
     print("stopped")
 }
 ```
 
-`shutdown` is safe to call more than once. It is the clean way to stop a server
+`shutdown` is safe to call more than once, and a stopped server can `listen`
+again. It works on a server bound to port `0` too: it closes the listener,
+which wakes the blocked accept. It is the clean way to stop a server
 in a test (start it in a goroutine, exercise it, then shut it down) or to wire
 up a controlled stop. To trigger it from inside a request handler, have the
 handler call a named function that calls `app.shutdown()`, since a handler
@@ -411,10 +480,27 @@ closure is a single expression.
 
 ### Routing
 
-Register a handler per method with `get`, `post`, `put`, `delete`, or `patch`
-(or the general `route(method, pattern, handler)`). Routes are tried in the
-order you register them; the first match wins, and a request that matches none
-gets a `404`.
+Register a handler per method with `get`, `post`, `put`, `delete`, `patch`,
+`head`, or `options` (or the general `route(method, pattern, handler)`), and
+`all(pattern, handler)` for every method. Routes are tried in the order you
+register them; the first match wins.
+
+When no route matches the method, the server answers for you:
+
+- `HEAD` runs the `GET` route for the path and sends its headers without the
+  body.
+- `OPTIONS` gets `204 No Content` with an `Allow` header listing the methods
+  the path supports.
+- Any other method on a path that has routes gets `405 Method Not Allowed`
+  with `Allow`.
+- A path with no routes gets `404`, and a method the server does not know
+  gets `501 Not Implemented`.
+
+`app.not_found(handler)` replaces the plain 404 for paths no route matches,
+including files a `static` mount does not have.
+
+`dispatch(routes, req)` (the router itself), `match_path(pattern, path)`, and
+`parse_query(qs, out)` are public for tests and custom servers.
 
 A path segment written `:name` is a **capture**: it matches any single segment
 and binds it under that name, read in the handler with `req.param("name")`.
@@ -423,6 +509,10 @@ and binds it under that name, read in the handler with `req.param("name")`.
 app.get("/users/:id", show_user) // /users/42  -> param("id") == "42"
 app.get("/users/:id/posts/:slug", show) // two captures
 ```
+
+Captures are percent-decoded: `/users/John%20Doe` gives `param("name") ==
+"John Doe"`. `req.path` keeps the raw path. A request in absolute form
+(`GET http://host/users/1`, as sent to a proxy) routes by its path.
 
 Each registered route is a `Route` (`method`, `pattern`, and `handler`). The
 matcher is exported as `match_path(pattern, path)`, which returns the
@@ -445,6 +535,103 @@ app.get("/users/:id", show_user)
 app.get("/ping", (req: Request) -> Response => Response.text("pong"))
 ```
 
+### Handlers that return errors
+
+A handler that returns `Result[Response, Error]` can use `?`. Adapt it with
+`app.handle(f)`; an `Err` goes to the server's error handler:
+
+```rust
+from std.http import Server, Request, Response
+from std.error import error_kind
+
+@derive(ToJson, FromJson)
+class User {
+    name: str
+    age: int
+}
+
+fun create_user(req: Request) -> Result[Response, Error] {
+    let user: User = req.json()? // bad JSON becomes a 400
+    if user.age < 0 {
+        return Err(error_kind("bad_request", "age must not be negative"))
+    }
+    return Ok(Response.created_json(user))
+}
+
+fun main() {
+    let app = Server.new()
+    app.post("/users", app.handle(create_user))
+    match app.listen(8080) {
+        case Ok(_) {}
+        case Err(e) { print(e.message) }
+    }
+}
+```
+
+The default error handler maps the error kind to a status: `json` and
+`bad_request` to 400 (with the message as the body), `unauthorized` 401,
+`forbidden` 403, `not_found` 404, `conflict` 409, and anything else to a 500
+whose details go to the server log, not the client. Replace it with
+`app.on_error(f)`, where `f` is a `fun(Request, Error) -> Response`.
+
+### Routers
+
+A `Router` groups routes with their own middleware; `app.mount(prefix,
+router)` attaches them under a path prefix. A router has the same `get`,
+`post`, `put`, `delete`, `patch`, `head`, `options`, `all`, and `use` methods,
+and `router.mount` nests another router. Its routes are copied when mounted, so
+add them first.
+
+```rust
+from std.http import Server, Router, Request, Response
+
+fun show(req: Request) -> Response {
+    return Response.text("item ${req.param_int("id").unwrap_or(0)}")
+}
+
+fun audit(req: Request, next: fun(Request) -> Response) -> Response {
+    print("item ${req.param("id")} requested")
+    return next(req)
+}
+
+fun main() {
+    let items = Router.new()
+    items.use(audit)
+    items.get("/:id", show)
+    let app = Server.new()
+    app.mount("/api/items", items) // GET /api/items/7
+}
+```
+
+Middleware has three scopes:
+
+| Added with | Runs | Sees `req.params` |
+|------------|------|-------------------|
+| `app.use(mw)` | for every request, before routing | no |
+| `app.use_at(prefix, mw)` | for paths under `prefix` (`/api` covers `/api/x`, not `/apis`), before routing | no |
+| `router.use(mw)` | for the router's routes, after routing | yes |
+| `wrap(mw, handler)` | for one route: `app.get("/admin", wrap(require_admin, dashboard))` | yes |
+
+### CORS
+
+`cors(origin)` is middleware for cross-origin requests. Pass `"*"`, one origin,
+or a comma-separated list:
+
+```rust
+from std.http import Server, cors
+
+fun main() {
+    let app = Server.new()
+    app.use(cors("https://app.example.com"))
+}
+```
+
+A preflight (`OPTIONS` with `Access-Control-Request-Method`) from an allowed
+origin is answered with 204, the allowed methods, the requested headers, and
+`Access-Control-Max-Age: 86400`. Other responses to an allowed origin gain
+`Access-Control-Allow-Origin` and `Vary: Origin`. A request from an origin not
+listed passes through without CORS headers, so the browser blocks it.
+
 ### `class Request`
 
 ```text
@@ -456,8 +643,18 @@ class Request {
     params: dict[str, str] // captured :name segments
     query: dict[str, str] // decoded query string
     body: str
+    context: dict[str, str] // values set by middleware (see below)
+    target: str // the raw request target, path and query string
+    ip: str // the client address
 }
 ```
+
+`req.ip` is the socket's peer address. Behind a proxy you control, call
+`app.with_trust_proxy()` to take it from the first `X-Forwarded-For` entry
+instead.
+
+A header sent more than once arrives as one comma-separated value (`Cookie`
+lines are joined with `"; "`).
 
 The accessors return `""` when a key is absent, so you can use them without
 unwrapping an `Option`:
@@ -467,6 +664,14 @@ unwrapping an `Option`:
 | `req.header(name)` | a request header (case-insensitive), `""` if absent |
 | `req.param(name)` | a captured path segment, `""` if absent |
 | `req.query_value(name)` | a query-string value, `""` if absent |
+| `req.query_opt(name)` | a query-string value as an `Option[str]` |
+| `req.query_int(name)` | a query-string value parsed as an `Option[int]` |
+| `req.query_all(name)` | every value of a repeated key (`?tag=a&tag=b`), as a `list[str]` |
+| `req.query_string()` | the raw query string after `?` |
+| `req.param_int(name)` | a captured path segment parsed as an `Option[int]` |
+| `req.form()` | an `application/x-www-form-urlencoded` body as a `dict[str, str]` (empty for other content types) |
+| `req.cookie(name)` | a cookie value as an `Option[str]` (see Cookies) |
+| `req.bearer_token()` | the token from `Authorization: Bearer`, as an `Option[str]` |
 
 ```rust
 fun search(req: Request) -> Response {
@@ -496,11 +701,19 @@ class Response {
 | `Response.json_raw(body)` | 200 | `application/json` (body is already JSON text) |
 | `Response.file(path)` | 200 / 404 | from the file extension (see below) |
 | `Response.created(body)` | 201 | `text/plain` |
+| `Response.created_json(value)` | 201 | `application/json` |
 | `Response.no_content()` | 204 | none |
 | `Response.not_found()` | 404 | `text/plain` |
 | `Response.bad_request(msg)` | 400 | `text/plain` |
+| `Response.unauthorized(msg)` | 401 | `text/plain` |
+| `Response.forbidden(msg)` | 403 | `text/plain` |
+| `Response.conflict(msg)` | 409 | `text/plain` |
+| `Response.unprocessable(msg)` | 422 | `text/plain` |
+| `Response.too_many_requests(msg)` | 429 | `text/plain` |
 | `Response.server_error(msg)` | 500 | `text/plain` |
 | `Response.redirect(location)` | 302 | sets `Location` |
+| `Response.redirect_with(code, location)` | `code` (301, 303, 307, 308) | sets `Location` |
+| `Response.status(code)` | `code` | none; finish with `json_body` or `text_body` |
 | `Response.with_body(status, body)` | any | none |
 
 The builders return the response, so they chain:
@@ -513,12 +726,17 @@ fun create(req: Request) -> Response {
 
 | Builder | Effect |
 |---------|--------|
-| `resp.header(name, value)` | set a response header |
+| `resp.header(name, value)` | set a response header, replacing any earlier value under any casing |
 | `resp.content_type(value)` | set `Content-Type` |
 | `resp.status_code(code)` | replace the status code |
+| `resp.json_body(value)` | replace the body with `value` as JSON |
+| `resp.text_body(text)` | replace the body with plain text |
+| `resp.append_header(name, value)` | add to a header, joining with `, ` |
 
-`listen` adds `Content-Length` and `Connection: close` for you when it writes
-the response.
+`Response.status(404).json_body(err)` builds any status with a JSON body.
+
+The server adds `Content-Length` and `Connection` (`keep-alive` or `close`)
+when it writes the response.
 
 ### Working with JSON
 
@@ -560,13 +778,22 @@ the body as a `JsonValue`.
 ### Serving files
 
 `Response.file(path)` reads a file and serves it with a `Content-Type` chosen
-from its extension (`html`, `css`, `js`, `json`, `svg`, `txt`; otherwise
-`application/octet-stream`); a missing file is a 404.
+from its extension, in any case: text types (`html`, `css`, `js`, `mjs`,
+`json`, `map`, `svg`, `txt`, `csv`, `md`, `xml`), images (`png`, `jpg`, `gif`,
+`webp`, `avif`, `ico`), fonts (`woff`, `woff2`, `ttf`, `otf`), `wasm`, `pdf`,
+`zip`, `gz`, audio and video (`mp3`, `wav`, `mp4`, `webm`); otherwise
+`application/octet-stream`. A missing file is a 404. The file is read into
+memory whole.
 
 `Server.static(prefix, dir)` mounts a directory: it serves
-`GET <prefix>/<path>` from `<dir>/<path>`, subdirectories included. Parent
-references (`..`), backslashes, and drive markers are refused, so a request
-cannot escape `dir`.
+`GET <prefix>/<path>` (and HEAD) from `<dir>/<path>`, subdirectories included.
+A directory, or the prefix itself, serves its `index.html`, and a prefix of
+`"/"` serves the whole site. Each file carries `Last-Modified`, and a request
+with a matching `If-Modified-Since` gets `304 Not Modified`.
+`static_with(prefix, dir, max_age)` adds `Cache-Control: public,
+max-age=<max_age>`. Names are percent-decoded, then parent references (`..`),
+backslashes, drive markers, control bytes, and symlinks are refused, so a
+request cannot escape `dir`. A missing file goes to the `not_found` handler.
 
 A route segment written `:name` matches one path segment; `*name` as the last
 segment matches the rest of the path, slashes and all
@@ -579,7 +806,10 @@ fun main() {
     let app = Server.new()
     app.static("/static", "public") // GET /static/style.css -> public/style.css
     app.get("/", (req: Request) -> Response => Response.file("public/index.html"))
-    app.listen("127.0.0.1:8080")
+    match app.listen(8080) {
+        case Ok(_) {}
+        case Err(e) { print(e.message) }
+    }
 }
 ```
 
@@ -612,7 +842,11 @@ unrecognized token is `Unknown`). The enum derives `Eq` and
 ### A goroutine per connection
 
 `listen` hands each accepted connection to its own goroutine, so a slow handler
-only delays its own client. The goroutines run in parallel across the worker
+only delays its own client. A handler or middleware that panics (an index out
+of range, a failed `unwrap`) ends only its connection's goroutine: the client
+gets `500 Internal Server Error`, the connection closes, the panic is logged to
+stderr, and the server keeps serving. See `catch_panic` in
+[std.sync](sync.md) for what a panic leaves behind. The goroutines run in parallel across the worker
 pool, and a connection waiting on a read or write does not hold up the others.
 
 ## Middleware
@@ -647,7 +881,7 @@ fun main() {
     let s = Server.new()
     s.use(require_token)
     s.get("/me", me)
-    // s.listen("127.0.0.1:8080")
+    // let _ = s.listen(8080)
 }
 ```
 
@@ -659,6 +893,12 @@ adds a `Set-Cookie` header (call it once per cookie), and
 safe defaults (path `/`, HttpOnly, SameSite=Lax, a session cookie) and has
 `with_max_age(seconds)`, `with_secure`, `with_http_only`, `with_same_site`,
 `with_path`, and `with_domain`.
+
+A cookie value may hold any text: bytes a cookie cannot carry (`;`, `,`,
+spaces, quotes, `%`, controls) are percent-encoded, and `req.cookie` decodes
+them (and strips surrounding quotes). `;` and control bytes are removed from
+the path and domain, `same_site` accepts only `Strict`, `Lax`, or `None`, and a
+cookie whose name is not a valid token is not sent.
 
 ```rust
 from std.http import Cookie, Response
@@ -674,7 +914,7 @@ fun main() {
 `with_max_body(bytes)` answers a larger request body with 413 Payload Too
 Large; the default is 10 MiB. `with_gzip()` compresses text, JSON,
 JavaScript, XML, and SVG responses of 1 KiB or more when the client sends
-`Accept-Encoding: gzip`, and adds `Vary: Accept-Encoding`.
+`Accept-Encoding: gzip` (not `gzip;q=0`), and adds `Vary: Accept-Encoding`.
 
 ## See also
 

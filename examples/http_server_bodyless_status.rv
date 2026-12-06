@@ -82,7 +82,7 @@ fun main() {
     let app = Server.new()
     app.get("/x", no_content)
     spawn {
-        app.listen(addr)
+        let _ = app.listen_addr(addr)
     }
 
     let resp = send(addr, "GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")

@@ -357,6 +357,14 @@ pub extern "C" fn raven_defer_push(closure: *mut crate::object::Closure) {
     });
 }
 
+/// Run every open defer frame, innermost first, as a panic does before it ends
+/// a goroutine.
+pub(crate) fn run_all_defer_frames() {
+    while with_roots(|ctx| !ctx.defer_frames.is_empty()) {
+        raven_defer_run_frame();
+    }
+}
+
 /// Run and pop the current defer frame.
 ///
 /// Invokes the frame's parked thunks in last-in-first-out order, then
@@ -366,36 +374,15 @@ pub extern "C" fn raven_defer_push(closure: *mut crate::object::Closure) {
 /// with no open frame is a no-op.
 #[no_mangle]
 pub extern "C" fn raven_defer_run_frame() {
-    // Take ownership of the top frame so a thunk that pushes a new defer
-    // grows the still-open frame; we keep draining until it is empty.
-    let mut frame = match with_roots(|ctx| ctx.defer_frames.pop()) {
-        Some(frame) => frame,
-        None => return,
-    };
-    // Re-open the frame while draining so any defer scheduled by a thunk
-    // lands here and runs too. Pop the placeholder afterwards.
-    with_roots(|ctx| ctx.defer_frames.push(Vec::new()));
-    loop {
-        let closure = match frame.pop() {
-            Some(c) => c,
-            None => {
-                // Pull in any defers a thunk scheduled while draining.
-                let scheduled = with_roots(|ctx| {
-                    ctx.defer_frames
-                        .last_mut()
-                        .map(std::mem::take)
-                        .unwrap_or_default()
-                });
-                if scheduled.is_empty() {
-                    break;
-                }
-                frame = scheduled;
-                continue;
-            }
-        };
-        if closure.is_null() {
-            continue;
-        }
+    // The frame stays on the goroutine's defer stack while it drains, so the
+    // running closure stays rooted and a defer scheduled by a thunk lands in
+    // it and runs too. A thunk may park and resume on another worker, so
+    // every thread-local access after it goes through an out-of-line helper
+    // that looks up the current thread's roots afresh.
+    if !defer_frame_open() {
+        return;
+    }
+    while let Some((index, closure)) = defer_frame_last() {
         let closure = closure as *mut crate::object::Closure;
         // SAFETY: a parked closure is a live Closure; its lifted body is a
         // `fn(env)` and its capture buffer is the env argument.
@@ -407,7 +394,47 @@ pub extern "C" fn raven_defer_run_frame() {
                 thunk(env);
             }
         }
+        defer_frame_remove(index);
     }
+    defer_frame_close();
+}
+
+#[inline(never)]
+fn defer_frame_open() -> bool {
+    with_roots(|ctx| !ctx.defer_frames.is_empty())
+}
+
+/// The last non-null closure of the top defer frame and its index, dropping
+/// any null entries above it.
+#[inline(never)]
+fn defer_frame_last() -> Option<(usize, *mut u8)> {
+    with_roots(|ctx| {
+        let top = ctx.defer_frames.last_mut()?;
+        while let Some(&closure) = top.last() {
+            if !closure.is_null() {
+                return Some((top.len() - 1, closure));
+            }
+            top.pop();
+        }
+        None
+    })
+}
+
+/// Remove the entry at `index` of the top frame once its thunk has run.
+/// Defers the thunk scheduled sit after it and keep their order.
+#[inline(never)]
+fn defer_frame_remove(index: usize) {
+    with_roots(|ctx| {
+        if let Some(top) = ctx.defer_frames.last_mut() {
+            if index < top.len() {
+                top.remove(index);
+            }
+        }
+    });
+}
+
+#[inline(never)]
+fn defer_frame_close() {
     with_roots(|ctx| {
         ctx.defer_frames.pop();
     });

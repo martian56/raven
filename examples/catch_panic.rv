@@ -1,0 +1,60 @@
+// std.sync.catch_panic runs a function on its own goroutine and reports a
+// panic as Some(message) instead of ending the program. Pending defers run
+// first, so a deferred unlock still releases its lock.
+from std.sync import catch_panic, mutex
+
+class Slot {
+    value: int
+}
+
+fun index_past_end(items: list[int]) -> int {
+    return items[items.len()]
+}
+
+fun main() {
+    let slot = Slot(value: 0)
+    let ok = catch_panic(
+        () => {
+            slot.value = 42
+        },
+    )
+    print("ok: ${ok.is_none()} value=${slot.value}")
+
+    let items = [1, 2, 3]
+    match catch_panic(
+        () => {
+            slot.value = index_past_end(items)
+        },
+    ) {
+        case Some(msg) { print("caught: ${msg}") }
+        case None { print("no panic") }
+    }
+
+    let lock = mutex()
+    let deferred = catch_panic(
+        () => {
+            lock.lock()
+            defer lock.unlock()
+            panic("boom")
+        },
+    )
+    print("caught: ${deferred.unwrap_or("none")}")
+    lock.lock()
+    print("lock released by the defer")
+    lock.unlock()
+
+    var caught = 0
+    var i = 0
+    while i < 200 {
+        if catch_panic(
+            () => {
+                slot.value = index_past_end(items)
+            },
+        ).is_some() {
+            caught += 1
+        }
+        i += 1
+    }
+    print("caught ${caught} of 200")
+    print("still running")
+}

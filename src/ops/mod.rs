@@ -24,6 +24,7 @@ pub mod dist;
 
 use crate::codegen::linker;
 use crate::driver::{self, DriverError};
+use crate::exit_status::crash_description;
 use crate::lock::{self, LockError, LockFile, LOCK_FILE_NAME};
 use crate::manifest::{Ffi, Manifest, ManifestError};
 use crate::pkg;
@@ -609,6 +610,72 @@ pub fn update_in(
     }
 }
 
+/// Remove a dependency from `rv.toml` and drop what only it needed from
+/// `rv.lock`, using the default cache root. See [`remove_in`].
+pub fn remove(project_dir: &Path, path: &str) -> Result<OpReport, OpError> {
+    remove_in(project_dir, path, &pkg::cache_root())
+}
+
+/// Remove the dependency `path` (matched ignoring case) from `rv.toml` under
+/// `project_dir`, then rewrite `rv.lock` without the packages nothing else
+/// needs. Nothing is written if the lock cannot be brought up to date.
+pub fn remove_in(project_dir: &Path, path: &str, cache_root: &Path) -> Result<OpReport, OpError> {
+    use toml_edit::DocumentMut;
+
+    let gh = GithubPath::parse(path).ok_or_else(|| OpError::InvalidPath(path.to_string()))?;
+    let wanted = format!("github.com/{}/{}", gh.user, gh.repo);
+    let manifest_path = project_dir.join(MANIFEST_FILE_NAME);
+    let text = read_to_string(&manifest_path)?;
+    let current = Manifest::from_toml_str(&text)?;
+    let key = current
+        .dependencies
+        .iter()
+        .find(|d| d.path.eq_ignore_ascii_case(&wanted))
+        .map(|d| d.path.clone())
+        .ok_or_else(|| OpError::UnknownPackage(wanted.clone()))?;
+
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| OpError::ManifestEdit(e.to_string()))?;
+    if let Some(deps) = doc
+        .get_mut("dependencies")
+        .and_then(|d| d.as_table_like_mut())
+    {
+        deps.remove(&key);
+    }
+    let new_text = doc.to_string();
+    let manifest = Manifest::from_toml_str(&new_text)?;
+
+    let lock_path = project_dir.join(LOCK_FILE_NAME);
+    let existing = if lock_path.exists() {
+        Some(LockFile::load(&lock_path)?)
+    } else {
+        None
+    };
+    let lock = match &existing {
+        Some(existing) => match lock::check_lock_in(existing, &manifest, cache_root)? {
+            lock::LockCheck::Complete { lock, .. } => lock,
+            lock::LockCheck::Incomplete => {
+                lock::resolve_and_lock_pinned_in(&manifest, cache_root, Some(existing))?
+            }
+        },
+        None => lock::resolve_and_lock_in(&manifest, cache_root)?,
+    };
+    write_file(&manifest_path, &new_text)?;
+    lock.write(&lock_path)?;
+    Ok(OpReport {
+        outcome_lines: vec![
+            format!("Removed {}", key),
+            format!(
+                "Wrote {} with {} package(s)",
+                LOCK_FILE_NAME,
+                lock.packages.len()
+            ),
+        ],
+        package_count: lock.packages.len(),
+    })
+}
+
 /// The conventional application entry source, relative to the project root.
 pub const ENTRY_FILE: &str = "src/main.rv";
 
@@ -933,32 +1000,34 @@ fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), OpError> {
 }
 
 /// Build the package then run the produced binary, forwarding `args` to it
-/// and returning its exit code. Uses the default cache root.
-pub fn run_package(project_dir: &Path, args: &[String]) -> Result<i32, OpError> {
+/// and returning how it ended. Uses the default cache root.
+pub fn run_package(
+    project_dir: &Path,
+    args: &[String],
+) -> Result<std::process::ExitStatus, OpError> {
     run_package_in(project_dir, args, &pkg::cache_root())
 }
 
 /// Build the package under `project_dir` against `cache_root`, then run the
-/// produced binary with `args`, returning its exit code.
+/// produced binary with `args`, returning how it ended.
 pub fn run_package_in(
     project_dir: &Path,
     args: &[String],
     cache_root: &Path,
-) -> Result<i32, OpError> {
+) -> Result<std::process::ExitStatus, OpError> {
     // A library has no executable; report that before building.
     if let Some(Entry::Lib(_)) = resolve_entry(project_dir) {
         return Err(OpError::NotRunnable);
     }
     let report = build_in(project_dir, cache_root)?;
     let binary = report.binary.ok_or(OpError::NotRunnable)?;
-    let status = std::process::Command::new(&binary)
+    std::process::Command::new(&binary)
         .args(args)
         .status()
         .map_err(|e| OpError::Run {
             binary: binary.clone(),
             source: e,
-        })?;
-    Ok(status.code().unwrap_or(1))
+        })
 }
 
 /// The output binary path for a package: `target/raven-out/<name>` with
@@ -978,6 +1047,30 @@ fn output_binary_path(project_dir: &Path, name: &str) -> PathBuf {
 /// The name of the compiled test-runner binary under `target/raven-out`.
 const TEST_BINARY_NAME: &str = ".rvpm-test";
 
+/// How long one test may run before it is stopped and reported as failed.
+pub const DEFAULT_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What `rvpm test` runs and how.
+#[derive(Debug, Clone)]
+pub struct TestOptions {
+    /// Run only tests whose name contains this.
+    pub filter: Option<String>,
+    /// Stop a test that runs longer than this.
+    pub timeout: std::time::Duration,
+    /// Show the output of passing tests too, not only failing ones.
+    pub nocapture: bool,
+}
+
+impl Default for TestOptions {
+    fn default() -> Self {
+        TestOptions {
+            filter: None,
+            timeout: DEFAULT_TEST_TIMEOUT,
+            nocapture: false,
+        }
+    }
+}
+
 /// The result of a `test` run.
 #[derive(Debug, Clone)]
 pub struct TestReport {
@@ -987,18 +1080,19 @@ pub struct TestReport {
 }
 
 /// Discover, compile, and run the package's tests under the default cache.
-pub fn test(project_dir: &Path, filter: Option<&str>) -> Result<TestReport, OpError> {
-    test_in(project_dir, &pkg::cache_root(), filter)
+pub fn test(project_dir: &Path, opts: &TestOptions) -> Result<TestReport, OpError> {
+    test_in(project_dir, &pkg::cache_root(), opts)
 }
 
 /// Run every `fun test_*()` found in the package's `*_test.rv` files. Each test
 /// runs in its own process (a small generated dispatcher selects the test by
 /// name) so a panic from a failed assertion fails only that test, not the run.
-/// With `filter`, only tests whose name contains it run.
+/// A test that outlives `opts.timeout` is stopped and fails. The output of a
+/// failing test is shown under its result line.
 pub fn test_in(
     project_dir: &Path,
     cache_root: &Path,
-    filter: Option<&str>,
+    opts: &TestOptions,
 ) -> Result<TestReport, OpError> {
     let manifest = Manifest::load(project_dir.join(MANIFEST_FILE_NAME))?;
     let (_outcome, _report, lock) = ensure_lock(project_dir, cache_root)?;
@@ -1008,8 +1102,8 @@ pub fn test_in(
     let mut suites: Vec<(String, Vec<String>)> = Vec::new();
     for file in discover_test_files(project_dir)? {
         let mut names = test_functions_in(&file)?;
-        if let Some(f) = filter {
-            names.retain(|n| n.contains(f));
+        if let Some(f) = &opts.filter {
+            names.retain(|n| n.contains(f.as_str()));
         }
         if !names.is_empty() {
             suites.push((test_import_path(project_dir, &file), names));
@@ -1044,6 +1138,9 @@ pub fn test_in(
             source: e,
         })?;
     }
+    // Two concurrent `rvpm test` runs share the test binary, so they take the
+    // same lock builds use and run one after the other.
+    let _build_lock = PackageBuildLock::acquire(&binary)?;
 
     // Native code from the package's (and its dependencies') `[ffi]`, so a
     // package can test its own FFI bindings. Compiled once and reused per suite.
@@ -1069,24 +1166,32 @@ pub fn test_in(
             })?;
             driver::build_binary_native(&main_path, &binary, Some(&ctx), &native)?;
             for name in names {
-                let output = std::process::Command::new(&binary)
-                    .arg(name)
-                    .output()
-                    .map_err(|e| OpError::Run {
-                        binary: binary.clone(),
-                        source: e,
-                    })?;
-                if output.status.success() {
+                let outcome = run_one_test(&binary, name, opts.timeout)?;
+                let ok = !outcome.timed_out && outcome.status.is_some_and(|s| s.success());
+                if ok {
                     passed += 1;
                     lines.push(format!("  ok   {}", name));
                 } else {
                     failed += 1;
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    let reason = stderr.lines().next().unwrap_or("").trim();
-                    if reason.is_empty() {
-                        lines.push(format!("  FAIL {}", name));
+                    let why = if outcome.timed_out {
+                        format!("timed out after {}s", opts.timeout.as_secs_f64())
                     } else {
-                        lines.push(format!("  FAIL {} ({})", name, reason));
+                        match outcome.status.as_ref().and_then(crash_description) {
+                            Some(crash) => format!("crashed: {}", crash),
+                            None => match outcome.status.and_then(|s| s.code()) {
+                                Some(code) => format!("exit code {}", code),
+                                None => "failed".to_string(),
+                            },
+                        }
+                    };
+                    lines.push(format!("  FAIL {} ({})", name, why));
+                }
+                if !ok || opts.nocapture {
+                    for stream in [&outcome.stdout, &outcome.stderr] {
+                        let text = String::from_utf8_lossy(stream);
+                        for line in text.lines() {
+                            lines.push(format!("       | {}", line));
+                        }
                     }
                 }
             }
@@ -1106,6 +1211,79 @@ pub fn test_in(
         passed,
         failed,
         outcome_lines: lines,
+    })
+}
+
+struct TestOutcome {
+    /// `None` when the test was stopped for running too long.
+    status: Option<std::process::ExitStatus>,
+    timed_out: bool,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Run one test in its own process, capturing its output and stopping it
+/// after `timeout`.
+fn run_one_test(
+    binary: &Path,
+    name: &str,
+    timeout: std::time::Duration,
+) -> Result<TestOutcome, OpError> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let spawn_err = |e| OpError::Run {
+        binary: binary.to_path_buf(),
+        source: e,
+    };
+    let mut child = std::process::Command::new(binary)
+        .arg(name)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(spawn_err)?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+
+    let deadline = std::time::Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(spawn_err)? {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            timed_out = true;
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    Ok(TestOutcome {
+        status,
+        timed_out,
+        stdout: out.join().unwrap_or_default(),
+        stderr: err.join().unwrap_or_default(),
     })
 }
 
@@ -1638,6 +1816,45 @@ mod tests {
         let lock = proj.lock();
         assert_eq!(lock.packages.len(), 1);
         assert_eq!(lock.packages[0].source, "github.com/acme/foo");
+    }
+
+    #[test]
+    fn remove_drops_the_dependency_and_what_only_it_needed() {
+        let proj = TempProject::new("remove");
+        proj.write_manifest(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"github.com/acme/top\" = \"v1.0.0\"\n\"github.com/acme/keep\" = \"v1.0.0\"\n",
+        );
+        let cache = proj.cache_root();
+        proj.seed(
+            &cache,
+            "github.com/acme/top",
+            "v1.0.0",
+            &[(
+                "rv.toml",
+                "[package]\nname = \"top\"\nversion = \"1.0.0\"\n\n[dependencies]\n\"github.com/acme/inner\" = \"v1.0.0\"\n",
+            )],
+        );
+        for name in ["inner", "keep"] {
+            proj.seed(
+                &cache,
+                &format!("github.com/acme/{}", name),
+                "v1.0.0",
+                &[("lib.rv", "fun f() {}\n")],
+            );
+        }
+        install_in(&proj.root, &cache).expect("install");
+        assert_eq!(proj.lock().packages.len(), 3);
+
+        remove_in(&proj.root, "github.com/Acme/Top", &cache).expect("remove");
+        let m = Manifest::from_toml_str(&proj.manifest_text()).unwrap();
+        assert_eq!(m.dependencies.len(), 1);
+        assert_eq!(m.dependencies[0].path, "github.com/acme/keep");
+        let lock = proj.lock();
+        assert_eq!(lock.packages.len(), 1);
+        assert_eq!(lock.packages[0].source, "github.com/acme/keep");
+
+        let err = remove_in(&proj.root, "github.com/acme/absent", &cache).unwrap_err();
+        assert!(matches!(err, OpError::UnknownPackage(_)), "{err:?}");
     }
 
     #[test]

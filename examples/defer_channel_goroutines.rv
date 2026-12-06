@@ -1,0 +1,32 @@
+// Deferred channel sends from many goroutines. A deferred send can park and
+// resume on another worker thread, and the remaining defers must still run.
+from std.sync import channel, Channel
+
+fun work(id: int, out: Channel[int]) {
+    defer out.send(id)
+    defer out.send(id * 10)
+    defer out.send(id * 100)
+}
+
+fun main() {
+    var total = 0
+    var round = 0
+    while round < 50 {
+        let out: Channel[int] = channel()
+        var i = 0
+        while i < 64 {
+            let id = i
+            spawn {
+                work(id, out)
+            }
+            i += 1
+        }
+        var n = 0
+        while n < 192 {
+            total += out.recv()
+            n += 1
+        }
+        round += 1
+    }
+    print(total)
+}

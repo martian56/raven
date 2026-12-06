@@ -9,14 +9,16 @@
 // kind "http". See docs/guide/stdlib/http.md.
 
 from std.error import error_kind
-from std.net import listen, connect, TcpStream
+from std.net import listen, TcpStream, TcpListener
 import std.string
 from std.fmt import from_radix
 import std.collections
 from std.json import JsonValue, ToJson, FromJson, stringify, parse, decode
-from std.fs import is_symlink, read
-from std.sync import wait_group, AtomicInt
+from std.fs import is_symlink, is_dir, read, modified
+from std.time import format_timestamp, parse_timestamp
+from std.sync import wait_group, AtomicInt, sleep_millis, catch_panic
 from std.encoding import url_decode
+from std.io import eprintln
 
 class HttpResponse {
     status_code: int
@@ -196,7 +198,10 @@ impl HttpStream {
 //     fun main() {
 //         let app = Server.new()
 //         app.get("/hello/:who", hello)
-//         let _ = app.listen("127.0.0.1:8080")
+//         match app.listen(8080) {
+//             case Ok(_) {}
+//             case Err(e) { print(e.message) }
+//         }
 //     }
 // ===========================================================================
 
@@ -243,7 +248,7 @@ fun parse_method(s: str) -> Method {
 
 // One parsed HTTP request. `headers` keys are lowercased; `params` holds the
 // path captures matched from the route pattern; `query` holds the decoded
-// query-string pairs.
+// query-string pairs (the last value of a repeated key; see `query_all`).
 class Request {
     method: Method
     path: str
@@ -255,6 +260,10 @@ class Request {
     // Values middleware attaches for later handlers, such as the signed-in
     // user's id or a request id.
     context: dict[str, str]
+    // The request target as sent, path and query string together.
+    target: str
+    // The client's IP address (see `Server.with_trust_proxy`).
+    ip: str
 }
 
 impl Request {
@@ -271,6 +280,55 @@ impl Request {
     // A query-string value by name, or "" if absent.
     fun query_value(self, name: str) -> str {
         return self.query.get_or(name, "")
+    }
+
+    // A query-string value by name, or None if absent.
+    fun query_opt(self, name: str) -> Option[str] {
+        if self.query.has(name) {
+            return Some(self.query.get_or(name, ""))
+        }
+        return None
+    }
+
+    // A query-string value parsed as an int, or None if absent or not a number.
+    fun query_int(self, name: str) -> Option[int] {
+        return self.query_value(name).trim().parse_int()
+    }
+
+    // A path capture parsed as an int, or None if absent or not a number.
+    fun param_int(self, name: str) -> Option[int] {
+        return self.param(name).trim().parse_int()
+    }
+
+    // Every value of a repeated query key, in order (`?tag=a&tag=b`).
+    fun query_all(self, name: str) -> list[str] {
+        let out: list[str] = []
+        for pair in self.query_string().split("&") {
+            if pair.length() > 0 {
+                let eq = pair.index_of("=")
+                let key = decode_query_part(pair if eq < 0 else pair.substring(0, eq))
+                if key == name {
+                    out.push("" if eq < 0 else decode_query_part(pair.substring(eq + 1, pair.length())))
+                }
+            }
+        }
+        return out
+    }
+
+    // The raw query string after `?`, or "".
+    fun query_string(self) -> str {
+        let q = self.target.index_of("?")
+        return "" if q < 0 else self.target.substring(q + 1, self.target.length())
+    }
+
+    // The body decoded as an `application/x-www-form-urlencoded` form. Empty
+    // when the request has another content type.
+    fun form(self) -> dict[str, str] {
+        let out: dict[str, str] = Map.new()
+        if self.header("content-type").to_lower().starts_with("application/x-www-form-urlencoded") {
+            parse_query(self.body, out)
+        }
+        return out
     }
 
     // Decode the request body into a `T` via its `FromJson` impl, for example
@@ -371,15 +429,70 @@ impl Response {
         return Response.with_body(302, "").header("Location", location)
     }
 
-    // Set a response header, returning self so calls chain. A name that is not a
-    // valid HTTP field token (it has a space, control, or separator byte) is
-    // dropped, and control bytes are stripped from the value (HTAB excepted).
-    // Either would otherwise frame a malformed response or inject extra headers,
-    // since CR/LF and other controls have meaning in the header block.
+    // A redirect with an explicit status: 301, 303, 307, or 308.
+    fun redirect_with(code: int, location: str) -> Response {
+        return Response.with_body(code, "").header("Location", location)
+    }
+
+    // An empty response with status `code`, to finish with `json_body` or
+    // `text_body`: `Response.status(201).json_body(user)`.
+    fun status(code: int) -> Response {
+        return Response.with_body(code, "")
+    }
+
+    // 201 Created with `value` serialized to JSON.
+    fun created_json[T: ToJson](value: T) -> Response {
+        return Response.json(value).status_code(201)
+    }
+
+    // 401 Unauthorized with `msg` as the body.
+    fun unauthorized(msg: str) -> Response = Response.status(401).text_body(msg)
+
+    // 403 Forbidden with `msg` as the body.
+    fun forbidden(msg: str) -> Response = Response.status(403).text_body(msg)
+
+    // 409 Conflict with `msg` as the body.
+    fun conflict(msg: str) -> Response = Response.status(409).text_body(msg)
+
+    // 422 Unprocessable Entity with `msg` as the body.
+    fun unprocessable(msg: str) -> Response = Response.status(422).text_body(msg)
+
+    // 429 Too Many Requests with `msg` as the body.
+    fun too_many_requests(msg: str) -> Response = Response.status(429).text_body(msg)
+
+    // Replace the body with `value` serialized to JSON, keeping the status.
+    fun json_body[T: ToJson](self, value: T) -> Response {
+        self.body = stringify(value.to_json())
+        return self.content_type("application/json")
+    }
+
+    // Replace the body with plain text, keeping the status.
+    fun text_body(self, text: str) -> Response {
+        self.body = text
+        return self.content_type("text/plain; charset=utf-8")
+    }
+
+    // Add a value to a header, joining it to an existing one with ", " (a
+    // second Set-Cookie should go through `set_cookie`).
+    fun append_header(self, name: str, value: str) -> Response {
+        let existing = _header_ci(self.headers, name.to_lower())
+        if existing == "" {
+            return self.header(name, value)
+        }
+        return self.header(name, existing.concat(", ").concat(value))
+    }
+
+    // Set a response header, returning self so calls chain. Names compare
+    // case-insensitively, so this replaces an earlier value set under any
+    // casing. A name that is not a valid HTTP field token (it has a space,
+    // control, or separator byte) is dropped, and control bytes are stripped
+    // from the value (HTAB excepted). Either would otherwise frame a malformed
+    // response or inject extra headers.
     fun header(self, name: str, value: str) -> Response {
         if not is_valid_field_name(name) {
             return self
         }
+        remove_header_ci(self.headers, name.to_lower())
         self.headers.set(name, sanitize_field_value(value))
         return self
     }
@@ -397,68 +510,424 @@ impl Response {
 }
 
 // One registered route: a method, a path pattern (with optional `:name`
-// captures), and the handler to run on a match.
+// captures), and the handler to run on a match. `any` routes match every
+// method.
 class Route {
     method: Method
+    any: bool
     pattern: str
     handler: fun(Request) -> Response
 }
 
+// A group of routes with its own middleware, attached to a server under a
+// path prefix with `Server.mount`. Router middleware runs after routing, so
+// `req.params` is filled in, and only for the router's routes.
+class Router {
+    routes: list[Route]
+    middleware: list[fun(Request, fun(Request) -> Response) -> Response]
+}
+
+impl Router {
+    fun new() -> Router {
+        let r: list[Route] = []
+        return Router(routes: r, middleware: [])
+    }
+
+    // Register `handler` for `method` requests matching `pattern`.
+    fun route(self, method: Method, pattern: str, handler: fun(Request) -> Response) {
+        self.routes.push(Route(method: method, any: false, pattern: pattern, handler: handler))
+    }
+
+    fun get(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Get, pattern, handler)
+    }
+
+    fun post(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Post, pattern, handler)
+    }
+
+    fun put(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Put, pattern, handler)
+    }
+
+    fun delete(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Delete, pattern, handler)
+    }
+
+    fun patch(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Patch, pattern, handler)
+    }
+
+    fun head(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Head, pattern, handler)
+    }
+
+    fun options(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Options, pattern, handler)
+    }
+
+    // Register `handler` for every method on `pattern`.
+    fun all(self, pattern: str, handler: fun(Request) -> Response) {
+        self.routes.push(Route(method: Method.Get, any: true, pattern: pattern, handler: handler))
+    }
+
+    // Run `mw` around this router's handlers.
+    fun use(self, mw: fun(Request, fun(Request) -> Response) -> Response) {
+        self.middleware.push(mw)
+    }
+
+    // Nest `router` under `prefix`. Its routes are copied in now, so add them
+    // before mounting; its middleware is read per request.
+    fun mount(self, prefix: str, router: Router) {
+        for r in router.routes {
+            self.routes.push(_mounted(prefix, router, r))
+        }
+    }
+}
+
+// `route` under `prefix`, its handler wrapped in `router`'s middleware.
+fun _mounted(prefix: str, router: Router, route: Route) -> Route {
+    let handler = route.handler
+    return Route(
+        method: route.method,
+        any: route.any,
+        pattern: _join_paths(prefix, route.pattern),
+        handler: (req: Request) -> Response => _run_list(router.middleware, 0, req, handler),
+    )
+}
+
+fun _join_paths(prefix: str, pattern: str) -> str {
+    var p = prefix
+    while p.ends_with("/") {
+        p = p.substring(0, p.length() - 1)
+    }
+    if pattern == "" or pattern == "/" {
+        return "/" if p == "" else p
+    }
+    return p.concat("/" if not pattern.starts_with("/") else "").concat(pattern)
+}
+
+fun _run_list(
+    mws: list[fun(Request, fun(Request) -> Response) -> Response],
+    i: int,
+    req: Request,
+    handler: fun(Request) -> Response,
+) -> Response {
+    if i >= mws.len() {
+        return handler(req)
+    }
+    let mw = mws[i]
+    return mw(req, (r: Request) -> Response => _run_list(mws, i + 1, r, handler))
+}
+
+// Wrap one handler in a middleware: `app.get("/admin", wrap(require_admin,
+// dashboard))`. Unlike `Server.use`, it runs after routing.
+fun wrap(
+    mw: fun(Request, fun(Request) -> Response) -> Response,
+    handler: fun(Request) -> Response,
+) -> fun(Request) -> Response {
+    return (req: Request) -> Response => mw(req, handler)
+}
+
+// Middleware answering CORS for `origin`: "*" for any origin, or one origin
+// or a comma-separated list (`"https://a.example, https://b.example"`). A
+// preflight (OPTIONS with Access-Control-Request-Method) is answered with 204
+// before routing; other responses gain Access-Control-Allow-Origin and
+// `Vary: Origin`. A request from an origin not listed passes through without
+// CORS headers, so the browser blocks it.
+fun cors(origin: str) -> fun(Request, fun(Request) -> Response) -> Response {
+    return (req: Request, next: fun(Request) -> Response) -> Response => _cors(origin, req, next)
+}
+
+fun _cors_allowed(origin: str, request_origin: str) -> str {
+    if origin.trim() == "*" {
+        return "*"
+    }
+    for o in origin.split(",") {
+        if o.trim() == request_origin {
+            return request_origin
+        }
+    }
+    return ""
+}
+
+fun _cors(origin: str, req: Request, next: fun(Request) -> Response) -> Response {
+    let from = req.header("origin")
+    let allow = "" if from == "" else _cors_allowed(origin, from)
+    let preflight = req.method == Method.Options and req.header("access-control-request-method") != ""
+    if preflight and allow != "" {
+        var resp = Response.no_content().header("Access-Control-Allow-Origin", allow)
+        resp = resp.header("Access-Control-Allow-Methods", "GET, HEAD, PUT, PATCH, POST, DELETE")
+        let wanted = req.header("access-control-request-headers")
+        if wanted != "" {
+            resp = resp.header("Access-Control-Allow-Headers", wanted)
+        }
+        resp = resp.header("Access-Control-Max-Age", "86400")
+        _add_vary(resp, "Origin")
+        return resp
+    }
+    var resp = next(req)
+    if allow != "" {
+        let _ = resp.header("Access-Control-Allow-Origin", allow)
+    }
+    if origin.trim() != "*" {
+        _add_vary(resp, "Origin")
+    }
+    return resp
+}
+
+// Where a server is listening: the bound host and the real port (the one the
+// system picked when you asked for port 0).
+class Listening {
+    host: str
+    port: int
+}
+
+impl Listening {
+    // The base URL, such as `http://127.0.0.1:8080`.
+    fun url(self) -> str {
+        if self.host.contains(":") {
+            return "http://[${self.host}]:${self.port}"
+        }
+        return "http://${self.host}:${self.port}"
+    }
+}
+
 // An HTTP server: a routing table built with `get`/`post`/... and served with
-// `listen`. `access_log` is off by default; enable it with `with_access_log`.
-// `read_timeout_ms` and `write_timeout_ms` bound how long a single slow client
-// can hold a connection (0 disables); they default to 30 seconds so an idle or
-// slow client cannot pin a goroutine forever. `stopping` and `addr` back
-// graceful shutdown.
+// `listen`. `read_timeout_ms` and `write_timeout_ms` bound each read and write
+// on a connection, and `request_timeout_ms` bounds reading a whole request, so
+// a slow client cannot pin a goroutine forever (0 disables each).
 class Server {
     routes: list[Route]
     access_log: bool
+    logging: bool
     read_timeout_ms: int
     write_timeout_ms: int
-    stopping: AtomicInt
+    request_timeout_ms: int
+    // 0 idle, 1 serving, 2 shutting down.
+    state: AtomicInt
+    // The listener id while serving, 0 otherwise.
+    listener: AtomicInt
+    // The bound port while serving, -1 after a failed bind, 0 otherwise.
+    bound_port: AtomicInt
+    bound_host: str
+    bind_error: str
     addr: str
     middleware: list[fun(Request, fun(Request) -> Response) -> Response]
     max_body: int
     gzip: bool
+    trust_proxy: bool
+    fallback: fun(Request) -> Response
+    error_handler: fun(Request, Error) -> Response
 }
 
 impl Server {
-    // A new server with an empty routing table, the access log off, and 30
-    // second read and write timeouts.
+    // A new server with an empty routing table, the access log off, 30 second
+    // read and write timeouts, and a 60 second request timeout.
     fun new() -> Server {
         let r: list[Route] = []
         return Server(
             routes: r,
             access_log: false,
+            logging: true,
             read_timeout_ms: 30000,
             write_timeout_ms: 30000,
-            stopping: AtomicInt.new(0),
+            request_timeout_ms: 60000,
+            state: AtomicInt.new(0),
+            listener: AtomicInt.new(0),
+            bound_port: AtomicInt.new(0),
+            bound_host: "",
+            bind_error: "",
             addr: "",
             middleware: [],
             max_body: 10485760,
             gzip: false,
+            trust_proxy: false,
+            fallback: _default_not_found,
+            error_handler: _default_error,
+        )
+    }
+
+    // Take `req.ip` from the first `X-Forwarded-For` entry instead of the
+    // socket. Only for a server behind a proxy you control, which sets it.
+    fun with_trust_proxy(self) -> Server {
+        self.trust_proxy = true
+        return self
+    }
+
+    // Answer requests no route matches with `handler` instead of a plain 404.
+    fun not_found(self, handler: fun(Request) -> Response) {
+        self.fallback = handler
+    }
+
+    // Turn the errors of `handle`d handlers into responses. The default
+    // answers kind "json" and "bad_request" with 400, "unauthorized" 401,
+    // "forbidden" 403, "not_found" 404, "conflict" 409, and anything else with
+    // a logged 500.
+    fun on_error(self, handler: fun(Request, Error) -> Response) {
+        self.error_handler = handler
+    }
+
+    // Adapt a handler that returns `Result[Response, Error]`, so it can use
+    // `?`: `app.post("/users", app.handle(create_user))`. An Err goes to the
+    // `on_error` handler.
+    fun handle(self, f: fun(Request) -> Result[Response, Error]) -> fun(Request) -> Response {
+        return (req: Request) -> Response => _handle_result(self, req, f(req))
+    }
+
+    // Attach `router`'s routes under `prefix` (see `Router.mount`).
+    fun mount(self, prefix: str, router: Router) {
+        for r in router.routes {
+            self.routes.push(_mounted(prefix, router, r))
+        }
+    }
+
+    // Like `use`, but only for paths under `prefix` (`/api` covers `/api` and
+    // `/api/users`, not `/apis`). Runs before routing, like `use`.
+    fun use_at(self, prefix: str, mw: fun(Request, fun(Request) -> Response) -> Response) {
+        self.use(
+            (req: Request, next: fun(Request) -> Response) -> Response => _at_prefix(
+                prefix,
+                mw,
+                req,
+                next,
+            ),
         )
     }
 
     // Request a graceful shutdown: stop accepting new connections, let the
     // requests already in flight finish, then `listen` returns. Call it from
     // another goroutine or from a handler, since `listen` blocks. Safe to call
-    // more than once.
+    // more than once, and a no-op when the server is not listening.
     fun shutdown(self) {
-        self.stopping.store(1)
-        // The runtime's `accept` blocks on a cloned listener handle and cannot
-        // be cancelled, so nudge it with a throwaway local connection: the
-        // accept loop then sees the stopping flag and drops it without serving.
-        match connect(wakeup_addr(self.addr)) {
-            case Ok(s) { s.close() }
-            case Err(_) {}
+        if not self.state.compare_and_swap(1, 2) {
+            return
+        }
+        // Closing the listener wakes the blocked accept with an error.
+        let id = self.listener.swap(0)
+        if id != 0 {
+            TcpListener(id: id).close()
         }
     }
 
-    // Whether a graceful shutdown has been requested. An atomic, since every
-    // request checks it and a lock here serialized the whole server.
+    // Whether a graceful shutdown is in progress.
     fun is_stopping(self) -> bool {
-        return self.stopping.load() != 0
+        return self.state.load() == 2
+    }
+
+    // Turn the server's own log lines on or off: the `listening on` line,
+    // accept errors, and failed or panicking handlers, all written to stderr. On by
+    // default. The access log is separate (see `with_access_log`).
+    fun with_logging(self, on: bool) -> Server {
+        self.logging = on
+        return self
+    }
+
+    // Bind 127.0.0.1:`port` and serve until `shutdown`. See `listen_addr`.
+    fun listen(self, port: int) -> Result[Listening, Error] {
+        return self.listen_on("127.0.0.1", port)
+    }
+
+    // Bind `host`:`port` and serve until `shutdown`. Use "0.0.0.0" to accept
+    // connections on every interface; an IPv6 host needs no brackets.
+    fun listen_on(self, host: str, port: int) -> Result[Listening, Error] {
+        if host.contains(":") and not host.starts_with("[") {
+            return self.listen_addr("[${host}]:${port}")
+        }
+        return self.listen_addr("${host}:${port}")
+    }
+
+    // Bind `addr` ("host:port", or "[v6]:port") and serve, handling each
+    // connection on its own goroutine. Prints `listening on http://host:port`
+    // to stderr unless logging is off, then blocks until `shutdown`, waits for
+    // in-flight requests to finish, and returns where it listened. A failed
+    // bind returns an Err at once. A stopped server can listen again.
+    fun listen_addr(self, addr: str) -> Result[Listening, Error] {
+        if not self.state.compare_and_swap(0, 1) {
+            return Err(error_kind("http", "server is already listening"))
+        }
+        self.bound_port.store(0)
+        var socket = TcpListener(id: 0)
+        match listen(addr) {
+            case Ok(s) {
+                socket = s
+            }
+            case Err(e) {
+                self.bind_error = "cannot bind ${addr}: ${e.message}"
+                self.bound_port.store(-1)
+                self.state.store(0)
+                return Err(error_kind("http", self.bind_error))
+            }
+        }
+        let info = _split_host_port(socket.local_addr().unwrap_or(addr))
+        self.addr = "${info.host}:${info.port}"
+        self.bound_host = info.host
+        self.listener.store(socket.id)
+        self.bound_port.store(info.port)
+        if self.logging {
+            eprintln("listening on ${info.url()}")
+        }
+        let inflight = wait_group()
+        var backoff = 0
+        while not self.is_stopping() {
+            match socket.accept() {
+                case Ok(stream) {
+                    backoff = 0
+                    if self.is_stopping() {
+                        stream.close()
+                    } else {
+                        inflight.add(1)
+                        spawn {
+                            _serve_guarded(self, stream)
+                            inflight.done()
+                        }
+                    }
+                }
+                case Err(e) {
+                    // A persistent error such as running out of file
+                    // descriptors would otherwise spin this loop.
+                    if not self.is_stopping() {
+                        backoff = 5 if backoff == 0 else backoff * 2
+                        if backoff > 1000 {
+                            backoff = 1000
+                        }
+                        if self.logging {
+                            eprintln("http: accept failed: ${e.message}")
+                        }
+                        sleep_millis(backoff)
+                    }
+                }
+            }
+        }
+        inflight.wait()
+        inflight.free()
+        let id = self.listener.swap(0)
+        if id != 0 {
+            TcpListener(id: id).close()
+        }
+        self.bound_port.store(0)
+        self.state.store(0)
+        return Ok(info)
+    }
+
+    // Block until the server is listening and return where, or the bind error.
+    // Use it from another goroutine after starting `listen` with port 0.
+    fun wait_listening(self) -> Result[Listening, Error] {
+        while self.bound_port.load() == 0 {
+            sleep_millis(1)
+        }
+        let port = self.bound_port.load()
+        if port < 0 {
+            return Err(error_kind("http", self.bind_error))
+        }
+        return Ok(Listening(host: self.bound_host, port: port))
+    }
+
+    // Bound how long reading one request (headers and body) may take, in
+    // seconds; `0` disables it. The default is 60 seconds.
+    fun with_request_timeout(self, seconds: int) -> Server {
+        self.request_timeout_ms = timeout_ms(seconds)
+        return self
     }
 
     // Enable a one-line-per-request access log to stdout (method, path, and
@@ -495,8 +964,6 @@ impl Server {
         return self
     }
 
-    // Register `handler` for `method` requests whose path matches `pattern`.
-    // Routes are tried in registration order; the first match wins.
     // Wrap every request in `mw`, which receives the request and `next` (the
     // rest of the chain) and returns the response. Middleware runs in the
     // order it was added, outermost first, before routing; it can answer on
@@ -520,8 +987,27 @@ impl Server {
         return self
     }
 
+    // Register `handler` for `method` requests whose path matches `pattern`.
+    // Routes are tried in registration order; the first match wins.
     fun route(self, method: Method, pattern: str, handler: fun(Request) -> Response) {
-        self.routes.push(Route(method: method, pattern: pattern, handler: handler))
+        self.routes.push(Route(method: method, any: false, pattern: pattern, handler: handler))
+    }
+
+    // Register a handler for HEAD `pattern`. Without one, HEAD runs the GET
+    // route and drops the body.
+    fun head(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Head, pattern, handler)
+    }
+
+    // Register a handler for OPTIONS `pattern`. Without one, OPTIONS is
+    // answered with the path's `Allow` list.
+    fun options(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route(Method.Options, pattern, handler)
+    }
+
+    // Register `handler` for every method on `pattern`.
+    fun all(self, pattern: str, handler: fun(Request) -> Response) {
+        self.routes.push(Route(method: Method.Get, any: true, pattern: pattern, handler: handler))
     }
 
     // Register a handler for GET `pattern`.
@@ -549,92 +1035,123 @@ impl Server {
         self.route(Method.Patch, pattern, handler)
     }
 
-    // Serve files under directory `dir` for GET requests whose path starts with
-    // `prefix`: `app.static("/static", "public")` serves `GET
-    // /static/img/logo.svg` from `public/img/logo.svg`. Parent references,
-    // backslashes, and drive markers are refused, so a request cannot leave
-    // `dir`. A missing file is a 404 (see `Response.file`).
+    // Serve files under directory `dir` for GET and HEAD requests whose path
+    // starts with `prefix`: `app.static("/static", "public")` serves `GET
+    // /static/img/logo.svg` from `public/img/logo.svg`, and a directory (or
+    // the prefix itself) from its `index.html`. A prefix of "/" serves the
+    // whole site. Parent references, backslashes, and drive markers are
+    // refused, so a request cannot leave `dir`. A missing file goes to the
+    // `not_found` handler (a plain 404 by default).
     fun static(self, prefix: str, dir: str) {
-        var p = prefix
-        while p.ends_with("/") {
-            p = p.substring(0, p.length() - 1)
-        }
-        self.route(
-            Method.Get,
-            p.concat("/*file"),
-            (req: Request) -> Response => serve_from(dir, req),
-        )
+        self.static_with(prefix, dir, 0)
     }
 
-    // Bind `addr` ("host:port") and serve, handling each connection on its own
-    // goroutine so a slow client never blocks the others. Blocks until
-    // `shutdown` is called, after which it stops accepting, waits for in-flight
-    // requests to finish, and returns. A failed bind is reported and returns.
-    fun listen(self, addr: str) {
-        self.addr = addr
-        match listen(addr) {
-            case Ok(socket) {
-                // Track in-flight connection goroutines so a graceful shutdown
-                // can wait for them to drain before returning.
-                let inflight = wait_group()
-                while not self.is_stopping() {
-                    match socket.accept() {
-                        case Ok(stream) {
-                            // A connection accepted after shutdown began (a real
-                            // late arrival or the wakeup nudge) is dropped, not
-                            // served: only already-accepted requests drain.
-                            if self.is_stopping() {
-                                stream.close()
-                            } else {
-                                inflight.add(1)
-                                spawn {
-                                    serve_connection(self, stream)
-                                    inflight.done()
-                                }
-                            }
-                        }
-                        case Err(_) {}
-                    }
-                }
-                inflight.wait()
-                // Release the listening socket so the port is free after a
-                // graceful shutdown returns, rather than staying bound.
-                socket.close()
+    // `static` with `Cache-Control: public, max-age=<max_age>` on each file
+    // (0 sends no Cache-Control).
+    fun static_with(self, prefix: str, dir: str, max_age: int) {
+        let base = _join_paths(prefix, "")
+        let handler = (req: Request) -> Response => _serve_static(self, dir, max_age, req)
+        self.route(Method.Get, base, handler)
+        self.route(Method.Get, _join_paths(base, "*file"), handler)
+    }
+}
+
+// One connection's socket plus the read limits in force: each read waits at
+// most `read_ms`, and none may run past `deadline` (monotonic milliseconds, 0
+// for none), which bounds a whole request so a client trickling bytes cannot
+// hold the connection forever.
+class _Conn {
+    stream: TcpStream
+    read_ms: int
+    deadline: int
+}
+
+extern "C" {
+    fun raven_time_monotonic_nanos() -> int
+}
+
+fun _now_ms() -> int = raven_time_monotonic_nanos() / 1000000
+
+impl _Conn {
+    fun read(self, max: int) -> Result[str, Error] {
+        if self.deadline > 0 {
+            let left = self.deadline - _now_ms()
+            if left <= 0 {
+                return Err(error_kind("http", "request timed out"))
             }
-            case Err(e) { print("http: cannot bind ".concat(addr).concat(": ").concat(e.message())) }
+            self.stream.set_read_timeout_ms(self.read_ms) if self.read_ms > 0 and self.read_ms < left else self.stream.set_read_timeout_ms(left)
         }
+        return self.stream.read(max)
+    }
+}
+
+// What a connection was doing, read after a panic ended its goroutine.
+class _ConnState {
+    in_handler: bool
+    request: str
+}
+
+// Serve `stream` on a goroutine of its own under catch_panic. A panic in a
+// handler or middleware ends only that goroutine: the client gets a 500 and
+// the connection closes, and the server keeps running.
+fun _serve_guarded(server: Server, stream: TcpStream) {
+    let state = _ConnState(in_handler: false, request: "")
+    match catch_panic(() => _serve_connection(server, stream, state)) {
+        case Some(msg) {
+            if state.in_handler {
+                write_response(stream, Response.server_error("Internal Server Error"), false, false)
+            }
+            if server.logging {
+                eprintln("http: ${state.request} panicked: ${msg}")
+            }
+            stream.close()
+        }
+        case None {}
     }
 }
 
 // Serve one connection: read a request, route it, write the response, and
-// repeat on the same connection while keep-alive is in effect, then close it.
-// The read and write timeouts are applied to the stream first, so a slow client
-// cannot hold the goroutine open indefinitely. The connection is kept alive
-// for the next request unless the client asked to close it, the server is
-// shutting down, or the request could not be read. When the access log is on,
-// each served request prints its method, path, and status.
-fun serve_connection(server: Server, stream: TcpStream) {
+// repeat while keep-alive is in effect, then close it. The connection stays
+// open for the next request unless the client asked to close it, the server is
+// shutting down, or the request could not be read.
+fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
     if server.read_timeout_ms > 0 {
         stream.set_read_timeout_ms(server.read_timeout_ms)
     }
     if server.write_timeout_ms > 0 {
         stream.set_write_timeout_ms(server.write_timeout_ms)
     }
+    let conn = _Conn(stream: stream, read_ms: server.read_timeout_ms, deadline: 0)
+    let peer_ip = _split_host_port(stream.peer_addr().unwrap_or("")).host
     var open = true
-    var served = 0
     var carry = ""
     while open {
-        match read_request(stream, carry, server.max_body) {
+        conn.deadline = 0
+        if server.request_timeout_ms > 0 {
+            conn.deadline = _now_ms() + server.request_timeout_ms
+        }
+        match _read_request(conn, carry, server.max_body) {
             case Ok(maybe) {
                 match maybe {
                     case Some(parsed) {
                         carry = parsed.rest
                         let req = parsed.request
+                        req.ip = peer_ip
+                        if server.trust_proxy {
+                            let forwarded = req.header("x-forwarded-for").split(",")[0].trim()
+                            if forwarded != "" {
+                                req.ip = forwarded
+                            }
+                        }
+                        let started = _now_ms()
+                        state.request = "${_method_name(req.method)} ${req.path}"
+                        state.in_handler = true
                         var resp = _run_chain(server, 0, req)
+                        state.in_handler = false
+                        var keep = should_keep_alive(req)
                         if server.gzip {
                             resp = _maybe_gzip(req, resp)
                         }
-                        var keep = should_keep_alive(req)
                         if server.is_stopping() {
                             keep = false
                         }
@@ -644,13 +1161,12 @@ fun serve_connection(server: Server, stream: TcpStream) {
                         }
                         write_response(stream, resp, keep, is_head)
                         if server.access_log {
-                            let method = req.method.to_string().to_upper()
-                            // Log the sanitized status that went on the wire, not
-                            // the raw handler value, so the log matches what the
-                            // client received.
-                            print("${method} ${req.path} ${sanitize_status(resp.status)}")
+                            // Log the status that went on the wire, not the raw
+                            // handler value.
+                            let code = sanitize_status(resp.status)
+                            let ms = _now_ms() - started
+                            eprintln("${_method_name(req.method)} ${req.target} ${code} ${resp.body.length()}B ${ms}ms")
                         }
-                        served += 1
                         if not keep {
                             open = false
                         }
@@ -664,18 +1180,21 @@ fun serve_connection(server: Server, stream: TcpStream) {
             }
             case Err(e) {
                 // A malformed request is answered with 400 (413 for a body over
-                // the limit) whether or not earlier requests on this keep-alive
-                // connection succeeded; only a clean idle hang-up (Ok(None)
-                // above) closes silently.
-                let too_large = e.message.contains("too large")
-                var resp = Response.with_body(413, "Payload Too Large") if too_large else Response.bad_request("Bad Request")
+                // the limit, 408 for one that took too long) whether or not
+                // earlier requests on this connection succeeded.
+                var resp = Response.bad_request("Bad Request")
+                if e.message.contains("too large") {
+                    resp = Response.with_body(413, "Payload Too Large")
+                } else if e.message.contains("timed out") {
+                    resp = Response.with_body(408, "Request Timeout")
+                }
                 write_response(stream, resp, false, false)
                 // Closing while the client is still sending makes the OS reset
                 // the connection, and the client sees the reset instead of
                 // this response. Read and discard what is left first.
-                drain(stream)
+                _drain(stream)
                 if server.access_log {
-                    print("- - ${resp.status}")
+                    eprintln("- - ${resp.status}")
                 }
                 open = false
             }
@@ -684,13 +1203,9 @@ fun serve_connection(server: Server, stream: TcpStream) {
     stream.close()
 }
 
-// Whether the `Connection` header value carries `token` as one of its
-// comma-separated options, compared after trimming each. The whole value cannot
-// be compared directly: `keep-alive, close` lists two options, and a `close`
-// beside another option must still be honored.
 // Read and discard a client's remaining upload, up to 64 MiB or until it goes
 // quiet for half a second, so a close after an error response is clean.
-fun drain(stream: TcpStream) {
+fun _drain(stream: TcpStream) {
     stream.set_read_timeout_ms(500)
     var total = 0
     while total < 67108864 {
@@ -708,6 +1223,10 @@ fun drain(stream: TcpStream) {
     }
 }
 
+// Whether the `Connection` header value carries `token` as one of its
+// comma-separated options, compared after trimming each. The whole value cannot
+// be compared directly: `keep-alive, close` lists two options, and a `close`
+// beside another option must still be honored.
 fun connection_has_token(conn: str, token: str) -> bool {
     let parts = conn.split(",")
     var i = 0
@@ -732,60 +1251,96 @@ fun should_keep_alive(req: Request) -> bool {
     return not connection_has_token(conn, "close")
 }
 
-// A connectable address for the shutdown wakeup. A server bound to the
-// wildcard `0.0.0.0` (or an empty host) is not reachable by that address, but
-// its port is reachable on loopback; a concrete bound host is reachable as is.
-fun wakeup_addr(addr: str) -> str {
-    // An IPv6 address is bracketed (`[host]:port`), and its host part itself
-    // contains colons, so the IPv4 split on the first colon does not apply. A
-    // wildcard `[::]` (or `[::0]`) is not connectable, so rewrite it to the IPv6
-    // loopback `[::1]`, which the wildcard listener accepts.
+// Split a bound "host:port" or "[v6]:port" address.
+fun _split_host_port(addr: str) -> Listening {
+    var host = addr
+    var port_text = ""
     if addr.starts_with("[") {
         let close = addr.index_of("]")
-        if close < 0 {
-            return addr
+        if close > 0 {
+            host = addr.substring(1, close)
+            port_text = addr.substring(close + 2, addr.length())
         }
-        let host = addr.substring(1, close)
-        let port = addr.substring(close + 1, addr.length())
-        if host == "::" or host == "::0" or host == "0:0:0:0:0:0:0:0" {
-            return "[::1]".concat(port)
+    } else {
+        let colon = addr.last_index_of(":")
+        if colon >= 0 {
+            host = addr.substring(0, colon)
+            port_text = addr.substring(colon + 1, addr.length())
         }
-        return addr
     }
-    let colon = addr.index_of(":")
-    if colon < 0 {
-        return addr
-    }
-    let host = addr.substring(0, colon)
-    let port = addr.substring(colon, addr.length())
-    if host == "0.0.0.0" or host == "" {
-        return "127.0.0.1".concat(port)
-    }
-    return addr
+    return Listening(host: host, port: port_text.parse_int().unwrap_or(0))
 }
 
-// Find the first route matching `req` and run its handler; 404 if none match.
+// The method name as it appears on the wire, such as `GET`.
+fun _method_name(m: Method) -> str = m.to_string().to_upper()
+
+// Route `req` through `routes` and run the handler. A HEAD request falls back
+// to the GET route for its path. A path that exists under other methods gets
+// 405 with an `Allow` header, or 204 with `Allow` for OPTIONS; a path no route
+// matches gets 404, and a method the server does not know gets 501.
 fun dispatch(routes: list[Route], req: Request) -> Response {
+    return _dispatch(routes, req, _default_not_found)
+}
+
+fun _default_not_found(req: Request) -> Response = Response.not_found()
+
+fun _dispatch(routes: list[Route], req: Request, fallback: fun(Request) -> Response) -> Response {
+    if req.method == Method.Unknown {
+        return Response.with_body(501, "Not Implemented").content_type("text/plain; charset=utf-8")
+    }
+    let allowed: list[str] = []
+    var head_route = -1
+    var head_params: dict[str, str] = Map.new()
     var i = 0
     while i < routes.len() {
         let route = routes[i]
-        if route.method == req.method {
-            match match_path(route.pattern, req.path) {
-                case Some(params) {
+        match match_path(route.pattern, req.path) {
+            case Some(params) {
+                if route.any or route.method == req.method {
                     req.params = params
                     let handler = route.handler
                     return handler(req)
                 }
-                case None {}
+                if head_route < 0 and req.method == Method.Head and route.method == Method.Get {
+                    head_route = i
+                    head_params = params
+                }
+                let name = _method_name(route.method)
+                if not allowed.contains(name) {
+                    allowed.push(name)
+                }
             }
+            case None {}
         }
         i += 1
     }
-    return Response.not_found()
+    if head_route >= 0 {
+        req.params = head_params
+        let handler = routes[head_route].handler
+        return handler(req)
+    }
+    if allowed.len() == 0 {
+        return fallback(req)
+    }
+    if allowed.contains("GET") and not allowed.contains("HEAD") {
+        allowed.push("HEAD")
+    }
+    if not allowed.contains("OPTIONS") {
+        allowed.push("OPTIONS")
+    }
+    let allow = ", ".join(allowed)
+    if req.method == Method.Options {
+        return Response.no_content().header("Allow", allow)
+    }
+    let resp = Response.with_body(405, "Method Not Allowed").content_type(
+        "text/plain; charset=utf-8",
+    )
+    return resp.header("Allow", allow)
 }
 
 // Match a route `pattern` against a request `path`, returning the captured
-// `:name` segments on success.
+// `:name` and `*name` segments on success. Captures are percent-decoded, so
+// `/users/John%20Doe` against `/users/:name` captures `John Doe`.
 fun match_path(pattern: str, path: str) -> Option[dict[str, str]] {
     let pat = path_segments(pattern)
     let got = path_segments(path)
@@ -804,15 +1359,19 @@ fun match_path(pattern: str, path: str) -> Option[dict[str, str]] {
         let g = got[i]
         if p.starts_with("*") {
             // A `*name` segment captures the rest of the path, slashes and all.
-            params.set(p.substring(1, p.length()), "/".join(got.slice(i, got.len())))
-            return Some(params) if got.len() > i else None
+            let rest: list[str] = []
+            var j = i
+            while j < got.len() {
+                rest.push(url_decode(got[j]))
+                j += 1
+            }
+            params.set(p.substring(1, p.length()), "/".join(rest))
+            return Some(params)
         }
         if p.starts_with(":") {
-            params.set(p.substring(1, p.length()), g)
-        } else {
-            if p != g {
-                return None
-            }
+            params.set(p.substring(1, p.length()), url_decode(g))
+        } else if p != g and p != url_decode(g) {
+            return None
         }
         i += 1
     }
@@ -833,8 +1392,6 @@ fun path_segments(path: str) -> list[str] {
     return out
 }
 
-// Read one HTTP request off `stream`: the header block up to the first blank
-// line, then the body up to the request's Content-Length.
 // One parsed request plus any bytes read past its body, which belong to the
 // next (pipelined) request on a kept-alive connection.
 class ReadResult {
@@ -849,10 +1406,7 @@ class ChunkedBody {
     rest: str
 }
 
-// Decode a `Transfer-Encoding: chunked` body, beginning from `initial` (the
-// bytes already read after the headers) and reading more from `stream` as
-// needed. Each chunk is `<hex-size>[;ext]\r\n[data]\r\n`; a zero-size chunk
-// ends the body, followed by optional trailer lines and a final blank line.
+// Whether a Transfer-Encoding value is exactly the one coding `chunked`.
 fun is_chunked_only(te: str) -> bool {
     let parts = te.split(",")
     if parts.len() != 1 {
@@ -861,7 +1415,11 @@ fun is_chunked_only(te: str) -> bool {
     return parts[0].trim().to_lower() == "chunked"
 }
 
-fun decode_chunked(stream: TcpStream, initial: str, max_body: int) -> Result[ChunkedBody, Error] {
+// Decode a `Transfer-Encoding: chunked` body, beginning from `initial` (the
+// bytes already read after the headers) and reading more from `conn` as
+// needed. Each chunk is `<hex-size>[;ext]\r\n[data]\r\n`; a zero-size chunk
+// ends the body, followed by optional trailer lines and a final blank line.
+fun _decode_chunked(conn: _Conn, initial: str, max_body: int) -> Result[ChunkedBody, Error] {
     var buf = initial
     var decoded = ""
     var total = 0
@@ -876,7 +1434,7 @@ fun decode_chunked(stream: TcpStream, initial: str, max_body: int) -> Result[Chu
             if buf.length() > max_frame {
                 return Err(error_kind("http", "chunk size line too large"))
             }
-            let chunk = stream.read(4096)?
+            let chunk = conn.read(4096)?
             if chunk.length() == 0 {
                 return Err(error_kind("http", "connection closed in chunk size"))
             }
@@ -923,7 +1481,7 @@ fun decode_chunked(stream: TcpStream, initial: str, max_body: int) -> Result[Chu
                     if buf.length() > max_frame {
                         return Err(error_kind("http", "chunk trailer too large"))
                     }
-                    let chunk = stream.read(4096)?
+                    let chunk = conn.read(4096)?
                     // EOF before the terminating blank line is a truncated body,
                     // not a complete one.
                     if chunk.length() == 0 {
@@ -939,7 +1497,7 @@ fun decode_chunked(stream: TcpStream, initial: str, max_body: int) -> Result[Chu
             }
             // Read the chunk data plus its trailing CRLF.
             while buf.length() < size + 2 {
-                let chunk = stream.read(4096)?
+                let chunk = conn.read(4096)?
                 if chunk.length() == 0 {
                     return Err(error_kind("http", "connection closed in chunk data"))
                 }
@@ -958,20 +1516,16 @@ fun decode_chunked(stream: TcpStream, initial: str, max_body: int) -> Result[Chu
 }
 
 // Parse one request, beginning from `initial` (bytes carried over from a prior
-// request on the same connection) and reading more from `stream` as needed.
+// request on the same connection) and reading more from `conn` as needed.
 // `Ok(None)` means no request arrived and the connection should close quietly:
 // an idle keep-alive client that hung up or sat past the read timeout. A request
 // that arrived but failed to parse is an `Err`, which the caller answers with a
 // 400, so a read timeout is never mistaken for a malformed request.
-fun read_request(
-    stream: TcpStream,
-    initial: str,
-    max_body: int,
-) -> Result[Option[ReadResult], Error] {
+fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[ReadResult], Error] {
     var buf = initial
     var split = buf.index_of("\r\n\r\n")
     while split < 0 {
-        match stream.read(4096) {
+        match conn.read(4096) {
             case Ok(chunk) {
                 if chunk.length() == 0 {
                     // No bytes buffered and the peer closed: an idle keep-alive
@@ -1016,10 +1570,13 @@ fun read_request(
         return Err(error_kind("http", "malformed method token"))
     }
     let method = parse_method(method_token)
-    let target = request_line[1]
+    let target = _origin_form(request_line[1])
     let version = request_line[2]
     if version != "HTTP/1.0" and version != "HTTP/1.1" {
         return Err(error_kind("http", "unsupported HTTP version"))
+    }
+    if not target.starts_with("/") and target != "*" {
+        return Err(error_kind("http", "malformed request target"))
     }
 
     let headers: dict[str, str] = Map.new()
@@ -1063,16 +1620,14 @@ fun read_request(
                 return Err(error_kind("http", "conflicting Content-Length"))
             }
         }
-        // Repeated Transfer-Encoding or Connection lines combine into one
-        // comma-separated list, so a split set of options is seen whole: a
-        // `gzip` + `chunked` coding cannot hide a coding the server does not
-        // implement, and a `close` on one line beside a `keep-alive` on another
-        // is still honored as a close.
-        if key == "transfer-encoding" or key == "connection" {
-            let existing = headers.get_or(key, "")
-            if existing.length() > 0 {
-                value = existing.concat(", ").concat(value)
-            }
+        // A repeated header combines into one comma-separated list (Cookie
+        // uses "; "), so no value is lost and a split set of options is seen
+        // whole: a `gzip` + `chunked` coding cannot hide a coding the server
+        // does not implement, and a `close` beside a `keep-alive` on another
+        // line is still honored.
+        if headers.has(key) and key != "content-length" {
+            let sep = "; " if key == "cookie" else ", "
+            value = headers.get_or(key, "").concat(sep).concat(value)
         }
         headers.set(key, value)
         i += 1
@@ -1098,7 +1653,8 @@ fun read_request(
         if headers.get_or("content-length", "").length() > 0 {
             return Err(error_kind("http", "Content-Length with chunked encoding"))
         }
-        var decoded = decode_chunked(stream, body, max_body)?
+        _send_continue(conn, headers, version, body)
+        var decoded = _decode_chunked(conn, body, max_body)?
         actual_body = decoded.body
         rest = decoded.rest
     } else {
@@ -1131,8 +1687,11 @@ fun read_request(
         if want > max_body {
             return Err(error_kind("http", "request body too large"))
         }
+        if want > body.length() {
+            _send_continue(conn, headers, version, body)
+        }
         while body.length() < want {
-            let chunk = stream.read(4096)?
+            let chunk = conn.read(4096)?
             if chunk.length() == 0 {
                 return Err(error_kind("http", "connection closed before body complete"))
             }
@@ -1167,11 +1726,43 @@ fun read_request(
                     query: query,
                     body: actual_body,
                     context: context,
+                    target: target,
+                    ip: "",
                 ),
                 rest: rest,
             ),
         ),
     )
+}
+
+// Answer `Expect: 100-continue` before reading a body the client is holding
+// back, so it sends the body at once instead of waiting out its own timer.
+fun _send_continue(conn: _Conn, headers: dict[str, str], version: str, body: str) {
+    if version != "HTTP/1.1" or body.length() > 0 {
+        return
+    }
+    if headers.get_or("expect", "").to_lower() == "100-continue" {
+        let _ = conn.stream.write("HTTP/1.1 100 Continue\r\n\r\n")
+    }
+}
+
+// Reduce an absolute-form target (`http://host/path?q`) to its path and
+// query, so it routes like the origin form.
+fun _origin_form(target: str) -> str {
+    let lower = target.to_lower()
+    if not lower.starts_with("http://") and not lower.starts_with("https://") {
+        return target
+    }
+    let rest = target.substring(target.index_of("://") + 3, target.length())
+    let slash = rest.index_of("/")
+    let q = rest.index_of("?")
+    if slash >= 0 and (q < 0 or slash < q) {
+        return rest.substring(slash, rest.length())
+    }
+    if q >= 0 {
+        return "/".concat(rest.substring(q, rest.length()))
+    }
+    return "/"
 }
 
 // Decode `a=1&b=2` query-string pairs into `out`, percent-decoding each key and
@@ -1342,6 +1933,7 @@ fun write_response(stream: TcpStream, resp: Response, keep_alive: bool, is_head:
         // Content-Length always reports what a GET would return, even for HEAD.
         resp.headers.set("Content-Length", resp.body.length().to_string())
     }
+    remove_header_ci(resp.headers, "connection")
     if keep_alive {
         resp.headers.set("Connection", "keep-alive")
     } else {
@@ -1413,8 +2005,17 @@ fun reason_phrase(status: int) -> str {
     if status == 302 {
         return "Found"
     }
+    if status == 303 {
+        return "See Other"
+    }
     if status == 304 {
         return "Not Modified"
+    }
+    if status == 307 {
+        return "Temporary Redirect"
+    }
+    if status == 308 {
+        return "Permanent Redirect"
     }
     if status == 400 {
         return "Bad Request"
@@ -1431,8 +2032,20 @@ fun reason_phrase(status: int) -> str {
     if status == 405 {
         return "Method Not Allowed"
     }
+    if status == 408 {
+        return "Request Timeout"
+    }
     if status == 409 {
         return "Conflict"
+    }
+    if status == 410 {
+        return "Gone"
+    }
+    if status == 413 {
+        return "Payload Too Large"
+    }
+    if status == 415 {
+        return "Unsupported Media Type"
     }
     if status == 422 {
         return "Unprocessable Entity"
@@ -1473,72 +2086,172 @@ fun reason_phrase(status: int) -> str {
     return "Unknown"
 }
 
-// Serve the `:file` capture of a `Server.static` route from its directory.
-fun serve_from(dir: str, req: Request) -> Response {
+// Serve a `Server.static` request from `dir`.
+fun _serve_static(server: Server, dir: str, max_age: int, req: Request) -> Response {
+    let missing = server.fallback
     let name = req.param("file")
-    // The captured path may hold subdirectories (`img/a.svg`) but must stay
-    // inside `dir`. Reject anything that could climb out: a backslash (a path
-    // separator on Windows), a parent reference, a drive or stream marker, an
-    // empty or dot segment, or an empty name. Without this a request like
-    // `..\..\secret` would escape.
-    if name.length() == 0 {
-        return Response.with_body(404, "Not Found")
+    // The decoded capture may hold subdirectories (`img/a.svg`) but must stay
+    // inside `dir`. Refuse a backslash (a separator on Windows), a parent
+    // reference, a drive or stream marker, control bytes, or an empty or dot
+    // segment, so a request like `..%5C..%5Csecret` cannot escape.
+    if name.contains("\\") or name.contains("..") or name.contains(":") or sanitize_field_value(name) != name {
+        return missing(req)
     }
-    for segment in name.split("/") {
-        if segment == "" or segment == "." {
-            return Response.with_body(404, "Not Found")
-        }
-    }
-    if name.contains("\\") {
-        return Response.with_body(404, "Not Found")
-    }
-    if name.contains("..") {
-        return Response.with_body(404, "Not Found")
-    }
-    if name.contains(":") {
-        return Response.with_body(404, "Not Found")
-    }
-    // A symlink inside `dir` could point anywhere, so a path through one is
-    // refused rather than followed out of the directory.
     var path = dir
-    for segment in name.split("/") {
-        path = path.concat("/").concat(segment)
-        if is_symlink(path) {
-            return Response.with_body(404, "Not Found")
+    if name.length() > 0 {
+        for segment in name.split("/") {
+            if segment == "" or segment == "." {
+                return missing(req)
+            }
+            path = path.concat("/").concat(segment)
+            // A symlink inside `dir` could point anywhere, so a path through
+            // one is refused rather than followed.
+            if is_symlink(path) {
+                return missing(req)
+            }
         }
     }
-    return Response.file(path)
+    if is_dir(path) {
+        path = path.concat("/index.html")
+        if is_symlink(path) {
+            return missing(req)
+        }
+    }
+    let mtime = modified(path)
+    if mtime < 0 or is_dir(path) {
+        return missing(req)
+    }
+    let secs = mtime / 1000
+    let last_modified = format_timestamp(secs, _HTTP_DATE)
+    var resp = Response.with_body(304, "")
+    let since = req.header("if-modified-since")
+    var fresh = false
+    if since != "" and req.header("if-none-match") == "" {
+        match parse_timestamp(since, _HTTP_DATE) {
+            case Ok(t) {
+                fresh = secs <= t
+            }
+            case Err(_) {}
+        }
+    }
+    if not fresh {
+        resp = Response.file(path)
+    }
+    if resp.status == 404 {
+        return missing(req)
+    }
+    resp = resp.header("Last-Modified", last_modified)
+    if max_age > 0 {
+        resp = resp.header("Cache-Control", "public, max-age=${max_age}")
+    }
+    return resp
 }
 
-// A `Content-Type` for a file path, chosen from its extension.
+let _HTTP_DATE = "%a, %d %b %Y %H:%M:%S GMT"
+
+// A `Content-Type` for a file path, chosen from its extension (any case).
 fun content_type_for(path: str) -> str {
-    if path.ends_with(".html") {
-        return "text/html; charset=utf-8"
+    let dot = path.last_index_of(".")
+    if dot < 0 or path.last_index_of("/") > dot {
+        return "application/octet-stream"
     }
-    if path.ends_with(".css") {
-        return "text/css; charset=utf-8"
+    let ext = path.substring(dot + 1, path.length()).to_lower()
+    let text = {
+        "html": "text/html",
+        "htm": "text/html",
+        "css": "text/css",
+        "txt": "text/plain",
+        "csv": "text/csv",
+        "md": "text/markdown",
+        "xml": "application/xml",
+        "js": "text/javascript",
+        "mjs": "text/javascript",
+        "json": "application/json",
+        "map": "application/json",
+        "svg": "image/svg+xml",
     }
-    if path.ends_with(".js") {
-        return "application/javascript"
+    if text.has(ext) {
+        return text.get_or(ext, "").concat("; charset=utf-8")
     }
-    if path.ends_with(".json") {
-        return "application/json"
+    let binary = {
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "gif": "image/gif",
+        "webp": "image/webp",
+        "avif": "image/avif",
+        "ico": "image/x-icon",
+        "woff": "font/woff",
+        "woff2": "font/woff2",
+        "ttf": "font/ttf",
+        "otf": "font/otf",
+        "wasm": "application/wasm",
+        "pdf": "application/pdf",
+        "zip": "application/zip",
+        "gz": "application/gzip",
+        "mp3": "audio/mpeg",
+        "wav": "audio/wav",
+        "mp4": "video/mp4",
+        "webm": "video/webm",
     }
-    if path.ends_with(".svg") {
-        return "image/svg+xml"
-    }
-    if path.ends_with(".txt") {
-        return "text/plain; charset=utf-8"
-    }
-    return "application/octet-stream"
+    return binary.get_or(ext, "application/octet-stream")
 }
 
 fun _run_chain(server: Server, i: int, req: Request) -> Response {
     if i >= server.middleware.len() {
-        return dispatch(server.routes, req)
+        return _dispatch(server.routes, req, server.fallback)
     }
     let mw = server.middleware[i]
     return mw(req, (r: Request) -> Response => _run_chain(server, i + 1, r))
+}
+
+fun _at_prefix(
+    prefix: str,
+    mw: fun(Request, fun(Request) -> Response) -> Response,
+    req: Request,
+    next: fun(Request) -> Response,
+) -> Response {
+    let p = _join_paths(prefix, "")
+    if p == "/" or req.path == p or req.path.starts_with(p.concat("/")) {
+        return mw(req, next)
+    }
+    return next(req)
+}
+
+fun _handle_result(server: Server, req: Request, result: Result[Response, Error]) -> Response {
+    return match result {
+        case Ok(resp) { resp }
+        case Err(e) { _on_error(server, req, e) }
+    }
+}
+
+fun _on_error(server: Server, req: Request, e: Error) -> Response {
+    let handler = server.error_handler
+    let resp = handler(req, e)
+    if server.logging and resp.status >= 500 {
+        eprintln("http: ${_method_name(req.method)} ${req.path} failed: ${e.to_string()}")
+    }
+    return resp
+}
+
+fun _default_error(req: Request, e: Error) -> Response {
+    let kind = e.kind
+    if kind == "json" or kind == "bad_request" {
+        return Response.bad_request(e.message)
+    }
+    if kind == "unauthorized" {
+        return Response.unauthorized(e.message)
+    }
+    if kind == "forbidden" {
+        return Response.forbidden(e.message)
+    }
+    if kind == "not_found" {
+        return Response.not_found()
+    }
+    if kind == "conflict" {
+        return Response.conflict(e.message)
+    }
+    return Response.server_error("Internal Server Error")
 }
 
 extern "C" {
@@ -1568,7 +2281,7 @@ fun _maybe_gzip(req: Request, resp: Response) -> Response {
     if not _compressible(_header_ci(resp.headers, "content-type")) {
         return resp
     }
-    if not req.header("accept-encoding").to_lower().contains("gzip") {
+    if not _accepts_coding(req.header("accept-encoding"), "gzip") {
         return resp
     }
     let packed = raven_compress("gzip", resp.body, 6)
@@ -1576,9 +2289,61 @@ fun _maybe_gzip(req: Request, resp: Response) -> Response {
         return resp
     }
     resp.body = packed
-    resp.headers.set("Content-Encoding", "gzip")
-    resp.headers.set("Vary", "Accept-Encoding")
+    let _ = resp.header("Content-Encoding", "gzip")
+    _add_vary(resp, "Accept-Encoding")
     return resp
+}
+
+// Add `name` to the response's Vary list unless it is already there.
+fun _add_vary(resp: Response, name: str) {
+    let vary = _header_ci(resp.headers, "vary")
+    if vary == "" {
+        let _ = resp.header("Vary", name)
+    } else if not connection_has_token(vary.to_lower(), name.to_lower()) {
+        let _ = resp.header("Vary", vary.concat(", ").concat(name))
+    }
+}
+
+// Whether an Accept-Encoding value accepts `coding`: listed (or covered by
+// `*`) without `q=0`.
+fun _accepts_coding(accept: str, coding: str) -> bool {
+    var star = false
+    for item in accept.to_lower().split(",") {
+        let parts = item.split(";")
+        let name = parts[0].trim()
+        var ok = true
+        var k = 1
+        while k < parts.len() {
+            let param = parts[k].trim()
+            if param.starts_with("q=") and _q_is_zero(param.substring(2, param.length())) {
+                ok = false
+            }
+            k += 1
+        }
+        if name == coding {
+            return ok
+        }
+        if name == "*" {
+            star = ok
+        }
+    }
+    return star
+}
+
+// Whether a quality value is zero (`0`, `0.0`, `0.000`).
+fun _q_is_zero(q: str) -> bool {
+    if q.length() == 0 or not q.starts_with("0") {
+        return false
+    }
+    var i = 0
+    while i < q.length() {
+        let b = __str_byte_at(q, i)
+        if b != 48 and b != 46 {
+            return false
+        }
+        i += 1
+    }
+    return true
 }
 
 // A cookie to send with `Response.set_cookie`. Defaults are the safe ones:
@@ -1641,13 +2406,23 @@ impl Cookie {
         return self
     }
 
+    // The Set-Cookie value, or "" when the name is not a valid token. The
+    // value is percent-encoded where it has bytes a cookie may not carry
+    // (`;`, `,`, spaces, quotes, controls, `%`), and `;` and controls are
+    // stripped from the path and domain, so no input can add attributes or
+    // headers. `Request.cookie` decodes the value again.
     fun header_value(self) -> str {
-        var out = "${self.name}=${self.value}"
-        if self.path != "" {
-            out += "; Path=${self.path}"
+        if not is_valid_field_name(self.name) {
+            return ""
         }
-        if self.domain != "" {
-            out += "; Domain=${self.domain}"
+        var out = "${self.name}=${_cookie_encode(self.value)}"
+        let path = _cookie_attr(self.path)
+        if path != "" {
+            out += "; Path=${path}"
+        }
+        let domain = _cookie_attr(self.domain)
+        if domain != "" {
+            out += "; Domain=${domain}"
         }
         if self.max_age >= 0 {
             out += "; Max-Age=${self.max_age}"
@@ -1658,21 +2433,53 @@ impl Cookie {
         if self.secure {
             out += "; Secure"
         }
-        if self.same_site != "" {
-            out += "; SameSite=${self.same_site}"
+        let same_site = self.same_site.to_lower()
+        if same_site == "strict" {
+            out += "; SameSite=Strict"
+        } else if same_site == "lax" {
+            out += "; SameSite=Lax"
+        } else if same_site == "none" {
+            out += "; SameSite=None"
         }
         return out
     }
 }
 
+fun _hex_digit(n: int) -> str = "0123456789ABCDEF".substring(n, n + 1)
+
+// Percent-encode the bytes outside RFC 6265's cookie-octet set, plus `%`.
+fun _cookie_encode(value: str) -> str {
+    let out: list[str] = []
+    var i = 0
+    while i < value.length() {
+        let b = __str_byte_at(value, i)
+        let plain = b == 33 or (b >= 35 and b <= 43 and b != 37) or (b >= 45 and b <= 58) or (b >= 60 and b <= 91) or (b >= 93 and b <= 126)
+        if plain {
+            out.push(value.substring(i, i + 1))
+        } else {
+            out.push("%".concat(_hex_digit(b / 16)).concat(_hex_digit(b % 16)))
+        }
+        i += 1
+    }
+    return "".join(out)
+}
+
+// A cookie attribute value with `;` and control bytes removed.
+fun _cookie_attr(value: str) -> str = sanitize_field_value(value).replace(";", "")
+
 impl Request {
-    // The value of cookie `name` from the Cookie header, or None.
+    // The value of cookie `name` from the Cookie header, or None. Surrounding
+    // double quotes are removed and percent escapes decoded.
     fun cookie(self, name: str) -> Option[str] {
         for part in self.header("cookie").split(";") {
             let kv = part.trim()
             let eq = kv.index_of("=")
-            if eq > 0 and kv.substring(0, eq) == name {
-                return Some(kv.substring(eq + 1, kv.length()))
+            if eq > 0 and kv.substring(0, eq).trim() == name {
+                var v = kv.substring(eq + 1, kv.length()).trim()
+                if v.length() >= 2 and v.starts_with("\"") and v.ends_with("\"") {
+                    v = v.substring(1, v.length() - 1)
+                }
+                return Some(url_decode(v))
             }
         }
         return None
@@ -1704,8 +2511,12 @@ impl Request {
 impl Response {
     // Add a Set-Cookie header; call once per cookie.
     fun set_cookie(self, cookie: Cookie) -> Response {
-        let existing = _header_ci(self.headers, "set-cookie")
         let line = cookie.header_value()
+        if line == "" {
+            return self
+        }
+        let existing = _header_ci(self.headers, "set-cookie")
+        remove_header_ci(self.headers, "set-cookie")
         self.headers.set("Set-Cookie", line if existing == "" else existing + "\n" + line)
         return self
     }
@@ -1735,9 +2546,21 @@ impl Client {
         return Client(base_url: base, headers: headers, timeout_ms: 30000)
     }
 
+    // The builders return a new client and leave this one unchanged, so a
+    // per-call `c.with_bearer(t).get(...)` does not stick to `c`.
+    fun _copy(self) -> Client {
+        let headers: dict[str, str] = Map.new()
+        for k in self.headers.keys() {
+            headers.set(k, self.headers.get_or(k, ""))
+        }
+        return Client(base_url: self.base_url, headers: headers, timeout_ms: self.timeout_ms)
+    }
+
     fun with_header(self, name: str, value: str) -> Client {
-        self.headers.set(name, value)
-        return self
+        let c = self._copy()
+        remove_header_ci(c.headers, name.to_lower())
+        c.headers.set(name, value)
+        return c
     }
 
     fun with_bearer(self, token: str) -> Client {
@@ -1745,8 +2568,9 @@ impl Client {
     }
 
     fun with_timeout_ms(self, ms: int) -> Client {
-        self.timeout_ms = ms
-        return self
+        let c = self._copy()
+        c.timeout_ms = ms
+        return c
     }
 
     fun _url(self, path: str) -> str {
@@ -1817,7 +2641,7 @@ impl Client {
 
     fun _json(self, method: str, path: str, body: str) -> Result[HttpResponse, Error] {
         let extra: dict[str, str] = Map.new()
-        if not self.headers.has("Content-Type") {
+        if _header_ci(self.headers, "content-type") == "" {
             extra.set("Content-Type", "application/json")
         }
         return self.send(method, path, body, extra)
