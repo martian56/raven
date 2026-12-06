@@ -1,0 +1,50 @@
+// Channel throughput: 4 producers send 250000 ints each over one buffered
+// channel to 4 consumers, then two goroutines bounce a value 100000 times
+// over a pair of unbuffered channels.
+from std.sync import wait_group, channel, channel_buffered
+
+fun main() {
+    let producers = 4
+    let per = 250000
+    let ch = channel_buffered[int](256)
+    let sums = channel_buffered[int](producers)
+    let wg = wait_group()
+    wg.add(producers)
+    for p in range(producers) {
+        spawn {
+            for i in range(per) {
+                ch.send(i)
+            }
+            wg.done()
+        }
+    }
+    for c in range(producers) {
+        spawn {
+            var s = 0
+            for i in range(per) {
+                s += ch.recv()
+            }
+            sums.send(s)
+        }
+    }
+    var total = 0
+    for c in range(producers) {
+        total += sums.recv()
+    }
+    wg.wait()
+
+    let ping = channel[int]()
+    let pong = channel[int]()
+    let rounds = 100000
+    spawn {
+        for i in range(rounds) {
+            pong.send(ping.recv() + 1)
+        }
+    }
+    var v = 0
+    for i in range(rounds) {
+        ping.send(v)
+        v = pong.recv()
+    }
+    print(total + v)
+}

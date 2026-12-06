@@ -1,0 +1,13 @@
+root cancelled: false remaining: None
+child cancelled: true err: cancelled: context cancelled
+root untouched: false
+has deadline: true
+recv_ctx: deadline
+nested deadline kept: true
+nested err: deadline
+slept fully: false
+short sleep: true
+worker handled: 5
+send_ctx: deadline
+join_ctx: deadline
+join_ctx quick: 5

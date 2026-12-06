@@ -457,7 +457,35 @@ fn pattern_bindings(p: &Pattern, out: &mut Vec<String>) {
 /// `spawn work(i, f(x))`, as in Go: the arguments (and the parts of a
 /// receiver that run code) are evaluated in order where the `spawn` runs,
 /// then the call itself runs in the new goroutine.
-pub(super) fn spawn_call(mut call: Expr, span: crate::span::Span) -> Stmt {
+pub(super) fn spawn_call(call: Expr, span: crate::span::Span) -> Stmt {
+    let fresh = |s: &crate::span::Span| s.in_copy(crate::span::next_copy_id());
+    let (mut lets, closure) = spawn_parts(call, false);
+    let spawn = Stmt {
+        kind: StmtKind::Spawn(closure),
+        span: span.clone(),
+    };
+    if lets.is_empty() {
+        return spawn;
+    }
+    lets.push(spawn);
+    let block_span = fresh(&span);
+    Stmt {
+        kind: StmtKind::Expr(Expr {
+            kind: ExprKind::Block(Block {
+                stmts: lets,
+                trailing: None,
+                span: block_span.clone(),
+            }),
+            span: block_span,
+        }),
+        span,
+    }
+}
+
+/// The hoisted argument `let`s of `spawn call` and the closure that makes
+/// the call in the new goroutine. With `value`, the closure returns what the
+/// call returns.
+pub(super) fn spawn_parts(mut call: Expr, value: bool) -> (Vec<Stmt>, Expr) {
     let fresh = |s: &crate::span::Span| s.in_copy(crate::span::next_copy_id());
     let mut h = Hoist {
         id: crate::span::next_copy_id(),
@@ -493,44 +521,29 @@ pub(super) fn spawn_call(mut call: Expr, span: crate::span::Span) -> Stmt {
         }
         _ => {}
     }
-    let mut lets = std::mem::take(&mut h.lets);
+    let lets = std::mem::take(&mut h.lets);
     let body_span = fresh(&call.span);
     let closure = Expr {
         kind: ExprKind::Lambda {
             params: Vec::new(),
             ret: None,
-            body: crate::ast::LambdaBody::Block(Block {
-                stmts: vec![Stmt {
+            body: if value {
+                crate::ast::LambdaBody::Expr(Box::new(call))
+            } else {
+                crate::ast::LambdaBody::Block(Block {
+                    stmts: vec![Stmt {
+                        span: body_span.clone(),
+                        kind: StmtKind::Expr(call),
+                    }],
+                    trailing: None,
                     span: body_span.clone(),
-                    kind: StmtKind::Expr(call),
-                }],
-                trailing: None,
-                span: body_span.clone(),
-            }),
+                })
+            },
             params_inferred: false,
         },
         span: fresh(&body_span),
     };
-    let spawn = Stmt {
-        kind: StmtKind::Spawn(closure),
-        span: span.clone(),
-    };
-    if lets.is_empty() {
-        return spawn;
-    }
-    lets.push(spawn);
-    let block_span = fresh(&span);
-    Stmt {
-        kind: StmtKind::Expr(Expr {
-            kind: ExprKind::Block(Block {
-                stmts: lets,
-                trailing: None,
-                span: block_span.clone(),
-            }),
-            span: block_span,
-        }),
-        span,
-    }
+    (lets, closure)
 }
 
 /// Whether evaluating `e` runs code (a call, a block, an assignment), as

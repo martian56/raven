@@ -72,6 +72,9 @@ struct Goroutine {
     /// The panic guard this goroutine runs under (see `raven_panic_guard_arm`),
     /// 0 for none.
     panic_guard: i64,
+    /// The task handle this goroutine completes (`let t = spawn ...`): a panic
+    /// is recorded there and ends only this goroutine.
+    task: Option<std::sync::Arc<crate::chan::ChanCore>>,
 }
 
 /// A channel: a bounded queue of pointer-width value slots plus the wait
@@ -314,6 +317,7 @@ impl Scheduler {
                 spawn_root: std::ptr::null_mut(),
                 yielder: std::ptr::null(),
                 panic_guard: 0,
+                task: None,
             },
         );
         Scheduler {
@@ -423,6 +427,7 @@ pub extern "C" fn raven_go_spawn(closure: *mut Closure) {
                 spawn_root: closure as *mut u8,
                 yielder: std::ptr::null(),
                 panic_guard: 0,
+                task: None,
             },
         );
         push_ready(sched, id);
@@ -913,7 +918,19 @@ pub(crate) fn isolate_panic(msg: &str) {
         return;
     }
     let me = CURRENT_GOROUTINE.with(|c| c.get());
-    let guard = with_sched(|sched| sched.goroutines.get(&me).map_or(0, |g| g.panic_guard));
+    let (guard, task) = with_sched(|sched| {
+        sched
+            .goroutines
+            .get(&me)
+            .map_or((0, None), |g| (g.panic_guard, g.task.clone()))
+    });
+    if let Some(task) = task {
+        crate::chan::task_panicked(&task, msg);
+        drop(task);
+        crate::gc::run_all_defer_frames();
+        finish_task_panic();
+        return;
+    }
     if guard == 0 {
         return;
     }
@@ -930,6 +947,68 @@ pub(crate) fn isolate_panic(msg: &str) {
     // this point may reuse a thread-local address computed above.
     crate::gc::run_all_defer_frames();
     finish_panic(guard);
+}
+
+#[inline(never)]
+fn finish_task_panic() {
+    let me = CURRENT_GOROUTINE.with(|c| c.get());
+    let task = with_sched(|sched| sched.goroutines.get_mut(&me).and_then(|g| g.task.take()));
+    if let Some(task) = task {
+        crate::chan::task_done(&task);
+    }
+    suspend_current(Suspend::Panicked);
+    unreachable!("a panicked goroutine was resumed");
+}
+
+/// Run the calling goroutine as `task`; see `crate::chan::raven_task_arm`.
+#[inline(never)]
+pub(crate) fn arm_task(task: std::sync::Arc<crate::chan::ChanCore>) {
+    if !on_goroutine() {
+        return;
+    }
+    let me = CURRENT_GOROUTINE.with(|c| c.get());
+    with_sched(|sched| {
+        if let Some(g) = sched.goroutines.get_mut(&me) {
+            g.task = Some(task);
+        }
+    });
+}
+
+#[inline(never)]
+pub(crate) fn disarm_task() {
+    let me = CURRENT_GOROUTINE.with(|c| c.get());
+    let task = with_sched(|sched| sched.goroutines.get_mut(&me).and_then(|g| g.task.take()));
+    drop(task);
+}
+
+/// The calling goroutine's id (0 for main). Out of line because callers loop
+/// across a park and may resume on another worker.
+#[inline(never)]
+pub(crate) fn current_id() -> usize {
+    CURRENT_GOROUTINE.with(|c| c.get())
+}
+
+/// Wake each of `ids` under one scheduler lock.
+pub(crate) fn wake_ids(ids: &[usize]) {
+    if ids.is_empty() {
+        return;
+    }
+    let mut guard = sched_lock();
+    for &id in ids {
+        wake_locked(&mut guard.0, id);
+    }
+}
+
+/// Commit the caller to blocking; `park` then waits for a `wake_ids`.
+pub(crate) fn block_current(me: usize) {
+    with_sched(|sched| {
+        sched.blocked.insert(me);
+    });
+}
+
+#[inline(never)]
+pub(crate) fn park(me: usize) {
+    park_current(me);
 }
 
 #[inline(never)]
@@ -1513,6 +1592,10 @@ struct TimerEntry {
     seq: u64,
     chan: i64,
     period: Option<Duration>,
+    /// A `std.sync` channel to fill (or close, when `close` is nonzero)
+    /// instead of `chan`.
+    core: Option<std::sync::Arc<crate::chan::ChanCore>>,
+    close: i64,
 }
 
 impl PartialEq for TimerEntry {
@@ -1570,10 +1653,24 @@ fn timer_loop() {
                         seq,
                         chan: entry.chan,
                         period: entry.period,
+                        core: entry.core.clone(),
+                        close: entry.close,
                     });
                 }
                 drop(timers);
-                deliver(entry.chan, 1, entry.period.is_none());
+                match &entry.core {
+                    Some(core) => {
+                        if entry.close != 0 {
+                            crate::chan::close_core(core, entry.close);
+                        } else {
+                            crate::chan::deliver_core(core);
+                        }
+                        if entry.period.is_none() {
+                            release_waker();
+                        }
+                    }
+                    None => deliver(entry.chan, 1, entry.period.is_none()),
+                }
                 timers = timers_lock();
             }
         }
@@ -1600,9 +1697,72 @@ fn add_timer(ms: i64, periodic: bool) -> i64 {
         seq,
         chan,
         period: periodic.then_some(period),
+        core: None,
+        close: 0,
     });
     TIMER_CV.notify_one();
     chan
+}
+
+/// A pending waker ended (a one-shot timer fired). If that leaves every
+/// goroutine blocked, wake main and the workers so the deadlock check runs.
+fn release_waker() {
+    let mut guard = sched_lock();
+    let sched = &mut guard.0;
+    sched.pending_wakers = sched.pending_wakers.saturating_sub(1);
+    if is_deadlocked(sched) {
+        MAIN_CV.notify_one();
+        WORK_CV.notify_all();
+    }
+}
+
+/// Fill `core` after `ms` milliseconds (every `ms` when `periodic`), or close
+/// it with reason `close` when that is nonzero.
+pub(crate) fn add_core_timer(
+    ms: i64,
+    periodic: bool,
+    core: std::sync::Arc<crate::chan::ChanCore>,
+    close: i64,
+) {
+    let ms = ms.max(i64::from(periodic)) as u64;
+    with_sched(|sched| sched.pending_wakers += 1);
+    let mut timers = timers_lock();
+    if !timers.started {
+        timers.started = true;
+        std::thread::Builder::new()
+            .name("raven-timers".into())
+            .spawn(timer_loop)
+            .expect("start the timer thread");
+    }
+    let seq = timers.seq;
+    timers.seq += 1;
+    let period = Duration::from_millis(ms);
+    timers.heap.push(TimerEntry {
+        due: std::time::Instant::now() + period,
+        seq,
+        chan: 0,
+        period: periodic.then_some(period),
+        core: Some(core),
+        close,
+    });
+    TIMER_CV.notify_one();
+}
+
+/// Remove the timers that target `core`. Returns whether any was pending.
+pub(crate) fn stop_core_timers(core: *const crate::chan::ChanCore) -> bool {
+    let removed = {
+        let mut timers = timers_lock();
+        let before = timers.heap.len();
+        timers.heap.retain(|e| match &e.core {
+            Some(c) => !std::ptr::eq(std::sync::Arc::as_ptr(c), core),
+            None => true,
+        });
+        before - timers.heap.len()
+    };
+    if removed > 0 {
+        with_sched(|sched| sched.pending_wakers = sched.pending_wakers.saturating_sub(removed));
+    }
+    removed > 0
 }
 
 /// A channel that receives one value after `ms` milliseconds.
@@ -1625,7 +1785,7 @@ pub extern "C" fn raven_timer_stop(chan: i64) -> bool {
     let removed = {
         let mut timers = timers_lock();
         let before = timers.heap.len();
-        timers.heap.retain(|e| e.chan != chan);
+        timers.heap.retain(|e| e.core.is_some() || e.chan != chan);
         before - timers.heap.len()
     };
     if removed > 0 {
