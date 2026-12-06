@@ -799,6 +799,10 @@ impl ModuleCx {
         // raven_string_concat(String ptr, String ptr) -> String ptr
         sig = self.make_sig(&[ptr, ptr], &[ptr]);
         self.declare_runtime(intrinsics::RUNTIME_STRING_CONCAT, &sig)?;
+        for (i, name) in intrinsics::RUNTIME_STRING_CONCAT_N.iter().enumerate() {
+            sig = self.make_sig(&vec![ptr; i + 3], &[ptr]);
+            self.declare_runtime(name, &sig)?;
+        }
 
         // raven_string_eq(String ptr, String ptr) -> i8 (Bool)
         sig = self.make_sig(&[ptr, ptr], &[types::I8]);

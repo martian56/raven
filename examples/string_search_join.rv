@@ -1,0 +1,50 @@
+// join, interpolation, and the search methods run in the runtime with one
+// allocation per result; these pin their edge cases.
+fun main() {
+    let empty: list[str] = []
+    print("[" + ",".join(empty) + "]", "[" + ",".join(["a"]) + "]", "-".join(["a", "", "b"]))
+    print("".join(["x", "y", "z"]), ", ".join(["one", "two", "three"]))
+
+    let a = 1
+    let b = 2.5
+    let c = true
+    print("${a}")
+    print("${a}${b}")
+    print("a=${a} b=${b} c=${c}")
+    print("${a}-${a}-${a}-${a}-${a}-${a}-${a}-${a}-${a}-${a}-${a}")
+    var long = ""
+    for i in range(20) {
+        long = "${long}<${i}>"
+    }
+    print(long)
+
+    let s = "a,bb,,ccc,"
+    print(s.split(","), "".split(","), "abc".split(""), "abc".split("abc"))
+    print(
+        s.index_of(","),
+        s.last_index_of(","),
+        s.index_of("zz"),
+        s.index_of(""),
+        s.last_index_of(""),
+    )
+    print(s.find("bb"), s.rfind("c"), s.find("q"))
+    print(s.count(","), "aaaa".count("aa"), s.count(""))
+    print(s.contains("cc"), s.contains("cd"), s.contains(""))
+    print(s.replace(",", ";"), "aaaa".replace("aa", "b"), s.replace("", "x"), s.replace("q", "x"))
+    print("user1 user2".replace("user", "u"))
+    print(s.starts_with("a,"), s.ends_with("c,"), s.matches_at("bb", 2), s.matches_at("bb", 99))
+    print(
+        "héllo wörld".chars(),
+        "Straße".to_upper(),
+        "ÀB".to_lower(),
+        "abc".is_ascii(),
+        "é".is_ascii(),
+    )
+    var n = 0
+    for ch in "naïve café" {
+        if ch == "é" or ch == "ï" {
+            n += 1
+        }
+    }
+    print(n)
+}
