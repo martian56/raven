@@ -16,7 +16,7 @@ import std.collections
 from std.json import JsonValue, ToJson, FromJson, stringify, parse, decode
 from std.fs import is_symlink, is_dir, read, modified
 from std.time import format_timestamp, parse_timestamp
-from std.sync import wait_group, AtomicInt, sleep_millis, catch_panic
+from std.sync import wait_group, AtomicInt, sleep_millis, catch_panic, mutex, Mutex
 from std.encoding import url_decode
 from std.io import eprintln
 
@@ -704,6 +704,9 @@ class Server {
     read_timeout_ms: int
     write_timeout_ms: int
     request_timeout_ms: int
+    idle_timeout_ms: int
+    shutdown_timeout_ms: int
+    conns: _ConnSet
     // 0 idle, 1 serving, 2 shutting down.
     state: AtomicInt
     // The listener id while serving, 0 otherwise.
@@ -723,7 +726,8 @@ class Server {
 
 impl Server {
     // A new server with an empty routing table, the access log off, 30 second
-    // read and write timeouts, and a 60 second request timeout.
+    // read and write timeouts, a 60 second request timeout, and a 15 second
+    // keep-alive idle timeout.
     fun new() -> Server {
         let r: list[Route] = []
         return Server(
@@ -733,6 +737,9 @@ impl Server {
             read_timeout_ms: 30000,
             write_timeout_ms: 30000,
             request_timeout_ms: 60000,
+            idle_timeout_ms: 15000,
+            shutdown_timeout_ms: 0,
+            conns: _ConnSet.new(),
             state: AtomicInt.new(0),
             listener: AtomicInt.new(0),
             bound_port: AtomicInt.new(0),
@@ -795,10 +802,11 @@ impl Server {
         )
     }
 
-    // Request a graceful shutdown: stop accepting new connections, let the
-    // requests already in flight finish, then `listen` returns. Call it from
-    // another goroutine or from a handler, since `listen` blocks. Safe to call
-    // more than once, and a no-op when the server is not listening.
+    // Request a graceful shutdown: stop accepting new connections, close
+    // idle keep-alive connections, let the requests already in flight finish,
+    // then `listen` returns. Call it from another goroutine or from a handler,
+    // since `listen` blocks. Safe to call more than once, and a no-op when the
+    // server is not listening.
     fun shutdown(self) {
         if not self.state.compare_and_swap(1, 2) {
             return
@@ -808,6 +816,22 @@ impl Server {
         if id != 0 {
             TcpListener(id: id).close()
         }
+        self.conns.stop()
+    }
+
+    // Bound how long `listen` waits for in-flight requests after `shutdown`,
+    // in seconds. Connections still busy at the deadline are closed. `0` (the
+    // default) waits for them however long they take.
+    fun with_shutdown_timeout(self, seconds: int) -> Server {
+        self.shutdown_timeout_ms = timeout_ms(seconds)
+        return self
+    }
+
+    // Close a keep-alive connection that sends no new request for `seconds`.
+    // The default is 15 seconds; `0` uses the read timeout instead.
+    fun with_idle_timeout(self, seconds: int) -> Server {
+        self.idle_timeout_ms = timeout_ms(seconds)
+        return self
     }
 
     // Whether a graceful shutdown is in progress.
@@ -867,6 +891,8 @@ impl Server {
         if self.logging {
             eprintln("listening on ${info.url()}")
         }
+        let conns = _ConnSet.new()
+        self.conns = conns
         let inflight = wait_group()
         var backoff = 0
         while not self.is_stopping() {
@@ -877,8 +903,10 @@ impl Server {
                         stream.close()
                     } else {
                         inflight.add(1)
+                        conns.add(stream)
                         spawn {
                             _serve_guarded(self, stream)
+                            conns.remove(stream)
                             inflight.done()
                         }
                     }
@@ -897,6 +925,18 @@ impl Server {
                         sleep_millis(backoff)
                     }
                 }
+            }
+        }
+        // Connections accepted just before the stop flag was seen.
+        conns.stop()
+        let grace = self.shutdown_timeout_ms
+        if grace > 0 {
+            spawn {
+                let deadline = _now_ms() + grace
+                while conns.count() > 0 and _now_ms() < deadline {
+                    sleep_millis(10)
+                }
+                conns.close_all()
             }
         }
         inflight.wait()
@@ -1126,6 +1166,16 @@ fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
     var open = true
     var carry = ""
     while open {
+        if carry == "" {
+            match _await_request(server, stream) {
+                case Some(first) {
+                    carry = first
+                }
+                case None {
+                    break
+                }
+            }
+        }
         conn.deadline = 0
         if server.request_timeout_ms > 0 {
             conn.deadline = _now_ms() + server.request_timeout_ms
@@ -1201,6 +1251,98 @@ fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
         }
     }
     stream.close()
+}
+
+// Wait for the first bytes of the next request on a kept-alive connection.
+// While it waits the connection counts as idle, so `shutdown` closes it at
+// once instead of waiting out the timeout. None means close quietly.
+fun _await_request(server: Server, stream: TcpStream) -> Option[str] {
+    if not server.conns.set_idle(stream, true) {
+        return None
+    }
+    let wait = server.idle_timeout_ms if server.idle_timeout_ms > 0 else server.read_timeout_ms
+    stream.set_read_timeout_ms(wait)
+    let got = stream.read(4096)
+    let _ = server.conns.set_idle(stream, false)
+    stream.set_read_timeout_ms(server.read_timeout_ms)
+    match got {
+        case Ok(chunk) {
+            if chunk.length() > 0 {
+                return Some(chunk)
+            }
+            return None
+        }
+        case Err(_) {
+            return None
+        }
+    }
+}
+
+// The connections a listening server holds open, so `shutdown` can close the
+// idle ones at once and the shutdown timeout can close the rest.
+class _ConnSet {
+    lock: Mutex
+    streams: dict[int, bool]
+    stopping: bool
+}
+
+impl _ConnSet {
+    fun new() -> _ConnSet {
+        let streams: dict[int, bool] = Map.new()
+        return _ConnSet(lock: mutex(), streams: streams, stopping: false)
+    }
+
+    fun add(self, stream: TcpStream) {
+        self.lock.lock()
+        self.streams.set(stream.id, false)
+        self.lock.unlock()
+    }
+
+    fun remove(self, stream: TcpStream) {
+        self.lock.lock()
+        let _ = self.streams.remove(stream.id)
+        self.lock.unlock()
+    }
+
+    fun count(self) -> int {
+        self.lock.lock()
+        let n = self.streams.len()
+        self.lock.unlock()
+        return n
+    }
+
+    // Mark `stream` idle or busy. Returns false, leaving it busy, when asked
+    // to go idle after `stop`.
+    fun set_idle(self, stream: TcpStream, idle: bool) -> bool {
+        self.lock.lock()
+        let ok = not (idle and self.stopping)
+        if ok and self.streams.has(stream.id) {
+            self.streams.set(stream.id, idle)
+        }
+        self.lock.unlock()
+        return ok
+    }
+
+    // Refuse new idle waits and close the connections idle now. Their pending
+    // read fails and their goroutines end.
+    fun stop(self) {
+        self.lock.lock()
+        self.stopping = true
+        for id in self.streams.keys() {
+            if self.streams.get_or(id, false) {
+                TcpStream(id: id).close()
+            }
+        }
+        self.lock.unlock()
+    }
+
+    fun close_all(self) {
+        self.lock.lock()
+        for id in self.streams.keys() {
+            TcpStream(id: id).close()
+        }
+        self.lock.unlock()
+    }
 }
 
 // Read and discard a client's remaining upload, up to 64 MiB or until it goes

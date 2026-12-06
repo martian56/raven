@@ -2208,6 +2208,25 @@ pub extern "C" fn raven_http_request_timeout(
     http_request_impl(method, url, body, headers, timeout_ms)
 }
 
+/// Overall bound on a request made without an explicit timeout.
+const HTTP_DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// One agent for every request, so its connection pool keeps connections to
+/// a host alive across calls and goroutines instead of opening one per
+/// request.
+fn http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(Duration::from_secs(10))
+            .timeout_write(Duration::from_secs(10))
+            .max_idle_connections(256)
+            .max_idle_connections_per_host(32)
+            .build()
+    })
+}
+
 fn http_request_impl(
     method: *const object::String,
     url: *const object::String,
@@ -2226,24 +2245,16 @@ fn http_request_impl(
     // The method, URL, and header lines are still text.
     let body = string_bytes(body).to_vec();
 
-    // A positive timeout is an overall deadline: ureq's `timeout` covers the
-    // connect, the send, and every body read together, which is the right
-    // bound for "this request may take up to N ms". Without one, the
-    // defaults stand: 5s connect, 10s per read and write.
-    let agent = if timeout_ms > 0 {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(5))
-            .timeout(Duration::from_millis(timeout_ms as u64))
-            .build()
+    // A positive timeout is an overall deadline covering the connect, the
+    // send, and every body read together. Without one the request still ends
+    // after HTTP_DEFAULT_TIMEOUT, so a server trickling bytes cannot hold it
+    // forever.
+    let overall = if timeout_ms > 0 {
+        Duration::from_millis(timeout_ms as u64)
     } else {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(5))
-            .timeout_read(Duration::from_secs(10))
-            .timeout_write(Duration::from_secs(10))
-            .build()
+        HTTP_DEFAULT_TIMEOUT
     };
-
-    let req = http_apply_headers(agent.request(method, url), headers);
+    let req = http_apply_headers(http_agent().request(method, url), headers).timeout(overall);
 
     // The request round-trip and reading the response body block, so run them
     // outside the collector's running set. `http_capture`/`http_store` work
