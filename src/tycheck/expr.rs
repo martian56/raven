@@ -1189,9 +1189,16 @@ impl<'a, 'b> Checker<'a, 'b> {
             ExprKind::IfLet { .. } | ExprKind::WhileLet { .. } => {
                 unreachable!("surface syntax is desugared after parsing")
             }
-            // A macro call only appears in formatter-parsed source; the
-            // compile pipeline expands macros before type checking.
-            ExprKind::MacroCall(_) => Ok(Ty::Error),
+            // Macros are expanded before type checking, so a call left here
+            // names a macro this file does not define (often an import).
+            ExprKind::MacroCall(m) => Err(RavenError::ty(
+                TypeError::Custom(format!("`{}!` is not a macro defined in this file", m.name)),
+                expr.span.clone(),
+            )
+            .with_hint(format!(
+                "macros are local to the file that defines them and cannot be imported; define `macro {}` in this file",
+                m.name
+            ))),
             ExprKind::Int(_) => Ok(Ty::Int),
             ExprKind::Float(_) => Ok(Ty::Float),
             ExprKind::Bool(_) => Ok(Ty::Bool),

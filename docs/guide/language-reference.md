@@ -236,6 +236,9 @@ method apply only when every method with that name, across all types in the
 program, has the same parameters. Named arguments on an ambiguous name such as
 `get` (which `dict` also has) are an error. A class reached through a module
 alias takes named arguments too: `geo.Point(x: 1, y: 2)`, `time.DateTime.of(...)`.
+A function called through its module (`math.isclose(a, b)`) fills its defaults
+the same way. A default value is evaluated in the module that declares the
+function, so it can name that module's private helpers and constants.
 
 ```rust
 class Server {
@@ -990,6 +993,8 @@ fun main() {
 A name a template introduces at a `let`, `var`, or `for` binding is
 renamed to a fresh name, so a template temporary cannot collide with or
 capture a caller's variable of the same spelling.
+
+A macro is local to the file that defines it and cannot be imported.
 
 ### Reflection
 

@@ -290,6 +290,18 @@ fn mixed_numeric_hint_matches_the_operator_domain() {
 }
 
 #[test]
+fn unexpanded_macro_call_is_a_plain_error() {
+    let src = "fun main() {\n    print(twice!(21))\n}\n";
+    let rendered = check(src).unwrap_err().render(src, false);
+    assert!(
+        rendered.contains("`twice!` is not a macro defined in this file"),
+        "got: {}",
+        rendered
+    );
+    assert!(rendered.contains("cannot be imported"), "got: {}", rendered);
+}
+
+#[test]
 fn supported_operators_still_type_check() {
     // The new error path must not narrow what the operators accept.
     check("fun main() {\n    let a = 1 + 2\n    let b = 1.5 * 2.0\n    let c = 7 % 3\n}\n")

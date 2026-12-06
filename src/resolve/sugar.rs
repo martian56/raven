@@ -93,6 +93,9 @@ struct Visible {
     /// Per file, the names bound by whole-module imports (`import std.time`,
     /// `import "./geo" as g`). Only these can qualify a class as `g.Point`.
     module_aliases: HashMap<FileKey, std::collections::HashSet<String>>,
+    /// Per file, what each whole-module import alias names, so `m.f(...)`
+    /// can fill `f`'s defaults.
+    module_sources: HashMap<FileKey, HashMap<String, ImportSource>>,
 }
 
 impl Visible {
@@ -105,6 +108,7 @@ impl Visible {
             declared: HashMap::new(),
             methods: HashMap::new(),
             module_aliases: HashMap::new(),
+            module_sources: HashMap::new(),
         };
         for d in items {
             let name = match &d.kind {
@@ -181,6 +185,10 @@ impl Visible {
                                 .map(str::to_string),
                         });
                         if let Some(b) = bound {
+                            v.module_sources
+                                .entry(d.span.file.clone())
+                                .or_default()
+                                .insert(b.clone(), im.source.clone());
                             v.module_aliases
                                 .entry(d.span.file.clone())
                                 .or_default()
@@ -207,6 +215,38 @@ impl Visible {
         self.module_aliases
             .get(file)
             .is_some_and(|names| names.contains(name))
+    }
+
+    /// The parameters of `f` in `module.f(...)`, when `module` is a
+    /// whole-module import alias and `f` has defaults.
+    fn module_fn_params(&self, owner: &str, name: &str, file: &FileKey) -> Option<&Vec<Param>> {
+        let source = self.module_sources.get(file)?.get(owner)?;
+        match source {
+            ImportSource::Std(segs) => {
+                let key = super::stdlib::mangle_stdlib_fn(segs.first()?, name);
+                match self.funcs.get(&key)?.as_slice() {
+                    [(_, params)] => Some(params),
+                    _ => None,
+                }
+            }
+            ImportSource::Quoted(path) => {
+                let mut target = file.parent()?.join(path);
+                if target.extension().is_none() {
+                    target.set_extension("rv");
+                }
+                let target = std::fs::canonicalize(&target).ok()?;
+                let mut found = self
+                    .funcs
+                    .iter()
+                    .filter(|(k, _)| k.rsplit('.').next() == Some(name))
+                    .flat_map(|(_, v)| v.iter())
+                    .filter(|(f, _)| std::fs::canonicalize(f.as_path()).is_ok_and(|p| p == target));
+                match (found.next(), found.next()) {
+                    (Some((_, params)), None) => Some(params),
+                    _ => None,
+                }
+            }
+        }
     }
 
     fn method_params(&self, name: &str, args: &[Expr]) -> Option<&Vec<Param>> {
@@ -569,6 +609,10 @@ fn rewrite(
                     if let Some((class, fields)) = qualified {
                         let lit = construct(class.clone(), Vec::new(), args, fields, &e.span)?;
                         *e = lit;
+                        return Ok(());
+                    }
+                    if let Some(params) = scope.module_fn_params(owner, name, file) {
+                        *args = order_args(&key, args, params, &e.span)?;
                         return Ok(());
                     }
                 }
