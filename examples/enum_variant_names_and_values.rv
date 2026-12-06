@@ -1,0 +1,31 @@
+// Variants named like prelude or library types, and payload variants used
+// as function values.
+enum Level {
+    Debug,
+    Error,
+}
+
+impl Level {
+    fun rank(self) -> int = 1 if self == Level.Error else 0
+}
+
+enum Widget {
+    Label(str),
+    Image(int, int),
+}
+
+fun describe(w: Widget) -> str {
+    return match w {
+        case Label(t) { "label ${t}" }
+        case Image(w, h) { "image ${w}x${h}" }
+    }
+}
+
+fun main() {
+    print(Level.Debug.rank(), Level.Error.rank())
+    print(describe(Widget.Image(2, 3)))
+    let make = Widget.Image
+    print(describe(make(4, 5)))
+    let labels = ["a", "b"].map(Widget.Label)
+    print(describe(labels[1]))
+}

@@ -552,9 +552,38 @@ pub(crate) fn lower_expr(
             // `EnumName.Variant` with no payload is a unit-variant
             // construction, not a field access.
             if let Some(variant) = enum_variant_index(receiver, name, cx) {
-                HirExprKind::EnumCreate {
-                    variant,
-                    args: Vec::new(),
+                match &ty {
+                    // A payload variant used as a value (`let make = K.Image`)
+                    // is a function; wrap the construction in a lambda.
+                    Ty::Function { params, ret } => {
+                        let names: Vec<String> =
+                            params.iter().map(|_| cx.fresh("variant_arg")).collect();
+                        let args = names
+                            .iter()
+                            .zip(params)
+                            .map(|(n, t)| {
+                                make_expr(HirExprKind::Ident(n.clone()), t.clone(), span.clone())
+                            })
+                            .collect();
+                        let create = make_expr(
+                            HirExprKind::EnumCreate { variant, args },
+                            (**ret).clone(),
+                            span.clone(),
+                        );
+                        HirExprKind::Lambda {
+                            params: names
+                                .into_iter()
+                                .zip(params.iter().cloned())
+                                .map(|(n, t)| (n, t, span.clone()))
+                                .collect(),
+                            ret: (**ret).clone(),
+                            body: block_of_tail(create),
+                        }
+                    }
+                    _ => HirExprKind::EnumCreate {
+                        variant,
+                        args: Vec::new(),
+                    },
                 }
             } else {
                 let r = lower_expr(receiver, &Ty::Error, cx)?;

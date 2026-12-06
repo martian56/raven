@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use crate::ast::respan::Respan;
 use crate::ast::visit;
 use crate::ast::{
-    Block, Decl, DeclKind, Expr, ExprKind, FieldInit, Function, Param, Stmt, StmtKind, StructField,
+    Block, Decl, DeclKind, Expr, ExprKind, FieldInit, Function, ImportSource, Param, Stmt,
+    StmtKind, StructField,
 };
 use crate::error::{RavenError, ResolveError};
 
@@ -89,6 +90,9 @@ struct Visible {
     /// here, so defaults and named arguments apply only when every method of
     /// that name agrees.
     methods: HashMap<String, Vec<Vec<Param>>>,
+    /// Per file, the names bound by whole-module imports (`import std.time`,
+    /// `import "./geo" as g`). Only these can qualify a class as `g.Point`.
+    module_aliases: HashMap<FileKey, std::collections::HashSet<String>>,
 }
 
 impl Visible {
@@ -100,6 +104,7 @@ impl Visible {
             imports: HashMap::new(),
             declared: HashMap::new(),
             methods: HashMap::new(),
+            module_aliases: HashMap::new(),
         };
         for d in items {
             let name = match &d.kind {
@@ -166,6 +171,22 @@ impl Visible {
                     }
                 }
                 DeclKind::Import(im) => {
+                    if im.selectors.is_empty() {
+                        let bound = im.alias.clone().or_else(|| match &im.source {
+                            ImportSource::Std(segs) => segs.last().cloned(),
+                            ImportSource::Quoted(path) => path
+                                .trim_end_matches(".rv")
+                                .rsplit(['/', '\\'])
+                                .next()
+                                .map(str::to_string),
+                        });
+                        if let Some(b) = bound {
+                            v.module_aliases
+                                .entry(d.span.file.clone())
+                                .or_default()
+                                .insert(b);
+                        }
+                    }
                     let m = v.imports.entry(d.span.file.clone()).or_default();
                     for sel in &im.selectors {
                         let local = sel.alias.clone().unwrap_or_else(|| sel.name.clone());
@@ -182,6 +203,12 @@ impl Visible {
     /// when the call needs it (named arguments, or fewer arguments than
     /// parameters with defaults) and every method of that name has the same
     /// parameter names and defaults.
+    fn is_module_alias(&self, name: &str, file: &FileKey) -> bool {
+        self.module_aliases
+            .get(file)
+            .is_some_and(|names| names.contains(name))
+    }
+
     fn method_params(&self, name: &str, args: &[Expr]) -> Option<&Vec<Param>> {
         let sigs = self.methods.get(name)?;
         let first = sigs.first()?;
@@ -511,7 +538,7 @@ fn rewrite(
             } = &receiver.kind
             {
                 if let ExprKind::Ident { name: owner, .. } = &inner.kind {
-                    if !locals.contains(owner) {
+                    if !locals.contains(owner) && scope.is_module_alias(owner, file) {
                         if let Some((key, _)) = qualified_class_fields(scope, class, file) {
                             receiver.kind = ExprKind::Ident {
                                 name: key.clone(),
@@ -535,7 +562,11 @@ fn rewrite(
                     // `dep.Point(x: 1)` through a whole-module alias: the
                     // class keeps its own name, so match on that and pass the
                     // fields in order. The alias rewrite runs later.
-                    if let Some((class, fields)) = qualified_class_fields(scope, name, file) {
+                    let qualified = scope
+                        .is_module_alias(owner, file)
+                        .then(|| qualified_class_fields(scope, name, file))
+                        .flatten();
+                    if let Some((class, fields)) = qualified {
                         let lit = construct(class.clone(), Vec::new(), args, fields, &e.span)?;
                         *e = lit;
                         return Ok(());
