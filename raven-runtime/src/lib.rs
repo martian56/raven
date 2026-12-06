@@ -568,7 +568,8 @@ pub extern "C" fn raven_dealloc(ptr: *mut u8, size: usize, align: usize) {
 ///
 /// Writes `raven panic: <msg>\n` to standard error and exits with
 /// status 101 (the same code Rust uses for unwinding panics that hit
-/// `abort`). Does not unwind.
+/// `abort`). Does not unwind. A goroutine running under a panic guard
+/// (`std.sync.catch_panic`) ends alone instead; see `sched::isolate_panic`.
 ///
 /// # Safety
 ///
@@ -583,6 +584,7 @@ pub extern "C" fn raven_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
         let bytes = unsafe { slice::from_raw_parts(msg_ptr, msg_len) };
         std::str::from_utf8(bytes).unwrap_or("<invalid utf-8>")
     };
+    sched::isolate_panic(msg);
     let stderr = io::stderr();
     let mut handle = stderr.lock();
     // Best-effort write; we are about to exit either way.
