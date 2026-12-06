@@ -345,7 +345,7 @@ impl Parser {
         if !is_valid_lvalue(&expr) {
             return Err(RavenError::parse(
                 ParseError::InvalidAssignmentTarget,
-                expr.span,
+                expr.span.clone(),
             ));
         }
         self.advance();
