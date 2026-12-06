@@ -123,16 +123,19 @@ pub extern "C" fn raven_list_push(l: *mut List, payload: *const u8) {
             (*l).element_align,
         )
     };
+    if len == u32::MAX {
+        too_long();
+    }
     if elem_size == 0 {
         // Zero-sized elements still count for `len` but never copy.
         // SAFETY: bumping a counter on a live header.
-        unsafe { (*l).header.len = len.saturating_add(1) };
+        unsafe { (*l).header.len = len + 1 };
         return;
     }
     if len == cap {
         let new_cap = if cap == 0 { 4 } else { cap.saturating_mul(2) };
         if !grow_buffer(l, elem_size, elem_align, cap, new_cap) {
-            return;
+            out_of_memory();
         }
     }
     // SAFETY: after the potential grow the slot at `len` is valid for
@@ -160,17 +163,23 @@ pub extern "C" fn raven_list_reserve(l: *mut List, additional: i64) {
             (*l).element_align,
         )
     };
-    let need = (len as i64).saturating_add(additional).min(u32::MAX as i64) as u32;
+    let need = (len as i64).saturating_add(additional);
+    if need > u32::MAX as i64 {
+        too_long();
+    }
+    let need = need as u32;
     if elem_size == 0 || need <= cap {
         return;
     }
-    grow_buffer(
+    if !grow_buffer(
         l,
         elem_size,
         elem_align,
         cap,
         need.max(cap.saturating_mul(2)),
-    );
+    ) {
+        out_of_memory();
+    }
 }
 
 /// Append `count` more copies of the list's last element, growing the
@@ -186,19 +195,19 @@ pub extern "C" fn raven_list_repeat_last(l: *mut List, count: i64) {
     if len == 0 {
         return;
     }
-    let count = count.min((u32::MAX - len) as i64) as u32;
+    if count > (u32::MAX - len) as i64 {
+        too_long();
+    }
+    let count = count as u32;
     if elem_size == 0 {
         // SAFETY: bumping a counter on a live header.
         unsafe { (*l).header.len = len + count };
         return;
     }
     raven_list_reserve(l, count as i64);
-    // SAFETY: re-read after the reserve; the buffer now has room for
-    // `len + count` slots when the reserve succeeded.
+    // SAFETY: the reserve panics unless the buffer now has room for
+    // `len + count` slots.
     unsafe {
-        if (*l).header.cap < len + count {
-            return;
-        }
         let size = elem_size as usize;
         let base = (*l).elements;
         let last = base.add((len as usize - 1) * size);
@@ -361,7 +370,22 @@ fn free_element_buffer(buffer: *mut u8, element_size: u32, element_align: u32, c
     raven_dealloc(buffer, bytes, align);
 }
 
+#[cold]
+fn too_long() -> ! {
+    crate::fatal("list too long (limit is 4294967295 elements)")
+}
+
+#[cold]
+fn out_of_memory() -> ! {
+    crate::fatal("out of memory growing a list")
+}
+
+/// Swap in a buffer of `new_cap` slots. Fails when the allocation fails or
+/// `new_cap` would not grow the buffer.
 fn grow_buffer(l: *mut List, elem_size: u32, elem_align: u32, old_cap: u32, new_cap: u32) -> bool {
+    if new_cap <= old_cap {
+        return false;
+    }
     let new_buffer = match alloc_elements(elem_size, elem_align, new_cap) {
         Some(p) => p,
         None => return false,
@@ -561,6 +585,53 @@ mod tests {
         assert_eq!(raven_list_get(l, 0, std::ptr::null_mut()), 0);
         unsafe { drop_list_for_test(l) };
     }
+
+    fn fake_list(len: u32, cap: u32, element_size: u32) -> List {
+        List {
+            header: ObjectHeader::new(TAG_LIST, len, cap),
+            element_size,
+            element_align: 1,
+            elements_are_gc_ptrs: 0,
+            _pad: 0,
+            elements: std::ptr::null_mut(),
+        }
+    }
+
+    #[test]
+    fn grow_refuses_a_capacity_that_does_not_grow() {
+        let mut l = fake_list(8, 8, 1);
+        assert!(!grow_buffer(&mut l, 1, 1, 8, 8));
+        assert!(!grow_buffer(&mut l, 1, 1, 8, 4));
+        assert_eq!(l.header.cap, 8);
+        assert!(l.elements.is_null());
+    }
+
+    crate::raven_panic_test!(push_at_max_length_panics, "list too long", {
+        let mut l = fake_list(u32::MAX, u32::MAX, 1);
+        raven_list_push(&mut l, &1u8);
+    });
+
+    crate::raven_panic_test!(push_of_zero_sized_at_max_length_panics, "list too long", {
+        let mut l = fake_list(u32::MAX, 0, 0);
+        raven_list_push(&mut l, &0u8);
+    });
+
+    #[test]
+    fn repeat_last_fills_up_to_the_limit() {
+        let mut l = fake_list(u32::MAX - 3, 0, 0);
+        raven_list_repeat_last(&mut l, 3);
+        assert_eq!(l.header.len, u32::MAX);
+    }
+
+    crate::raven_panic_test!(repeat_last_past_the_limit_panics, "list too long", {
+        let mut l = fake_list(1, 1, 0);
+        raven_list_repeat_last(&mut l, 5_000_000_000);
+    });
+
+    crate::raven_panic_test!(reserve_past_the_limit_panics, "list too long", {
+        let mut l = fake_list(10, 10, 8);
+        raven_list_reserve(&mut l, u32::MAX as i64);
+    });
 
     /// Test-only deallocator: unregister the object from the collector
     /// and free its buffer and body.
