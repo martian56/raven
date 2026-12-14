@@ -102,6 +102,7 @@ nav:
   - Standard Library:
     - Overview: guide/standard-library.md
     - Core traits: guide/stdlib/core.md
+    - std.builtins: guide/stdlib/builtins.md
     - Text and formatting:
       - std.string: guide/stdlib/string.md
       - std.fmt: guide/stdlib/fmt.md

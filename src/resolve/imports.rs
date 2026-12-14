@@ -100,6 +100,7 @@ impl SourceLoader for CachingLoader<'_> {
 /// The recognized stdlib module names. Anything else under `std.` is
 /// `UnresolvedImport`.
 pub const STDLIB_MODULES: &[&str] = &[
+    "builtins",
     "io",
     "iter",
     "list",

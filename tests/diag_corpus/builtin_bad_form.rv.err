@@ -1,0 +1,5 @@
+error: this call does not match a form of the builtin `round`; it takes round(x), round(x, n)
+  ┌─ builtin_bad_form.rv:2:11
+  │
+2 │     print(round(1.5, 2, 3))
+  │           ^^^^^^^^^^^^^^^^
