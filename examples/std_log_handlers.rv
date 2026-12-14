@@ -1,0 +1,69 @@
+import std.log
+from std.log import Logger, MemoryHandler, CallbackHandler, Handler, Level
+
+class Prefix: Handler {
+    out: list[str] = []
+
+    fun emit(self, line: str) {
+        self.out.push("> " + line)
+    }
+}
+
+fun main() {
+    let mem = MemoryHandler()
+    let l = Logger.new("app").with_handler(mem).with_format("%(levelname)s %(name)s: %(message)s")
+    l.info("hello")
+    l.debug("hidden")
+    l.with_field("k", "a b").warning("careful")
+    l.error_with(Error(kind: "io", message: "disk full"), "save failed")
+    l.critical("boom")
+    var built = 0
+    l.log_lazy(
+        Level.DEBUG,
+        () => {
+            built += 1
+            return "never built"
+        },
+    )
+    l.log_lazy(
+        Level.ERROR,
+        () => {
+            built += 1
+            return "built once"
+        },
+    )
+    for line in mem.lines {
+        print(line)
+    }
+    print(built)
+    print(
+        Level.INFO,
+        log.Level.WARNING,
+        Level.CRITICAL,
+        Level.name(45),
+        Level.parse("Critical"),
+        Level.parse("loud"),
+    )
+    print(log.parse_level("x"), log.CRITICAL(), log.DEBUG())
+
+    mem.clear()
+    log.configure(level: Level.DEBUG, format: "[%(levelname)s] %(name)s %(message)s")
+    log.add_handler(mem)
+    let p = Prefix(level: Level.WARNING)
+    log.add_handler(p)
+    log.debug("from root")
+    let db = log.get_logger("db").with_field("pool", "main")
+    db.warn("slow query")
+    log.exception(Error(kind: "net", message: "reset"), "lost peer")
+    for line in mem.lines {
+        print(line)
+    }
+    print(p.out)
+
+    var seen: list[str] = []
+    let cb = Logger.new("cb").with_json(true).with_handler(
+        CallbackHandler(callback: (s: str) => seen.push(s)),
+    )
+    cb.info("via callback")
+    print(seen[0].contains("\"msg\":\"via callback\""), len(seen))
+}
