@@ -213,6 +213,7 @@ impl Visible {
                             .push(MethodSig {
                                 params,
                                 owner: owner.clone(),
+                                inherent: im.for_type.is_none(),
                             });
                     }
                 }
@@ -254,7 +255,8 @@ impl Visible {
     /// parameters with defaults) and every method of that name has the same
     /// parameter names and defaults.
     fn is_class(&self, name: &str) -> bool {
-        name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        let tail = name.rsplit('.').next().unwrap_or(name);
+        tail.chars().next().is_some_and(|c| c.is_ascii_uppercase())
             && (self.structs.contains_key(name)
                 || self
                     .structs
@@ -302,19 +304,27 @@ impl Visible {
 
     /// The parameters of method `name` on class `class` (or a class whose
     /// namespaced name ends in `class`).
-    fn class_method(&self, class: &str, name: &str) -> Option<&Vec<Param>> {
+    fn class_method<'a>(&'a self, class: &str, name: &str) -> Option<&'a Vec<Param>> {
         let sigs = self.methods.get(name)?;
-        if let Some(s) = sigs.iter().find(|s| s.owner.as_deref() == Some(class)) {
-            return Some(&s.params);
+        let own = |s: &&MethodSig| s.owner.as_deref() == Some(class);
+        let pick = |mut found: Vec<&'a MethodSig>| {
+            found.sort_by_key(|s| !s.inherent);
+            match found.as_slice() {
+                [only] => Some(&only.params),
+                [first, second, ..] if first.inherent && !second.inherent => Some(&first.params),
+                _ => None,
+            }
+        };
+        let exact: Vec<&MethodSig> = sigs.iter().filter(own).collect();
+        if !exact.is_empty() {
+            return pick(exact);
         }
         let tail = class.rsplit('.').next();
-        let mut found = sigs
-            .iter()
-            .filter(|s| s.owner.as_deref().and_then(|o| o.rsplit('.').next()) == tail);
-        match (found.next(), found.next()) {
-            (Some(s), None) => Some(&s.params),
-            _ => None,
-        }
+        pick(
+            sigs.iter()
+                .filter(|s| s.owner.as_deref().and_then(|o| o.rsplit('.').next()) == tail)
+                .collect(),
+        )
     }
 
     fn method_params(&self, name: &str, args: &[Expr]) -> Option<&Vec<Param>> {
@@ -324,7 +334,12 @@ impl Visible {
             .iter()
             .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
         let short = args.len() < first.len() && first.iter().any(|p| p.default.is_some());
-        let special = first.iter().any(|p| p.kind != crate::ast::ParamKind::Plain);
+        let special = first.iter().any(|p| {
+            matches!(
+                p.kind,
+                crate::ast::ParamKind::Rest | crate::ast::ParamKind::Keywords
+            )
+        });
         if !named && !short && !special {
             return None;
         }
@@ -449,11 +464,7 @@ fn local_bindings(
                         };
                         names.borrow_mut().push((name.clone(), class));
                     }
-                    StmtKind::Fun(f) => {
-                        let mut n = vec![f.name.clone()];
-                        n.extend(f.params.iter().map(|p| p.name.clone()));
-                        names.borrow_mut().extend(plain(n));
-                    }
+                    StmtKind::Fun(f) => names.borrow_mut().push((f.name.clone(), None)),
                     _ => {}
                 }
             }
@@ -886,12 +897,13 @@ struct Receivers {
 
 impl Receivers {
     fn of(func: &Function, mut bindings: Vec<LocalBinding>, self_class: Option<&String>) -> Self {
-        bindings.extend(
-            func.params
-                .iter()
-                .filter(|p| p.name != "self")
-                .map(|p| (p.name.clone(), type_class_name(&p.ty))),
-        );
+        let generic = |c: &String| func.generics.iter().any(|g| g.name == *c);
+        bindings.extend(func.params.iter().filter(|p| p.name != "self").map(|p| {
+            (
+                p.name.clone(),
+                type_class_name(&p.ty).filter(|c| !generic(c)),
+            )
+        }));
         Receivers {
             bindings,
             locals: Default::default(),
@@ -942,6 +954,9 @@ impl Receivers {
 struct MethodSig {
     params: Vec<Param>,
     owner: Option<std::rc::Rc<str>>,
+    /// Declared in the class itself rather than in a trait impl, so it wins
+    /// over a trait method of the same name.
+    inherent: bool,
 }
 
 /// Whether a call must be rewritten to fill this parameter.
@@ -1128,7 +1143,7 @@ fn order_args(
                         &at,
                     ));
                 };
-                if positional < plain.len() || spread.is_some() || !extra.is_empty() {
+                if spread.is_some() || !extra.is_empty() {
                     return Err(bad(
                         format!(
                             "`*` passes a list as all of `*{}`, so it must come after the other positional arguments and be the only extra one",

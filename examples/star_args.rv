@@ -19,6 +19,8 @@ fun join_all(prefix: str, *parts: str, sep: str = " ") -> str {
     return prefix + ": " + sep.join(parts)
 }
 
+fun head_tail(head: int, *tail: int) -> int = head + sum(tail)
+
 class Rect {
     w: int
     h: int
@@ -45,6 +47,7 @@ fun main() {
     let attrs = {"class": "big"}
     print(tag("div", **attrs))
     print(join_all("log", "a", "b", sep: "-"))
+    print(head_tail(head: 1, *xs))
     print(Rect(1, 2).scale(k: 3))
     let r = Rect(2, 2)
     print(r.scale())

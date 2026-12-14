@@ -290,9 +290,15 @@ fn walk_stmt(
         | StmtKind::LetTuple { .. }
         | StmtKind::Assert { .. }
         | StmtKind::ChainAssign { .. }
-        | StmtKind::Fun(_)
         | StmtKind::Pass => {
             unreachable!("surface syntax is desugared after parsing")
+        }
+        StmtKind::Fun(f) => {
+            return Err(RavenError::resolve(
+                ResolveError::Other(format!("`fun {}` cannot be declared here", f.name)),
+                stmt.span.clone(),
+            )
+            .with_hint("declare it inside a function body, or at the top level"))
         }
         StmtKind::Let {
             name,
@@ -328,7 +334,7 @@ fn walk_stmt(
                         target.span.clone(),
                     )
                     .with_hint(format!(
-                        "declare `{name}` with `var` so the lambda and this function share it"
+                        "declare `{name}` with `var` so a lambda and this function share it; a `spawn` gets its own copy, so send results back over a channel"
                     )));
                 }
             }

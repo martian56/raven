@@ -56,6 +56,21 @@ fun parity(n: int) -> str {
     return "odd"
 }
 
+// A nested function inside a module-level lambda, and one inside a generic
+// nested function.
+let answer: fun() -> int = () => {
+    fun inner() -> int = 42
+    return inner()
+}
+
+fun first_len() -> int {
+    fun pick[T](xs: list[T]) -> int {
+        fun count(ys: list[T]) -> int = len(ys)
+        return count(xs)
+    }
+    return pick(["a", "b"])
+}
+
 class Scaler {
     factor: int
 
@@ -82,6 +97,8 @@ fun main() {
     add(4)
     add(5)
     print(total)
+
+    print(answer(), first_len())
 
     var later = 1
     let show = () => later
