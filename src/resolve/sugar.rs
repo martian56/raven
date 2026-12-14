@@ -49,9 +49,9 @@ pub fn expand_calls(items: &mut [Decl], strict: bool) -> Result<(), RavenError> 
             _ => {}
         }
         let mut each = |func: &mut Function, self_class: Option<&String>| {
-            let (locals, bindings) = local_bindings(func);
+            let (locals, bindings) = local_bindings(func, strict);
             let types = if strict {
-                Receivers::of(func, bindings, self_class, &scope)
+                Receivers::of(func, bindings, self_class)
             } else {
                 Receivers::default()
             };
@@ -100,13 +100,7 @@ struct Visible {
     /// the program. Methods are called on values whose type is not known
     /// here, so defaults and named arguments apply only when every method of
     /// that name agrees.
-    methods: HashMap<String, Vec<Vec<Param>>>,
-    /// Where each class's method sits in `methods`, by class and method
-    /// name.
-    class_methods: HashMap<(String, String), usize>,
-    /// The last segment of every class name, so a namespaced class is found
-    /// by its own name.
-    class_tails: std::collections::HashSet<String>,
+    methods: HashMap<String, Vec<MethodSig>>,
     /// Per file, the names bound by whole-module imports (`import std.time`,
     /// `import "./geo" as g`). Only these can qualify a class as `g.Point`.
     module_aliases: HashMap<FileKey, std::collections::HashSet<String>>,
@@ -128,8 +122,6 @@ impl Visible {
             imports: HashMap::new(),
             declared: HashMap::new(),
             methods: HashMap::new(),
-            class_methods: HashMap::new(),
-            class_tails: Default::default(),
             module_aliases: HashMap::new(),
             module_sources: HashMap::new(),
             pending: Default::default(),
@@ -207,7 +199,7 @@ impl Visible {
                     }
                 }
                 DeclKind::Impl(im) => {
-                    let class = impl_class(im);
+                    let owner: Option<std::rc::Rc<str>> = impl_class(im).map(Into::into);
                     for f in &im.items {
                         let params: Vec<Param> = f
                             .params
@@ -215,12 +207,13 @@ impl Visible {
                             .filter(|p| p.name != "self")
                             .cloned()
                             .collect();
-                        let sigs = v.methods.entry(f.name.clone()).or_default();
-                        if let Some(c) = &class {
-                            v.class_methods
-                                .insert((c.clone(), f.name.clone()), sigs.len());
-                        }
-                        sigs.push(params);
+                        v.methods
+                            .entry(f.name.clone())
+                            .or_default()
+                            .push(MethodSig {
+                                params,
+                                owner: owner.clone(),
+                            });
                     }
                 }
                 DeclKind::Import(im) => {
@@ -253,11 +246,6 @@ impl Visible {
                 _ => {}
             }
         }
-        v.class_tails = v
-            .structs
-            .keys()
-            .map(|k| k.rsplit('.').next().unwrap_or(k).to_string())
-            .collect();
         v
     }
 
@@ -316,24 +304,22 @@ impl Visible {
     /// namespaced name ends in `class`).
     fn class_method(&self, class: &str, name: &str) -> Option<&Vec<Param>> {
         let sigs = self.methods.get(name)?;
-        let key = (class.to_string(), name.to_string());
-        if let Some(&i) = self.class_methods.get(&key) {
-            return sigs.get(i);
+        if let Some(s) = sigs.iter().find(|s| s.owner.as_deref() == Some(class)) {
+            return Some(&s.params);
         }
         let tail = class.rsplit('.').next();
-        let mut found = self
-            .class_methods
+        let mut found = sigs
             .iter()
-            .filter(|((c, m), _)| m == name && c.rsplit('.').next() == tail);
+            .filter(|s| s.owner.as_deref().and_then(|o| o.rsplit('.').next()) == tail);
         match (found.next(), found.next()) {
-            (Some((_, &i)), None) => sigs.get(i),
+            (Some(s), None) => Some(&s.params),
             _ => None,
         }
     }
 
     fn method_params(&self, name: &str, args: &[Expr]) -> Option<&Vec<Param>> {
         let sigs = self.methods.get(name)?;
-        let first = sigs.first()?;
+        let first = &sigs.first()?.params;
         let named = args
             .iter()
             .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
@@ -342,7 +328,7 @@ impl Visible {
         if !named && !short && !special {
             return None;
         }
-        let same = sigs.iter().all(|s| {
+        let same = sigs.iter().map(|s| &s.params).all(|s| {
             s.len() == first.len()
                 && s.iter()
                     .zip(first)
@@ -400,14 +386,19 @@ fn init_locals(e: &Expr) -> std::collections::HashSet<String> {
 }
 
 pub(crate) fn local_names(func: &Function) -> std::collections::HashSet<String> {
-    local_bindings(func).0
+    local_bindings(func, false).0
 }
 
 /// A local binding: its name, and for a `let`, its annotated class name or
 /// the name of the class its initializer calls.
 type LocalBinding = (String, Option<String>);
 
-fn local_bindings(func: &Function) -> (std::collections::HashSet<String>, Vec<LocalBinding>) {
+/// The names `func` binds, and with `classes`, each binding with the class
+/// it can be read to hold.
+fn local_bindings(
+    func: &Function,
+    classes: bool,
+) -> (std::collections::HashSet<String>, Vec<LocalBinding>) {
     let mut out: std::collections::HashSet<String> =
         func.params.iter().map(|p| p.name.clone()).collect();
     let mut copy = func.clone();
@@ -449,10 +440,13 @@ fn local_bindings(func: &Function) -> (std::collections::HashSet<String>, Vec<Lo
             for st in &b.stmts {
                 match &st.kind {
                     StmtKind::Let { name, ty, init, .. } => {
-                        let class = ty
-                            .as_ref()
-                            .and_then(type_class_name)
-                            .or_else(|| init.as_ref().and_then(constructed_name));
+                        let class = if classes {
+                            ty.as_ref()
+                                .and_then(type_class_name)
+                                .or_else(|| init.as_ref().and_then(constructed_name))
+                        } else {
+                            None
+                        };
                         names.borrow_mut().push((name.clone(), class));
                     }
                     StmtKind::Fun(f) => {
@@ -466,6 +460,10 @@ fn local_bindings(func: &Function) -> (std::collections::HashSet<String>, Vec<Lo
         },
     );
     let names = names.into_inner();
+    if !classes {
+        out.extend(names.into_iter().map(|(n, _)| n));
+        return (out, Vec::new());
+    }
     out.extend(names.iter().map(|(n, _)| n.clone()));
     (out, names)
 }
@@ -766,13 +764,20 @@ fn rewrite(
                 }
             }
             if strict {
-                let class = types.class_of(receiver, locals, scope);
-                if let Some(params) = class.and_then(|c| scope.class_method(&c, name)) {
-                    if needs_ordering(params, args) {
-                        let ordered = order_args(name, args, params, &e.span, strict)?;
-                        *args = ordered;
+                // Methods of several classes share this name: when the
+                // receiver's class shows in the source, use its method.
+                let shared = scope.methods.get(name.as_str()).is_some_and(|sigs| {
+                    sigs.len() > 1 && sigs.iter().any(|s| needs_ordering(&s.params, args))
+                });
+                if shared {
+                    let class = types.class_of(receiver, locals, scope);
+                    if let Some(params) = class.and_then(|c| scope.class_method(&c, name)) {
+                        if needs_ordering(params, args) {
+                            let ordered = order_args(name, args, params, &e.span, strict)?;
+                            *args = ordered;
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
                 }
                 if let Some(params) = scope.method_params(name, args) {
                     let ordered = order_args(name, args, params, &e.span, strict)?;
@@ -873,44 +878,46 @@ fn impl_class(im: &crate::ast::Impl) -> Option<String> {
 /// method, even when other classes have a method of the same name.
 #[derive(Default)]
 struct Receivers {
-    locals: HashMap<String, Option<String>>,
+    bindings: Vec<LocalBinding>,
+    /// Built from `bindings` the first time a call needs it.
+    locals: std::cell::OnceCell<HashMap<String, Option<String>>>,
     self_class: Option<String>,
 }
 
 impl Receivers {
-    fn of(
-        func: &Function,
-        bindings: Vec<LocalBinding>,
-        self_class: Option<&String>,
-        scope: &Visible,
-    ) -> Self {
-        let mut r = Receivers {
-            locals: HashMap::new(),
+    fn of(func: &Function, mut bindings: Vec<LocalBinding>, self_class: Option<&String>) -> Self {
+        bindings.extend(
+            func.params
+                .iter()
+                .filter(|p| p.name != "self")
+                .map(|p| (p.name.clone(), type_class_name(&p.ty))),
+        );
+        Receivers {
+            bindings,
+            locals: Default::default(),
             self_class: self_class.cloned(),
-        };
-        let params = func
-            .params
-            .iter()
-            .filter(|p| p.name != "self")
-            .map(|p| (p.name.clone(), type_class_name(&p.ty)));
-        for (n, c) in params.chain(bindings) {
-            r.note(&n, c.filter(|c| scope.is_class(c)));
         }
-        r
     }
 
-    /// Record one binding of `name`. A name bound to two different classes,
-    /// or to something else, has no known class.
-    fn note(&mut self, name: &str, class: Option<String>) {
-        match self.locals.get(name) {
-            Some(prev) if *prev != class => {
-                self.locals.insert(name.to_string(), None);
+    /// Each local's class. A name bound to two different classes, or to
+    /// something else, has none.
+    fn locals(&self, scope: &Visible) -> &HashMap<String, Option<String>> {
+        self.locals.get_or_init(|| {
+            let mut m: HashMap<String, Option<String>> = HashMap::new();
+            for (n, c) in &self.bindings {
+                let c = c.clone().filter(|c| scope.is_class(c));
+                match m.get(n) {
+                    Some(prev) if *prev != c => {
+                        m.insert(n.clone(), None);
+                    }
+                    Some(_) => {}
+                    None => {
+                        m.insert(n.clone(), c);
+                    }
+                }
             }
-            Some(_) => {}
-            None => {
-                self.locals.insert(name.to_string(), class);
-            }
-        }
+            m
+        })
     }
 
     fn class_of(
@@ -923,12 +930,18 @@ impl Receivers {
             ExprKind::SelfLower => self.self_class.clone(),
             ExprKind::Paren(x) => self.class_of(x, locals, scope),
             ExprKind::Ident { name, .. } if locals.contains(name) => {
-                self.locals.get(name).cloned().flatten()
+                self.locals(scope).get(name).cloned().flatten()
             }
             ExprKind::Ident { name, .. } if scope.is_class(name) => Some(name.clone()),
             _ => constructed_name(e).filter(|c| scope.is_class(c)),
         }
     }
+}
+
+/// One method's parameters and the class it belongs to.
+struct MethodSig {
+    params: Vec<Param>,
+    owner: Option<std::rc::Rc<str>>,
 }
 
 /// Whether a call must be rewritten to fill this parameter.
