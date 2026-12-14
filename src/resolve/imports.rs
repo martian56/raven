@@ -102,6 +102,8 @@ impl SourceLoader for CachingLoader<'_> {
 pub const STDLIB_MODULES: &[&str] = &[
     "io",
     "iter",
+    "itertools",
+    "functools",
     "list",
     "option",
     "collections",

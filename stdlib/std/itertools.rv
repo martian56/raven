@@ -1,0 +1,311 @@
+// std.itertools: Python's itertools over lists. Each function takes lists
+// and returns a new list, except `count` and `cycle`, which are endless and
+// return iterators to take from.
+
+// The items of `a`, then the items of `b`.
+fun chain[T](a: list[T], b: list[T]) -> list[T] {
+    let out: list[T] = []
+    out.extend(a)
+    out.extend(b)
+    return out
+}
+
+// The items of every list in `xss`, in order (`chain.from_iterable`).
+fun chain_all[T](xss: list[list[T]]) -> list[T] {
+    let out: list[T] = []
+    for xs in xss {
+        out.extend(xs)
+    }
+    return out
+}
+
+// Every pair of an item of `a` with an item of `b`, `a` varying slowest.
+fun product[A, B](a: list[A], b: list[B]) -> list[(A, B)] {
+    let out: list[(A, B)] = []
+    for x in a {
+        for y in b {
+            out.push((x, y))
+        }
+    }
+    return out
+}
+
+// Every way to pick `n` items of `xs` in order, with repeats
+// (`product(xs, repeat=n)`).
+fun product_repeat[T](xs: list[T], n: int) -> list[list[T]] {
+    var out: list[list[T]] = [[]]
+    var i = 0
+    while i < n {
+        let next: list[list[T]] = []
+        for prefix in out {
+            for x in xs {
+                let row: list[T] = []
+                row.extend(prefix)
+                row.push(x)
+                next.push(row)
+            }
+        }
+        out = next
+        i += 1
+    }
+    return out
+}
+
+// Every ordering of `r` items of `xs` (all of them when `r` is negative),
+// in Python's order.
+fun permutations[T](xs: list[T], r: int = -1) -> list[list[T]] {
+    let k = xs.len() if r < 0 else r
+    let out: list[list[T]] = []
+    if k > xs.len() {
+        return out
+    }
+    let used: list[bool] = []
+    for _ in xs {
+        used.push(false)
+    }
+    let cur: list[T] = []
+    _permute(xs, k, used, cur, out)
+    return out
+}
+
+fun _permute[T](xs: list[T], k: int, used: list[bool], cur: list[T], out: list[list[T]]) {
+    if cur.len() == k {
+        out.push(cur.copy())
+        return
+    }
+    var i = 0
+    while i < xs.len() {
+        if not used[i] {
+            used[i] = true
+            cur.push(xs[i])
+            _permute(xs, k, used, cur, out)
+            let _ = cur.pop()
+            used[i] = false
+        }
+        i += 1
+    }
+}
+
+// Every choice of `r` items of `xs`, keeping their order.
+fun combinations[T](xs: list[T], r: int) -> list[list[T]] {
+    let out: list[list[T]] = []
+    let cur: list[T] = []
+    _combine(xs, r, 0, false, cur, out)
+    return out
+}
+
+// Like `combinations`, but an item may be chosen more than once.
+fun combinations_with_replacement[T](xs: list[T], r: int) -> list[list[T]] {
+    let out: list[list[T]] = []
+    let cur: list[T] = []
+    _combine(xs, r, 0, true, cur, out)
+    return out
+}
+
+fun _combine[T](xs: list[T], r: int, start: int, again: bool, cur: list[T], out: list[list[T]]) {
+    if cur.len() == r {
+        out.push(cur.copy())
+        return
+    }
+    var i = start
+    while i < xs.len() {
+        cur.push(xs[i])
+        _combine(xs, r, i if again else i + 1, again, cur, out)
+        let _ = cur.pop()
+        i += 1
+    }
+}
+
+// Running results of `f`: `accumulate([1, 2, 3], (a, b) => a + b)` is
+// `[1, 3, 6]`.
+fun accumulate[T](xs: list[T], f: fun(T, T) -> T) -> list[T] {
+    let out: list[T] = []
+    var i = 0
+    while i < xs.len() {
+        out.push(xs[i] if i == 0 else f(out[i - 1], xs[i]))
+        i += 1
+    }
+    return out
+}
+
+// Runs of consecutive items with the same key, as `(key, items)`. Like
+// Python's `groupby`, equal keys that are not adjacent form separate
+// groups; sort by the key first to group them all.
+fun groupby[T, K: Eq](xs: list[T], key: fun(T) -> K) -> list[(K, list[T])] {
+    let out: list[(K, list[T])] = []
+    var i = 0
+    while i < xs.len() {
+        let k = key(xs[i])
+        let run: list[T] = [xs[i]]
+        var j = i + 1
+        while j < xs.len() and key(xs[j]).equals(k) {
+            run.push(xs[j])
+            j += 1
+        }
+        out.push((k, run))
+        i = j
+    }
+    return out
+}
+
+// Items `start`, `start + step`, ... before `stop` (a negative `stop`
+// means the end).
+fun islice[T](xs: list[T], start: int, stop: int, step: int = 1) -> list[T] {
+    if step <= 0 {
+        panic("islice step must be positive")
+    }
+    let end = xs.len() if stop < 0 or stop > xs.len() else stop
+    let out: list[T] = []
+    var i = start
+    while i < end {
+        out.push(xs[i])
+        i += step
+    }
+    return out
+}
+
+// `n` copies of `x`.
+fun repeat[T](x: T, n: int) -> list[T] {
+    let out: list[T] = []
+    var i = 0
+    while i < n {
+        out.push(x)
+        i += 1
+    }
+    return out
+}
+
+// The leading items `pred` holds for.
+fun takewhile[T](pred: fun(T) -> bool, xs: list[T]) -> list[T] {
+    let out: list[T] = []
+    for x in xs {
+        if not pred(x) {
+            break
+        }
+        out.push(x)
+    }
+    return out
+}
+
+// The items after the leading ones `pred` holds for.
+fun dropwhile[T](pred: fun(T) -> bool, xs: list[T]) -> list[T] {
+    var i = 0
+    while i < xs.len() and pred(xs[i]) {
+        i += 1
+    }
+    return xs.slice(i, xs.len())
+}
+
+// The items `pred` does not hold for.
+fun filterfalse[T](pred: fun(T) -> bool, xs: list[T]) -> list[T] {
+    let out: list[T] = []
+    for x in xs {
+        if not pred(x) {
+            out.push(x)
+        }
+    }
+    return out
+}
+
+// The items of `xs` whose selector is true.
+fun compress[T](xs: list[T], selectors: list[bool]) -> list[T] {
+    let out: list[T] = []
+    var i = 0
+    while i < xs.len() and i < selectors.len() {
+        if selectors[i] {
+            out.push(xs[i])
+        }
+        i += 1
+    }
+    return out
+}
+
+// Pairs of items at the same position, as long as the longer list; the
+// shorter side gives `None` once it runs out.
+fun zip_longest[A, B](a: list[A], b: list[B]) -> list[(Option[A], Option[B])] {
+    let out: list[(Option[A], Option[B])] = []
+    var i = 0
+    while i < a.len() or i < b.len() {
+        let x: Option[A] = Some(a[i]) if i < a.len() else None
+        let y: Option[B] = Some(b[i]) if i < b.len() else None
+        out.push((x, y))
+        i += 1
+    }
+    return out
+}
+
+// Each item with the next one: `[1, 2, 3]` gives `[(1, 2), (2, 3)]`.
+fun pairwise[T](xs: list[T]) -> list[(T, T)] {
+    let out: list[(T, T)] = []
+    var i = 0
+    while i + 1 < xs.len() {
+        out.push((xs[i], xs[i + 1]))
+        i += 1
+    }
+    return out
+}
+
+// Runs of `n` items; the last may be shorter.
+fun batched[T](xs: list[T], n: int) -> list[list[T]] = xs.chunks(n)
+
+// `start`, `start + step`, ... without end.
+class Count {
+    value: int
+    step: int
+}
+
+impl Count {
+    fun next(self) -> Option[int] {
+        let v = self.value
+        self.value += self.step
+        return Some(v)
+    }
+
+    // The next `n` values.
+    fun take(self, n: int) -> list[int] {
+        let out: list[int] = []
+        var i = 0
+        while i < n {
+            out.push(self.next().unwrap())
+            i += 1
+        }
+        return out
+    }
+}
+
+fun count(start: int = 0, step: int = 1) -> Count = Count(value: start, step: step)
+
+// The items of a list over and over.
+class Cycle[T] {
+    items: list[T]
+    at: int
+}
+
+impl[T] Cycle[T] {
+    fun next(self) -> Option[T] {
+        if self.items.len() == 0 {
+            return None
+        }
+        let v = self.items[self.at]
+        self.at = (self.at + 1) % self.items.len()
+        return Some(v)
+    }
+
+    // The next `n` items (fewer only when the list is empty).
+    fun take(self, n: int) -> list[T] {
+        let out: list[T] = []
+        var i = 0
+        while i < n {
+            match self.next() {
+                case Some(v) { out.push(v) }
+                case None {
+                    break
+                }
+            }
+            i += 1
+        }
+        return out
+    }
+}
+
+fun cycle[T](xs: list[T]) -> Cycle[T] = Cycle(items: xs, at: 0)

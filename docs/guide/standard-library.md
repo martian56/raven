@@ -89,6 +89,8 @@ helpers.
 | [std.list](stdlib/list.md) | utility functions over the built-in `list` |
 | [std.option](stdlib/option.md) | combinators over the built-in `Option` |
 | [std.iter](stdlib/iter.md) | lazy iterator adapters and consumers |
+| [std.itertools](stdlib/itertools.md) | Python's itertools over lists: product, permutations, combinations, groupby, ... |
+| [std.functools](stdlib/functools.md) | reduce, partial, memoize, and a result cache |
 | [std.cmp](stdlib/cmp.md) | sorting and comparison helpers |
 | [std.hash](stdlib/hash.md) | non-cryptographic hashing |
 
