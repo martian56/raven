@@ -256,7 +256,12 @@ jobs:
         run: |
           mkdir extracted
           if [ "${{ matrix.archive }}" = zip ]; then
-            unzip -q dist/*.zip -d extracted
+            # Windows runner images no longer ship unzip; 7z is always there.
+            if command -v unzip >/dev/null; then
+              unzip -q dist/*.zip -d extracted
+            else
+              7z x -y -oextracted dist/*.zip >/dev/null
+            fi
           else
             tar -xzf dist/*.tar.gz -C extracted
           fi
