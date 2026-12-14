@@ -79,6 +79,9 @@ pub const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("test", include_str!("../../stdlib/std/test.rv")),
     ("sync", include_str!("../../stdlib/std/sync.rv")),
     ("tls", include_str!("../../stdlib/std/tls.rv")),
+    ("csv", include_str!("../../stdlib/std/csv.rv")),
+    ("toml", include_str!("../../stdlib/std/toml.rv")),
+    ("ini", include_str!("../../stdlib/std/ini.rv")),
 ];
 
 /// The prelude module that is implicitly imported into every program.
@@ -422,6 +425,14 @@ pub fn expand_with_stdlib_ctx(
         let mut rename = import_rename_map(&module_file, &bundled_path, &mut loader);
         for name in top_level_fn_names(&module_file) {
             rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
+        }
+        // Globals are namespaced too, so a module's public constant cannot
+        // clash with a user's name. Class constants (`Level.INFO`) keep their
+        // class's name, as the class does.
+        for name in top_level_global_names(&module_file) {
+            if !name.contains('.') {
+                rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
+            }
         }
         rename.extend(shadowed.iter().map(|(k, v)| (k.clone(), v.clone())));
         renames.push(rename);
@@ -1007,12 +1018,16 @@ fn import_rename_map(
                 if let Some(module) = segments.first() {
                     if let Ok(target) = parse_bundled_module(module) {
                         let fns = top_level_fn_names(&target);
+                        let globals = top_level_global_names(&target);
                         for sel in &import.selectors {
-                            // Only functions are namespaced; a type keeps its
-                            // own name (see `merge_module_items`), so a type
-                            // selector needs no rename. The call site uses the
-                            // local name, mapped to the exported name's symbol.
-                            if fns.contains(&sel.name) {
+                            // Functions and globals are namespaced; a type
+                            // keeps its own name (see `merge_module_items`),
+                            // so a type selector needs no rename. The call
+                            // site uses the local name, mapped to the
+                            // exported name's symbol.
+                            if fns.contains(&sel.name)
+                                || (globals.contains(&sel.name) && !sel.name.contains('.'))
+                            {
                                 map.insert(
                                     sel.local().to_string(),
                                     mangle_stdlib_fn(module, &sel.name),
@@ -1353,8 +1368,11 @@ fn external_import_rename_map(
                 if let Some(module) = segments.first() {
                     if let Ok(target) = parse_bundled_module(module) {
                         let fns = top_level_fn_names(&target);
+                        let globals = top_level_global_names(&target);
                         for sel in &import.selectors {
-                            if fns.contains(&sel.name) {
+                            if fns.contains(&sel.name)
+                                || (globals.contains(&sel.name) && !sel.name.contains('.'))
+                            {
                                 map.insert(
                                     sel.local().to_string(),
                                     mangle_stdlib_fn(module, &sel.name),

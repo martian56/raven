@@ -175,6 +175,29 @@ fun main() {
 }
 ```
 
+## .env files
+
+`load_dotenv(path = ".env", override = false)` reads `NAME=value` lines and
+sets each variable that is not already set (all of them with
+`override: true`). It returns how many it set, or an `Error` when the file
+cannot be read. `parse_dotenv(text)` returns the pairs as a dict without
+touching the environment.
+
+```rust
+from std.env import load_dotenv, parse_dotenv, get_env
+
+fun main() {
+    print(parse_dotenv("# settings\nexport PORT=8080\nNAME=\"my app\"\n")) // {"PORT": "8080", "NAME": "my app"}
+    if load_dotenv().is_ok() {
+        print(get_env("PORT"))
+    }
+}
+```
+
+Blank lines and `#` comments are skipped, a leading `export ` is allowed, a
+value may be in single or double quotes (double quotes read `\n` as a line
+break), and an unquoted value ends at ` #`.
+
 ## Worked example: a small greeting tool
 
 ```rust

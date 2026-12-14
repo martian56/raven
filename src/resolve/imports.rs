@@ -136,6 +136,9 @@ pub const STDLIB_MODULES: &[&str] = &[
     "ffi",
     "sync",
     "tls",
+    "csv",
+    "toml",
+    "ini",
 ];
 
 /// Resolve every import declaration in `file`, inserting alias /

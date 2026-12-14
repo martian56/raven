@@ -113,6 +113,10 @@ nav:
       - std.encoding: guide/stdlib/encoding.md
       - std.url: guide/stdlib/url.md
       - std.uuid: guide/stdlib/uuid.md
+    - Data formats:
+      - std.csv: guide/stdlib/csv.md
+      - std.toml: guide/stdlib/toml.md
+      - std.ini: guide/stdlib/ini.md
     - Data structures and iteration:
       - std.collections: guide/stdlib/collections.md
       - std.list: guide/stdlib/list.md

@@ -1583,7 +1583,9 @@ from "./models" import User, Order as PurchaseOrder
 import "github.com/martian56/raven-http" as http
 ```
 
-- `import std.fs` makes the module's functions reachable as `fs.read(...)`.
+- `import std.fs` makes the module's functions reachable as `fs.read(...)`,
+  and its classes, enums, and constants as `csv.Writer(...)`,
+  `json.JsonValue.Int(1)`, and `csv.QUOTE_ALL`.
 - `from M import a, b as c` binds names directly; `as` renames one. A long
   list goes in parentheses, one name per line with a trailing comma, as in
   Python; `raven fmt` wraps an import that is too long into that form.

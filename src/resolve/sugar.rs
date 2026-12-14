@@ -95,6 +95,10 @@ struct Visible {
     /// Per file, local name to imported name from its selector imports, with
     /// the namespace prefix of the module it comes from when known.
     imports: HashMap<FileKey, HashMap<String, (String, Option<String>)>>,
+    /// Classes, enums, and module globals by merged name, with the files
+    /// declaring them, so `m.Kind.A` and `m.LIMIT` can name them through an
+    /// alias.
+    members: HashMap<String, Vec<(FileKey, bool)>>,
     /// Every top-level name each file declares.
     declared: HashMap<FileKey, std::collections::HashSet<String>>,
     /// Method parameters (without `self`) by method name, over every impl in
@@ -122,6 +126,7 @@ impl Visible {
             variants: HashMap::new(),
             imports: HashMap::new(),
             declared: HashMap::new(),
+            members: HashMap::new(),
             methods: HashMap::new(),
             module_aliases: HashMap::new(),
             module_sources: HashMap::new(),
@@ -153,6 +158,19 @@ impl Visible {
                 DeclKind::Enum(e) => Some(&e.name),
                 _ => None,
             };
+            let member = match &d.kind {
+                DeclKind::Struct(s) => Some((&s.name, true)),
+                DeclKind::Enum(e) => Some((&e.name, true)),
+                DeclKind::Let(l) => Some((&l.name, false)),
+                DeclKind::Const(c) => Some((&c.name, false)),
+                _ => None,
+            };
+            if let Some((n, is_type)) = member {
+                v.members
+                    .entry(n.clone())
+                    .or_default()
+                    .push((d.span.file.clone(), is_type));
+            }
             if let Some(n) = name {
                 v.declared
                     .entry(d.span.file.clone())
@@ -772,9 +790,12 @@ fn rewrite(
             {
                 if let ExprKind::Ident { name: owner, .. } = &inner.kind {
                     if !locals.contains(owner) && scope.is_module_alias(owner, file) {
-                        if let Some((key, _)) = qualified_class_fields(scope, class, file) {
+                        let key = qualified_class_fields(scope, class, file)
+                            .map(|(k, _)| k.clone())
+                            .or_else(|| qualified_member(scope, owner, class, file, true));
+                        if let Some(key) = key {
                             receiver.kind = ExprKind::Ident {
-                                name: key.clone(),
+                                name: key,
                                 generics: Vec::new(),
                             };
                         }
@@ -845,6 +866,42 @@ fn rewrite(
                 Ok(())
             }
         }
+        ExprKind::Field { receiver, name } => {
+            // `m.Kind.A` or `m.Class.CONST` through a whole-module alias names
+            // the type directly; `m.LIMIT` names the module's global.
+            if let ExprKind::Field {
+                receiver: inner,
+                name: ty,
+            } = &receiver.kind
+            {
+                if let ExprKind::Ident { name: owner, .. } = &inner.kind {
+                    if !locals.contains(owner) && scope.is_module_alias(owner, file) {
+                        let constant = format!("{ty}.{name}");
+                        if let Some(key) = qualified_member(scope, owner, &constant, file, false) {
+                            e.kind = ExprKind::Ident {
+                                name: key,
+                                generics: Vec::new(),
+                            };
+                        } else if let Some(key) = qualified_member(scope, owner, ty, file, true) {
+                            receiver.kind = ExprKind::Ident {
+                                name: key,
+                                generics: Vec::new(),
+                            };
+                        }
+                    }
+                }
+            } else if let ExprKind::Ident { name: owner, .. } = &receiver.kind {
+                if !locals.contains(owner) && scope.is_module_alias(owner, file) {
+                    if let Some(key) = qualified_member(scope, owner, name, file, false) {
+                        e.kind = ExprKind::Ident {
+                            name: key,
+                            generics: Vec::new(),
+                        };
+                    }
+                }
+            }
+            Ok(())
+        }
         ExprKind::StructLit { name, fields, .. } => {
             let Some(decl) = scope.lookup(&scope.structs, name, file) else {
                 return Ok(());
@@ -863,6 +920,45 @@ fn rewrite(
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+/// The merged name of the type (`want_type`) or module global `name` that
+/// the module behind alias `owner` declares. A stdlib module is matched by
+/// its file and a local one by its canonical path; the name must be
+/// declared there exactly once.
+fn qualified_member(
+    scope: &Visible,
+    owner: &str,
+    name: &str,
+    file: &FileKey,
+    want_type: bool,
+) -> Option<String> {
+    let target = match scope.module_sources.get(file).and_then(|m| m.get(owner))? {
+        ImportSource::Std(segs) => {
+            std::path::PathBuf::from(format!("<bundled>/std/{}.rv", segs.first()?))
+        }
+        ImportSource::Quoted(path) => {
+            let mut target = file.parent()?.join(path);
+            if target.extension().is_none() {
+                target.set_extension("rv");
+            }
+            std::fs::canonicalize(&target).ok()?
+        }
+    };
+    let from_source = |f: &FileKey| {
+        f.as_path() == target || std::fs::canonicalize(f.as_path()).is_ok_and(|p| p == target)
+    };
+    let suffix = format!(".{name}");
+    let mut found = scope
+        .members
+        .iter()
+        .filter(|(k, _)| *k == name || k.ends_with(&suffix))
+        .flat_map(|(k, decls)| decls.iter().map(move |(f, t)| (k, f, *t)))
+        .filter(|(_, f, t)| *f != file && *t == want_type && from_source(f));
+    match (found.next(), found.next()) {
+        (Some((key, _, _)), None) => Some(key.clone()),
+        _ => None,
     }
 }
 

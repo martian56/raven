@@ -1,0 +1,364 @@
+// std.csv: CSV reading and writing with Python's csv options. Quoted fields
+// may hold the delimiter, doubled quotes, and newlines (RFC 4180). See
+// docs/guide/stdlib/csv.md.
+
+// Quoting styles, as in Python's csv module.
+let QUOTE_MINIMAL = 0
+let QUOTE_ALL = 1
+let QUOTE_NONNUMERIC = 2
+let QUOTE_NONE = 3
+
+fun _csv_error(msg: str) -> Error = Error(kind: "csv", message: msg)
+
+fun _one_byte(name: str, s: str) -> Result[int, Error] {
+    if __str_len(s) != 1 {
+        return Err(_csv_error("${name} must be a single ASCII character, got ${s!r}"))
+    }
+    return Ok(__str_byte_at(s, 0))
+}
+
+fun _rows(
+    text: str,
+    delimiter: str,
+    quotechar: str,
+    quoting: int,
+) -> Result[list[list[str]], Error] {
+    let delim = _one_byte("delimiter", delimiter)?
+    let quote = -1 if quoting == QUOTE_NONE else _one_byte("quotechar", quotechar)?
+    var rows: list[list[str]] = []
+    var row: list[str] = []
+    let n = __str_len(text)
+    var i = 0
+    var line = 1
+    while i < n {
+        let first = __str_byte_at(text, i)
+        if len(row) == 0 and (first == 10 or first == 13) {
+            // A blank line is an empty row, as in Python.
+            if first == 13 and i + 1 < n and __str_byte_at(text, i + 1) == 10 {
+                i += 1
+            }
+            i += 1
+            line += 1
+            rows.push([])
+            continue
+        }
+        if first == quote {
+            let start_line = line
+            i += 1
+            var field = ""
+            var seg = i
+            var closed = false
+            while i < n {
+                let b = __str_byte_at(text, i)
+                if b == quote {
+                    field += __str_substring(text, seg, i)
+                    if i + 1 < n and __str_byte_at(text, i + 1) == quote {
+                        field += quotechar
+                        i += 2
+                        seg = i
+                        continue
+                    }
+                    i += 1
+                    closed = true
+                    break
+                }
+                if b == 10 {
+                    line += 1
+                }
+                i += 1
+            }
+            if not closed {
+                return Err(_csv_error("line ${start_line}: unterminated quoted field"))
+            }
+            let rest = i
+            while i < n {
+                let b = __str_byte_at(text, i)
+                if b == delim or b == 10 or b == 13 {
+                    break
+                }
+                i += 1
+            }
+            row.push(field + __str_substring(text, rest, i))
+        } else {
+            let start = i
+            while i < n {
+                let b = __str_byte_at(text, i)
+                if b == delim or b == 10 or b == 13 {
+                    break
+                }
+                i += 1
+            }
+            row.push(__str_substring(text, start, i))
+        }
+        if i >= n {
+            break
+        }
+        if __str_byte_at(text, i) == delim {
+            i += 1
+            if i >= n {
+                row.push("")
+            }
+            continue
+        }
+        if __str_byte_at(text, i) == 13 and i + 1 < n and __str_byte_at(text, i + 1) == 10 {
+            i += 1
+        }
+        i += 1
+        line += 1
+        rows.push(row)
+        row = []
+    }
+    if len(row) > 0 {
+        rows.push(row)
+    }
+    return Ok(rows)
+}
+
+// Every row of `text` as a list of fields. A blank line gives an empty row.
+fun parse(
+    text: str,
+    delimiter: str = ",",
+    quotechar: str = "\"",
+    quoting: int = QUOTE_MINIMAL,
+) -> Result[list[list[str]], Error] = _rows(text, delimiter, quotechar, quoting)
+
+// Python's name for `parse`.
+fun reader(
+    text: str,
+    delimiter: str = ",",
+    quotechar: str = "\"",
+    quoting: int = QUOTE_MINIMAL,
+) -> Result[list[list[str]], Error] = _rows(text, delimiter, quotechar, quoting)
+
+fun _records(
+    text: str,
+    fieldnames: list[str],
+    delimiter: str,
+    quotechar: str,
+    quoting: int,
+    restval: str,
+) -> Result[list[dict[str, str]], Error] {
+    let rows = _rows(text, delimiter, quotechar, quoting)?
+    var names = fieldnames
+    var start = 0
+    if len(names) == 0 {
+        while start < len(rows) and len(rows[start]) == 0 {
+            start += 1
+        }
+        if start == len(rows) {
+            return Ok([])
+        }
+        names = rows[start]
+        start += 1
+    }
+    var out: list[dict[str, str]] = []
+    for r in rows[start..len(rows)] {
+        if len(r) == 0 {
+            continue
+        }
+        let rec: dict[str, str] = {}
+        for (j, name) in names.enumerate() {
+            rec[name] = r[j] if j < len(r) else restval
+        }
+        out.push(rec)
+    }
+    return Ok(out)
+}
+
+// Every row of `text` as a dict keyed by `fieldnames`, or by the first row
+// when `fieldnames` is empty. Blank lines are skipped, a short row fills the
+// missing keys with `restval`, and fields past the last name are dropped.
+fun parse_records(
+    text: str,
+    fieldnames: list[str] = [],
+    delimiter: str = ",",
+    quotechar: str = "\"",
+    quoting: int = QUOTE_MINIMAL,
+    restval: str = "",
+) -> Result[list[dict[str, str]], Error] = _records(
+    text,
+    fieldnames,
+    delimiter,
+    quotechar,
+    quoting,
+    restval,
+)
+
+// Rows read from a string with fixed dialect options.
+class Reader {
+    text: str
+    delimiter: str = ","
+    quotechar: str = "\""
+    quoting: int = QUOTE_MINIMAL
+
+    fun with_delimiter(self, delimiter: str) -> Reader = Reader(..self, delimiter: delimiter)
+
+    // Every row as a list of fields.
+    fun rows(self) -> Result[list[list[str]], Error] = _rows(
+        self.text,
+        self.delimiter,
+        self.quotechar,
+        self.quoting,
+    )
+
+    // Every row after the header as a dict keyed by the header's fields.
+    fun records(self) -> Result[list[dict[str, str]], Error] = _records(
+        self.text,
+        [],
+        self.delimiter,
+        self.quotechar,
+        self.quoting,
+        "",
+    )
+}
+
+// Python's DictReader: rows as dicts keyed by `fieldnames`, or by the first
+// row when `fieldnames` is empty.
+class DictReader {
+    text: str
+    fieldnames: list[str] = []
+    delimiter: str = ","
+    quotechar: str = "\""
+    quoting: int = QUOTE_MINIMAL
+    restval: str = ""
+
+    fun rows(self) -> Result[list[dict[str, str]], Error] = _records(
+        self.text,
+        self.fieldnames,
+        self.delimiter,
+        self.quotechar,
+        self.quoting,
+        self.restval,
+    )
+}
+
+fun _is_number(s: str) -> bool {
+    if s.parse_int().is_some() {
+        return true
+    }
+    return s.parse_float().is_some()
+}
+
+fun _needs_quotes(field: str, delimiter: str, quotechar: str) -> bool {
+    return field.contains(delimiter) or field.contains(quotechar) or field.contains("\n") or field.contains(
+        "\r",
+    )
+}
+
+fun _format_row(fields: list[str], delimiter: str, quotechar: str, quoting: int) -> str {
+    var out = ""
+    for (j, f) in fields.enumerate() {
+        if j > 0 {
+            out += delimiter
+        }
+        var quote = false
+        if quoting == QUOTE_ALL {
+            quote = true
+        } else if quoting == QUOTE_NONNUMERIC {
+            quote = not _is_number(f) or _needs_quotes(f, delimiter, quotechar)
+        } else if quoting == QUOTE_MINIMAL {
+            quote = _needs_quotes(f, delimiter, quotechar) or (f == "" and len(fields) == 1)
+        }
+        if quote {
+            out += quotechar + f.replace(quotechar, quotechar + quotechar) + quotechar
+        } else {
+            out += f
+        }
+    }
+    return out
+}
+
+// Writes rows into a string. `getvalue()` returns everything written so far.
+class Writer {
+    delimiter: str = ","
+    quotechar: str = "\""
+    lineterminator: str = "\r\n"
+    quoting: int = QUOTE_MINIMAL
+    _parts: list[str] = []
+
+    fun write_row(self, fields: list[str]) {
+        self._parts.push(_format_row(fields, self.delimiter, self.quotechar, self.quoting))
+        self._parts.push(self.lineterminator)
+    }
+
+    fun writerow(self, fields: list[str]) {
+        self.write_row(fields)
+    }
+
+    fun write_rows(self, rows: list[list[str]]) {
+        for r in rows {
+            self.write_row(r)
+        }
+    }
+
+    fun writerows(self, rows: list[list[str]]) {
+        self.write_rows(rows)
+    }
+
+    fun getvalue(self) -> str = "".join(self._parts)
+
+    fun finish(self) -> str = self.getvalue()
+}
+
+// Python's DictWriter: writes dicts as rows in `fieldnames` order. A missing
+// key writes `restval`.
+class DictWriter {
+    fieldnames: list[str]
+    delimiter: str = ","
+    quotechar: str = "\""
+    lineterminator: str = "\r\n"
+    quoting: int = QUOTE_MINIMAL
+    restval: str = ""
+    _parts: list[str] = []
+
+    fun write_header(self) {
+        self._line(self.fieldnames)
+    }
+
+    fun writeheader(self) {
+        self.write_header()
+    }
+
+    fun write_row(self, record: dict[str, str]) {
+        self._line([record.get(name) or self.restval for name in self.fieldnames])
+    }
+
+    fun writerow(self, record: dict[str, str]) {
+        self.write_row(record)
+    }
+
+    fun write_rows(self, records: list[dict[str, str]]) {
+        for r in records {
+            self.write_row(r)
+        }
+    }
+
+    fun writerows(self, records: list[dict[str, str]]) {
+        self.write_rows(records)
+    }
+
+    fun _line(self, fields: list[str]) {
+        self._parts.push(_format_row(fields, self.delimiter, self.quotechar, self.quoting))
+        self._parts.push(self.lineterminator)
+    }
+
+    fun getvalue(self) -> str = "".join(self._parts)
+
+    fun finish(self) -> str = self.getvalue()
+}
+
+// `rows` as CSV text, each row ended by `lineterminator`.
+fun stringify(
+    rows: list[list[str]],
+    delimiter: str = ",",
+    quotechar: str = "\"",
+    lineterminator: str = "\r\n",
+    quoting: int = QUOTE_MINIMAL,
+) -> str {
+    var parts: list[str] = []
+    for r in rows {
+        parts.push(_format_row(r, delimiter, quotechar, quoting))
+        parts.push(lineterminator)
+    }
+    return "".join(parts)
+}

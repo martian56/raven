@@ -1,0 +1,3 @@
+from std.csv import QUOTE_ALL, QUOTE_NONE as NONE
+
+fun quoting_modes() -> list[int] = [QUOTE_ALL, NONE]
