@@ -147,6 +147,7 @@ fn compound_to_binop(op: AssignOp) -> HirBinaryOp {
         AssignOp::BitXor => HirBinaryOp::BitXor,
         AssignOp::Shl => HirBinaryOp::Shl,
         AssignOp::Shr => HirBinaryOp::Shr,
+        AssignOp::Pow => unreachable!("`**=` is desugared after parsing"),
         AssignOp::Assign => HirBinaryOp::Add, // unreachable: handled by caller
     }
 }

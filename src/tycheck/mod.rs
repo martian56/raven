@@ -111,6 +111,13 @@ pub struct TypeMap {
     /// Method calls resolved to an overload (`s.split()` to `__split_0`),
     /// keyed by the call's span.
     pub method_renames: rustc_hash::FxHashMap<UseKey, String>,
+    /// Non-`bool` values used as conditions, tested for truthiness (a
+    /// collection or string is true when non-empty, a number when non-zero,
+    /// an `Option` when `Some`).
+    pub truthy: HashSet<UseKey>,
+    /// `opt or default` sites, keyed by the `or`; the value is true when the
+    /// default is a plain value rather than another `Option`.
+    pub or_defaults: rustc_hash::FxHashMap<UseKey, bool>,
 }
 
 impl TypeMap {
@@ -182,6 +189,22 @@ impl TypeMap {
     }
 
     /// True when the operator at `span` calls its operand's method.
+    pub fn record_truthy(&mut self, span: &Span) {
+        self.truthy.insert(UseKey::from_span(span));
+    }
+
+    pub fn is_truthy(&self, span: &Span) -> bool {
+        self.truthy.contains(&UseKey::from_span(span))
+    }
+
+    pub fn record_or_default(&mut self, span: &Span, unwraps: bool) {
+        self.or_defaults.insert(UseKey::from_span(span), unwraps);
+    }
+
+    pub fn or_default(&self, span: &Span) -> Option<bool> {
+        self.or_defaults.get(&UseKey::from_span(span)).copied()
+    }
+
     pub fn is_operator(&self, span: &Span) -> bool {
         self.operator_calls.contains(&UseKey::from_span(span))
     }

@@ -385,6 +385,12 @@ impl<'a> Respan<'a> {
                 self.block(else_block);
             }
             ExprKind::Walrus { value, .. } => self.expr(value),
+            ExprKind::CompareChain { first, rest } => {
+                self.expr(first);
+                for (_, x) in rest {
+                    self.expr(x);
+                }
+            }
             ExprKind::For {
                 pattern,
                 iter,

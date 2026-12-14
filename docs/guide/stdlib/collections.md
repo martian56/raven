@@ -203,8 +203,13 @@ fun main() {
     print({2, 3}.is_subset(a)) // true
     print(a.is_superset({1, 2}), a.is_disjoint({9})) // true true
     print(a.symmetric_difference(b)) // {1, 4}
+    print(a | b, a & b, a - b, a ^ b) // {1, 2, 3, 4} {2, 3} {1} {1, 4}
 }
 ```
+
+The operators `|`, `&`, `-` and `^` call `union`, `intersection`,
+`difference` and `symmetric_difference`, and `|=` and the others rebind the
+name to the new set.
 
 ## dict[K: Eq + Hash, V]
 
@@ -335,6 +340,7 @@ name, `setdefault`, works too.
 ### `update(self, other: dict[K, V])`
 
 Copy every entry of `other` in, replacing the values of existing keys.
+`d | e` builds a new dict from both instead, and `d |= e` rebinds `d` to it.
 
 ```rust
 fun main() {

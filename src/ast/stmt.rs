@@ -130,6 +130,7 @@ impl AssignOp {
             AssignOp::BitXor => BinaryOp::BitXor,
             AssignOp::Shl => BinaryOp::Shl,
             AssignOp::Shr => BinaryOp::Shr,
+            AssignOp::Pow => BinaryOp::Pow,
         })
     }
 }
@@ -160,4 +161,6 @@ pub enum AssignOp {
     Shl,
     /// `>>=`
     Shr,
+    /// `**=`; desugared to `x = x ** y` after parsing.
+    Pow,
 }

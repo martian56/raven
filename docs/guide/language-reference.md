@@ -220,13 +220,18 @@ from the start. String methods (`len`, `split`, `strip`, `upper`, `lower`,
 
 - Arithmetic: `+ - * / %`, `div` for floor division, and `**` for powers
   (`2 ** 10`, `x ** 0.5`)
-- Comparison: `== != < <= > >=`. Comparisons do not chain.
-- Logic: `and`, `or`, `not`
+- Comparison: `== != < <= > >=`. Comparisons chain as in Python:
+  `0 <= i < n` is `0 <= i and i < n`, with `i` evaluated once.
+  `x == None` and `x != None` test an `Option`, like `x is None`.
+- Logic: `and`, `or`, `not` (see [Truthiness](#truthiness) for non-`bool`
+  operands)
 - Membership: `x in xs` and `x not in xs` (lists, sets, dict keys, substrings)
 - Identity: `a is b` and `a is not b` (the same object; classes and lists), and `x is None` / `x is not None` for options
 - Conversion: `x as int`, `x as float`, `x as str`
-- Bitwise: `& | ^ << >>`
-- Compound assignment: `+= -= *= /= %= &= |= ^= <<= >>=`
+- Bitwise: `& | ^ << >>`; on sets, `|`, `&`, `-` and `^` are union,
+  intersection, difference and symmetric difference, and `d | e` merges two
+  dicts into a new one (`e` wins on a shared key)
+- Compound assignment: `+= -= *= /= %= **= &= |= ^= <<= >>=`
 - Conditional value: `a if cond else b`
 - Ranges: `a..b` (excludes `b`) and `a..=b` (includes `b`)
 - `?` propagates an `Err` or `None` out of the current function
@@ -239,7 +244,8 @@ are not covered by this: one supports `==` only where its module implements
 `Eq` (for example `Path`, `Uuid`, and `DateTime`, but not `Duration`).
 
 A class supports an operator by defining its method: `add`, `sub`, `mul`,
-`div` (for `/`), `floordiv` (for `div`), `mod`, and `neg` for arithmetic, `index` and `set_index` for `x[i]`
+`div` (for `/`), `floordiv` (for `div`), `mod`, and `neg` for arithmetic,
+`bitor`, `bitand` and `bitxor` for `|`, `&` and `^`, `index` and `set_index` for `x[i]`
 and `x[i] = v`. `lt`, `le`, `gt` and `ge` give the comparisons, and
 `equals` (or `eq`, Python's `__eq__`) gives `==` and `!=`. Implementing `Ord`
 (its `compare` method) gives `<`, `<=`, `>`, and `>=`. A compound assignment
@@ -257,6 +263,44 @@ class Vec2 {
 }
 
 let v = Vec2(1.0, 2.0) + Vec2(3.0, 4.0) * 2.0
+```
+
+### Truthiness
+
+A condition (of `if`, `elif`, `while`, a conditional value, a comprehension
+`if`, or `assert`), the operand of `not`, and the operands of `and`/`or`
+inside a condition may be a value instead of a `bool`, tested as Python tests
+it. The test is decided from the type at compile time and costs one compare:
+
+| Type | True when |
+| --- | --- |
+| `list`, `dict`, `set`, `str` | not empty |
+| `int`, `float` | not zero |
+| `Option[T]` | `Some` |
+| a class with `fun __bool__(self) -> bool` | `__bool__` returns true |
+
+Any other class is not a condition, so `if user` on a plain object is a type
+error. Outside a condition, `and` and `or` still take `bool`s, with one
+exception: `opt or default` on an `Option[T]` gives the value inside, or the
+default (evaluated only when needed) when the option is `None`. With an
+`Option` on both sides, it gives the first one that is `Some`.
+
+```rust
+fun main() {
+    let xs: list[int] = []
+    if not xs {
+        print("empty")
+    }
+    var queue = [1, 2]
+    while queue {
+        print(queue.pop())
+    }
+    let nick: str? = None
+    print(nick or "anon") // anon
+    let x = 5
+    print(1 < x < 10, x ** 2) // true 25
+    print({1, 2} | {2, 3}, {1, 2} & {2, 3}) // {1, 2, 3} {2}
+}
 ```
 
 ## Functions

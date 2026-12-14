@@ -17,7 +17,10 @@ has the full rules.
 | `"%d" % n`, `str.format` | `"${n}"` | There is no `%` formatting. |
 | `7 / 2` is `3.5` | `7 / 2` is `3.5` | Same as Python 3. The compiler warns when `int / int` is only printed. |
 | `7 // 2` | `7 div 2` | `//` starts a comment in Raven. |
-| `if xs:` | `if len(xs) > 0 {` | Conditions must be `bool`; there is no truthiness. |
+| `if xs:`, `while queue:` | `if xs {`, `while queue {` | Collections, strings, numbers and `Option`s test as in Python; other classes need `__bool__`. |
+| `name or "anon"` | the same, on an `Option` | `opt or default` unwraps; elsewhere `and`/`or` give a `bool`. |
+| `0 <= i < n`, `x is None` | the same | `x == None` works too. |
+| `a \| b`, `a & b`, `a - b` on sets | the same | `d \| e` merges dicts; `**=` and `\|=` work. |
 | `and`, `or`, `not`, `in` | the same | `x not in xs` works too. |
 | `a if c else b` | the same | |
 | `lambda x: x + 1` | `x => x + 1` | Block bodies: `(x: int) => { return x + 1 }`. |

@@ -1,0 +1,28 @@
+true false true
+middle runs once
+true
+middle runs once
+false
+false true true true
+{1, 2, 3, 4} {2, 3} {1} {1, 4}
+{2}
+{"a": 1, "b": 3, "c": 4}
+{"x": 1, "y": 2}
+8
+2.25
+empty list
+pop 2
+pop 1
+empty name
+x and a are truthy
+zero
+no user
+found ada
+anon Ada Lovelace
+Some("Ada Lovelace")
+[1, 3]
+no counts
+true
+false true
+a scored, b did not
+flags

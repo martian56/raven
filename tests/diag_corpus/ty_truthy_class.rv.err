@@ -1,0 +1,5 @@
+error: this should be `bool`, but it's `User`
+  ┌─ ty_truthy_class.rv:7:8
+  │
+7 │     if u {
+  │        ^ this is `User`

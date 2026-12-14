@@ -1,0 +1,101 @@
+// Python operators: chained comparisons, `== None`, set and dict operators,
+// `**=`, truthiness in conditions, and `opt or default`.
+
+fun middle() -> int {
+    print("middle runs once")
+    return 5
+}
+
+var level = 1
+
+fun bump() -> int {
+    level = 9
+    return 2
+}
+
+class Flag {
+    on: bool
+
+    fun __bool__(self) -> bool = self.on
+}
+
+fun find(name: str) -> str? {
+    if name == "ada" {
+        return Some("Ada Lovelace")
+    }
+    return None
+}
+
+fun main() {
+    let x = 5
+    print(1 < x < 10, 1 < x < 3, 0 <= x <= 5 < 6)
+    print(1 < middle() < 10)
+    print(10 < middle() < 20)
+    let r: int? = Some(2)
+    let n: int? = None
+    print(r == None, r != None, n == None, None == n)
+
+    let a = {1, 2, 3}
+    let b = {2, 3, 4}
+    print(a | b, a & b, a - b, a ^ b)
+    var s = {1}
+    s |= {2}
+    s -= {1}
+    print(s)
+    let d = {"a": 1, "b": 2} | {"b": 3, "c": 4}
+    print(d)
+    var e = {"x": 1}
+    e |= {"y": 2}
+    print(e)
+
+    var y = 2
+    y **= 3
+    print(y)
+    var f = 1.5
+    f **= 2
+    print(f)
+
+    let empty: list[int] = []
+    if not empty {
+        print("empty list")
+    }
+    var q = [1, 2]
+    while q {
+        print("pop", q.pop())
+    }
+    let name = ""
+    if name {
+        print("not printed")
+    } elif not name {
+        print("empty name")
+    }
+    if x and a {
+        print("x and a are truthy")
+    }
+    let zero = 0.0
+    print("zero" if not zero else "nonzero")
+    let user = find("grace")
+    if not user {
+        print("no user")
+    }
+    if find("ada") {
+        print("found ada")
+    }
+    print(user or "anon", find("ada") or "anon")
+    print(user or find("ada"))
+    let evens = [v for v in [0, 1, 2, 3] if v % 2]
+    print(evens)
+    let counts: dict[str, int] = {}
+    print("no counts" if not counts else "counts")
+
+    print(0 < level < bump() < 10)
+    let maybe: bool? = Some(false)
+    print(maybe or true, n == (None))
+    let scores = {"a": 1, "b": 0}
+    if scores["a"] and not scores["b"] {
+        print("a scored, b did not")
+    }
+    if Flag(on: true) and not Flag(on: false) {
+        print("flags")
+    }
+}

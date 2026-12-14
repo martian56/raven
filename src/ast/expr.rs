@@ -233,6 +233,12 @@ pub enum ExprKind {
     },
     /// `(name := value)`; desugared after parsing.
     Walrus { name: String, value: Box<Expr> },
+    /// `a < b <= c`: each operand is evaluated once and the chain stops at
+    /// the first false comparison; desugared after parsing.
+    CompareChain {
+        first: Box<Expr>,
+        rest: Vec<(BinaryOp, Expr)>,
+    },
     /// `for pat in iter { ... }`.
     For {
         pattern: Pattern,
@@ -342,6 +348,9 @@ impl BinaryOp {
             BinaryOp::Le => "le",
             BinaryOp::Gt => "gt",
             BinaryOp::Ge => "ge",
+            BinaryOp::BitOr => "bitor",
+            BinaryOp::BitAnd => "bitand",
+            BinaryOp::BitXor => "bitxor",
             _ => return None,
         })
     }

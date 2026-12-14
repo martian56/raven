@@ -166,6 +166,15 @@ impl[T: Eq + Hash] set[T] {
         other.difference(self),
     )
 
+    // `a | b`, `a & b`, `a - b`, `a ^ b`, as in Python.
+    fun bitor(self, other: set[T]) -> set[T] = self.union(other)
+
+    fun bitand(self, other: set[T]) -> set[T] = self.intersection(other)
+
+    fun sub(self, other: set[T]) -> set[T] = self.difference(other)
+
+    fun bitxor(self, other: set[T]) -> set[T] = self.symmetric_difference(other)
+
     fun is_subset(self, other: set[T]) -> bool {
         for x in self.iter() {
             if not other.contains(x) {
@@ -519,6 +528,14 @@ impl[K: Eq + Hash, V] dict[K, V] {
 
     // Python's name for `get_or_insert`.
     fun setdefault(self, k: K, default: V) -> V = self.get_or_insert(k, default)
+
+    // `a | b`: a new dict with the entries of both, `b` winning on a shared key.
+    fun bitor(self, other: dict[K, V]) -> dict[K, V] {
+        let out: dict[K, V] = {}
+        out.update(self)
+        out.update(other)
+        return out
+    }
 
     // Copy every entry of `other` into this dict, replacing existing keys.
     fun update(self, other: dict[K, V]) {

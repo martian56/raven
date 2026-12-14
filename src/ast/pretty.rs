@@ -354,7 +354,8 @@ fn pretty_expr(buf: &mut String, expr: &Expr, depth: usize) {
         ExprKind::IfLet { .. }
         | ExprKind::WhileLet { .. }
         | ExprKind::LoopElse { .. }
-        | ExprKind::Walrus { .. } => writeln!(buf, "(sugar)").unwrap(),
+        | ExprKind::Walrus { .. }
+        | ExprKind::CompareChain { .. } => writeln!(buf, "(sugar)").unwrap(),
         ExprKind::MacroCall(m) => writeln!(buf, "(macro-call {})", quote(&m.name)).unwrap(),
         ExprKind::NamedArg { name, value } => {
             writeln!(buf, "(named-arg {}", quote(name)).unwrap();
@@ -857,5 +858,6 @@ fn assign_op(op: AssignOp) -> &'static str {
         AssignOp::BitXor => "^=",
         AssignOp::Shl => "<<=",
         AssignOp::Shr => ">>=",
+        AssignOp::Pow => "**=",
     }
 }
