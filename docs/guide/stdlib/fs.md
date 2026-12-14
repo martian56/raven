@@ -277,6 +277,19 @@ fun main() {
 }
 ```
 
+### `try_modified(path: str) -> Result[int, Error]`
+
+The checked form of `modified`: an `Err` instead of `-1` when the time cannot
+be read.
+
+```rust
+from std.fs import try_modified
+
+fun main() {
+    print(try_modified("no/such/file").is_err()) // true
+}
+```
+
 ## Boolean checks
 
 ```text

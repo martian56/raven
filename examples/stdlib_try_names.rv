@@ -1,0 +1,10 @@
+// The `try_` checked forms, which return a Result instead of a sentinel or panic.
+import std.fs
+import std.tls
+import std.time
+
+fun main() {
+    print(fs.modified("no/such/file"), fs.try_modified("no/such/file").is_err())
+    print(tls.config().try_add_ca_file("no/such/ca.pem").is_err())
+    print(time.try_zone("Not/AZone").is_err())
+}

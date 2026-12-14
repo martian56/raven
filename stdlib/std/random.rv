@@ -8,7 +8,7 @@
 // Raven int is i64 and arithmetic wraps two's-complement, so splitmix64's
 // unsigned add and multiply map directly onto `+` and `*`. The `>>`
 // operator is arithmetic (sign-propagating), so the finalizer's logical
-// right shifts go through `ushr` below.
+// right shifts go through `_ushr` below.
 
 extern "C" {
     fun raven_int_to_float(x: int) -> float
@@ -17,7 +17,7 @@ extern "C" {
 
 // Logical (zero-filling) right shift of a 64-bit value by `n` in 1..63.
 // Masks off the high `n` bits the arithmetic `>>` would sign-fill.
-fun ushr(x: int, n: int) -> int {
+fun _ushr(x: int, n: int) -> int {
     let mask = (1 << (64 - n)) - 1
     return (x >> n) & mask
 }
@@ -39,9 +39,9 @@ impl Rng {
     fun next_int(self) -> int {
         self.state = self.state + -7046029254386353131
         let z = self.state
-        let a = (z ^ ushr(z, 30)) * -4658895280553007687
-        let b = (a ^ ushr(a, 27)) * -7723592293110705685
-        return b ^ ushr(b, 31)
+        let a = (z ^ _ushr(z, 30)) * -4658895280553007687
+        let b = (a ^ _ushr(a, 27)) * -7723592293110705685
+        return b ^ _ushr(b, 31)
     }
 
     // Uniform-ish in the half-open interval [lo, hi). Uses a modulo,
@@ -55,7 +55,7 @@ impl Rng {
         let span = hi - lo
         if span > 0 {
             // Force a non-negative magnitude before the modulo.
-            let r = ushr(self.next_int(), 1)
+            let r = _ushr(self.next_int(), 1)
             return lo + (r % span)
         }
         // `hi - lo` overflowed int, so the range is wider than Int::MAX and the
@@ -72,7 +72,7 @@ impl Rng {
     // In [0.0, 1.0): the top 53 bits of a draw scaled by 2^-53, which is
     // the full f64 mantissa precision.
     fun next_float(self) -> float {
-        let bits = ushr(self.next_int(), 11)
+        let bits = _ushr(self.next_int(), 11)
         return raven_int_to_float(bits) / raven_int_to_float(9007199254740992)
     }
 

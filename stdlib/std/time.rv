@@ -123,19 +123,19 @@ fun sleep_millis(ms: int) {
 // Left-pad the base-ten text of `n` with zeros to at least `width` digits.
 // Negative values are not expected for the calendar fields used here, so
 // the sign is not handled specially.
-fun pad2(n: int) -> str {
+fun _pad2(n: int) -> str {
     if n < 10 {
         return "0".concat("${n}")
     }
     return "${n}"
 }
 
-fun pad4(n: int) -> str {
+fun _pad4(n: int) -> str {
     if n < 0 {
         // Keep the sign in front of the zero fill: year -1 is "-0001", not
         // "000-1". The calendar year range stays well within int, so negating
         // the magnitude here does not overflow.
-        return "-".concat(pad4(0 - n))
+        return "-".concat(_pad4(0 - n))
     }
     if n < 10 {
         return "000".concat("${n}")
@@ -151,16 +151,16 @@ fun pad4(n: int) -> str {
 
 impl ToString for Date {
     fun to_string(self) -> str {
-        return pad4(self.year).concat("-").concat(pad2(self.month)).concat("-").concat(
-            pad2(self.day),
+        return _pad4(self.year).concat("-").concat(_pad2(self.month)).concat("-").concat(
+            _pad2(self.day),
         )
     }
 }
 
 impl ToString for Time {
     fun to_string(self) -> str {
-        return pad2(self.hour).concat(":").concat(pad2(self.minute)).concat(":").concat(
-            pad2(self.second),
+        return _pad2(self.hour).concat(":").concat(_pad2(self.minute)).concat(":").concat(
+            _pad2(self.second),
         )
     }
 }
@@ -265,7 +265,7 @@ fun _date_problem(year: int, month: int, day: int) -> str {
     }
     let limit = days_in_month(year, month)
     if day < 1 or day > limit {
-        return "day ${day} is out of range 1..${limit} for ${year}-${pad2(month)}"
+        return "day ${day} is out of range 1..${limit} for ${year}-${_pad2(month)}"
     }
     return ""
 }

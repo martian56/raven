@@ -2198,7 +2198,7 @@ mod tests {
     #[test]
     fn intra_module_sibling_calls_are_namespaced() {
         // `std/string`'s `trim` is a method on `impl String` that calls the
-        // module's free helper `is_space_byte`. After expansion the call
+        // module's free helper `_is_space_byte`. After expansion the call
         // site inside the method body must reference the namespaced name so
         // it resolves to the renamed free declaration.
         let user = parse_src("import std.string\nfun main() {}\n");
@@ -2220,11 +2220,11 @@ mod tests {
             panic!("trim has a block body");
         }
         assert!(
-            idents.iter().any(|n| n == "std.string.is_space_byte"),
+            idents.iter().any(|n| n == "std.string._is_space_byte"),
             "trim body should call the namespaced free sibling, got: {idents:?}"
         );
         assert!(
-            !idents.iter().any(|n| n == "is_space_byte"),
+            !idents.iter().any(|n| n == "_is_space_byte"),
             "no bare sibling call should remain, got: {idents:?}"
         );
     }
@@ -2340,7 +2340,7 @@ mod tests {
     #[test]
     fn bundled_module_sibling_fn_selector_is_namespaced() {
         // std/fs does `import std/error { error_kind }` and calls
-        // `error_kind(...)` inside `io_error`. After expansion that call
+        // `error_kind(...)` inside `_io_error`. After expansion that call
         // site must reference the dependency's namespaced symbol
         // (`std.error.error_kind`), not the bare name (issue #178).
         let user = parse_src("from std.fs import read\nfun main() {}\n");
@@ -2349,7 +2349,7 @@ mod tests {
             .items
             .iter()
             .filter_map(|d| match &d.kind {
-                DeclKind::Function(f) if f.name == mangle_stdlib_fn("fs", "io_error") => Some(f),
+                DeclKind::Function(f) if f.name == mangle_stdlib_fn("fs", "_io_error") => Some(f),
                 _ => None,
             })
             .next()
@@ -2374,9 +2374,9 @@ mod tests {
         let user = parse_src("from std.path import basename\nfun main() {}\n");
         let combined = expand_with_stdlib(&user).expect("expand");
 
-        // `std/string` declares the free helper `is_space_byte`; it must be
+        // `std/string` declares the free helper `_is_space_byte`; it must be
         // present under its namespaced name exactly once.
-        let string_helper = mangle_stdlib_fn("string", "is_space_byte");
+        let string_helper = mangle_stdlib_fn("string", "_is_space_byte");
         let count = combined
             .items
             .iter()

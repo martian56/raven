@@ -115,7 +115,7 @@ fun parse(text: str) -> Result[JsonValue, Error] {
 }
 
 // `s` JSON-escaped, without the surrounding quotes, appended to `out`.
-fun escape_string(out: str, s: str) -> str {
+fun _escape_string(out: str, s: str) -> str {
     let q = raven_json_quote(s)
     return out + __str_substring(q, 1, __str_len(q) - 1)
 }
@@ -137,9 +137,9 @@ fun stringify(value: JsonValue) -> str {
 
 // Like `stringify`, but multi-line with `indent` spaces per nesting level.
 // Empty arrays and objects stay on one line as `[]` / `{}`.
-fun stringify_pretty(value: JsonValue, indent: int) -> str = stringify_pretty_at(value, indent, 0)
+fun stringify_pretty(value: JsonValue, indent: int) -> str = _stringify_pretty_at(value, indent, 0)
 
-fun stringify_pretty_at(value: JsonValue, indent: int, depth: int) -> str {
+fun _stringify_pretty_at(value: JsonValue, indent: int, depth: int) -> str {
     let h = raven_sb_new()
     _write(h, value, indent, depth)
     return raven_sb_finish(h)
@@ -196,12 +196,12 @@ fun _write(h: int, value: JsonValue, indent: int, depth: int) {
 
 // Kept for callers of the old serializer: appends the compact JSON of
 // `value` to `parts`.
-fun write_json(parts: list[str], value: JsonValue) {
+fun _write_json(parts: list[str], value: JsonValue) {
     parts.push(stringify(value))
 }
 
 // `n` spaces.
-fun pretty_indent(n: int) -> str = " " * n
+fun _pretty_indent(n: int) -> str = " " * n
 
 fun _newline(h: int, indent: int, depth: int) {
     if indent >= 0 {
@@ -212,19 +212,19 @@ fun _newline(h: int, indent: int, depth: int) {
 
 impl JsonValue {
     fun is_null(self) -> bool {
-        return value_is_null(self)
+        return _value_is_null(self)
     }
 
     fun as_bool(self) -> Option[bool] {
-        return value_as_bool(self)
+        return _value_as_bool(self)
     }
 
     fun as_number(self) -> Option[float] {
-        return value_as_number(self)
+        return _value_as_number(self)
     }
 
     fun as_string(self) -> Option[str] {
-        return value_as_string(self)
+        return _value_as_string(self)
     }
 
     // Object member by key, or None when the value is not an object or the
@@ -241,35 +241,35 @@ impl JsonValue {
     // An `Int` exactly, a `Number` truncated to an int, or None when not a
     // number or out of the int range.
     fun as_int(self) -> Option[int] {
-        return value_as_int(self)
+        return _value_as_int(self)
     }
 
     // The keys of an object (empty for any other value).
     fun keys(self) -> list[str] {
-        return value_keys(self)
+        return _value_keys(self)
     }
 
     // The element count of an array or object (0 for any other value).
     fun length(self) -> int {
-        return value_length(self)
+        return _value_length(self)
     }
 }
 
-fun value_is_null(value: JsonValue) -> bool {
+fun _value_is_null(value: JsonValue) -> bool {
     return match value {
         case Null { true }
         case _ { false }
     }
 }
 
-fun value_as_bool(value: JsonValue) -> Option[bool] {
+fun _value_as_bool(value: JsonValue) -> Option[bool] {
     return match value {
         case Bool(b) { Some(b) }
         case _ { None }
     }
 }
 
-fun value_as_number(value: JsonValue) -> Option[float] {
+fun _value_as_number(value: JsonValue) -> Option[float] {
     return match value {
         case Number(n) { Some(n) }
         case Int(n) { Some(raven_int_to_float(n)) }
@@ -277,7 +277,7 @@ fun value_as_number(value: JsonValue) -> Option[float] {
     }
 }
 
-fun value_as_int(value: JsonValue) -> Option[int] {
+fun _value_as_int(value: JsonValue) -> Option[int] {
     return match value {
         case Int(n) { Some(n) }
         case Number(n) { float_to_int_checked(n) }
@@ -293,7 +293,7 @@ fun float_to_int_checked(n: float) -> Option[int] {
     return None
 }
 
-fun value_keys(value: JsonValue) -> list[str] {
+fun _value_keys(value: JsonValue) -> list[str] {
     return match value {
         case Object(map) { map.keys() }
         case _ {
@@ -303,7 +303,7 @@ fun value_keys(value: JsonValue) -> list[str] {
     }
 }
 
-fun value_length(value: JsonValue) -> int {
+fun _value_length(value: JsonValue) -> int {
     return match value {
         case Array(items) { items.len() }
         case Object(map) { map.len() }
@@ -341,7 +341,7 @@ fun json_object(map: dict[str, JsonValue]) -> JsonValue {
     return JsonValue.Object(map)
 }
 
-fun value_as_string(value: JsonValue) -> Option[str] {
+fun _value_as_string(value: JsonValue) -> Option[str] {
     return match value {
         case Str(s) { Some(s) }
         case _ { None }
@@ -646,7 +646,7 @@ impl[T: FromJson, E: FromJson] FromJson for Result[T, E] {
     fun from_json(j: JsonValue) -> Result[Result[T, E], Error] {
         let tag: str = from_json_value(json_field(j, "tag")?)?
         let vals = json_field(j, "values")?
-        if value_length(vals) != 1 {
+        if _value_length(vals) != 1 {
             return Err(json_error("expected one value for ".concat(tag)))
         }
         let v = array_at(vals, 0).unwrap()

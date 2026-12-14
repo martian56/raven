@@ -35,7 +35,7 @@ fun _width(s: str) -> int {
 // Repeat `fill` just enough whole times to span at least `width` characters.
 // A non-positive width or an empty fill yields the empty string. The result
 // overshoots `width` by at most the fill's length minus one.
-fun fill_span(width: int, fill: str) -> str {
+fun _fill_span(width: int, fill: str) -> str {
     if width <= 0 {
         return ""
     }
@@ -58,7 +58,7 @@ fun pad_left(s: str, width: int, fill: str) -> str {
     if width <= len {
         return s
     }
-    return __str_concat(fill_span(width - len, fill), s)
+    return __str_concat(_fill_span(width - len, fill), s)
 }
 
 // Right-pad `s` with `fill` until it is at least `width` characters long.
@@ -67,7 +67,7 @@ fun pad_right(s: str, width: int, fill: str) -> str {
     if width <= len {
         return s
     }
-    return __str_concat(s, fill_span(width - len, fill))
+    return __str_concat(s, _fill_span(width - len, fill))
 }
 
 // Center `s` in a field `width` characters wide, padding with `fill`. An
@@ -80,7 +80,7 @@ fun center(s: str, width: int, fill: str) -> str {
     let pad = width - len
     let left = pad div 2
     let right = pad - left
-    return __str_concat(__str_concat(fill_span(left, fill), s), fill_span(right, fill))
+    return __str_concat(__str_concat(_fill_span(left, fill), s), _fill_span(right, fill))
 }
 
 // Join `parts` with `sep` between adjacent elements.
@@ -99,7 +99,7 @@ fun join(parts: list[str], sep: str) -> str {
 }
 
 // Map a 0..15 digit value to its lowercase digit byte (0-9, a-f).
-fun radix_digit(v: int) -> int {
+fun _radix_digit(v: int) -> int {
     if v < 10 {
         return 48 + v
     }
@@ -136,7 +136,7 @@ fun to_radix(n: int, base: int) -> str {
             d = base - r
             q = q + 1
         }
-        out = __str_concat(__str_from_byte(radix_digit(d)), out)
+        out = __str_concat(__str_from_byte(_radix_digit(d)), out)
         m = q
     }
     if neg {
@@ -159,7 +159,7 @@ fun to_hex(n: int) -> str {
 
 // The numeric value of a base digit byte (0-9, a-f, A-F), or -1 when it is
 // not a digit.
-fun radix_value(b: int) -> int {
+fun _radix_value(b: int) -> int {
     if b >= 48 {
         if b <= 57 {
             return b - 48
@@ -214,7 +214,7 @@ fun from_radix(s: str, base: int) -> Option[int] {
     // before it happens and returns None instead of wrapping.
     var acc = 0
     while i < n {
-        let v = radix_value(__str_byte_at(s, i))
+        let v = _radix_value(__str_byte_at(s, i))
         if v < 0 {
             return None
         }

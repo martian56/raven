@@ -98,7 +98,7 @@ impl Regex {
 
     // The name of each capture group in order, "" for an unnamed one. Group 0
     // is the whole match and has no name.
-    fun capture_names(self) -> list[str] = decode_list(raven_regex_capture_names(self.id))
+    fun capture_names(self) -> list[str] = _decode_list(raven_regex_capture_names(self.id))
 
     // The named groups of the first match, by name. An unmatched optional
     // group maps to "". No match yields an empty dict.
@@ -119,7 +119,7 @@ impl Regex {
     // Every non-overlapping match in `text`. No matches yields an empty
     // `list`.
     fun find_all(self, text: str) -> list[str] {
-        return decode_list(raven_regex_find_all(self.id, text))
+        return _decode_list(raven_regex_find_all(self.id, text))
     }
 
     // The capture groups of the first match: group 0 (the whole match)
@@ -127,7 +127,7 @@ impl Regex {
     // an empty string. No match yields an empty list.
     fun captures(self, text: str) -> list[str] {
         if raven_regex_has_match(self.id, text) {
-            return decode_list(raven_regex_captures(self.id, text))
+            return _decode_list(raven_regex_captures(self.id, text))
         }
         let empty: list[str] = []
         return empty
@@ -141,7 +141,7 @@ impl Regex {
 
     // Split `text` on the pattern.
     fun split(self, text: str) -> list[str] {
-        return decode_list(raven_regex_split(self.id, text))
+        return _decode_list(raven_regex_split(self.id, text))
     }
 
     // Release the compiled pattern. There is no destructor, so call this
@@ -157,7 +157,7 @@ impl Regex {
 // newline-joined encoding was not, and it distinguishes an empty list (no
 // elements) from a one-element list holding the empty string. An empty input
 // decodes to an empty list.
-fun decode_list(s: str) -> list[str] {
+fun _decode_list(s: str) -> list[str] {
     let out: list[str] = []
     let n = __str_len(s)
     var i = 0

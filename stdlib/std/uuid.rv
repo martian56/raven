@@ -12,7 +12,7 @@ extern "C" {
     fun raven_time_now_millis() -> int
 }
 
-fun uuid_error(msg: str) -> Error {
+fun _uuid_error(msg: str) -> Error {
     return Error(kind: "uuid", message: msg)
 }
 
@@ -109,7 +109,7 @@ fun parse(s: str) -> Result[Uuid, Error] {
     }
     let n = __str_len(t)
     if n != 32 and n != 36 {
-        return Err(uuid_error("`${s}` is not a UUID"))
+        return Err(_uuid_error("`${s}` is not a UUID"))
     }
     let raw: list[int] = []
     var i = 0
@@ -117,7 +117,7 @@ fun parse(s: str) -> Result[Uuid, Error] {
         let b = __str_byte_at(t, i)
         if n == 36 and (i == 8 or i == 13 or i == 18 or i == 23) {
             if b != 45 {
-                return Err(uuid_error("`${s}` is not a UUID"))
+                return Err(_uuid_error("`${s}` is not a UUID"))
             }
             i += 1
             continue
@@ -125,7 +125,7 @@ fun parse(s: str) -> Result[Uuid, Error] {
         let hi = _hex_value(b)
         let lo = _hex_value(__str_byte_at(t, i + 1))
         if hi < 0 or lo < 0 {
-            return Err(uuid_error("`${s}` is not a UUID"))
+            return Err(_uuid_error("`${s}` is not a UUID"))
         }
         raw.push(hi * 16 + lo)
         i += 2
@@ -150,7 +150,7 @@ impl Uuid {
     // When a v7 UUID was made, in Unix milliseconds.
     fun timestamp_millis(self) -> Result[int, Error] {
         if self.version() != 7 or not self.is_rfc_variant() {
-            return Err(uuid_error("`${self.text}` is not a version 7 UUID"))
+            return Err(_uuid_error("`${self.text}` is not a version 7 UUID"))
         }
         var ms = 0
         for i in range(13) {

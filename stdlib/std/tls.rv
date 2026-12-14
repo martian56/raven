@@ -121,6 +121,11 @@ impl TlsConfig {
 
     // Checked variant of add_ca_file. Missing, unreadable, or malformed files
     // return an Error instead of being hidden until a later connect.
+    fun try_add_ca_file(self, path: str) -> Result[TlsConfig, Error] = self.add_ca_file_checked(
+        path,
+    )
+
+    // The older name of try_add_ca_file.
     fun add_ca_file_checked(self, path: str) -> Result[TlsConfig, Error] {
         let ok = raven_tls_config_add_ca_file(self.id, path)
         if ok == 0 {
