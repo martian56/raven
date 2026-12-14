@@ -333,8 +333,14 @@ pub extern "C" fn raven_fs_move(
             let meta = std::fs::symlink_metadata(&src)?;
             if meta.file_type().is_symlink() {
                 let target = std::fs::read_link(&src)?;
-                symlink_kind(&target, &dst, src.is_dir())?;
-                std::fs::remove_file(&src)?;
+                let dir = src.is_dir();
+                symlink_kind(&target, &dst, dir)?;
+                // Windows removes a directory link as a directory.
+                if cfg!(windows) && dir {
+                    std::fs::remove_dir(&src)?;
+                } else {
+                    std::fs::remove_file(&src)?;
+                }
             } else if meta.is_dir() {
                 start_tree_copy(&src, &dst)?;
                 copy_tree(&src, &dst)?;
@@ -505,7 +511,13 @@ fn glob_split(pattern: &str) -> (String, Vec<String>) {
         let mut parts = rest[2..].splitn(3, is_sep);
         let server = parts.next().unwrap_or("");
         let share = parts.next().unwrap_or("");
-        root = format!("//{server}/{share}/");
+        // The root is never a pattern, so undo any escaping of it.
+        let plain = |x: &str| {
+            x.replace("[[]", "[")
+                .replace("[*]", "*")
+                .replace("[?]", "?")
+        };
+        root = format!("//{}/{}/", plain(server), plain(share));
         rest = parts.next().unwrap_or("");
     } else if rest.starts_with(is_sep) {
         root.push('/');
