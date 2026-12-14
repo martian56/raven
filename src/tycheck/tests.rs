@@ -1748,3 +1748,11 @@ fn class_pattern_must_implement_the_trait() {
         .unwrap_err();
     assert!(err.to_string().contains("never a `Point`"), "got {}", err);
 }
+
+#[test]
+fn is_compares_identity_of_objects_only() {
+    check("class P {\n    x: int\n}\nfun f(a: P, b: P) -> bool = a is b or a is not b\nfun g(o: Option[P]) -> bool = o is None\nfun main() {}\n")
+        .unwrap();
+    let err = check("fun f(a: int) -> bool = a is 3\nfun main() {}\n").unwrap_err();
+    assert!(err.to_string().contains("identity"), "got {}", err);
+}

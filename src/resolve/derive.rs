@@ -287,8 +287,10 @@ fn struct_eq_body(s: &Struct, self_ty: &str) -> String {
         .iter()
         .map(|f| format!("self.{0}.equals(other.{0})", f.name))
         .collect();
+    // The identity check first makes `x == x` constant time and stops a
+    // cycle that leads back to the same object.
     format!(
-        "    fun equals(self, other: {self_ty}) -> bool {{ return {} }}\n",
+        "    fun equals(self, other: {self_ty}) -> bool {{ return self.__id() == other.__id() or ({}) }}\n",
         parts.join(" and ")
     )
 }
@@ -312,9 +314,27 @@ fn struct_ord_body(s: &Struct, self_ty: &str) -> String {
     body
 }
 
+/// Whether a field type names the class `name` itself, so a value can hold
+/// itself through it.
+fn type_mentions(ty: &Type, name: &str) -> bool {
+    match &ty.kind {
+        TypeKind::Path(p) | TypeKind::Dyn(p) => p
+            .segments
+            .iter()
+            .any(|s| s.name == name || s.generics.iter().any(|g| type_mentions(g, name))),
+        TypeKind::Optional(t) => type_mentions(t, name),
+        TypeKind::Function { params, ret } => {
+            params.iter().any(|p| type_mentions(p, name)) || type_mentions(ret, name)
+        }
+        TypeKind::Unit => false,
+    }
+}
+
 fn struct_hash_body(s: &Struct) -> String {
     let mut body = String::from("    fun hash(self) -> int {\n        var h = 17\n");
-    for f in &s.fields {
+    // A field that can lead back to this class is left out, so hashing a
+    // cyclic object ends.
+    for f in s.fields.iter().filter(|f| !type_mentions(&f.ty, &s.name)) {
         body.push_str(&format!("        h = h * 31 + self.{}.hash()\n", f.name));
     }
     body.push_str("        return h\n    }\n");
@@ -345,8 +365,17 @@ fn struct_to_string_body(s: &Struct, method: &str) -> String {
         };
         parts.push(format!("{0}: ${{self.{0}.{inner}()}}", f.name));
     }
+    if !s.fields.iter().any(|f| type_mentions(&f.ty, &s.name)) {
+        return format!(
+            "    fun {fn_name}(self) -> str {{ return \"{} {{ {} }}\" }}\n",
+            s.name,
+            parts.join(", ")
+        );
+    }
+    // A class that can hold itself prints `Name { ... }` when it meets
+    // itself again, as Python's dataclass repr does.
     format!(
-        "    fun {fn_name}(self) -> str {{ return \"{} {{ {} }}\" }}\n",
+        "    fun {fn_name}(self) -> str {{\n        if not __repr_enter(self.__id()) {{ return \"{0} {{ ... }}\" }}\n        let s = \"{0} {{ {1} }}\"\n        __repr_leave(self.__id())\n        return s\n    }}\n",
         s.name,
         parts.join(", ")
     )

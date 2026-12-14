@@ -283,19 +283,15 @@ impl Parser {
 
     fn parse_comparison(&mut self) -> ParseResult<Expr> {
         let lhs = self.parse_bit_or()?;
-        if self.peek_word("is")
-            && matches!(
-                self.peek_kind_at(1),
-                TokenKind::Identifier(_) | TokenKind::True | TokenKind::False
-            )
-        {
-            return Err(self.python_form(
-                "`is`",
-                "compare with `==`, or test an option with `x.is_none()`",
-            ));
-        }
         self.skip_newlines_at_continuation();
-        let member = if matches!(self.peek_kind(), TokenKind::In) {
+        let member = if self.peek_word("is") {
+            if matches!(self.peek_kind_at(1), TokenKind::Identifier(w) if w == "not") {
+                self.advance();
+                Some(BinaryOp::IsNot)
+            } else {
+                Some(BinaryOp::Is)
+            }
+        } else if matches!(self.peek_kind(), TokenKind::In) {
             Some(BinaryOp::In)
         } else if self.peek_word("not") && matches!(self.peek_kind_at(1), TokenKind::In) {
             self.advance();

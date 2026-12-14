@@ -3003,6 +3003,22 @@ impl<'a, 'b> Checker<'a, 'b> {
             return Ok(ret);
         }
 
+        // `a is b` desugars to `a.__id() == b.__id()`.
+        if name == "__id" && args.is_empty() {
+            let t = self.check_expr(receiver)?;
+            let t = self.infer.resolve(&t);
+            return match t.strip_self() {
+                Ty::Struct { .. } | Ty::List(_) | Ty::Error => Ok(Ty::Int),
+                other => Err(RavenError::ty(
+                    TypeError::Custom(format!(
+                        "`is` compares object identity, which `{other}` values do not have"
+                    )),
+                    receiver.span.clone(),
+                )
+                .with_hint("compare the values with `==`, or test an option with `x is None`")),
+            };
+        }
+
         // `module.func(args)`: when the receiver is a stdlib import alias
         // (`import std/fs` then `fs.write(...)`), this is a call to the
         // module's namespaced free function, not an instance method.
@@ -4528,7 +4544,9 @@ pub fn check_binary(l: &Ty, r: &Ty, op: BinaryOp, span: &Span) -> Result<Ty, Rav
     let ls = l.strip_self();
     let rs = r.strip_self();
     match op {
-        In | NotIn | Pow => unreachable!("membership and `**` are desugared after parsing"),
+        In | NotIn | Is | IsNot | Pow => {
+            unreachable!("membership, `is`, and `**` are desugared after parsing")
+        }
         // `/` is true division: it gives a float even for two ints. An int
         // mixed with a float is promoted to float, as in Python.
         Div => match (ls, rs) {

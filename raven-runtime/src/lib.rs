@@ -571,6 +571,36 @@ pub extern "C" fn raven_int_pow_overflows(x: i64, n: i64) -> bool {
     int_pow(x, n).is_none()
 }
 
+thread_local! {
+    static REPR_ACTIVE: std::cell::RefCell<Vec<i64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Mark object `id` as being printed on this thread. False when it already
+/// is, so a derived `to_string` on a cyclic object prints `...` instead of
+/// recursing forever.
+#[no_mangle]
+pub extern "C" fn raven_repr_enter(id: i64) -> bool {
+    REPR_ACTIVE.with(|a| {
+        let mut a = a.borrow_mut();
+        if a.contains(&id) {
+            false
+        } else {
+            a.push(id);
+            true
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn raven_repr_leave(id: i64) {
+    REPR_ACTIVE.with(|a| {
+        let mut a = a.borrow_mut();
+        if let Some(i) = a.iter().rposition(|x| *x == id) {
+            a.remove(i);
+        }
+    })
+}
+
 fn int_pow(x: i64, n: i64) -> Option<i64> {
     match u32::try_from(n).ok().and_then(|n| x.checked_pow(n)) {
         Some(v) => Some(v),

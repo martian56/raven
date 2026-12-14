@@ -1050,7 +1050,7 @@ fn lower_binop(op: BinaryOp) -> HirBinaryOp {
         BinaryOp::BitXor => HirBinaryOp::BitXor,
         BinaryOp::Shl => HirBinaryOp::Shl,
         BinaryOp::Shr => HirBinaryOp::Shr,
-        BinaryOp::In | BinaryOp::NotIn | BinaryOp::Pow => {
+        BinaryOp::In | BinaryOp::NotIn | BinaryOp::Is | BinaryOp::IsNot | BinaryOp::Pow => {
             unreachable!("membership and `**` are desugared after parsing")
         }
     }
@@ -2609,7 +2609,7 @@ fn fold_binary(op: BinaryOp, l: HirExprKind, r: HirExprKind) -> Option<HirExprKi
             Le => Some(Bool(a <= b)),
             Gt => Some(Bool(a > b)),
             Ge => Some(Bool(a >= b)),
-            And | Or | In | NotIn | Pow => None,
+            And | Or | In | NotIn | Is | IsNot | Pow => None,
         },
         (Float(a), Float(b)) => match op {
             Add => Some(Float(a + b)),

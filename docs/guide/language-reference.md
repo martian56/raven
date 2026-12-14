@@ -200,6 +200,7 @@ from the start. String methods (`len`, `split`, `strip`, `upper`, `lower`,
 - Comparison: `== != < <= > >=`. Comparisons do not chain.
 - Logic: `and`, `or`, `not`
 - Membership: `x in xs` and `x not in xs` (lists, sets, dict keys, substrings)
+- Identity: `a is b` and `a is not b` (the same object; classes and lists), and `x is None` / `x is not None` for options
 - Conversion: `x as int`, `x as float`, `x as str`
 - Bitwise: `& | ^ << >>`
 - Compound assignment: `+= -= *= /= %= &= |= ^= <<= >>=`
@@ -207,8 +208,9 @@ from the start. String methods (`len`, `split`, `strip`, `upper`, `lower`,
 - Ranges: `a..b` (excludes `b`) and `a..=b` (includes `b`)
 - `?` propagates an `Err` or `None` out of the current function
 
-`==` compares values. Every class and enum you declare whose fields can be
-compared gets `==` automatically; a type holding a function or trait object
+`==` compares values and `is` compares identity: two equal objects are
+`==` but only `is` the same one when they are one object. Every class and
+enum you declare whose fields can be compared gets `==` automatically; a type holding a function or trait object
 needs a written `impl Eq` before it can be compared. Standard library types
 are not covered by this: one supports `==` only where its module implements
 `Eq` (for example `Path`, `Uuid`, and `DateTime`, but not `Duration`).
@@ -449,7 +451,27 @@ let r = Point(..p, y: 9.0)
 ```
 
 A class value is a reference: assigning it shares the object. Classes print
-and compare by value automatically when their fields allow it.
+and compare by value automatically when their fields allow it. A class
+that can hold itself (a tree node with a `parent: Option[Node]`) prints
+`Node { ... }` where it meets an object it is already printing, its
+automatic hash leaves out such fields, and its automatic `==` is true at
+once for the same object, so back references do not recurse forever.
+
+```rust
+class Node {
+    name: str
+    parent: Option[Node] = None
+    children: list[Node] = []
+}
+
+fun main() {
+    let root = Node("root")
+    let kid = Node("kid", Some(root))
+    root.children.push(kid)
+    print(root)
+    print(root == root, root is kid, kid.parent.unwrap() is root)
+}
+```
 
 `impl Name { ... }` adds methods to any type, including built-in ones:
 
