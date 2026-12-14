@@ -44,6 +44,8 @@ pub const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("io", include_str!("../../stdlib/std/io.rv")),
     ("string", include_str!("../../stdlib/std/string.rv")),
     ("iter", include_str!("../../stdlib/std/iter.rv")),
+    ("itertools", include_str!("../../stdlib/std/itertools.rv")),
+    ("functools", include_str!("../../stdlib/std/functools.rv")),
     ("list", include_str!("../../stdlib/std/list.rv")),
     ("option", include_str!("../../stdlib/std/option.rv")),
     (

@@ -103,6 +103,8 @@ pub const STDLIB_MODULES: &[&str] = &[
     "builtins",
     "io",
     "iter",
+    "itertools",
+    "functools",
     "list",
     "option",
     "collections",
