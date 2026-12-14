@@ -261,7 +261,7 @@ are not covered by this: one supports `==` only where its module implements
 
 A class supports an operator by defining its method: `add`, `sub`, `mul`,
 `div` (for `/`), `floordiv` (for `div`), `mod`, and `neg` for arithmetic,
-`bitor`, `bitand` and `bitxor` for `|`, `&` and `^`, `index` and `set_index` for `x[i]`
+`bitor`, `bitand`, `bitxor`, `shl` and `shr` for `|`, `&`, `^`, `<<` and `>>`, `index` and `set_index` for `x[i]`
 and `x[i] = v`. `lt`, `le`, `gt` and `ge` give the comparisons, and
 `equals` (or `eq`, Python's `__eq__`) gives `==` and `!=`. Implementing `Ord`
 (its `compare` method) gives `<`, `<=`, `>`, and `>=`. A compound assignment
@@ -279,6 +279,35 @@ class Vec2 {
 }
 
 let v = Vec2(1.0, 2.0) + Vec2(3.0, 4.0) * 2.0
+```
+
+When the left operand has no method for the operator, the right operand's
+reflected method runs, as with Python's `__rmul__`: `3 * m` calls
+`m.rmul(3)` (likewise `radd`, `rsub`, `rdiv`, `rmod`, `rbitor`, ...). A
+class with a `call` method can be called like a function, and `sum(xs, start)`
+adds any values that support `+`.
+
+```rust
+class Money {
+    cents: int
+
+    fun add(self, o: Money) -> Money = Money(self.cents + o.cents)
+    fun mul(self, k: int) -> Money = Money(self.cents * k)
+    fun rmul(self, k: int) -> Money = self.mul(k)
+}
+
+class Adder {
+    n: int
+
+    fun call(self, x: int) -> int = x + self.n
+}
+
+fun main() {
+    print((3 * Money(2)).cents) // 6
+    print(sum([Money(1), Money(2)], Money(0)).cents) // 3
+    let add5 = Adder(5)
+    print(add5(10)) // 15
+}
 ```
 
 ### Truthiness

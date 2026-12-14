@@ -1648,6 +1648,27 @@ impl<'a, 'b> Checker<'a, 'b> {
                 if matches!(op, BinaryOp::And | BinaryOp::Or) {
                     self.diverges = before_rhs;
                 }
+                // `3 * m` calls `m.rmul(3)` when the left operand has no `mul`.
+                if let Some(name) = op.method_name().filter(|n| !matches!(*n, "lt" | "le" | "gt" | "ge")) {
+                    let rr = self.infer.resolve(&r);
+                    let reflected = format!("r{name}");
+                    if matches!(rr.strip_self(), Ty::Struct { .. } | Ty::Enum { .. })
+                        && self.type_has_method(rr.strip_self(), &reflected)
+                    {
+                        let t = self.check_method_call(
+                            rhs,
+                            &reflected,
+                            &[],
+                            std::slice::from_ref(&**lhs),
+                            &expr.span,
+                        )?;
+                        self.types.members.insert(
+                            UseKey::from_span(&expr.span),
+                            super::Member::Reflected(reflected),
+                        );
+                        return Ok(t);
+                    }
+                }
                 // Resolve both operands through the inference table so
                 // arithmetic on `?N` after a generic call sees the
                 // solved type when one is available.
@@ -2359,6 +2380,17 @@ impl<'a, 'b> Checker<'a, 'b> {
         }
 
         let callee_ty = self.check_expr(callee)?;
+        let callee_ty = self.infer.resolve(&callee_ty);
+        // `obj(args)` on a class with a `call` method.
+        if matches!(callee_ty.strip_self(), Ty::Struct { .. })
+            && self.type_has_method(callee_ty.strip_self(), "call")
+        {
+            let t = self.check_method_call(callee, "call", &[], args, span)?;
+            self.types
+                .members
+                .insert(UseKey::from_span(span), super::Member::CallOp);
+            return Ok(t);
+        }
         let (params, ret) = match callee_ty.strip_self() {
             Ty::Function { params, ret } => (params.clone(), *ret.clone()),
             Ty::Error => (vec![], Ty::Error),

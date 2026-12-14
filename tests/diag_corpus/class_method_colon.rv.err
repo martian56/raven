@@ -1,0 +1,5 @@
+error: Raven blocks use braces, not `:` and indentation: write `fun f() { ... }`
+  ┌─ class_method_colon.rv:2:23
+  │
+2 │     fun f(self) -> int:
+  │                       ^

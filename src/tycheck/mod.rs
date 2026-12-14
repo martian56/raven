@@ -135,6 +135,10 @@ pub enum Member {
     Set(String),
     /// `x.method` as a value: a closure bound to `x`.
     Bound(String),
+    /// `a op b` calling the right operand's reflected method (`rmul`).
+    Reflected(String),
+    /// `obj(args)` calling the class's `call` method.
+    CallOp,
     /// `Type.method` as a value; `has_self` when it takes the receiver as
     /// its first argument.
     MethodRef {
