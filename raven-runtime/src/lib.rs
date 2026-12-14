@@ -19,6 +19,7 @@ pub mod crypto;
 pub mod debug;
 pub mod ffi_test;
 pub mod fmtspec;
+pub mod fs_ext;
 pub mod gc;
 pub(crate) mod json;
 pub mod netpoll;
@@ -3572,11 +3573,16 @@ pub extern "C" fn raven_fs_make_temp_dir(prefix: *const object::String) -> *mut 
     let prefix = fs_path(prefix);
     let result = crate::gc::blocking(|| -> io::Result<std::string::String> {
         let prefix = prefix?;
+        fs_ext::check_name_part(&prefix)?;
         let base = std::env::temp_dir();
         for _ in 0..32 {
             let tag = raven_random_entropy() as u64;
             let path = base.join(format!("{prefix}{tag:016x}"));
-            match std::fs::create_dir(&path) {
+            #[cfg_attr(not(unix), allow(unused_mut))]
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            match builder.create(&path) {
                 Ok(()) => return Ok(path.to_string_lossy().into_owned()),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),

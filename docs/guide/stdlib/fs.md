@@ -395,15 +395,84 @@ fun main() {
 }
 ```
 
-## Renaming and temporary files
+## Renaming, moving, and trees
 
 - `rename(from, to)` moves a file or directory, replacing `to` if it is a file.
+- `move(src, dst) -> Result[str, Error]` renames, or copies and deletes when
+  `src` and `dst` are on different volumes. A `dst` that is a directory
+  receives `src` inside it. Returns where it ended up.
+- `copy_tree(src, dst)` copies a directory and everything below it to `dst`,
+  which must not exist and must not be inside `src`. Symbolic links are
+  copied as links; where the system refuses to create one (Windows without
+  developer mode), the copy fails rather than following the link.
+- `copy(src, dst)` refuses to copy a file onto itself.
+- `remove_tree(path)` removes a directory and everything below it. A link
+  inside is removed, never followed.
 - `write_atomic(path, contents)` writes a temporary file beside `path` and
   renames it into place, so a reader sees the old file or the new one, never
   half of it.
-- `temp_dir()` is the system's temporary directory, and
-  `make_temp_dir(prefix)` creates a new, uniquely named directory in it.
-  Remove it with `remove_dir` when done.
+
+## Patterns and programs
+
+- `glob(pattern) -> list[str]` finds paths: `*`, `?`, and `[abc]` match
+  within a name, `**` matches any number of directories. See
+  [std.glob](glob.md) for the rules.
+- `matches(name, pattern) -> bool` is a shell-style match of one name
+  (Python's `fnmatchcase`).
+- `which(name) -> Option[str]` is the full path of a program on `PATH`.
+
+```rust
+import std.fs
+
+fun main() {
+    for p in fs.glob("src/**/*.rv") {
+        print(p)
+    }
+    print(fs.matches("main.rv", "*.rv")) // true
+    match fs.which("git") {
+        case Some(git) { print("git at", git) }
+        case None { print("no git") }
+    }
+}
+```
+
+## Metadata, permissions, and links
+
+- `metadata(path)` and `symlink_metadata(path)` return a
+  [`Metadata`](path.md#metadata) with the size, times, mode, and kind.
+- `set_permissions(path, mode)` sets the permission bits (`0o644`). On
+  Windows only the write bits count: clearing them makes the file read-only.
+- `set_readonly(path, readonly)` sets or clears the read-only flag.
+- `symlink(target, link)` creates a symbolic link; Windows needs developer
+  mode or administrator rights for it. `read_link(path)` reads one.
+- `canonicalize(path)` is the absolute path with every link resolved.
+- `disk_usage(path)` returns a `DiskUsage` with `total`, `used`, and `free`
+  bytes of the volume that holds `path`.
+
+## Temporary files
+
+- `temp_dir()` is the system's temporary directory.
+- `make_temp_dir(prefix)` creates a new, uniquely named directory in it.
+- `temp_file(prefix = "tmp", suffix = "")` creates a new empty file in it.
+  The caller removes either. On Unix the file is readable only by its owner
+  (`0o600`) and the directory only by its owner (`0o700`). A prefix or suffix
+  with a path separator is an error.
+- `TempDir.new(prefix)` is a directory that `cleanup()`, or the end of a
+  `with` block, removes with everything in it.
+
+```rust
+import std.fs
+from std.fs import TempDir
+
+fun main() {
+    with TempDir.new("build-").unwrap() as tmp {
+        fs.write(tmp.join("out.txt"), "hi").unwrap()
+        print(fs.read(tmp.join("out.txt")).unwrap())
+    }
+}
+```
+
+[std.tempfile](tempfile.md) has the same under Python's names.
 
 ## Reading and writing a piece at a time
 

@@ -106,6 +106,11 @@ goroutines applies.
 The directory the program runs in, with forward slashes on every platform,
 or `""` when it cannot be read.
 
+### `home_dir() -> str`
+
+The user's home directory (`HOME`, or `USERPROFILE` on Windows) with
+forward slashes, or `""` when it is not set.
+
 ## Command-line arguments
 
 ### `arg_count() -> int`

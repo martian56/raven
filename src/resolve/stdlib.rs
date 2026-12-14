@@ -89,6 +89,9 @@ pub const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("textwrap", include_str!("../../stdlib/std/textwrap.rv")),
     ("html", include_str!("../../stdlib/std/html.rv")),
     ("cli", include_str!("../../stdlib/std/cli.rv")),
+    ("glob", include_str!("../../stdlib/std/glob.rv")),
+    ("shutil", include_str!("../../stdlib/std/shutil.rv")),
+    ("tempfile", include_str!("../../stdlib/std/tempfile.rv")),
 ];
 
 /// The prelude module that is implicitly imported into every program.

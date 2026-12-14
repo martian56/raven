@@ -142,6 +142,9 @@ pub const STDLIB_MODULES: &[&str] = &[
     "textwrap",
     "html",
     "cli",
+    "glob",
+    "shutil",
+    "tempfile",
 ];
 
 /// Resolve every import declaration in `file`, inserting alias /

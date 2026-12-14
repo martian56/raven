@@ -1,0 +1,99 @@
+// std.tempfile: temporary files and directories, Python style. The
+// classes remove what they made at the end of a `with` block. See
+// docs/guide/stdlib/tempfile.md.
+
+from std.fs import (
+    File,
+    make_temp_dir as fs_make_temp_dir,
+    create as fs_create,
+    is_dir as fs_is_dir,
+    exists as fs_exists,
+    remove_file as fs_remove_file,
+    remove_tree as fs_remove_tree,
+)
+
+extern "C" {
+    fun raven_fs_temp_file(dir: str, prefix: str, suffix: str) -> str
+    fun raven_fs_last_error() -> str
+    fun raven_fs_temp_dir() -> str
+}
+
+// The directory temporary files go in.
+fun gettempdir() -> str = raven_fs_temp_dir()
+
+// Create a new directory in the temp directory and return its path. The
+// caller removes it.
+fun mkdtemp(prefix: str = "tmp") -> Result[str, Error] = fs_make_temp_dir(prefix)
+
+// Create a new empty file and return its path. `dir` "" means the temp
+// directory. The caller removes it.
+fun mkstemp(suffix: str = "", prefix: str = "tmp", dir: str = "") -> Result[str, Error] {
+    let path = raven_fs_temp_file(dir, prefix, suffix)
+    if raven_fs_last_error().length() > 0 {
+        return Err(Error(kind: "io", message: "mkstemp: ${raven_fs_last_error()}"))
+    }
+    return Ok(path)
+}
+
+// A directory removed with its contents by `cleanup` or at the end of a
+// `with` block.
+class TemporaryDirectory {
+    name: str
+}
+
+impl TemporaryDirectory {
+    fun new(prefix: str = "tmp") -> Result[TemporaryDirectory, Error] {
+        let name = fs_make_temp_dir(prefix)?
+        return Ok(TemporaryDirectory(name: name))
+    }
+
+    fun cleanup(self) {
+        if fs_is_dir(self.name) {
+            let _ = fs_remove_tree(self.name)
+        }
+    }
+}
+
+impl Resource for TemporaryDirectory {
+    fun exit(self, failed: bool) {
+        self.cleanup()
+    }
+}
+
+// A file with a name on disk, open for writing, removed by `close` or at
+// the end of a `with` block. Reopen it by `name` to read it back.
+class NamedTemporaryFile {
+    name: str
+    file: File
+}
+
+impl NamedTemporaryFile {
+    fun new(suffix: str = "", prefix: str = "tmp", dir: str = "") -> Result[NamedTemporaryFile, Error] {
+        let name = mkstemp(suffix, prefix, dir)?
+        return match fs_create(name) {
+            case Ok(file) { Ok(NamedTemporaryFile(name: name, file: file)) }
+            case Err(e) {
+                let _ = fs_remove_file(name)
+                Err(e)
+            }
+        }
+    }
+
+    fun write(self, data: str) -> Result[bool, Error] = self.file.write(data)
+
+    fun flush(self) -> Result[bool, Error] = self.file.flush()
+
+    // Close the file and remove it.
+    fun close(self) {
+        let _ = self.file.close()
+        if fs_exists(self.name) {
+            let _ = fs_remove_file(self.name)
+        }
+    }
+}
+
+impl Resource for NamedTemporaryFile {
+    fun exit(self, failed: bool) {
+        self.close()
+    }
+}

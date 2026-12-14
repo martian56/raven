@@ -1,10 +1,9 @@
 # std.path
 
-Pure path string manipulation. Every function
-here is plain string work. Nothing in this module touches the disk: it
-never checks whether a file exists, never reads a directory, never
-resolves a real path. For anything that talks to the filesystem, reach for
-[std.fs](fs.md) instead.
+Path string manipulation, and the `Path` class, Raven's `pathlib.Path`.
+The free functions are plain string work and never touch the disk. The
+`Path` methods from `exists` on (see [The Path class](#the-path-class))
+read and change the filesystem.
 
 ```rust
 from std.path import join, basename, dirname, extension, stem, is_absolute
@@ -72,6 +71,10 @@ separator and the dot appearing only as their own single-byte ASCII forms.
 | `components(p: str) -> list[str]` | `list[str]` | the non-empty `/`-separated segments |
 | `normalize(p: str) -> str` | `str` | collapse `.`, `..`, and redundant slashes |
 | `with_extension(p: str, ext: str) -> str` | `str` | replace the extension |
+| `expand_user(p: str) -> str` | `str` | `~` and `~/rest` with the home directory put in |
+| `absolute(p: str) -> str` | `str` | `p` joined to the current directory when relative, then normalized |
+| `metadata(p: str)` | `Result[Metadata, Error]` | size, times, mode, and kind of `p`, following links |
+| `symlink_metadata(p: str)` | `Result[Metadata, Error]` | the same for a link itself |
 
 ## Building a path
 
@@ -286,24 +289,95 @@ that string to `std.fs` to actually read or write it.
 
 ## The Path class
 
-`Path.new(text)` is a path as a value, like Python's `pathlib.Path`. It has
-`join(part)`, `parent()`, `name()`, `stem()`, `extension()`,
-`with_extension(ext)`, `with_name(name)`, `components()`, `normalize()`, and
-`is_absolute()`. Two paths are equal when they normalize to the same text;
-they hash and sort by that normalized text too, so a `Path` can be a dict key
-and a `list[Path]` can be sorted.
-It works on the text only, so `to_string()` it for `std.fs` calls.
+`Path("data")` (or `Path.new("data")`) is a path as a value, like Python's
+`pathlib.Path`. `/` joins: `Path("data") / "raw" / "a.csv"`. Two paths are
+equal when they normalize to the same text; they hash and sort by that
+normalized text too, so a `Path` can be a dict key and a `list[Path]` can be
+sorted. `to_string()` (or the `text` field) gives the string for other
+modules.
 
 ```rust
 from std.path import Path
 
 fun main() {
-    let p = Path.new("/srv/app").join("logs").join("api.log")
+    let p = Path("/srv/app") / "logs" / "api.log"
     print(p.name(), p.parent(), p.with_extension("gz")) // api.log /srv/app/logs /srv/app/logs/api.gz
 }
 ```
 
+These work on the text only:
+
+| Method | Returns |
+|---|---|
+| `Path.cwd()`, `Path.home()` | the current directory, the home directory |
+| `join(part)`, `p / part` | the path with `part` added |
+| `parent()` | the containing directory |
+| `name()`, `stem()`, `extension()` | `api.log`, `api`, `log` |
+| `with_extension(ext)`, `with_name(name)` | a sibling path |
+| `components()` | the segments |
+| `normalize()` | `.` and `..` collapsed |
+| `is_absolute()` | whether it starts at a root |
+| `expand_user()` | `~` replaced by the home directory |
+| `absolute()` | joined to the current directory, links not resolved |
+
+These touch the disk. Every fallible one returns a `Result` whose `Err` has
+kind `"io"`:
+
+| Method | Returns |
+|---|---|
+| `exists()`, `is_file()`, `is_dir()`, `is_symlink()` | `bool`; a missing path is `false` |
+| `stat()`, `lstat()` | `Result[Metadata, Error]`; `lstat` does not follow a link |
+| `read_text()`, `read_bytes()` | `Result[str, Error]`; a `str` is bytes, so they are the same |
+| `write_text(data)`, `write_bytes(data)`, `append_text(data)` | `Result[bool, Error]` |
+| `iterdir()` | `Result[list[Path], Error]`, the entries of a directory |
+| `glob(pattern)` | `list[Path]` below this directory matching `pattern`, see [std.glob](glob.md) |
+| `rglob(pattern)` | `glob("**/" + pattern)` |
+| `mkdir(parents = false, exist_ok = false)` | `Result[bool, Error]` |
+| `mkdir_all()` | `mkdir(parents: true, exist_ok: true)` |
+| `touch()` | create the file, or update its modification time |
+| `unlink(missing_ok = false)` | remove a file |
+| `rmdir()` | remove an empty directory |
+| `rename(target)` | `Result[Path, Error]`, the new path |
+| `resolve()` | `Result[Path, Error]`, absolute with links resolved; the path must exist |
+| `chmod(mode)` | set permission bits such as `0o644` |
+| `symlink_to(target)`, `readlink()` | make this path a link, read where a link points |
+
+```rust
+from std.path import Path
+
+fun main() {
+    let cfg = Path.home() / ".config" / "tool"
+    cfg.mkdir_all().unwrap()
+    let f = cfg / "settings.toml"
+    if not f.exists() {
+        f.write_text("x = 1\n").unwrap()
+    }
+    let meta = f.stat().unwrap()
+    print(meta.size, meta.modified, meta.is_dir, meta.mode)
+    for child in cfg.iterdir().unwrap() {
+        print(child.name())
+    }
+    for src in Path("src").rglob("*.rv") {
+        print(src)
+    }
+}
+```
+
+### Metadata
+
+`stat()`, `metadata(p)`, and `fs.metadata(p)` return a `Metadata`:
+
+| Field | Meaning |
+|---|---|
+| `size` | bytes |
+| `modified`, `accessed`, `created` | milliseconds since 1970-01-01 UTC, `-1` when the platform does not record it |
+| `mode` | Unix permission bits; on Windows `0o444` or `0o644` (`0o555`/`0o755` for a directory) from the read-only flag |
+| `is_dir`, `is_file`, `is_symlink` | the kind; `is_symlink` is only ever true from `lstat` |
+| `readonly` | whether nobody may write it |
+
 ## See also
 
 - [std.fs](fs.md) for filesystem access (existence, reading, writing).
+- [std.glob](glob.md), [std.shutil](shutil.md), and
+  [std.tempfile](tempfile.md) for patterns, tree copies, and temporary files.
 - [std.string](string.md) for the `str` methods this module builds on.

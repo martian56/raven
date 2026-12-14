@@ -1,4 +1,5 @@
-// std.path: path string manipulation. `/` is a separator everywhere; on
+// std.path: path string manipulation, and the `Path` class with
+// pathlib-style filesystem methods. `/` is a separator everywhere; on
 // Windows `\` is one too, and a path may start with a drive (`C:`) or a UNC
 // share (`\\server\share`). `join` and `normalize` always write `/`, which
 // Windows accepts. Indices are byte offsets.
@@ -7,6 +8,29 @@ import std.string
 
 extern "C" {
     fun raven_env_os_name() -> str
+    fun raven_env_home_dir() -> str
+    fun raven_env_current_dir() -> str
+    fun raven_fs_last_error() -> str
+    fun raven_fs_stat(path: str, follow: bool) -> str
+    fun raven_fs_exists(path: str) -> bool
+    fun raven_fs_is_file(path: str) -> bool
+    fun raven_fs_is_dir(path: str) -> bool
+    fun raven_fs_is_symlink(path: str) -> bool
+    fun raven_fs_read(path: str) -> str
+    fun raven_fs_write(path: str, contents: str) -> bool
+    fun raven_fs_append(path: str, contents: str) -> bool
+    fun raven_fs_list(path: str) -> str
+    fun raven_fs_mkdir(path: str) -> bool
+    fun raven_fs_create_dir(path: str) -> bool
+    fun raven_fs_remove_file(path: str) -> bool
+    fun raven_fs_rename(from: str, to: str) -> bool
+    fun raven_fs_canonicalize(path: str) -> str
+    fun raven_fs_glob(pattern: str) -> str
+    fun raven_fs_touch(path: str) -> bool
+    fun raven_fs_symlink(target: str, link: str) -> bool
+    fun raven_fs_read_link(path: str) -> str
+    fun raven_fs_set_mode(path: str, mode: int) -> bool
+    fun raven_fs_rmdir(path: str) -> bool
 }
 
 fun _win() -> bool = raven_env_os_name() == "windows"
@@ -235,9 +259,106 @@ fun with_extension(p: str, ext: str) -> str {
     return without + "." + ext
 }
 
-// A path as a value, like Python's pathlib.Path: `Path.new("data").join("a.txt")`.
-// Methods that touch the disk live in std.fs; this class only works on the
-// text, so it is safe to build paths that do not exist yet.
+// `~` or `~/rest` with the home directory put in; other paths unchanged.
+fun expand_user(p: str) -> str {
+    if p == "~" {
+        return raven_env_home_dir()
+    }
+    if p.starts_with("~/") or (_win() and p.starts_with("~\\")) {
+        return join(raven_env_home_dir(), __str_substring(p, 2, __str_len(p)))
+    }
+    return p
+}
+
+// `p` made absolute against the current directory, without touching the
+// disk or resolving links.
+fun absolute(p: str) -> str {
+    if is_absolute(p) {
+        return normalize(p)
+    }
+    return normalize(join(raven_env_current_dir(), p))
+}
+
+// What `stat` reports about a file. Times are milliseconds since
+// 1970-01-01 UTC, -1 where the platform does not record one. `mode` holds
+// the Unix permission bits; on Windows it is 0o444 or 0o644 for a file
+// depending on the read-only flag.
+class Metadata {
+    size: int
+    modified: int
+    accessed: int
+    created: int
+    mode: int
+    is_dir: bool
+    is_file: bool
+    is_symlink: bool
+    readonly: bool
+}
+
+fun _io(what: str, p: str) -> Error {
+    return Error(kind: "io", message: "${what} ${p}: ${raven_fs_last_error()}")
+}
+
+fun _failed() -> bool = raven_fs_last_error().length() > 0
+
+fun _done(what: str, p: str) -> Result[bool, Error] {
+    if _failed() {
+        return Err(_io(what, p))
+    }
+    return Ok(true)
+}
+
+fun _stat(p: str, follow: bool) -> Result[Metadata, Error] {
+    let raw = raven_fs_stat(p, follow)
+    if _failed() {
+        return Err(_io("stat", p))
+    }
+    let f = raw.split(";")
+    let kind = f[5]
+    return Ok(Metadata(
+        size: f[0].parse_int().unwrap_or(0),
+        modified: f[1].parse_int().unwrap_or(-1),
+        accessed: f[2].parse_int().unwrap_or(-1),
+        created: f[3].parse_int().unwrap_or(-1),
+        mode: f[4].parse_int().unwrap_or(0),
+        is_dir: kind == "d",
+        is_file: kind == "f",
+        is_symlink: kind == "l",
+        readonly: f[6] == "1",
+    ))
+}
+
+// The metadata of `p`, following a symbolic link to its target.
+fun metadata(p: str) -> Result[Metadata, Error] = _stat(p, true)
+
+// The metadata of `p` itself, even when it is a symbolic link.
+fun symlink_metadata(p: str) -> Result[Metadata, Error] = _stat(p, false)
+
+// `s` with the glob wildcards bracketed, so it matches only itself.
+fun _glob_literal(s: str) -> str {
+    var out = ""
+    for c in s {
+        if c == "*" or c == "?" or c == "[" {
+            out = out + "[" + c + "]"
+        } else {
+            out = out + c
+        }
+    }
+    return out
+}
+
+fun _split_nul(joined: str) -> list[str] {
+    if joined.length() == 0 {
+        let empty: list[str] = []
+        return empty
+    }
+    return joined.split(__str_from_byte(0))
+}
+
+// A path as a value, like Python's pathlib.Path: `Path("data") / "a.txt"`.
+// Building and taking apart a path only works on the text, so it is safe
+// for paths that do not exist yet; the methods from `exists` on touch the
+// disk.
 class Path {
     text: str
 }
@@ -245,7 +366,16 @@ class Path {
 impl Path {
     fun new(text: str) -> Path = Path(text: text)
 
+    // The current working directory.
+    fun cwd() -> Path = Path(text: raven_env_current_dir())
+
+    // The user's home directory.
+    fun home() -> Path = Path(text: raven_env_home_dir())
+
     fun join(self, part: str) -> Path = Path(text: join(self.text, part))
+
+    // `p / "name"` is `p.join("name")`.
+    fun div(self, part: str) -> Path = Path(text: join(self.text, part))
 
     // The parent directory.
     fun parent(self) -> Path = Path(text: dirname(self.text))
@@ -268,6 +398,150 @@ impl Path {
     fun normalize(self) -> Path = Path(text: normalize(self.text))
 
     fun is_absolute(self) -> bool = is_absolute(self.text)
+
+    fun expand_user(self) -> Path = Path(text: expand_user(self.text))
+
+    // Absolute against the current directory; links are not resolved.
+    fun absolute(self) -> Path = Path(text: absolute(self.text))
+
+    // The absolute path with every link resolved. The path must exist.
+    fun resolve(self) -> Result[Path, Error] {
+        let out = raven_fs_canonicalize(self.text)
+        if _failed() {
+            return Err(_io("resolve", self.text))
+        }
+        return Ok(Path(text: out))
+    }
+
+    fun exists(self) -> bool = raven_fs_exists(self.text)
+
+    fun is_file(self) -> bool = raven_fs_is_file(self.text)
+
+    fun is_dir(self) -> bool = raven_fs_is_dir(self.text)
+
+    fun is_symlink(self) -> bool = raven_fs_is_symlink(self.text)
+
+    fun stat(self) -> Result[Metadata, Error] = _stat(self.text, true)
+
+    fun lstat(self) -> Result[Metadata, Error] = _stat(self.text, false)
+
+    fun read_text(self) -> Result[str, Error] {
+        let out = raven_fs_read(self.text)
+        if _failed() {
+            return Err(_io("read", self.text))
+        }
+        return Ok(out)
+    }
+
+    // A str is a byte buffer, so this is `read_text` under its pathlib name.
+    fun read_bytes(self) -> Result[str, Error] = self.read_text()
+
+    fun write_text(self, data: str) -> Result[bool, Error] {
+        raven_fs_write(self.text, data)
+        return _done("write", self.text)
+    }
+
+    fun write_bytes(self, data: str) -> Result[bool, Error] = self.write_text(data)
+
+    fun append_text(self, data: str) -> Result[bool, Error] {
+        raven_fs_append(self.text, data)
+        return _done("append", self.text)
+    }
+
+    // The entries of this directory, in no particular order.
+    fun iterdir(self) -> Result[list[Path], Error] {
+        let joined = raven_fs_list(self.text)
+        if _failed() {
+            return Err(_io("list", self.text))
+        }
+        let out: list[Path] = []
+        for name in _split_nul(joined) {
+            out.push(Path(text: join(self.text, name)))
+        }
+        return Ok(out)
+    }
+
+    // The paths below this directory that match `pattern`, sorted. `*`, `?`,
+    // and `[abc]` match within a name and `**` matches any number of
+    // directories.
+    fun glob(self, pattern: str) -> list[Path] {
+        let out: list[Path] = []
+        for p in _split_nul(raven_fs_glob(join(_glob_literal(self.text), pattern))) {
+            out.push(Path(text: p))
+        }
+        return out
+    }
+
+    // `glob("**/" + pattern)`: matches at any depth.
+    fun rglob(self, pattern: str) -> list[Path] = self.glob(join("**", pattern))
+
+    // Create this directory. With `parents`, missing parents are created
+    // too; with `exist_ok`, an existing directory is not an error.
+    fun mkdir(self, parents: bool = false, exist_ok: bool = false) -> Result[bool, Error] {
+        if exist_ok and raven_fs_is_dir(self.text) {
+            return Ok(true)
+        }
+        if parents {
+            raven_fs_create_dir(self.text)
+        } else {
+            raven_fs_mkdir(self.text)
+        }
+        return _done("mkdir", self.text)
+    }
+
+    // `mkdir -p`: this directory and its missing parents.
+    fun mkdir_all(self) -> Result[bool, Error] = self.mkdir(true, true)
+
+    // Create the file if it is missing, otherwise update its modification
+    // time.
+    fun touch(self) -> Result[bool, Error] {
+        raven_fs_touch(self.text)
+        return _done("touch", self.text)
+    }
+
+    // Remove this file. With `missing_ok`, a missing file is not an error.
+    fun unlink(self, missing_ok: bool = false) -> Result[bool, Error] {
+        if missing_ok and not raven_fs_exists(self.text) and not raven_fs_is_symlink(self.text) {
+            return Ok(true)
+        }
+        raven_fs_remove_file(self.text)
+        return _done("unlink", self.text)
+    }
+
+    // Remove this directory, which must be empty.
+    fun rmdir(self) -> Result[bool, Error] {
+        raven_fs_rmdir(self.text)
+        return _done("rmdir", self.text)
+    }
+
+    // Move this file or directory to `target` and return the new path.
+    fun rename(self, target: str) -> Result[Path, Error] {
+        raven_fs_rename(self.text, target)
+        if _failed() {
+            return Err(_io("rename", self.text))
+        }
+        return Ok(Path(text: target))
+    }
+
+    fun chmod(self, mode: int) -> Result[bool, Error] {
+        raven_fs_set_mode(self.text, mode)
+        return _done("chmod", self.text)
+    }
+
+    // Make this path a symbolic link to `target`.
+    fun symlink_to(self, target: str) -> Result[bool, Error] {
+        raven_fs_symlink(target, self.text)
+        return _done("symlink", self.text)
+    }
+
+    // Where this symbolic link points.
+    fun readlink(self) -> Result[Path, Error] {
+        let out = raven_fs_read_link(self.text)
+        if _failed() {
+            return Err(_io("readlink", self.text))
+        }
+        return Ok(Path(text: out))
+    }
 }
 
 impl ToString for Path {
