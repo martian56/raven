@@ -467,8 +467,25 @@ impl ModuleCx {
         desc.set_align(8);
         let repr_gv = self.module.declare_data_in_data(repr, &mut desc);
         desc.write_data_addr(ptr_bytes as u32, repr_gv, 0);
+        // A header method is used only with the header's shape: `equals`
+        // takes the receiver and one value, `to_string` and `hash` only the
+        // receiver. A same-named method of another shape keeps the default.
         for (i, sym) in header_symbols.iter().enumerate() {
-            if let Some(func_id) = self.function_id(sym) {
+            let arity = if crate::mir::DYN_HEADER[i] == "equals" {
+                2
+            } else {
+                1
+            };
+            let fits = |id: FuncId| {
+                self.module
+                    .declarations()
+                    .get_function_decl(id)
+                    .signature
+                    .params
+                    .len()
+                    == arity
+            };
+            if let Some(func_id) = self.function_id(sym).filter(|id| fits(*id)) {
                 let func_ref = self.module.declare_func_in_data(func_id, &mut desc);
                 desc.write_function_addr(((2 + i) * ptr_bytes) as u32, func_ref);
             }

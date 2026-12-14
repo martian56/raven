@@ -538,12 +538,14 @@ fn check_bound_eager(
     let simple = match ty {
         Ty::Var(_) | Ty::Param(_) | Ty::Error => false,
         Ty::Struct { args, .. } | Ty::Enum { args, .. } => args.is_empty(),
-        Ty::List(_)
-        | Ty::Option(_)
-        | Ty::Result(_, _)
-        | Ty::Function { .. }
-        | Ty::SelfTy(_)
-        | Ty::Dyn { .. } => false,
+        Ty::List(_) | Ty::Option(_) | Ty::Result(_, _) | Ty::Function { .. } | Ty::SelfTy(_) => {
+            false
+        }
+        // A trait object prints, compares, and hashes through its class; any
+        // other bound needs an impl like every other type.
+        Ty::Dyn { .. } if matches!(bound.trait_name.as_str(), "ToString" | "Eq" | "Hash") => {
+            return Ok(())
+        }
         _ => true,
     };
     if !simple {

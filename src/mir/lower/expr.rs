@@ -205,7 +205,11 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             concrete_ty,
         } => {
             let v = lower_expr(cx, value);
-            let concrete = mir_ty(concrete_ty, cx.subst);
+            // `to_any` of the trait object boxes this class, so reflection
+            // needs its record.
+            let concrete_t = super::substitute(concrete_ty, cx.subst);
+            record_reflect_type(cx, &concrete_t);
+            let concrete = MirType::from_ty(&concrete_t);
             let dst = cx.builder.fresh_temp("dyn", ty);
             cx.builder.assign(
                 cx.current,

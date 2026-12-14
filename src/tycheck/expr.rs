@@ -2754,7 +2754,25 @@ impl<'a, 'b> Checker<'a, 'b> {
                         args[1].span.clone(),
                     ));
                 };
-                let target = self.class_named(class, &args[1].span)?;
+                // An imported alias (`Date as D`) names the class through its
+                // binding.
+                let bound = match self.resolved.map.lookup(&args[1].span) {
+                    Some(Binding::Struct(id)) => self
+                        .env
+                        .structs
+                        .get(id)
+                        .filter(|s| s.generics.is_empty())
+                        .map(|s| Ty::Struct {
+                            id: *id,
+                            name: s.name.clone(),
+                            args: Vec::new(),
+                        }),
+                    _ => None,
+                };
+                let target = match bound {
+                    Some(t) => t,
+                    None => self.class_named(class, &args[1].span)?,
+                };
                 if let Ty::Dyn { .. } = a.strip_self() {
                     self.check_class_of(&target, a.strip_self(), &args[1].span)?;
                 }

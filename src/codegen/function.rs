@@ -2761,11 +2761,14 @@ fn lower_virtual_call(
                 builder.ins().uextend(ret_cty, same)
             }
         }
+        // Values a class's own `equals` calls equal must hash alike, so a
+        // class without `hash` hashes by its type alone.
         _ => {
+            let id = builder.ins().load(ptr, MemFlagsData::new(), vtable, 0);
             if ret_cty == ptr {
-                data
+                id
             } else {
-                builder.ins().uextend(ret_cty, data)
+                builder.ins().uextend(ret_cty, id)
             }
         }
     };

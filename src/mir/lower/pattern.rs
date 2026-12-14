@@ -827,7 +827,11 @@ fn test_pattern(
         }
         HirPatternKind::As { pattern, name } => {
             test_pattern(cx, pattern, scrut_ty, scrut, fail);
-            let (ty, value) = match &pattern.kind {
+            let mut inner = &**pattern;
+            while let HirPatternKind::As { pattern, .. } = &inner.kind {
+                inner = pattern;
+            }
+            let (ty, value) = match &inner.kind {
                 HirPatternKind::Class { ty, .. } => {
                     let data = cx.builder.fresh_temp("as", MirType::from_ty(ty));
                     cx.builder.assign(
