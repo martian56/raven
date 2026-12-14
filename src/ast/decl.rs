@@ -117,6 +117,9 @@ pub struct Struct {
     pub is_class: bool,
     /// Methods declared in the body; desugared into impls after parsing.
     pub methods: Vec<Function>,
+    /// Class constants (`MAX = 10`, `let MAX: int = 10`); desugared into
+    /// module globals named `Class.MAX`.
+    pub consts: Vec<ClassConst>,
     /// Traits listed after `:`; desugared into impls after parsing.
     pub implements: Vec<TypePath>,
     /// The base class, filled in by the inheritance pass from the first
@@ -126,6 +129,15 @@ pub struct Struct {
     /// implemented. A class with any cannot be constructed.
     pub abstract_methods: Vec<String>,
     pub name_span: Span,
+    pub span: Span,
+}
+
+/// A constant in a class body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassConst {
+    pub name: String,
+    pub ty: Option<Type>,
+    pub value: Expr,
     pub span: Span,
 }
 
@@ -180,6 +192,9 @@ pub struct Enum {
     /// Trait names requested by a preceding `@derive(...)` attribute. See
     /// [`Struct::derives`].
     pub derives: Vec<String>,
+    /// Methods declared in the body after the variants; desugared into an
+    /// inherent impl after parsing.
+    pub methods: Vec<Function>,
     pub span: Span,
 }
 

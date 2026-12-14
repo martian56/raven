@@ -637,7 +637,11 @@ impl Printer<'_> {
             head.push_str(": ");
             head.push_str(&traits.join(", "));
         }
-        if s.fields.is_empty() && s.methods.is_empty() && !self.has_comment_in(&s.span) {
+        if s.fields.is_empty()
+            && s.methods.is_empty()
+            && s.consts.is_empty()
+            && !self.has_comment_in(&s.span)
+        {
             head.push_str(" {}");
             self.line(&head);
             return None;
@@ -645,11 +649,30 @@ impl Printer<'_> {
         head.push_str(" {");
         self.line(&head);
         self.indent += 1;
+        for c in &s.consts {
+            self.emit_comments_before(c.span.start);
+            let mut text = match &c.ty {
+                Some(t) => format!("let {}: {}", c.name, render_type(t)),
+                None => c.name.clone(),
+            };
+            let v = self.render_expr_col(&c.value, text.chars().count() + 3);
+            text.push_str(" = ");
+            text.push_str(&v);
+            self.line(&text);
+            if let Some(t) = self.take_trailing_comment(self.line_of(c.span.end)) {
+                self.attach_trailing(&t);
+            }
+        }
+        if !s.consts.is_empty() && !s.fields.is_empty() {
+            self.blank();
+        }
         for field in &s.fields {
             self.struct_field_line(field);
         }
-        for m in &s.methods {
-            self.blank();
+        for (i, m) in s.methods.iter().enumerate() {
+            if i > 0 || !s.fields.is_empty() || !s.consts.is_empty() {
+                self.blank();
+            }
             self.emit_comments_before(m.span.start);
             if let Some(tr) = self.function(m, "") {
                 self.attach_trailing(&tr);
@@ -740,7 +763,7 @@ impl Printer<'_> {
         let mut head = String::from("enum ");
         head.push_str(&e.name);
         head.push_str(&render_generics(&e.generics));
-        if e.variants.is_empty() && !self.has_comment_in(&e.span) {
+        if e.variants.is_empty() && e.methods.is_empty() && !self.has_comment_in(&e.span) {
             head.push_str(" {}");
             self.line(&head);
             return None;
@@ -773,6 +796,13 @@ impl Printer<'_> {
             self.line(&text);
             if let Some(t) = self.take_trailing_comment(self.line_of(v.span.end)) {
                 self.attach_trailing(&t);
+            }
+        }
+        for m in &e.methods {
+            self.blank();
+            self.emit_comments_before(m.span.start);
+            if let Some(tr) = self.function(m, "") {
+                self.attach_trailing(&tr);
             }
         }
         self.close_body(e.span.end);

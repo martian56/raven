@@ -2,7 +2,7 @@
 
 use crate::ast::ExprKind;
 use crate::ast::{
-    Const, Decl, DeclKind, Enum, EnumVariant, Extern, ExternFn, Function, FunctionBody,
+    ClassConst, Const, Decl, DeclKind, Enum, EnumVariant, Extern, ExternFn, Function, FunctionBody,
     GenericParam, Impl, Import, ImportSource, LetDecl, MacroDef, Param, Struct, StructField, Trait,
     VariantPayload,
 };
@@ -421,7 +421,16 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "`{`")?;
         self.skip_separators();
         let mut variants = Vec::new();
+        let mut methods = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace) {
+            if self.peek_word("pub") && matches!(self.peek_kind_at(1), TokenKind::Fun) {
+                self.advance();
+            }
+            if matches!(self.peek_kind(), TokenKind::Fun) {
+                methods.push(self.parse_function(false)?);
+                self.skip_separators();
+                continue;
+            }
             let (vname, vspan) = self.expect_ident("variant name")?;
             let mut span = vspan;
             let payload = if self.eat(&TokenKind::LParen) {
@@ -504,6 +513,7 @@ impl Parser {
                 generics,
                 variants,
                 derives,
+                methods,
                 span: span.clone(),
             }),
             span,
@@ -719,6 +729,7 @@ impl Parser {
         self.skip_separators();
         let mut fields: Vec<StructField> = Vec::new();
         let mut methods = Vec::new();
+        let mut consts = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace) {
             if self.peek_word("pub") {
                 self.advance();
@@ -726,7 +737,31 @@ impl Parser {
             if self.peek_word("def") && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) {
                 return Err(self.python_form("`def`", "write `fun`"));
             }
-            if matches!(self.peek_kind(), TokenKind::Fun) {
+            let bare_const = matches!(self.peek_kind(), TokenKind::Identifier(_))
+                && matches!(self.peek_kind_at(1), TokenKind::Eq);
+            if bare_const || matches!(self.peek_kind(), TokenKind::Let) {
+                let start = self.peek().span.clone();
+                let has_let = self.eat(&TokenKind::Let);
+                let (cname, _) = self.expect_ident("constant name")?;
+                let ty = if has_let && self.eat(&TokenKind::Colon) {
+                    Some(self.parse_type()?)
+                } else {
+                    None
+                };
+                self.expect(&TokenKind::Eq, "`=`")?;
+                self.skip_newlines();
+                let value = self.parse_expr()?;
+                let span = merge_spans(&start, &value.span);
+                if consts.iter().any(|c: &ClassConst| c.name == cname) {
+                    return Err(RavenError::parse(ParseError::DuplicateField(cname), span));
+                }
+                consts.push(ClassConst {
+                    name: cname,
+                    ty,
+                    value,
+                    span,
+                });
+            } else if matches!(self.peek_kind(), TokenKind::Fun) {
                 let method = self.parse_function(true)?;
                 if method.name == "__init__" {
                     return Err(RavenError::parse(
@@ -735,7 +770,7 @@ impl Parser {
                         )),
                         method.span,
                     )
-                    .with_hint("give the fields defaults, or write a function that builds the object"));
+                    .with_hint("give the fields defaults, and put setup code in `fun init(self)`, which runs after the fields are set"));
                 }
                 methods.push(method);
             } else {
@@ -773,6 +808,7 @@ impl Parser {
                 repr_c,
                 is_class,
                 methods,
+                consts,
                 implements: traits,
                 base: None,
                 abstract_methods: Vec::new(),
@@ -886,7 +922,7 @@ impl Parser {
 }
 
 /// Literals combined with operators: a value known at compile time.
-fn is_constant_expr(e: &crate::ast::Expr) -> bool {
+pub(crate) fn is_constant_expr(e: &crate::ast::Expr) -> bool {
     crate::stack::guard(|| is_constant_expr_inner(e))
 }
 

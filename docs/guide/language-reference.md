@@ -604,6 +604,57 @@ let q = Point(x: 1.0)
 let r = Point(..p, y: 9.0)
 ```
 
+A method `fun init(self)` with no other parameters runs right after every
+construction, once the fields are set, so it can check them or fill in
+derived ones. Constants live in the class body as `NAME = value` (or
+`let NAME: T = value`) and are read as `Class.NAME`, or as a bare `NAME`
+inside the class's methods. `Self(...)` builds the class and `Self.f()`
+calls its static methods.
+
+```rust
+class Circle {
+    MAX_R = 100.0
+
+    r: float
+    area: float = 0.0
+
+    fun init(self) {
+        if self.r > MAX_R {
+            self.r = MAX_R
+        }
+        self.area = 3.14159 * self.r * self.r
+    }
+
+    fun unit() -> Self = Self(1.0)
+}
+
+fun main() {
+    print(Circle(2.0).area)
+    print(Circle(500.0).r, Circle.MAX_R)
+    print(Circle.unit().r)
+}
+```
+
+`x.copy()` returns a shallow copy of a class value: a new object whose
+fields are the same values. `Type(..x, field: v)` copies with some fields
+changed, like `dataclasses.replace`. Both build through the constructor, so
+`init` runs for the new object too.
+
+```rust
+class Item {
+    name: str
+    tags: list[str] = []
+}
+
+fun main() {
+    let a = Item("a")
+    let b = a.copy()
+    b.name = "b"
+    let c = Item(..a, name: "c")
+    print(a.name, b.name, c.name, a.tags is b.tags)
+}
+```
+
 A class value is a reference: assigning it shares the object. Classes print
 and compare by value automatically when their fields allow it. A class
 that can hold itself (a tree node with a `parent: Option[Node]`) prints
@@ -766,6 +817,30 @@ variant with named fields also takes them by name, in any order:
 may name the variant with or without the enum. `match` must cover every case,
 and a capitalized name in a pattern must be a variant, so a typo is an error
 instead of a silent catch-all.
+
+Methods can follow the variants in the enum body:
+
+```rust
+enum Color {
+    Red,
+    Green,
+
+    fun hex(self) -> str {
+        match self {
+            case Red {
+                return "#f00"
+            }
+            case Green {
+                return "#0f0"
+            }
+        }
+    }
+}
+
+fun main() {
+    print(Color.Red.hex())
+}
+```
 
 Patterns: literals, ranges (`1..=9`), `_`, bindings, variants with payloads,
 tuples (`case (0, y) { ... }`), class fields (`case Point { x, y } { ... }`),
