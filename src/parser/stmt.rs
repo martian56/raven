@@ -75,6 +75,7 @@ impl Parser {
                     ) =>
             {
                 self.advance();
+                super::note(|s| s.scoped = true);
                 let value = self.parse_expr()?;
                 Ok(Stmt {
                     span: merge_spans(&start_span, &value.span),
@@ -434,6 +435,7 @@ impl Parser {
     /// `with a as x, b { ... }`
     fn parse_with(&mut self) -> ParseResult<Stmt> {
         let start = self.advance().span;
+        super::note(|s| s.scoped = true);
         let mut items = Vec::new();
         loop {
             self.no_cast = true;
@@ -464,6 +466,7 @@ impl Parser {
     /// `try { ... } except e { ... } finally { ... }`
     fn parse_try(&mut self) -> ParseResult<Stmt> {
         let start = self.advance().span;
+        super::note(|s| s.scoped = true);
         let body = self.parse_block()?;
         let mut end = body.span.clone();
         let mut handlers = Vec::new();

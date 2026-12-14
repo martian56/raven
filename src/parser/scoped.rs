@@ -23,6 +23,9 @@ use crate::span::Span;
 /// Lower every `with`, `try` and `raise` in `items`. Returns whether any
 /// was found, since the lowering calls helpers from `std.builtins`.
 pub(super) fn lower(items: &mut [Decl]) -> Result<bool, RavenError> {
+    if !super::seen().scoped {
+        return Ok(false);
+    }
     let mut used = false;
     for decl in items.iter_mut() {
         let mut found = false;

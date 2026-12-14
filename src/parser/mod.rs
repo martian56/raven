@@ -457,6 +457,8 @@ impl Parser {
 pub(crate) struct Seen {
     pub yields: bool,
     pub comprehensions: bool,
+    /// `with`, `try`, or `raise`.
+    pub scoped: bool,
 }
 
 thread_local! {
@@ -464,6 +466,7 @@ thread_local! {
         std::cell::Cell::new(Seen {
             yields: false,
             comprehensions: false,
+            scoped: false,
         })
     };
 }
