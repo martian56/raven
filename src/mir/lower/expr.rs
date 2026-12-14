@@ -1859,6 +1859,21 @@ fn lower_method_call(
 ) -> MirOperand {
     let recv_ty = mir_ty(&receiver.ty, cx.subst);
 
+    // `a is b`: a heap object's identity is its address.
+    if name == "__id" {
+        let recv = lower_expr(cx, receiver);
+        let dst = cx.builder.fresh_temp("id", MirType::Int);
+        cx.builder.assign(
+            cx.current,
+            dst,
+            MirRvalue::Cast {
+                operand: recv,
+                target: MirType::Int,
+            },
+        );
+        return MirOperand::Copy(dst);
+    }
+
     // The integer C FFI types have no `ToString` impl of their own. A
     // `to_string` call on one (inserted by HIR lowering for a `print`
     // argument or an interpolation fragment) widens the value to `Int`

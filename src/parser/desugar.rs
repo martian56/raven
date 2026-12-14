@@ -380,6 +380,37 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
             )
             .into_kind(),
         },
+        // `x is None` tests an option; `a is b` compares addresses.
+        ExprKind::Binary {
+            op: op @ (BinaryOp::Is | BinaryOp::IsNot),
+            lhs,
+            rhs,
+        } => {
+            let sp = span.in_copy(crate::span::next_copy_id());
+            if matches!(&rhs.kind, ExprKind::Ident { name, .. } if name == "None") {
+                let m = if op == BinaryOp::Is {
+                    "is_none"
+                } else {
+                    "is_some"
+                };
+                method(*lhs, m, Vec::new(), &sp).into_kind()
+            } else {
+                ExprKind::Binary {
+                    op: if op == BinaryOp::Is {
+                        BinaryOp::Eq
+                    } else {
+                        BinaryOp::Ne
+                    },
+                    lhs: Box::new(method(*lhs, "__id", Vec::new(), &sp)),
+                    rhs: Box::new(method(
+                        *rhs,
+                        "__id",
+                        Vec::new(),
+                        &span.in_copy(crate::span::next_copy_id()),
+                    )),
+                }
+            }
+        }
         ExprKind::Binary {
             op: op @ (BinaryOp::In | BinaryOp::NotIn),
             lhs,

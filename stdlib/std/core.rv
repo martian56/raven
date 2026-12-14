@@ -320,6 +320,16 @@ impl Hash for bool {
 
 extern "C" {
     fun raven_str_hash(s: str) -> int
+    fun raven_repr_enter(id: int) -> bool
+    fun raven_repr_leave(id: int)
+}
+
+// A derived `to_string` on a class that can hold itself brackets its work
+// with these, so a cycle prints `...` instead of overflowing the stack.
+fun __repr_enter(id: int) -> bool = raven_repr_enter(id)
+
+fun __repr_leave(id: int) {
+    raven_repr_leave(id)
 }
 
 impl Hash for str {

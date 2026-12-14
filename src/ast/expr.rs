@@ -312,6 +312,10 @@ pub enum BinaryOp {
     In,
     /// `x not in xs`.
     NotIn,
+    /// `a is b`: object identity, desugared to an address compare.
+    Is,
+    /// `a is not b`.
+    IsNot,
     /// `**`; desugared to a `pow` call after parsing.
     Pow,
 }
@@ -343,6 +347,8 @@ impl BinaryOp {
         match self {
             BinaryOp::In => "in",
             BinaryOp::NotIn => "not in",
+            BinaryOp::Is => "is",
+            BinaryOp::IsNot => "is not",
             BinaryOp::Pow => "**",
             BinaryOp::Add => "+",
             BinaryOp::Sub => "-",

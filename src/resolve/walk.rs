@@ -892,6 +892,8 @@ const PRELUDE_FUNCTIONS: &[(&str, &str)] = &[
     ("__min2", "core"),
     ("__range_step", "core"),
     ("__print_with", "core"),
+    ("__repr_enter", "core"),
+    ("__repr_leave", "core"),
     ("__max2", "core"),
     ("__fmt_float", "string"),
     ("__fmt_pad", "string"),

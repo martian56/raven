@@ -1,0 +1,8 @@
+true
+true false true
+Node { name: "root", parent: None, children: [Node { name: "kid", parent: Some(Node { ... }), children: [] }] }
+Node { name: "kid", parent: Some(Node { name: "root", parent: None, children: [Node { ... }] }), children: [] }
+true
+true false true
+1 true
+true false

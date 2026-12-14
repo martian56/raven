@@ -1,0 +1,36 @@
+// `is` compares object identity; derived `==`, printing, and hashing stay
+// finite on objects that point back at themselves.
+
+class Node {
+    name: str
+    parent: Option[Node] = None
+    children: list[Node] = []
+}
+
+class Point {
+    x: int
+    y: int
+}
+
+fun main() {
+    let root = Node("root")
+    let kid = Node("kid", Some(root))
+    root.children.push(kid)
+
+    print(root == root)
+    print(root is root, root is kid, root is not kid)
+    print(root)
+    print(kid)
+    print(root.hash() == root.hash())
+
+    let a = Point(1, 2)
+    let b = Point(1, 2)
+    print(a == b, a is b, a is a)
+
+    let listeners: list[Point] = [a, b]
+    let kept = [p for p in listeners if p is not a]
+    print(kept.len(), kept[0] is b)
+
+    let maybe: Option[Point] = None
+    print(maybe is None, maybe is not None)
+}
