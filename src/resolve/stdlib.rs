@@ -374,13 +374,18 @@ pub fn expand_with_stdlib_ctx(
     // A struct or enum the user's file declares under a bundled type's name
     // takes that name; the bundled one moves to its namespaced name. The
     // names the compiler builds directly stay reserved.
+    // A name the user's file imports from a local or external module counts
+    // too, so `from "./b" import Event` is not hidden by a bundled `Event`.
     let user_types: BTreeSet<String> = user
         .items
         .iter()
-        .filter_map(|d| match &d.kind {
-            DeclKind::Struct(s) => Some(s.name.clone()),
-            DeclKind::Enum(e) => Some(e.name.clone()),
-            _ => None,
+        .flat_map(|d| match &d.kind {
+            DeclKind::Struct(s) => vec![s.name.clone()],
+            DeclKind::Enum(e) => vec![e.name.clone()],
+            DeclKind::Import(i) if matches!(i.source, ImportSource::Quoted(_)) => {
+                i.selectors.iter().map(|s| s.local().to_string()).collect()
+            }
+            _ => Vec::new(),
         })
         .filter(|n| !matches!(n.as_str(), "Map" | "Set") && !n.starts_with("Tuple"))
         .collect();
@@ -465,7 +470,8 @@ pub fn expand_with_stdlib_ctx(
         let importing = (*module_file.span.file).clone();
         let key = local_module_key(&importing);
         let t0 = std::time::Instant::now();
-        let mut rename = import_rename_map(&module_file, &importing, &mut loader);
+        let mut rename = shadowed.clone();
+        rename.extend(import_rename_map(&module_file, &importing, &mut loader));
         t_rename_sum += t0.elapsed();
         // A local module may itself import an external (github) package. Map
         // those selectors to their `ext.<...>` symbols too, the same as an
@@ -548,7 +554,12 @@ pub fn expand_with_stdlib_ctx(
     if let Some(ctx) = ctx {
         for ext in external_modules {
             let key = external_module_key(&ext.host, &ext.user, &ext.repo, &ext.source_path);
-            let mut rename = external_import_rename_map(&ext.file, ctx, Some(&ext.source));
+            let mut rename = shadowed.clone();
+            rename.extend(external_import_rename_map(
+                &ext.file,
+                ctx,
+                Some(&ext.source),
+            ));
             // A bare stdlib import (`import std/net`, no selectors) used through a
             // qualifier inside an external package, the same #831 case as the
             // local path above.
@@ -1733,6 +1744,18 @@ pub(crate) fn module_extern_names(module: &str) -> Vec<String> {
         })
         .flatten()
         .collect()
+}
+
+/// Every name a bundled module declares at top level, or `None` when the
+/// module has no bundled source.
+pub(crate) fn module_exports(module: &str) -> Option<BTreeSet<String>> {
+    bundled_source(module)?;
+    let file = parse_bundled_module(module).ok()?;
+    let mut names = top_level_fn_names(&file);
+    names.extend(top_level_type_names(&file));
+    names.extend(top_level_global_names(&file));
+    names.extend(module_extern_names(module));
+    Some(names)
 }
 
 fn parse_bundled_module(module: &str) -> Result<File, RavenError> {

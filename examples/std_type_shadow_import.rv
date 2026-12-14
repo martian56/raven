@@ -1,0 +1,17 @@
+// A class named like a bundled one (std.sync has an `Event`) still resolves
+// when it is imported from another module.
+from std.sync import sleep_millis
+from "./std_type_shadow_import_lib" import Event, bump
+from "./std_type_shadow_import_lib" import Event as Ev
+
+fun show(e: Event) -> int {
+    return e.x
+}
+
+fun main() {
+    let e = Event(x: 1)
+    sleep_millis(1)
+    print(show(bump(e)))
+    let f = Ev(x: 10)
+    print(f.x)
+}

@@ -589,6 +589,11 @@ fn bind_import(
                     }
                 }
             }
+            if let ImportTarget::StdlibModule { segments } = &resolved.target {
+                if let Some(err) = unknown_std_selector(segments, name, &import.span) {
+                    return Err(err);
+                }
+            }
             scope.insert(
                 local,
                 Binding::ImportedItem {
@@ -617,6 +622,36 @@ fn bind_import(
         scope.insert(&alias, Binding::ImportAlias(id), import.span.clone())?;
     }
     Ok(())
+}
+
+/// The error for `from std.<module> import name` when the bundled module
+/// declares no `name`.
+fn unknown_std_selector(segments: &[String], name: &str, span: &Span) -> Option<RavenError> {
+    let module = segments.first()?;
+    let exports = super::stdlib::module_exports(module)?;
+    if exports.contains(name) {
+        return None;
+    }
+    let err = RavenError::resolve(
+        ResolveError::Other(format!(
+            "module `std.{}` has no `{}`",
+            segments.join("."),
+            name
+        )),
+        span.clone(),
+    );
+    let near =
+        crate::error::closest_match(name, exports.iter().map(|s| s.as_str())).or_else(|| {
+            exports
+                .iter()
+                .filter(|e| name.starts_with(&format!("{e}_")))
+                .max_by_key(|e| e.len())
+                .map(|s| s.as_str())
+        });
+    Some(match near {
+        Some(m) => err.with_hint(format!("did you mean `{m}`?")),
+        None => err,
+    })
 }
 
 fn invalid_import(span: &Span, msg: &str) -> RavenError {
@@ -746,6 +781,29 @@ mod tests {
         assert!(matches!(pr.binding, Binding::ImportedItem { .. }));
         let ep = scope.lookup("eprintln").expect("eprintln bound");
         assert!(matches!(ep.binding, Binding::ImportedItem { .. }));
+    }
+
+    #[test]
+    fn unknown_std_selector_names_the_module() {
+        let file = parse_src("from std.fs import read_to_string\n", "main.rv");
+        let mut scope = ScopeStack::new();
+        let mut loader = MapLoader::default();
+        let mut imports = Vec::new();
+        let mut in_progress = HashSet::new();
+        let err = resolve_imports(
+            &file,
+            &mut scope,
+            &mut loader,
+            &mut imports,
+            &mut in_progress,
+        )
+        .unwrap_err();
+        let text = format!("{err:?}");
+        assert!(
+            text.contains("module `std.fs` has no `read_to_string`"),
+            "{text}"
+        );
+        assert!(text.contains("did you mean `read`?"), "{text}");
     }
 
     #[test]
