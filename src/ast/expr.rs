@@ -239,6 +239,14 @@ pub enum ExprKind {
         first: Box<Expr>,
         rest: Vec<(BinaryOp, Expr)>,
     },
+    /// `xs[a:b:k]`, Python's slice with a step; any of `a` and `b` may be
+    /// left out. Desugared after parsing.
+    StepSlice {
+        receiver: Box<Expr>,
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        step: Box<Expr>,
+    },
     /// `for pat in iter { ... }`.
     For {
         pattern: Pattern,

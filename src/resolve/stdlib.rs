@@ -1972,6 +1972,18 @@ fn rewrite_expr_inner(expr: &mut Expr, rename: &HashMap<String, String>) {
                 rewrite_expr(x, rename);
             }
         }
+        ExprKind::StepSlice {
+            receiver,
+            start,
+            end,
+            step,
+        } => {
+            rewrite_expr(receiver, rename);
+            for x in [start, end].into_iter().flatten() {
+                rewrite_expr(x, rename);
+            }
+            rewrite_expr(step, rename);
+        }
         ExprKind::For {
             pattern,
             iter,

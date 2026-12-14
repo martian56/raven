@@ -693,18 +693,15 @@ impl Parser {
                 TokenKind::LBracket => {
                     self.advance();
                     self.skip_newlines();
-                    if matches!(self.peek_kind(), TokenKind::Colon) {
-                        return Err(self.python_form("a `[:b]` slice", "write `xs[..b]`"));
-                    }
-                    if matches!(self.peek_kind(), TokenKind::ColonColon) {
-                        return Err(self.custom(
-                            "Raven slices have no step; reverse a list with `xs.reversed()`",
-                        ));
+                    if matches!(self.peek_kind(), TokenKind::Colon | TokenKind::ColonColon) {
+                        expr = self.parse_step_slice(expr, None)?;
+                        continue;
                     }
                     let index = self.parse_expr()?;
                     self.skip_newlines();
-                    if matches!(self.peek_kind(), TokenKind::Colon) {
-                        return Err(self.python_form("a `[a:b]` slice", "write `xs[a..b]`"));
+                    if matches!(self.peek_kind(), TokenKind::Colon | TokenKind::ColonColon) {
+                        expr = self.parse_step_slice(expr, Some(index))?;
+                        continue;
                     }
                     let rb = self.expect(&TokenKind::RBracket, "`]`")?;
                     let span = merge_spans(&expr.span, &rb.span);
@@ -728,6 +725,59 @@ impl Parser {
             }
         }
         Ok(expr)
+    }
+
+    /// The rest of `xs[a:b:k]` after `a` (or after `[` when `a` is left out).
+    /// Without a step this is Python's `xs[a:b]`, which Raven spells `xs[a..b]`.
+    fn parse_step_slice(&mut self, receiver: Expr, start: Option<Expr>) -> ParseResult<Expr> {
+        let no_step = |p: &Self| {
+            if start.is_some() {
+                p.python_form(
+                    "a `[a:b]` slice",
+                    "write `xs[a..b]`, or add a step: `xs[a:b:k]`",
+                )
+            } else {
+                p.python_form(
+                    "a `[:b]` slice",
+                    "write `xs[..b]`, or add a step: `xs[:b:k]`",
+                )
+            }
+        };
+        let end = if self.eat(&TokenKind::ColonColon) {
+            None
+        } else {
+            self.advance();
+            self.skip_newlines();
+            let end = if matches!(self.peek_kind(), TokenKind::Colon) {
+                None
+            } else if matches!(self.peek_kind(), TokenKind::RBracket) {
+                return Err(no_step(self));
+            } else {
+                Some(self.parse_expr()?)
+            };
+            self.skip_newlines();
+            if !self.eat(&TokenKind::Colon) {
+                return Err(no_step(self));
+            }
+            end
+        };
+        self.skip_newlines();
+        if matches!(self.peek_kind(), TokenKind::RBracket) {
+            return Err(no_step(self));
+        }
+        let step = self.parse_expr()?;
+        self.skip_newlines();
+        let rb = self.expect(&TokenKind::RBracket, "`]`")?;
+        let span = merge_spans(&receiver.span, &rb.span);
+        Ok(Expr {
+            kind: ExprKind::StepSlice {
+                receiver: Box::new(receiver),
+                start: start.map(Box::new),
+                end: end.map(Box::new),
+                step: Box::new(step),
+            },
+            span,
+        })
     }
 
     /// Parse the contents of an argument list (after `(`) and consume
@@ -2200,13 +2250,22 @@ fn split_interpolation(
 /// that cannot collide with real source spans. Parse errors are
 /// re-anchored to the literal's span so the diagnostic points the reader
 /// at the offending string.
-/// A `${value:spec}` format spec: `[[fill]align][0][width][.precision][type]`.
+/// A `${value:spec}` format spec, Python's
+/// `[[fill]align][sign][#][0][width][grouping][.precision][type]`. A spec
+/// that only sets fill, alignment, width and precision is `simple` and lowers
+/// to the prelude padding calls; any other goes to the value's `__format`.
 struct FormatSpec {
     fill: char,
     align: char,
     width: Option<i64>,
     precision: Option<i64>,
+    simple: bool,
+    raw: std::string::String,
 }
+
+/// The parts a format spec may have, for the error on one that does not parse.
+const SPEC_HELP: &str = "a spec is `[[fill]align][sign][#][0][width][,|_][.precision][type]`, \
+     with align one of `< > ^ =` and type one of `b c d e E f F g G n o s x X %`";
 
 /// Split a trailing format spec off an interpolation snippet. Only a suffix
 /// after the last `:` that is a whole valid spec counts, so a dict literal or
@@ -2217,11 +2276,15 @@ fn split_format_spec(snippet: &str) -> Option<(&str, FormatSpec)> {
     if value.trim().is_empty() || spec.is_empty() {
         return None;
     }
+    parse_format_spec(spec).map(|s| (value, s))
+}
+
+fn parse_format_spec(spec: &str) -> Option<FormatSpec> {
     let chars: Vec<char> = spec.chars().collect();
     let mut i = 0;
     let mut fill = ' ';
     let mut align = None;
-    let is_align = |c: char| matches!(c, '<' | '>' | '^');
+    let is_align = |c: char| matches!(c, '<' | '>' | '^' | '=');
     if chars.len() >= 2 && is_align(chars[1]) {
         fill = chars[0];
         align = Some(chars[1]);
@@ -2230,9 +2293,20 @@ fn split_format_spec(snippet: &str) -> Option<(&str, FormatSpec)> {
         align = Some(chars[0]);
         i = 1;
     }
-    if align.is_none() && chars.get(i) == Some(&'0') {
-        fill = '0';
-        align = Some('>');
+    let mut simple = align != Some('=');
+    if chars.get(i).is_some_and(|c| matches!(c, '+' | '-' | ' ')) {
+        simple = false;
+        i += 1;
+    }
+    if chars.get(i) == Some(&'#') {
+        simple = false;
+        i += 1;
+    }
+    if chars.get(i) == Some(&'0') {
+        if align.is_none() {
+            fill = '0';
+            align = Some('>');
+        }
         i += 1;
     }
     let digits = |i: &mut usize| {
@@ -2243,33 +2317,45 @@ fn split_format_spec(snippet: &str) -> Option<(&str, FormatSpec)> {
         (*i > start).then(|| {
             chars[start..*i]
                 .iter()
-                .collect::<String>()
+                .collect::<std::string::String>()
                 .parse::<i64>()
                 .ok()
         })?
     };
     let width = digits(&mut i);
+    if chars.get(i).is_some_and(|c| matches!(c, ',' | '_')) {
+        simple = false;
+        i += 1;
+    }
     let mut precision = None;
     if chars.get(i) == Some(&'.') {
         i += 1;
         precision = Some(digits(&mut i)?);
     }
-    if chars.get(i).is_some_and(|c| matches!(c, 'f' | 'd' | 's')) {
+    if let Some(&t) = chars.get(i) {
+        if !"bcdeEfFgGnosxX%".contains(t) {
+            return None;
+        }
+        if !matches!(t, 'f' | 'd' | 's') {
+            simple = false;
+        }
         i += 1;
     }
-    if i != chars.len() || (width.is_none() && precision.is_none()) {
+    if i != chars.len() {
+        return None;
+    }
+    if simple && width.is_none() && precision.is_none() {
         return None;
     }
     let align = align.unwrap_or(if precision.is_some() { '>' } else { '<' });
-    Some((
-        value,
-        FormatSpec {
-            fill,
-            align,
-            width,
-            precision,
-        },
-    ))
+    Some(FormatSpec {
+        fill,
+        align,
+        width,
+        precision,
+        simple,
+        raw: spec.to_string(),
+    })
 }
 
 /// Wrap `value` in the prelude formatting calls `spec` asks for.
@@ -2290,6 +2376,19 @@ fn apply_format_spec(value: Expr, spec: &FormatSpec) -> Expr {
     };
     let lit = |kind: ExprKind, e: &Expr| Expr { kind, span: at(e) };
     let mut out = value;
+    if !spec.simple {
+        let raw = lit(ExprKind::Str(spec.raw.clone()), &out);
+        let span = at(&out);
+        return Expr {
+            kind: ExprKind::MethodCall {
+                receiver: Box::new(out),
+                name: "__format".into(),
+                generics: Vec::new(),
+                args: vec![raw],
+            },
+            span,
+        };
+    }
     if let Some(p) = spec.precision {
         let places = lit(ExprKind::Int(p), &out);
         let span = at(&out);
@@ -2316,6 +2415,83 @@ fn apply_format_spec(value: Expr, spec: &FormatSpec) -> Expr {
     out
 }
 
+/// `${x:spec}`, `${x!r}`, and `${x=}` (which writes `x=` before the value),
+/// in Python's order `${x=!r:spec}`. None when the snippet has none of them
+/// or its value does not parse that way.
+fn decorated_snippet(
+    snippet: &str,
+    span: &Span,
+    frag_index: usize,
+    origin: usize,
+    macros: &crate::macros::MacroTable,
+) -> Option<(Expr, crate::macros::DefSites)> {
+    let (mut body, spec) = match split_format_spec(snippet) {
+        Some((v, s)) => (v, Some(s)),
+        None => (snippet, None),
+    };
+    let mut conv = None;
+    let t = body.trim_end();
+    for c in ["!r", "!s"] {
+        if let Some(rest) = t.strip_suffix(c) {
+            if !rest.trim().is_empty() {
+                conv = Some(c);
+                body = rest;
+            }
+        }
+    }
+    let mut echo = None;
+    let t = body.trim_end();
+    if let Some(rest) = t.strip_suffix('=') {
+        if !rest.ends_with(['=', '!', '<', '>']) && !rest.trim().is_empty() {
+            echo = Some(body.to_string());
+            body = rest;
+        }
+    }
+    if spec.is_none() && conv.is_none() && echo.is_none() {
+        return None;
+    }
+    let (mut value, sites) =
+        parse_interpolation_snippet(body, span, frag_index, origin, macros).ok()?;
+    let at = |e: &Expr| e.span.in_copy(crate::span::next_copy_id());
+    let method = |recv: Expr, name: &str| {
+        let span = at(&recv);
+        Expr {
+            kind: ExprKind::MethodCall {
+                receiver: Box::new(recv),
+                name: name.into(),
+                generics: Vec::new(),
+                args: Vec::new(),
+            },
+            span,
+        }
+    };
+    match conv {
+        Some("!r") => value = method(value, "repr"),
+        Some(_) => value = method(value, "to_string"),
+        None if echo.is_some() && spec.is_none() => value = method(value, "repr"),
+        None => {}
+    }
+    if let Some(spec) = &spec {
+        value = apply_format_spec(value, spec);
+    }
+    if let Some(text) = echo {
+        let label = Expr {
+            kind: ExprKind::Str(text),
+            span: at(&value),
+        };
+        let span = at(&value);
+        value = Expr {
+            kind: ExprKind::Binary {
+                op: BinaryOp::Add,
+                lhs: Box::new(label),
+                rhs: Box::new(value),
+            },
+            span,
+        };
+    }
+    Some((value, sites))
+}
+
 fn parse_interpolation_snippet(
     snippet: &str,
     span: &Span,
@@ -2323,12 +2499,8 @@ fn parse_interpolation_snippet(
     origin: usize,
     macros: &crate::macros::MacroTable,
 ) -> ParseResult<(Expr, crate::macros::DefSites)> {
-    if let Some((value, spec)) = split_format_spec(snippet) {
-        if let Ok((expr, sites)) =
-            parse_interpolation_snippet(value, span, frag_index, origin, macros)
-        {
-            return Ok((apply_format_spec(expr, &spec), sites));
-        }
+    if let Some(r) = decorated_snippet(snippet, span, frag_index, origin, macros) {
+        return Ok(r);
     }
     let synthetic = std::path::PathBuf::from(format!(
         "{}<interp:{}:{}>",
@@ -2352,13 +2524,9 @@ fn parse_interpolation_snippet(
     if !parser.is_at_end() {
         let snippet = snippet.trim();
         let msg = match parser.peek_kind() {
-            TokenKind::Colon => format!(
-                "`${{{snippet}}}` uses a format spec Raven does not support; \
-                 specs set fill, alignment, width and precision, as in `${{x:>8}}` or `${{x:.2}}`"
-            ),
-            TokenKind::Eq if matches!(parser.peek_kind_at(1), TokenKind::Eof) => {
-                let name = snippet.trim_end_matches('=').trim();
-                format!("`${{{snippet}}}` is Python's debug form; write `{name}=${{{name}}}`")
+            TokenKind::Colon => {
+                let spec = snippet.rsplit(':').next().unwrap_or("");
+                format!("`{spec}` in `${{{snippet}}}` is not a format spec; {SPEC_HELP}")
             }
             _ => format!("`${{{snippet}}}` interpolation must contain a single expression"),
         };

@@ -26,6 +26,8 @@ has the full rules.
 | `lambda x: x + 1` | `x => x + 1` | Block bodies: `(x: int) => { return x + 1 }`. |
 | `f(x, key=1)` | `f(x, key: 1)` | Named arguments use `:`. Defaults work as in Python. |
 | `xs[1:3]` | `xs[1..3]` | Ranges are `a..b` (exclusive) and `a..=b`; `range(n)` also works. |
+| `xs[::-1]`, `s[::2]`, `xs[1:3] = ys` | `xs[::-1]`, `s[::2]`, `xs[1..3] = ys` | Stepped slices keep Python's colons. |
+| `f"{n:,} {x=} {s!r}"` | `"${n:,} ${x=} ${s!r}"` | The whole format mini-language works. |
 | `for i, x in enumerate(xs):` | `for i, x in xs.enumerate() {` | Comprehensions are the same: `[x * 2 for x in xs if x > 0]`. |
 | `a, b = b, a`, `first, *rest = xs` | the same | Use `let a, b = ...` or `var` for new names. `x = y = 0` chains. |
 | `for ... else`, `while ... else` | the same | `pass` and the walrus `(n := f())` work too. |

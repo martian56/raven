@@ -23,6 +23,19 @@ extern "C" {
     fun raven_str_byte_to_char(s: str, byte: int) -> int
     fun raven_str_char_to_byte(s: str, i: int) -> int
     fun raven_str_reverse(s: str) -> str
+    fun raven_fmt_int(x: int, spec: str) -> str
+    fun raven_fmt_float(x: float, spec: str) -> str
+    fun raven_fmt_str(s: str, spec: str) -> str
+}
+
+// `"${n:,}"`, `"${n:#x}"`, `"${x:.3e}"`: Python's format spec, for a spec
+// that does more than pad.
+impl int {
+    fun __format(self, spec: str) -> str = raven_fmt_int(self, spec)
+}
+
+impl float {
+    fun __format(self, spec: str) -> str = raven_fmt_float(self, spec)
 }
 
 // `"${x:.2}"`: `x` with exactly `places` decimals.
@@ -60,6 +73,13 @@ fun __fmt_pad(s: str, width: int, align: str, fill: str) -> str {
 }
 
 impl str {
+    fun __format(self, spec: str) -> str = raven_fmt_str(self, spec)
+
+    // `s[a:b:k]`: the characters of a stepped slice.
+    fun __step_slice(self, start: int, end: int, step: int, has_start: bool, has_end: bool) -> str {
+        return self.iter().__step_slice(start, end, step, has_start, has_end).join("")
+    }
+
     // `len(s)`: the number of characters.
     fun len(self) -> int = raven_str_char_len(self)
 

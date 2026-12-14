@@ -224,7 +224,8 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
         | ExprKind::WhileLet { .. }
         | ExprKind::LoopElse { .. }
         | ExprKind::Walrus { .. }
-        | ExprKind::CompareChain { .. } => {
+        | ExprKind::CompareChain { .. }
+        | ExprKind::StepSlice { .. } => {
             unreachable!("surface syntax is desugared after parsing")
         }
         // A macro call should have been expanded before HIR lowering; reaching

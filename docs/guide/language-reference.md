@@ -202,9 +202,25 @@ print("Hello, ${name}! 2 + 2 = ${2 + 2}")
 print("${3.14159:.2} [${name:>8}] [${7:03}]") // 3.14 [   Raven] [007]
 ```
 
-A format spec after `:` takes an optional fill and alignment (`<`, `>`, `^`),
-a `0` for zero padding, a width, and a precision: `${x:.2}`, `${s:<10}`,
-`${n:*^9}`.
+A format spec after `:` follows Python's mini-language,
+`[[fill]align][sign][#][0][width][,|_][.precision][type]`: alignment is `<`,
+`>`, `^`, or `=` (pad after the sign), the sign is `+`, `-`, or a space, `#`
+adds `0x`/`0o`/`0b`, `,` and `_` group digits, and the type is one of
+`d x X o b c` for integers and `f F e E g G %` for numbers. A precision with
+no type gives that many decimals (`${x:.2}` is `3.14`). `${x!r}` formats the
+`repr` (strings in quotes) and `${x=}` writes the expression, `=`, and the
+value, as in Python. The spec is read at compile time, so a bad one is a
+compile error that lists these parts.
+
+```rust
+fun main() {
+    let n = 1234567
+    let x = 0.256
+    print("${n:,} ${255:#x} ${5:08b} ${x:.1%} ${x:.3e} ${n:+}")
+    // 1,234,567 0xff 00000101 25.6% 2.560e-01 +1234567
+    print("${x=} ${n=:_}") // x=0.256 n=1_234_567
+}
+```
 
 `+` joins strings, `+=` appends, and `"ab" * 3` repeats. As in Python,
 `len(s)`, `s[i]` and `s[1..4]` count characters (`"héllo"[1]` is `"é"`),
@@ -706,7 +722,12 @@ let empty_set: set[str] = set()
 ```
 
 `xs[-1]` is the last item (any negative index counts from the end, so
-`xs[-k]` and `xs[i][-1] = v` work too) and `xs[1..3]` a slice; `xs + ys` joins two lists
+`xs[-k]` and `xs[i][-1] = v` work too) and `xs[1..3]` a slice. Python's
+stepped slices work on lists and strings: `xs[::2]` takes every other item
+and `xs[::-1]` or `s[::-1]` reverses, with `xs[a:b:k]` and any part left out
+(a slice without a step is written `xs[a..b]`). `xs[a..b] = ys` replaces a
+range with `ys`, whose length may differ, so `xs[1..3] = []` deletes two
+items. `xs + ys` joins two lists
 and `[0] * n` repeats one. `d[k]` reads a dict (and panics on a missing key;
 `d.get(k)` returns an `Option`), and `d[k] = v` and `d[k] += 1` write it.
 `for k in d` visits a dict's keys, as in Python; `for k, v in d.items()`

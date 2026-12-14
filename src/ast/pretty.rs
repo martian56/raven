@@ -355,7 +355,8 @@ fn pretty_expr(buf: &mut String, expr: &Expr, depth: usize) {
         | ExprKind::WhileLet { .. }
         | ExprKind::LoopElse { .. }
         | ExprKind::Walrus { .. }
-        | ExprKind::CompareChain { .. } => writeln!(buf, "(sugar)").unwrap(),
+        | ExprKind::CompareChain { .. }
+        | ExprKind::StepSlice { .. } => writeln!(buf, "(sugar)").unwrap(),
         ExprKind::MacroCall(m) => writeln!(buf, "(macro-call {})", quote(&m.name)).unwrap(),
         ExprKind::NamedArg { name, value } => {
             writeln!(buf, "(named-arg {}", quote(name)).unwrap();
