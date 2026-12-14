@@ -1013,6 +1013,7 @@ fn generic_method_resolves_on_its_own_receiver_among_same_named_methods() {
         .filter(|n| n.ends_with("$get"))
         .collect();
     assert_eq!(callees, ["B_Bool$get", "C_Int$get"]);
+}
 
 #[test]
 fn backtrace_names_show_the_type_of_a_method() {

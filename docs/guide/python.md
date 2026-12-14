@@ -117,7 +117,7 @@ fun main() {
 Bugs that Python reports as `IndexError`, `KeyError` or `ZeroDivisionError`
 are panics in Raven: the program stops and prints the message with the line
 it came from. Use `d.get(k)` (an `Option`) instead of `d[k]` when a key may
-be missing. The Debugging page shows the output and how to
+be missing. The [debugging page](debugging.md) shows the output and how to
 get a backtrace.
 
 ## Concurrency: goroutines instead of threads
