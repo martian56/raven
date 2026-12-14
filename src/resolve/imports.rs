@@ -456,7 +456,8 @@ fn resolve_local_import(
             DeclKind::Impl(_)
             | DeclKind::Import(_)
             | DeclKind::Macro(_)
-            | DeclKind::MacroCall(_) => {}
+            | DeclKind::MacroCall(_)
+            | DeclKind::Stmt(_) => {}
         }
     }
 

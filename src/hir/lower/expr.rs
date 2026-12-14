@@ -83,7 +83,10 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
         return Ok(make_expr(HirExprKind::FnTrampoline, ty, span));
     }
     let kind = match &expr.kind {
-        ExprKind::IfLet { .. } | ExprKind::WhileLet { .. } => {
+        ExprKind::IfLet { .. }
+        | ExprKind::WhileLet { .. }
+        | ExprKind::LoopElse { .. }
+        | ExprKind::Walrus { .. } => {
             unreachable!("surface syntax is desugared after parsing")
         }
         // A macro call should have been expanded before HIR lowering; reaching

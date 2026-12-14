@@ -46,6 +46,9 @@ pub enum DeclKind {
     /// An item-position macro call such as `def_point!()`. Like `Macro`, only
     /// the formatter sees it; desugar rejects one that reaches the compiler.
     MacroCall(crate::ast::MacroCall),
+    /// A statement at the top level of a script; desugar gathers these into
+    /// an implicit `main`.
+    Stmt(crate::ast::Stmt),
 }
 
 /// A declarative macro definition, kept as raw tokens for the formatter to

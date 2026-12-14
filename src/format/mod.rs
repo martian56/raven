@@ -390,6 +390,10 @@ impl Printer<'_> {
     fn decl(&mut self, decl: &Decl) -> Option<String> {
         match &decl.kind {
             DeclKind::Macro(m) => self.macro_decl(m),
+            DeclKind::Stmt(s) => {
+                self.stmt(s);
+                None
+            }
             DeclKind::MacroCall(m) => {
                 let (open, close) = macro_delim_chars(m.delim);
                 let text = format!(
@@ -1079,6 +1083,17 @@ impl Printer<'_> {
                 let text = format!("{} {} {}", target, op, value);
                 self.emit_multiline(&text);
             }
+            StmtKind::ChainAssign { targets, value } => {
+                let mut text = String::new();
+                for t in targets {
+                    text.push_str(&self.render_expr_col(t, 0));
+                    text.push_str(" = ");
+                }
+                let value_col = self.indent * self.iw() + text.chars().count();
+                text.push_str(&self.expr_at(value, 0, value_col));
+                self.emit_multiline(&text);
+            }
+            StmtKind::Pass => self.line("pass"),
             StmtKind::Expr(e) => {
                 let text = match &e.kind {
                     ExprKind::If {
@@ -1561,6 +1576,15 @@ impl Printer<'_> {
                 let cond = self.expr_at(cond, base, col + "while ".len());
                 let body = self.render_block(body, base);
                 format!("while {} {}", cond, body)
+            }
+            ExprKind::LoopElse { looped, else_block } => {
+                let head = self.expr_at(looped, base, col);
+                let tail = self.render_block(else_block, base);
+                format!("{head} else {tail}")
+            }
+            ExprKind::Walrus { name, value } => {
+                let v = self.expr_at(value, base, col + name.len() + 5);
+                format!("({name} := {v})")
             }
             ExprKind::For {
                 pattern,

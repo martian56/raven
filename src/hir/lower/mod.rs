@@ -402,7 +402,7 @@ fn lower_decl(decl: &Decl, cx: &LowerCtx<'_>) -> Result<Option<HirItem>, RavenEr
         })),
         // Macros are expanded before the compiler parses; only the formatter
         // produces this node, so it lowers to nothing.
-        DeclKind::Macro(_) | DeclKind::MacroCall(_) => Ok(None),
+        DeclKind::Macro(_) | DeclKind::MacroCall(_) | DeclKind::Stmt(_) => Ok(None),
         DeclKind::Extern(ext) => {
             // Resolve each foreign signature's parameter and return types
             // so codegen can declare the symbol with its C ABI shape.

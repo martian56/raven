@@ -225,6 +225,14 @@ pub enum ExprKind {
     Loop(Block),
     /// `while cond { ... }`.
     While { cond: Box<Expr>, body: Block },
+    /// A `for` or `while` loop with an `else` block, which runs when the
+    /// loop ends without `break`; desugared after parsing.
+    LoopElse {
+        looped: Box<Expr>,
+        else_block: Block,
+    },
+    /// `(name := value)`; desugared after parsing.
+    Walrus { name: String, value: Box<Expr> },
     /// `for pat in iter { ... }`.
     For {
         pattern: Pattern,

@@ -111,7 +111,13 @@ impl Walker<'_> {
                         self.expr(e);
                     }
                 }
-                StmtKind::Continue => {}
+                StmtKind::Continue | StmtKind::Pass => {}
+                StmtKind::ChainAssign { targets, value } => {
+                    for t in targets {
+                        self.expr(t);
+                    }
+                    self.expr(value);
+                }
                 StmtKind::Defer(e) | StmtKind::Spawn(e) | StmtKind::Expr(e) => self.expr(e),
                 StmtKind::Assign { target, value, .. } => {
                     self.expr(target);
@@ -250,6 +256,11 @@ impl Walker<'_> {
                 self.expr(cond);
                 self.block(body);
             }
+            ExprKind::LoopElse { looped, else_block } => {
+                self.expr(looped);
+                self.block(else_block);
+            }
+            ExprKind::Walrus { value, .. } => self.expr(value),
             ExprKind::For { iter, body, .. } => {
                 self.expr(iter);
                 self.block(body);

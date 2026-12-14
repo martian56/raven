@@ -1094,6 +1094,26 @@ impl Parser {
                 span: merge_spans(&lparen.span, &rp.span),
             });
         }
+        if let TokenKind::Identifier(name) = self.peek_kind().clone() {
+            if matches!(self.peek_kind_at(1), TokenKind::Colon)
+                && matches!(self.peek_kind_at(2), TokenKind::Eq)
+            {
+                self.advance();
+                self.advance();
+                self.advance();
+                self.skip_newlines();
+                let value = self.parse_expr()?;
+                self.skip_newlines();
+                let rp = self.expect(&TokenKind::RParen, "`)`")?;
+                return Ok(Expr {
+                    kind: ExprKind::Walrus {
+                        name,
+                        value: Box::new(value),
+                    },
+                    span: merge_spans(&lparen.span, &rp.span),
+                });
+            }
+        }
         let first = self.parse_expr()?;
         self.skip_newlines();
         if matches!(self.peek_kind(), TokenKind::RParen) {
@@ -1761,10 +1781,32 @@ impl Parser {
         let cond = self.parse_expr_no_struct()?;
         let body = self.parse_block()?;
         let span = merge_spans(&w.span, &body.span);
-        Ok(Expr {
+        self.loop_else(Expr {
             kind: ExprKind::While {
                 cond: Box::new(cond),
                 body,
+            },
+            span,
+        })
+    }
+
+    /// An optional `else { }` after a `for` or `while` loop.
+    fn loop_else(&mut self, looped: Expr) -> ParseResult<Expr> {
+        let saved = self.checkpoint();
+        self.skip_newlines();
+        if !(matches!(self.peek_kind(), TokenKind::Else)
+            && matches!(self.peek_kind_at(1), TokenKind::LBrace))
+        {
+            self.rewind(saved);
+            return Ok(looped);
+        }
+        self.advance();
+        let else_block = self.parse_block()?;
+        let span = merge_spans(&looped.span, &else_block.span);
+        Ok(Expr {
+            kind: ExprKind::LoopElse {
+                looped: Box::new(looped),
+                else_block,
             },
             span,
         })
@@ -1816,7 +1858,7 @@ impl Parser {
         let iter = self.parse_expr_no_struct()?;
         let body = self.parse_block()?;
         let span = merge_spans(&f.span, &body.span);
-        Ok(Expr {
+        self.loop_else(Expr {
             kind: ExprKind::For {
                 pattern,
                 iter: Box::new(iter),

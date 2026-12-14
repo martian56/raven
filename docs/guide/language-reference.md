@@ -2,7 +2,8 @@
 
 Raven reads like Python with braces. Statements end at a newline (a `;` is
 allowed but rarely needed), blocks use `{ }`, and types are checked at
-compile time but mostly inferred. A program starts at `fun main()`.
+compile time but mostly inferred. A program starts at `fun main()`, or, in a
+script, at its first top-level statement (see [Scripts](#scripts)).
 Inside `( )` and `[ ]` a newline does not end the expression, so a long
 condition can break before its operator:
 
@@ -160,6 +161,28 @@ print(pair.0, pair.1)
 var a = 1
 var b = 2
 (a, b) = (b, a)
+```
+
+As in Python, the parentheses are optional when unpacking, assigning, or
+returning: `let q, r = divmod(17, 5)`, `a, b = b, a`, and `return a, b`.
+Swapping or permuting names this way builds no tuple. `*name` collects the
+rest of a list into a new list, and the list must hold at least as many
+items as the names around the star (otherwise the program panics with the
+counts):
+
+```rust
+fun main() {
+    var a = 1
+    var b = 2
+    a, b = b, a
+    let first, *rest = [1, 2, 3, 4]
+    let *init, last = [1, 2, 3, 4]
+    print(a, b, first, rest, init, last) // 2 1 1 [2, 3, 4] [1, 2, 3] 4
+    var x = 0
+    var y = 0
+    x = y = 5 // the value is computed once, then assigned left to right
+    print(x, y) // 5 5
+}
 ```
 
 Tuples compare, hash, order, and print by their items, so they work as dict
@@ -338,9 +361,10 @@ let label = "big" if n > 100 else "small"
 ```
 
 `elif` is accepted for `else if`, and `for i, x in ...` for
-`for (i, x) in ...`; `raven fmt` writes the long forms. Python spellings Raven
-does not take (`True`, `f"..."`, `xs[a:b]`, `let a, b = ...`) are errors that
-name the Raven form.
+`for (i, x) in ...`; `raven fmt` writes the long forms, and also writes
+`let a, b = ...` as `let (a, b) = ...` and `let a, *rest = ...` as
+`let [a, *rest] = ...`. Python spellings Raven does not take (`True`,
+`f"..."`, `xs[a:b]`) are errors that name the Raven form.
 
 Loops:
 
@@ -363,6 +387,53 @@ let first = loop {
 
 `for` iterates lists, ranges, and anything with an `iter()`. `loop` yields
 the value its `break` carries.
+
+A `for` or `while` loop can take an `else` block, which runs when the loop
+ends without `break`. This is the usual way to write a search:
+
+```rust
+fun report(xs: list[int], target: int) {
+    for x in xs {
+        if x == target {
+            print("found")
+            break
+        }
+    } else {
+        print("not found")
+    }
+}
+
+fun main() {
+    report([1, 2, 3], 2) // found
+    report([1, 2, 3], 9) // not found
+}
+```
+
+`pass` is a statement that does nothing, for a body you have not written
+yet; `{}` works too.
+
+The walrus `(name := value)` binds `name` and yields the value. It works in
+the condition of `if`, `elif`, and `while`, and in the expression a statement
+starts with. The name stays in scope after an `if`; in a `while` condition it
+is bound afresh on each pass and is visible in the body. The parentheses are
+required. The value is computed where the walrus stands, so a walrus to the
+right of a call, or on the right of `and`/`or`, is a compile error; bind the
+value with `let` first there.
+
+```rust
+fun main() {
+    let xs = [4, 8, 15]
+    if (n := len(xs)) > 2 {
+        print("${n} items")
+    }
+    let words = ["a", "bb", ""]
+    var i = 0
+    while (w := words[i]) != "" {
+        print(w)
+        i += 1
+    }
+}
+```
 
 `if let`, `while let`, and `let ... else` test a value against a pattern:
 
@@ -387,6 +458,29 @@ let port = match text.parse_int() {
 
 The `else` block of a `let ... else` must leave (`return`, `break`,
 `continue`, or `panic`).
+
+## Scripts
+
+The file you run or build may hold statements at the top level instead of a
+`fun main()`. They run in order, as in Python, and functions and classes can
+sit between them. Top-level `let` and `var` stay module variables, so the
+functions see them too.
+
+```rust
+from std.math import sqrt
+
+let xs = [3.0, 4.0]
+print(sqrt(xs[0] * xs[0] + xs[1] * xs[1]))
+
+fun double(v: float) -> float = v * 2.0
+
+print(double(xs[1]))
+```
+
+A file with both top-level statements and a `fun main` is an error, and so
+is an imported module with top-level statements: code that should not run
+on import lives in a function, which stands in for Python's
+`if __name__ == "__main__":`.
 
 ## assert
 

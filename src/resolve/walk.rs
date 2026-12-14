@@ -103,7 +103,7 @@ fn walk_decl(
         DeclKind::Import(_) => {
             // Already resolved by the imports pass.
         }
-        DeclKind::Macro(_) | DeclKind::MacroCall(_) => {
+        DeclKind::Macro(_) | DeclKind::MacroCall(_) | DeclKind::Stmt(_) => {
             // Macros are expanded before the compiler parses; only the
             // formatter produces this node, so resolution has nothing to do.
         }
@@ -286,7 +286,11 @@ fn walk_stmt(
     map: &mut ResolutionMap,
 ) -> Result<(), RavenError> {
     match &stmt.kind {
-        StmtKind::LetElse { .. } | StmtKind::LetTuple { .. } | StmtKind::Assert { .. } => {
+        StmtKind::LetElse { .. }
+        | StmtKind::LetTuple { .. }
+        | StmtKind::Assert { .. }
+        | StmtKind::ChainAssign { .. }
+        | StmtKind::Pass => {
             unreachable!("surface syntax is desugared after parsing")
         }
         StmtKind::Let {
@@ -572,6 +576,7 @@ fn walk_expr_inner(
             walk_expr(cond, scope, map)?;
             walk_block(body, scope, map)?;
         }
+        ExprKind::LoopElse { .. } | ExprKind::Walrus { .. } => {}
         ExprKind::For {
             pattern,
             iter,

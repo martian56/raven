@@ -14,6 +14,7 @@ use crate::span::Span;
 use super::merge_spans;
 
 pub fn desugar(file: &mut File) -> Result<(), RavenError> {
+    super::flow::script_main(file)?;
     let mut items = Vec::with_capacity(file.items.len());
     for mut decl in std::mem::take(&mut file.items) {
         if let DeclKind::MacroCall(m) = &decl.kind {
@@ -38,6 +39,7 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     for decl in &mut items {
         visit::walk_decl(decl, &mut lower_spawn_expr, &mut lower_spawn_calls);
     }
+    super::flow::lower_loops_and_walrus(&mut items)?;
     let mut error = None;
     let mut uses_builtins = false;
     // The stdlib's own and generated sources never use the Python method
@@ -58,6 +60,7 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
                 uses_builtins |= needs_builtins_module(e);
             },
             &mut |b: &mut Block| {
+                super::flow::chain_assign_and_pass(b);
                 if error.is_none() {
                     if let Err(e) = lower_let_tuple(b).and_then(|_| lower_let_else(b)) {
                         error = Some(e);
@@ -819,10 +822,52 @@ fn lower_let_tuple(b: &mut Block) -> Result<(), RavenError> {
                 let ExprKind::Call { args, .. } = target.into_kind() else {
                     unreachable!()
                 };
+                let at = |s: &Span| s.in_copy(crate::span::next_copy_id());
+                // `a, b = b, a`: each value goes to a local first, so no tuple
+                // is built.
+                if matches!(&value.kind, ExprKind::Call { callee, args: vals }
+                    if vals.len() == args.len()
+                        && matches!(&callee.kind, ExprKind::Ident { name, .. }
+                            if *name == format!("Tuple{}", args.len())))
+                {
+                    let ExprKind::Call { args: vals, .. } = value.into_kind() else {
+                        unreachable!()
+                    };
+                    let id = crate::span::next_copy_id();
+                    let mut assigns = Vec::new();
+                    for (i, (target, v)) in args.into_iter().zip(vals).enumerate() {
+                        let tmp = format!("__swap${id}_{i}");
+                        out.push(Stmt {
+                            kind: StmtKind::Let {
+                                name: tmp.clone(),
+                                ty: None,
+                                init: Some(v),
+                                mutable: false,
+                            },
+                            span: at(&target.span),
+                        });
+                        let read = Expr {
+                            kind: ExprKind::Ident {
+                                name: tmp,
+                                generics: Vec::new(),
+                            },
+                            span: at(&target.span),
+                        };
+                        assigns.push(Stmt {
+                            span: at(&target.span),
+                            kind: StmtKind::Assign {
+                                target,
+                                op: crate::ast::AssignOp::Assign,
+                                value: read,
+                            },
+                        });
+                    }
+                    out.append(&mut assigns);
+                    continue;
+                }
                 // `(a, b) = (b, a)`: evaluate the right side once, then assign
                 // each part.
                 let tmp = format!("__swap${}", crate::span::next_copy_id());
-                let at = |s: &Span| s.in_copy(crate::span::next_copy_id());
                 out.push(Stmt {
                     kind: StmtKind::Let {
                         name: tmp.clone(),
@@ -869,7 +914,11 @@ fn lower_let_tuple(b: &mut Block) -> Result<(), RavenError> {
                         bad,
                     ));
                 }
-                destructure(&pattern, init, mutable, &mut out);
+                if matches!(pattern.kind, PatternKind::List { .. }) {
+                    super::flow::destructure_list(&pattern, init, mutable, &mut out, destructure);
+                } else {
+                    destructure(&pattern, init, mutable, &mut out);
+                }
             }
             _ => out.push(stmt),
         }
@@ -885,6 +934,15 @@ fn refutable_part(p: &Pattern) -> Option<Span> {
             name: None,
             elements,
         } => elements.iter().find_map(refutable_part),
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => prefix
+            .iter()
+            .chain(rest.iter().map(|r| &**r))
+            .chain(suffix)
+            .find_map(refutable_part),
         _ => Some(p.span.clone()),
     }
 }
