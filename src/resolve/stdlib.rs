@@ -79,6 +79,9 @@ pub const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("test", include_str!("../../stdlib/std/test.rv")),
     ("sync", include_str!("../../stdlib/std/sync.rv")),
     ("tls", include_str!("../../stdlib/std/tls.rv")),
+    ("csv", include_str!("../../stdlib/std/csv.rv")),
+    ("toml", include_str!("../../stdlib/std/toml.rv")),
+    ("ini", include_str!("../../stdlib/std/ini.rv")),
 ];
 
 /// The prelude module that is implicitly imported into every program.
@@ -421,6 +424,11 @@ pub fn expand_with_stdlib_ctx(
         // part is normally empty, but the same code path serves both.
         let mut rename = import_rename_map(&module_file, &bundled_path, &mut loader);
         for name in top_level_fn_names(&module_file) {
+            rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
+        }
+        // Globals are namespaced too, so a module's public constant cannot
+        // clash with a user's name.
+        for name in top_level_global_names(&module_file) {
             rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
         }
         rename.extend(shadowed.iter().map(|(k, v)| (k.clone(), v.clone())));

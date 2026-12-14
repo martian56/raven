@@ -1,0 +1,768 @@
+// std.toml: TOML 1.0 parsing into the `JsonValue` tree, decoding into
+// classes through `FromJson`, and writing back to TOML. Dates and times
+// are kept as strings. See docs/guide/stdlib/toml.md.
+
+from std.json import JsonValue, FromJson, from_json_value
+
+extern "C" {
+    fun raven_str_from_code_point(n: int) -> str
+    fun raven_str_to_float(s: str) -> float
+}
+
+class _Parser {
+    text: str
+    n: int
+    i: int = 0
+    line: int = 1
+
+    fun peek(self) -> int = __str_byte_at(self.text, self.i) if self.i < self.n else -1
+
+    fun at(self, k: int) -> int = __str_byte_at(self.text, self.i + k) if self.i + k < self.n else -1
+
+    fun fail(self, msg: str) -> Error = Error(kind: "toml", message: "line ${self.line}: ${msg}")
+
+    fun skip_ws(self) {
+        while self.peek() == 32 or self.peek() == 9 {
+            self.i += 1
+        }
+    }
+
+    fun skip_comment(self) {
+        if self.peek() == 35 {
+            while self.i < self.n and self.peek() != 10 {
+                self.i += 1
+            }
+        }
+    }
+
+    // Spaces, newlines, and comments, as allowed inside an array.
+    fun skip_blank(self) {
+        while true {
+            self.skip_ws()
+            self.skip_comment()
+            if self.peek() == 10 {
+                self.line += 1
+                self.i += 1
+            } else if self.peek() == 13 and self.at(1) == 10 {
+                self.line += 1
+                self.i += 2
+            } else {
+                return
+            }
+        }
+    }
+
+    fun end_line(self) -> Result[bool, Error] {
+        self.skip_ws()
+        self.skip_comment()
+        let c = self.peek()
+        if c == -1 {
+            return Ok(true)
+        }
+        if c == 10 {
+            self.i += 1
+            self.line += 1
+            return Ok(true)
+        }
+        if c == 13 and self.at(1) == 10 {
+            self.i += 2
+            self.line += 1
+            return Ok(true)
+        }
+        return Err(self.fail("expected the end of the line, found ${repr(__str_from_byte(c))}"))
+    }
+}
+
+fun _is_bare(c: int) -> bool = (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95 or c == 45
+
+fun _key(p: _Parser) -> Result[list[str], Error] {
+    var parts: list[str] = []
+    while true {
+        p.skip_ws()
+        let c = p.peek()
+        if c == 34 {
+            parts.push(_basic_string(p)?)
+        } else if c == 39 {
+            parts.push(_literal_string(p)?)
+        } else {
+            let start = p.i
+            while _is_bare(p.peek()) {
+                p.i += 1
+            }
+            if p.i == start {
+                return Err(p.fail("expected a key"))
+            }
+            parts.push(__str_substring(p.text, start, p.i))
+        }
+        p.skip_ws()
+        if p.peek() != 46 {
+            return Ok(parts)
+        }
+        p.i += 1
+    }
+    return Ok(parts)
+}
+
+fun _hex_value(s: str) -> Option[int] {
+    var v = 0
+    for k in range(__str_len(s)) {
+        let c = __str_byte_at(s, k)
+        if c >= 48 and c <= 57 {
+            v = v * 16 + c - 48
+        } else if c >= 97 and c <= 102 {
+            v = v * 16 + c - 87
+        } else if c >= 65 and c <= 70 {
+            v = v * 16 + c - 55
+        } else {
+            return None
+        }
+    }
+    return Some(v)
+}
+
+fun _escape(p: _Parser) -> Result[str, Error] {
+    let c = p.peek()
+    p.i += 1
+    match c {
+        case 98 {
+            return Ok("\u{8}")
+        }
+        case 116 {
+            return Ok("\t")
+        }
+        case 110 {
+            return Ok("\n")
+        }
+        case 102 {
+            return Ok("\u{c}")
+        }
+        case 114 {
+            return Ok("\r")
+        }
+        case 101 {
+            return Ok("\u{1b}")
+        }
+        case 34 {
+            return Ok("\"")
+        }
+        case 92 {
+            return Ok("\\")
+        }
+        case 117 | 85 {
+            let width = 4 if c == 117 else 8
+            if p.i + width > p.n {
+                return Err(p.fail("truncated unicode escape"))
+            }
+            let code = _hex_value(__str_substring(p.text, p.i, p.i + width)).ok_or(
+                p.fail("bad unicode escape"),
+            )?
+            p.i += width
+            return Ok(raven_str_from_code_point(code))
+        }
+        case _ {
+            return Err(p.fail("unknown escape in string"))
+        }
+    }
+}
+
+fun _basic_string(p: _Parser) -> Result[str, Error] {
+    p.i += 1
+    var out = ""
+    var seg = p.i
+    while p.i < p.n {
+        let c = p.peek()
+        if c == 34 {
+            out += __str_substring(p.text, seg, p.i)
+            p.i += 1
+            return Ok(out)
+        }
+        if c == 92 {
+            out += __str_substring(p.text, seg, p.i)
+            p.i += 1
+            out += _escape(p)?
+            seg = p.i
+            continue
+        }
+        if c == 10 {
+            break
+        }
+        p.i += 1
+    }
+    return Err(p.fail("unterminated string"))
+}
+
+fun _literal_string(p: _Parser) -> Result[str, Error] {
+    p.i += 1
+    let start = p.i
+    while p.i < p.n {
+        let c = p.peek()
+        if c == 39 {
+            p.i += 1
+            return Ok(__str_substring(p.text, start, p.i - 1))
+        }
+        if c == 10 {
+            break
+        }
+        p.i += 1
+    }
+    return Err(p.fail("unterminated string"))
+}
+
+fun _skip_first_newline(p: _Parser) {
+    if p.peek() == 10 {
+        p.i += 1
+        p.line += 1
+    } else if p.peek() == 13 and p.at(1) == 10 {
+        p.i += 2
+        p.line += 1
+    }
+}
+
+// Up to two quotes right before the closing triple belong to the string.
+fun _close_extra(p: _Parser, q: int) -> int {
+    var extra = 0
+    while extra < 2 and p.at(3 + extra) == q {
+        extra += 1
+    }
+    return extra
+}
+
+fun _ml_basic_string(p: _Parser) -> Result[str, Error] {
+    p.i += 3
+    _skip_first_newline(p)
+    var out = ""
+    var seg = p.i
+    while p.i < p.n {
+        let c = p.peek()
+        if c == 34 and p.at(1) == 34 and p.at(2) == 34 {
+            let extra = _close_extra(p, 34)
+            out += __str_substring(p.text, seg, p.i + extra)
+            p.i += 3 + extra
+            return Ok(out)
+        }
+        if c == 92 {
+            out += __str_substring(p.text, seg, p.i)
+            p.i += 1
+            var j = p.i
+            while j < p.n and (__str_byte_at(p.text, j) == 32 or __str_byte_at(p.text, j) == 9) {
+                j += 1
+            }
+            if j < p.n and (__str_byte_at(p.text, j) == 10 or __str_byte_at(p.text, j) == 13) {
+                p.i = j
+                p.skip_blank()
+            } else {
+                out += _escape(p)?
+            }
+            seg = p.i
+            continue
+        }
+        if c == 10 {
+            p.line += 1
+        }
+        p.i += 1
+    }
+    return Err(p.fail("unterminated multi-line string"))
+}
+
+fun _ml_literal_string(p: _Parser) -> Result[str, Error] {
+    p.i += 3
+    _skip_first_newline(p)
+    let start = p.i
+    while p.i < p.n {
+        let c = p.peek()
+        if c == 39 and p.at(1) == 39 and p.at(2) == 39 {
+            let extra = _close_extra(p, 39)
+            let s = __str_substring(p.text, start, p.i + extra)
+            p.i += 3 + extra
+            return Ok(s)
+        }
+        if c == 10 {
+            p.line += 1
+        }
+        p.i += 1
+    }
+    return Err(p.fail("unterminated multi-line string"))
+}
+
+fun _is_digit(c: int) -> bool = c >= 48 and c <= 57
+
+// A date such as 1979-05-27 or a time such as 07:32:00.
+fun _looks_like_datetime(s: str) -> bool {
+    let n = __str_len(s)
+    if n >= 10 and __str_byte_at(s, 4) == 45 and __str_byte_at(s, 7) == 45 and _is_digit(
+        __str_byte_at(s, 0),
+    ) {
+        return true
+    }
+    return n >= 5 and __str_byte_at(s, 2) == 58 and _is_digit(__str_byte_at(s, 0))
+}
+
+fun _digits_without_underscores(p: _Parser, s: str) -> Result[str, Error] {
+    if not s.contains("_") {
+        return Ok(s)
+    }
+    let n = __str_len(s)
+    for k in range(n) {
+        if __str_byte_at(s, k) == 95 {
+            let ok = k > 0 and k + 1 < n and _is_alnum(__str_byte_at(s, k - 1)) and _is_alnum(
+                __str_byte_at(s, k + 1),
+            )
+            if not ok {
+                return Err(p.fail("misplaced underscore in number ${repr(s)}"))
+            }
+        }
+    }
+    return Ok(s.replace("_", ""))
+}
+
+fun _is_alnum(c: int) -> bool = _is_digit(c) or (c >= 97 and c <= 102) or (c >= 65 and c <= 70)
+
+fun _radix_int(p: _Parser, digits: str, base: int, raw: str) -> Result[JsonValue, Error] {
+    if digits == "" {
+        return Err(p.fail("invalid number ${repr(raw)}"))
+    }
+    var v = 0
+    for k in range(__str_len(digits)) {
+        let c = __str_byte_at(digits, k)
+        let d = if _is_digit(c) {
+            c - 48
+        } else if c >= 97 and c <= 102 {
+            c - 87
+        } else if c >= 65 and c <= 70 {
+            c - 55
+        } else {
+            99
+        }
+        if d >= base {
+            return Err(p.fail("invalid number ${repr(raw)}"))
+        }
+        v = v * base + d
+    }
+    return Ok(JsonValue.Int(v))
+}
+
+fun _unsigned(s: str) -> str = s[1..len(s)] if s.startswith("+") or s.startswith("-") else s
+
+fun _scalar(p: _Parser) -> Result[JsonValue, Error] {
+    let start = p.i
+    while p.i < p.n {
+        let c = p.peek()
+        if c == 32 or c == 9 or c == 44 or c == 93 or c == 125 or c == 35 or c == 10 or c == 13 {
+            break
+        }
+        p.i += 1
+    }
+    // A date and time may be separated by a space.
+    if p.peek() == 32 and _is_digit(p.at(1)) and _is_digit(p.at(2)) and p.at(3) == 58 {
+        let date = __str_substring(p.text, start, p.i)
+        if __str_len(date) == 10 and _looks_like_datetime(date) {
+            p.i += 1
+            while p.i < p.n {
+                let c = p.peek()
+                if c == 32 or c == 9 or c == 44 or c == 93 or c == 125 or c == 35 or c == 10 or c == 13 {
+                    break
+                }
+                p.i += 1
+            }
+        }
+    }
+    let raw = __str_substring(p.text, start, p.i)
+    if raw == "" {
+        return Err(p.fail("expected a value"))
+    }
+    if raw == "true" {
+        return Ok(JsonValue.Bool(true))
+    }
+    if raw == "false" {
+        return Ok(JsonValue.Bool(false))
+    }
+    let bare = _unsigned(raw)
+    if bare == "inf" or bare == "nan" {
+        return Ok(JsonValue.Number(raven_str_to_float(raw)))
+    }
+    if _looks_like_datetime(raw) {
+        return Ok(JsonValue.Str(raw))
+    }
+    if raw.startswith("0x") {
+        return _radix_int(p, _digits_without_underscores(p, raw[2..len(raw)])?, 16, raw)
+    }
+    if raw.startswith("0o") {
+        return _radix_int(p, _digits_without_underscores(p, raw[2..len(raw)])?, 8, raw)
+    }
+    if raw.startswith("0b") {
+        return _radix_int(p, _digits_without_underscores(p, raw[2..len(raw)])?, 2, raw)
+    }
+    let s = _digits_without_underscores(p, raw)?
+    let unsigned = _unsigned(s)
+    if __str_len(unsigned) > 1 and __str_byte_at(unsigned, 0) == 48 and _is_digit(
+        __str_byte_at(unsigned, 1),
+    ) {
+        return Err(p.fail("leading zeros are not allowed in ${repr(raw)}"))
+    }
+    if s.contains(".") or s.contains("e") or s.contains("E") {
+        if let Some(f) = s.parse_float() {
+            return Ok(JsonValue.Number(f))
+        }
+    } else if let Some(n) = s.parse_int() {
+        return Ok(JsonValue.Int(n))
+    }
+    return Err(p.fail("invalid value ${repr(raw)}"))
+}
+
+fun _value(p: _Parser) -> Result[JsonValue, Error] {
+    let c = p.peek()
+    if c == 34 {
+        if p.at(1) == 34 and p.at(2) == 34 {
+            return Ok(JsonValue.Str(_ml_basic_string(p)?))
+        }
+        return Ok(JsonValue.Str(_basic_string(p)?))
+    }
+    if c == 39 {
+        if p.at(1) == 39 and p.at(2) == 39 {
+            return Ok(JsonValue.Str(_ml_literal_string(p)?))
+        }
+        return Ok(JsonValue.Str(_literal_string(p)?))
+    }
+    if c == 91 {
+        p.i += 1
+        var items: list[JsonValue] = []
+        while true {
+            p.skip_blank()
+            if p.peek() == 93 {
+                p.i += 1
+                return Ok(JsonValue.Array(items))
+            }
+            items.push(_value(p)?)
+            p.skip_blank()
+            if p.peek() == 44 {
+                p.i += 1
+            } else if p.peek() != 93 {
+                return Err(p.fail("expected `,` or `]` in array"))
+            }
+        }
+    }
+    if c == 123 {
+        p.i += 1
+        let table: dict[str, JsonValue] = {}
+        p.skip_ws()
+        if p.peek() == 125 {
+            p.i += 1
+            return Ok(JsonValue.Object(table))
+        }
+        while true {
+            let key = _key(p)?
+            if p.peek() != 61 {
+                return Err(p.fail("expected `=` after a key"))
+            }
+            p.i += 1
+            p.skip_ws()
+            _insert(p, table, key, _value(p)?)?
+            p.skip_ws()
+            if p.peek() == 125 {
+                p.i += 1
+                return Ok(JsonValue.Object(table))
+            }
+            if p.peek() != 44 {
+                return Err(p.fail("expected `,` or `}` in inline table"))
+            }
+            p.i += 1
+        }
+    }
+    return _scalar(p)
+}
+
+// The table at `path` under `root`, created when missing. A path through an
+// array of tables continues in its last table.
+fun _table(
+    p: _Parser,
+    root: dict[str, JsonValue],
+    path: list[str],
+) -> Result[dict[str, JsonValue], Error] {
+    var t = root
+    for k in path {
+        match t.get(k) {
+            case None {
+                let fresh: dict[str, JsonValue] = {}
+                t[k] = JsonValue.Object(fresh)
+                t = fresh
+            }
+            case Some(Object(m)) {
+                t = m
+            }
+            case Some(Array(items)) {
+                if len(items) == 0 {
+                    return Err(p.fail("key ${repr(k)} is not a table"))
+                }
+                match items[-1] {
+                    case Object(m) {
+                        t = m
+                    }
+                    case _ {
+                        return Err(p.fail("key ${repr(k)} is not a table"))
+                    }
+                }
+            }
+            case Some(_) {
+                return Err(p.fail("key ${repr(k)} is already a value"))
+            }
+        }
+    }
+    return Ok(t)
+}
+
+fun _insert(
+    p: _Parser,
+    table: dict[str, JsonValue],
+    key: list[str],
+    value: JsonValue,
+) -> Result[bool, Error] {
+    let parent = _table(p, table, key[0..len(key) - 1])?
+    let last = key[-1]
+    if last in parent {
+        return Err(p.fail("duplicate key ${repr(".".join(key))}"))
+    }
+    parent[last] = value
+    return Ok(true)
+}
+
+// Parse a TOML document into a `JsonValue.Object`.
+fun parse(text: str) -> Result[JsonValue, Error] {
+    let p = _Parser(text, __str_len(text))
+    let root: dict[str, JsonValue] = {}
+    var current = root
+    let defined: set[str] = set()
+    while true {
+        p.skip_blank()
+        if p.i >= p.n {
+            break
+        }
+        if p.peek() == 91 {
+            let array = p.at(1) == 91
+            p.i += 2 if array else 1
+            let key = _key(p)?
+            if array {
+                if p.peek() != 93 or p.at(1) != 93 {
+                    return Err(p.fail("expected `]]`"))
+                }
+                p.i += 2
+                let parent = _table(p, root, key[0..len(key) - 1])?
+                let last = key[-1]
+                let fresh: dict[str, JsonValue] = {}
+                match parent.get(last) {
+                    case None {
+                        parent[last] = JsonValue.Array([JsonValue.Object(fresh)])
+                    }
+                    case Some(Array(items)) { items.push(JsonValue.Object(fresh)) }
+                    case Some(_) {
+                        return Err(p.fail("key ${repr(last)} is not an array of tables"))
+                    }
+                }
+                current = fresh
+            } else {
+                if p.peek() != 93 {
+                    return Err(p.fail("expected `]`"))
+                }
+                p.i += 1
+                let name = "\u{1f}".join(key)
+                if name in defined {
+                    return Err(p.fail("table [${".".join(key)}] is defined twice"))
+                }
+                defined.add(name)
+                current = _table(p, root, key)?
+            }
+        } else {
+            let key = _key(p)?
+            if p.peek() != 61 {
+                return Err(p.fail("expected `=` after a key"))
+            }
+            p.i += 1
+            p.skip_ws()
+            _insert(p, current, key, _value(p)?)?
+        }
+        p.end_line()?
+    }
+    return Ok(JsonValue.Object(root))
+}
+
+// Python's name for `parse`.
+fun loads(text: str) -> Result[JsonValue, Error] = parse(text)
+
+// Parse TOML and decode it into a `T`, the way `json.decode` does.
+fun decode[T: FromJson](text: str) -> Result[T, Error] = from_json_value(parse(text)?)
+
+fun _quote(s: str) -> str {
+    var out = "\""
+    var seg = 0
+    let n = __str_len(s)
+    for k in range(n) {
+        let c = __str_byte_at(s, k)
+        if c == 34 or c == 92 or c < 32 or c == 127 {
+            out += __str_substring(s, seg, k)
+            seg = k + 1
+            if c == 34 {
+                out += "\\\""
+            } else if c == 92 {
+                out += "\\\\"
+            } else if c == 10 {
+                out += "\\n"
+            } else if c == 9 {
+                out += "\\t"
+            } else if c == 13 {
+                out += "\\r"
+            } else {
+                out += "\\u${c:04X}"
+            }
+        }
+    }
+    return out + __str_substring(s, seg, n) + "\""
+}
+
+fun _key_text(k: str) -> str {
+    if k == "" {
+        return "\"\""
+    }
+    for k2 in range(__str_len(k)) {
+        if not _is_bare(__str_byte_at(k, k2)) {
+            return _quote(k)
+        }
+    }
+    return k
+}
+
+fun _float_text(f: float) -> str {
+    if f != f {
+        return "nan"
+    }
+    let s = str(f)
+    if s.contains(".") or s.contains("e") or s.contains("E") or s.contains("inf") {
+        return s
+    }
+    return s + ".0"
+}
+
+fun _is_table_array(v: JsonValue) -> bool {
+    match v {
+        case Array(items) {
+            if len(items) == 0 {
+                return false
+            }
+            for x in items {
+                match x {
+                    case Object(_) {}
+                    case _ {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+        case _ {
+            return false
+        }
+    }
+}
+
+fun _inline(v: JsonValue) -> str {
+    match v {
+        case Null {
+            return "\"\""
+        }
+        case Bool(b) {
+            return "true" if b else "false"
+        }
+        case Int(n) {
+            return str(n)
+        }
+        case Number(f) {
+            return _float_text(f)
+        }
+        case Str(s) {
+            return _quote(s)
+        }
+        case Array(items) {
+            return "[" + ", ".join([_inline(x) for x in items if not x.is_null()]) + "]"
+        }
+        case Object(m) {
+            var parts: list[str] = []
+            for (k, x) in m.items() {
+                if not x.is_null() {
+                    parts.push(_key_text(k) + " = " + _inline(x))
+                }
+            }
+            if len(parts) == 0 {
+                return "{}"
+            }
+            return "{ " + ", ".join(parts) + " }"
+        }
+    }
+}
+
+// A table holding only other tables is implied by their headers.
+fun _needs_header(m: dict[str, JsonValue]) -> bool {
+    if len(m) == 0 {
+        return true
+    }
+    for v in m.values() {
+        match v {
+            case Object(_) {}
+            case Null {}
+            case _ {
+                if not _is_table_array(v) {
+                    return true
+                }
+            }
+        }
+    }
+    return false
+}
+
+fun _write_table(out: list[str], m: dict[str, JsonValue], path: list[str]) {
+    for (k, v) in m.items() {
+        match v {
+            case Null {}
+            case Object(_) {}
+            case _ {
+                if not _is_table_array(v) {
+                    out.push(_key_text(k) + " = " + _inline(v) + "\n")
+                }
+            }
+        }
+    }
+    for (k, v) in m.items() {
+        let sub = path + [_key_text(k)]
+        match v {
+            case Object(t) {
+                if _needs_header(t) {
+                    out.push("\n[" + ".".join(sub) + "]\n")
+                }
+                _write_table(out, t, sub)
+            }
+            case Array(items) {
+                if _is_table_array(v) {
+                    for x in items {
+                        if let Object(t) = x {
+                            out.push("\n[[" + ".".join(sub) + "]]\n")
+                            _write_table(out, t, sub)
+                        }
+                    }
+                }
+            }
+            case _ {}
+        }
+    }
+}
+
+// `doc` written as TOML. `doc` must be an object; null values are left out,
+// since TOML has no null.
+fun stringify(doc: JsonValue) -> str {
+    let out: list[str] = []
+    match doc {
+        case Object(m) { _write_table(out, m, []) }
+        case _ { panic("toml.stringify needs an object at the top level") }
+    }
+    let s = "".join(out)
+    return s[1..len(s)] if s.startswith("\n") else s
+}
+
+// Python's name for `stringify`.
+fun dumps(doc: JsonValue) -> str = stringify(doc)

@@ -150,9 +150,17 @@ methods as free functions for older code; call the methods.
 | [std.io](stdlib/io.md) | console input and output |
 | [std.fs](stdlib/fs.md) | files and directories |
 | [std.path](stdlib/path.md) | path string manipulation (no IO) |
-| [std.env](stdlib/env.md) | environment, arguments, platform |
+| [std.env](stdlib/env.md) | environment, arguments, platform, `.env` files |
 | [std.process](stdlib/process.md) | run external programs |
 | [std.time](stdlib/time.md) | timestamps and calendar conversions |
+
+### Data formats
+
+| Module | What it is for |
+|--------|----------------|
+| [std.csv](stdlib/csv.md) | CSV readers and writers, like Python's `csv` |
+| [std.toml](stdlib/toml.md) | TOML parsing, decoding into classes, and writing |
+| [std.ini](stdlib/ini.md) | INI files, like Python's `configparser` |
 
 ### Networking
 

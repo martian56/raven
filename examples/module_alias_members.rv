@@ -1,0 +1,14 @@
+import std.csv
+import std.json
+import std.json as j
+
+fun main() {
+    // Enums, their variants, and module constants through a module alias.
+    print(csv.QUOTE_MINIMAL, csv.QUOTE_ALL, csv.QUOTE_NONNUMERIC, csv.QUOTE_NONE)
+    let v = json.JsonValue.Int(3)
+    print(v, j.JsonValue.Null, json.stringify(j.JsonValue.Array([v, json.JsonValue.Bool(true)])))
+    match v {
+        case Int(n) { print("int", n) }
+        case _ { print("other") }
+    }
+}

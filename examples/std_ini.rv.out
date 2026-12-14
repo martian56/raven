@@ -1,0 +1,28 @@
+["server", "empty"]
+Some("example.com") Some("example.com") None
+Some(8080) Some(true) Some(30.0)
+None None
+"hello
+world"
+["host", "port", "debug", "motd", "timeout"]
+[("timeout", "30")]
+true false true
+true false
+true
+[DEFAULT]
+timeout = 30
+
+[server]
+host = example.com
+port = 8080
+motd = hello
+	world
+
+[empty]
+key = v
+
+
+Err(ini: line 1: option outside any section)
+Err(ini: line 1: unclosed section header "[open")
+{"A": "1", "B": "two
+lines", "C": "plain", "D": "lit #x"}

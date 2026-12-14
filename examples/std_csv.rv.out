@@ -1,0 +1,26 @@
+[["name", "note"], ["Ada", "said "hi", left"], [], ["Bob", "two
+lines"], ["Cy", ""]]
+Ada "said "hi", left"
+Bob "two
+lines"
+Cy ""
+Ok([{"a": "1", "b": "2"}])
+Ok([["x", "y", "z"]])
+Ok([[""a"b", "c"]])
+Err(csv: line 2: unterminated quoted field)
+Err(csv: delimiter must be a single ASCII character, got ";;")
+Ok([{"x": "1", "y": "2"}, {"x": "3", "y": "?"}, {"x": "1", "y": "2"}])
+name,note
+Ada,"said ""hi"", left"
+Bob,"two
+lines"
+""
+
+"a","1"
+
+"id","name"
+1,"Ada"
+2.5,""
+
+a,"b,c"|d|
+true
