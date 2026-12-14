@@ -49,6 +49,46 @@ impl Parser {
                 Err(self.try_block_error())
             }
             TokenKind::Identifier(w)
+                if w == "yield"
+                    && !matches!(
+                        self.peek_kind_at(1),
+                        TokenKind::Eq | TokenKind::Dot | TokenKind::Colon
+                    ) =>
+            {
+                self.advance();
+                if matches!(
+                    self.peek_kind(),
+                    TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
+                ) {
+                    return Err(RavenError::parse(
+                        ParseError::Custom("`yield` needs a value: `yield x`".into()),
+                        start_span,
+                    ));
+                }
+                if matches!(self.peek_kind(), TokenKind::Identifier(w) if w == "from") {
+                    // `yield from xs` rides as a `from:` marker until the
+                    // generator lowering expands it to a loop.
+                    self.advance();
+                    let iter = self.parse_expr()?;
+                    let span = merge_spans(&start_span, &iter.span);
+                    return Ok(Stmt {
+                        kind: StmtKind::Yield(Expr {
+                            kind: ExprKind::NamedArg {
+                                name: "from".into(),
+                                value: Box::new(iter),
+                            },
+                            span: span.in_copy(crate::span::next_copy_id()),
+                        }),
+                        span,
+                    });
+                }
+                let value = self.parse_expr()?;
+                Ok(Stmt {
+                    span: merge_spans(&start_span, &value.span),
+                    kind: StmtKind::Yield(value),
+                })
+            }
+            TokenKind::Identifier(w)
                 if w == "assert"
                     && !matches!(
                         self.peek_kind_at(1),

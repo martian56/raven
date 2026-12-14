@@ -15,6 +15,8 @@ use crate::ast::{
 use crate::error::{ParseError, RavenError};
 use crate::span::Span;
 
+use super::desugar::copy_type;
+
 /// The class a shared variable lives in, declared in `std.builtins`.
 pub(super) const CELL: &str = "__Cell";
 
@@ -439,14 +441,13 @@ impl<'a> Walk<'a> {
                 if let Some(e) = init {
                     self.expr(e);
                 }
-                let kind = if *mutable && init.is_some() {
-                    Kind::Var
-                } else {
-                    Kind::Other
-                };
+                let kind = if *mutable { Kind::Var } else { Kind::Other };
                 let id = self.bind(name, kind);
                 if self.boxed(id) {
-                    let value = init.take().expect("a boxed var has an initializer");
+                    let value = match init.take() {
+                        Some(v) => v,
+                        None => unset(ty.as_ref().map(copy_type), &stmt.span),
+                    };
                     *init = Some(cell_new(ty.take(), value, &stmt.span));
                     *mutable = false;
                 }
@@ -476,7 +477,8 @@ impl<'a> Walk<'a> {
             | StmtKind::Break(Some(e))
             | StmtKind::Defer(e)
             | StmtKind::Spawn(e)
-            | StmtKind::Expr(e) => self.expr(e),
+            | StmtKind::Expr(e)
+            | StmtKind::Yield(e) => self.expr(e),
             StmtKind::LetTuple { init, .. } => self.expr(init),
             StmtKind::ChainAssign { targets, value } => {
                 for t in targets {
@@ -717,16 +719,18 @@ impl<'a> Walk<'a> {
             ExprKind::Comprehension {
                 key,
                 value,
-                pattern,
-                iter,
-                cond,
+                clauses,
                 ..
             } => {
-                self.expr(iter);
                 self.scopes.push(Vec::new());
-                self.pattern_scope(pattern);
-                if let Some(c) = cond {
-                    self.expr(c);
+                for c in clauses {
+                    match c {
+                        crate::ast::CompClause::For { pattern, iter } => {
+                            self.expr(iter);
+                            self.pattern_scope(pattern);
+                        }
+                        crate::ast::CompClause::If(x) => self.expr(x),
+                    }
                 }
                 if let Some(k) = key {
                     self.expr(k);
@@ -910,6 +914,28 @@ fn cell_new(ty: Option<Type>, value: Expr, span: &Span) -> Expr {
     }
 }
 
+/// `{ var v; v }`: the starting value of a `var` declared without one.
+fn unset(ty: Option<Type>, span: &Span) -> Expr {
+    let at = span.in_copy(crate::span::next_copy_id());
+    let name = format!("__unset${}", crate::span::next_copy_id());
+    Expr {
+        kind: ExprKind::Block(Block {
+            stmts: vec![Stmt {
+                kind: StmtKind::Let {
+                    name: name.clone(),
+                    ty,
+                    init: None,
+                    mutable: true,
+                },
+                span: at.clone(),
+            }],
+            trailing: Some(Box::new(ident(&name, &at))),
+            span: at.clone(),
+        }),
+        span: at,
+    }
+}
+
 /// `let name = __Cell{ value: name }`, which moves a parameter into a cell.
 fn cell_let(name: &str, ty: Option<&Type>, span: &Span) -> Stmt {
     let at = span.in_copy(crate::span::next_copy_id());
@@ -917,7 +943,7 @@ fn cell_let(name: &str, ty: Option<&Type>, span: &Span) -> Stmt {
         kind: StmtKind::Let {
             name: name.to_string(),
             ty: None,
-            init: Some(cell_new(ty.cloned(), ident(name, &at), span)),
+            init: Some(cell_new(ty.map(copy_type), ident(name, &at), span)),
             mutable: false,
         },
         span: at,
@@ -961,7 +987,7 @@ fn fun_lambda(f: &Function) -> Expr {
         .iter()
         .map(|p| LambdaParam {
             name: p.name.clone(),
-            ty: Some(p.ty.clone()),
+            ty: Some(copy_type(&p.ty)),
             span: p.span.clone(),
         })
         .collect();
@@ -975,7 +1001,7 @@ fn fun_lambda(f: &Function) -> Expr {
         }),
     };
     let ret = match (&f.ret, &f.body) {
-        (Some(t), _) => Some(t.clone()),
+        (Some(t), _) => Some(copy_type(t)),
         (None, FunctionBody::Expr(_)) => None,
         (None, _) => Some(unit(&f.span)),
     };
@@ -994,11 +1020,11 @@ fn fun_lambda(f: &Function) -> Expr {
 /// ahead of a nested function that is called before its definition runs.
 fn fun_cell(f: &Function) -> Stmt {
     let span = f.span.in_copy(crate::span::next_copy_id());
-    let ret = f.ret.clone().unwrap_or_else(|| unit(&span));
+    let ret = f.ret.as_ref().map(copy_type).unwrap_or_else(|| unit(&span));
     let fn_ty = Type {
         kind: TypeKind::Function {
-            params: f.params.iter().map(|p| p.ty.clone()).collect(),
-            ret: Box::new(ret.clone()),
+            params: f.params.iter().map(|p| copy_type(&p.ty)).collect(),
+            ret: Box::new(copy_type(&ret)),
         },
         span: span.clone(),
     };
@@ -1020,7 +1046,7 @@ fn fun_cell(f: &Function) -> Stmt {
                 .iter()
                 .map(|p| LambdaParam {
                     name: p.name.clone(),
-                    ty: Some(p.ty.clone()),
+                    ty: Some(copy_type(&p.ty)),
                     span: span.in_copy(crate::span::next_copy_id()),
                 })
                 .collect(),

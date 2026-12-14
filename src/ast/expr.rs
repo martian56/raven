@@ -153,15 +153,14 @@ pub enum ExprKind {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
-    /// `[v for p in xs if c]`, `{v for ...}`, or `{k: v for ...}`; desugared
-    /// to a loop that fills a new collection.
+    /// `[v for p in xs if c]`, `{v for ...}`, `{k: v for ...}`, or the
+    /// generator `(v for ...)`; desugared to loops. The first clause is a
+    /// `for`.
     Comprehension {
         kind: CompKind,
         key: Option<Box<Expr>>,
         value: Box<Expr>,
-        pattern: super::Pattern,
-        iter: Box<Expr>,
-        cond: Option<Box<Expr>>,
+        clauses: Vec<CompClause>,
     },
     /// `value as T`, desugared to a conversion method call.
     Cast { value: Box<Expr>, ty: super::Type },
@@ -464,4 +463,13 @@ pub enum CompKind {
     List,
     Set,
     Dict,
+    /// A generator expression.
+    Gen,
+}
+
+/// One `for p in xs` or `if c` clause of a comprehension.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CompClause {
+    For { pattern: Pattern, iter: Expr },
+    If(Expr),
 }

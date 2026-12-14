@@ -55,6 +55,8 @@ pub enum StmtKind {
     Expr(Expr),
     /// A `fun` declared inside a function body; desugared after parsing.
     Fun(Box<super::decl::Function>),
+    /// `yield value` in a generator function; desugared after parsing.
+    Yield(Expr),
     /// `let (a, b) = e`; desugared after parsing.
     LetTuple {
         pattern: super::pattern::Pattern,

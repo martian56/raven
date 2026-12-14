@@ -1184,6 +1184,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             | StmtKind::Assert { .. }
             | StmtKind::ChainAssign { .. }
             | StmtKind::Fun(_)
+            | StmtKind::Yield(_)
             | StmtKind::Pass => {
                 unreachable!("surface syntax is desugared after parsing")
             }
@@ -3227,6 +3228,17 @@ impl<'a, 'b> Checker<'a, 'b> {
             return Ok(ret);
         }
 
+        // A `for` loop inside a generator steps through `x.__gen_iter()`: an
+        // iterator is its own, other values get one from `std.builtins`.
+        if name == "__gen_iter" && args.is_empty() {
+            let t = self.check_expr(receiver)?;
+            let r = self.infer.resolve(&t);
+            if self.iterator_elem_ty(r.strip_self(), span).is_some() {
+                self.types.record_for_iter(span);
+                return Ok(r);
+            }
+        }
+
         // `a is b` desugars to `a.__id() == b.__id()`.
         if name == "__id" && args.is_empty() {
             let t = self.check_expr(receiver)?;
@@ -3911,6 +3923,11 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// adapter structs implement it. Returns `None` when no matching
     /// `next` method resolves to an `Option`.
     fn iterator_elem_ty(&mut self, recv: &Ty, span: &Span) -> Option<Ty> {
+        if let Ty::Dyn { name, args, .. } = recv {
+            if name.rsplit('.').next() == Some("Iterator") && args.len() == 1 {
+                return Some(args[0].clone());
+            }
+        }
         let env = self.env;
         let impls_snapshot = &env.impls;
         for &idx in env.impls_with_method("next") {

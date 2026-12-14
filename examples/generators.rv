@@ -1,0 +1,91 @@
+// Functions with `yield` compile to state machines.
+
+fun count_up(n: int) -> Iterator[int] {
+    var i = 0
+    while i < n {
+        yield i
+        i += 1
+    }
+}
+
+fun read_records(lines: list[str]) -> Iterator[(str, int)] {
+    for line in lines {
+        if line.strip() == "" {
+            continue
+        }
+        let parts = line.split(",")
+        yield (parts[0], int(parts[1]))
+    }
+}
+
+fun fib() -> Iterator[int] {
+    var a = 0
+    var b = 1
+    while true {
+        yield a
+        let t = a + b
+        a = b
+        b = t
+    }
+}
+
+fun take(n: int, it: Iterator[int]) -> list[int] {
+    var out: list[int] = []
+    for x in it {
+        if len(out) >= n {
+            break
+        }
+        out.append(x)
+    }
+    return out
+}
+
+fun chain(a: list[int], b: list[int]) -> Iterator[int] {
+    yield from a
+    yield from b
+}
+
+fun labels(sizes: list[int]) -> Iterator[str] {
+    for n in sizes {
+        match n {
+            case 0 {
+                continue
+            }
+            case 1 {
+                yield "one"
+            }
+            case k {
+                yield "${k} items"
+            }
+        }
+    }
+    yield "done"
+}
+
+class Shelf {
+    books: list[str]
+
+    fun long_titles(self, min: int) -> Iterator[str] {
+        for b in self.books {
+            if len(b) >= min {
+                yield b
+            }
+        }
+    }
+}
+
+fun main() {
+    for x in count_up(3) {
+        print(x)
+    }
+    for (name, n) in read_records(["a,1", "", "b,2"]) {
+        print(name, n)
+    }
+    print(take(8, fib()))
+    print(list(chain([1, 2], [3])))
+    print(sum(x for x in chain([1, 2], [3])))
+    print([l for l in labels([2, 0, 1])])
+    print(list(Shelf(["Dune", "It", "Emma"]).long_titles(4)))
+    let g = count_up(2)
+    print(g.next(), g.next(), g.next())
+}

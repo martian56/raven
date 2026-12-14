@@ -291,6 +291,7 @@ fn walk_stmt(
         | StmtKind::Assert { .. }
         | StmtKind::ChainAssign { .. }
         | StmtKind::Fun(_)
+        | StmtKind::Yield(_)
         | StmtKind::Pass => {
             unreachable!("surface syntax is desugared after parsing")
         }

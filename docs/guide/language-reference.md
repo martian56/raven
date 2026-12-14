@@ -502,6 +502,50 @@ fun main() {
 A goroutine started with `spawn` gets its own copy of each variable it uses,
 taken when the `spawn` runs.
 
+## Generators
+
+A function whose body contains `yield` is a generator. It returns
+`Iterator[T]`, and each `yield value` hands the next item to whoever is
+looping over it; the body pauses there and resumes when the next item is asked
+for. A bare `return` or the end of the body finishes it. `yield from xs`
+yields every item of `xs`.
+
+```rust
+fun count_up(n: int) -> Iterator[int] {
+    var i = 0
+    while i < n {
+        yield i
+        i += 1
+    }
+}
+
+fun read_records(lines: list[str]) -> Iterator[(str, int)] {
+    for line in lines {
+        if line.strip() == "" {
+            continue
+        }
+        let parts = line.split(",")
+        yield (parts[0], int(parts[1]))
+    }
+}
+
+fun main() {
+    for x in count_up(3) {
+        print(x)
+    }
+    print(list(read_records(["a,1", "", "b,2"])))
+}
+```
+
+The compiler turns a generator into a state machine: one object holds the
+variables that live across a `yield` and the point to resume from, and
+`next()` runs to the following `yield`. No goroutine or thread is involved,
+so a generator in a hot loop costs about what a hand-written iterator class
+does. A generator works anywhere an `Iterator[T]` does: in `for`, in
+comprehensions, and with `next()`. `yield` cannot appear in a lambda, and a
+generator cannot use `defer`. A `for` loop that contains a `yield` binds one
+name; unpack a tuple inside the loop.
+
 ## Control flow
 
 <!-- check: skip -->
@@ -1071,6 +1115,27 @@ Comprehensions build a collection from a loop:
 let squares = [x * x for x in range(10) if x % 2 == 0]
 let lengths = {w: len(w) for w in ["hi", "there"]}
 let firsts = {w[0..1] for w in ["ant", "bee", "ape"]}
+let pairs = [(i, j) for i in range(3) for j in range(i) if i + j > 1]
+```
+
+Any number of `for` and `if` clauses can follow, in Python's order: each `for`
+is a loop nested inside the one before it, and each `if` skips the rest for
+that item.
+
+A generator expression is the same form in parentheses, or as the only
+argument of a call: `sum(x * x for x in xs)`. Passed to `sum`, `any` or `all`,
+or looped over with `for`, it runs as a single loop with no list built in
+between, and `any` and `all` stop at the first answer. Anywhere else it builds
+a list, so `", ".join(str(n) for n in ns)` and `max(len(w) for w in ws)` work
+as in Python. `sum` of an empty generator is `0` (or `0.0`).
+
+```rust
+let xs = [3, 1, 4, 1, 5]
+print(sum(x * x for x in xs if x > 1))
+print(any(x > 4 for x in xs))
+for big in (x * 10 for x in xs if x > 2) {
+    print(big)
+}
 ```
 
 Python's builtins work on these types: `len`, `sum`, `min`, `max`, `sorted`,

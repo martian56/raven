@@ -1070,6 +1070,16 @@ impl Printer<'_> {
                 let text = format!("defer {}", self.render_expr_col(e, "defer ".len()));
                 self.emit_multiline(&text);
             }
+            StmtKind::Yield(e) => {
+                let (lead, e) = match &e.kind {
+                    ExprKind::NamedArg { name, value } if name == "from" => {
+                        ("yield from ", &**value)
+                    }
+                    _ => ("yield ", e),
+                };
+                let text = format!("{lead}{}", self.render_expr_col(e, lead.len()));
+                self.emit_multiline(&text);
+            }
             StmtKind::Spawn(e) => {
                 let inner = match &e.kind {
                     ExprKind::Paren(inner) => inner.as_ref(),
@@ -1413,12 +1423,11 @@ impl Printer<'_> {
                 kind,
                 key,
                 value,
-                pattern,
-                iter,
-                cond,
+                clauses,
             } => {
                 let (open, close) = match kind {
                     crate::ast::CompKind::List => ("[", "]"),
+                    crate::ast::CompKind::Gen => ("(", ")"),
                     _ => ("{", "}"),
                 };
                 let mut out = String::from(open);
@@ -1427,13 +1436,19 @@ impl Printer<'_> {
                     out.push_str(": ");
                 }
                 out.push_str(&self.expr_at(value, base, col));
-                out.push_str(" for ");
-                out.push_str(&render_pattern(pattern));
-                out.push_str(" in ");
-                out.push_str(&self.expr_at(iter, base, col));
-                if let Some(c) = cond {
-                    out.push_str(" if ");
-                    out.push_str(&self.expr_at(c, base, col));
+                for clause in clauses {
+                    match clause {
+                        crate::ast::CompClause::For { pattern, iter } => {
+                            out.push_str(" for ");
+                            out.push_str(&render_pattern(pattern));
+                            out.push_str(" in ");
+                            out.push_str(&self.expr_at(iter, base, col));
+                        }
+                        crate::ast::CompClause::If(c) => {
+                            out.push_str(" if ");
+                            out.push_str(&self.expr_at(c, base, col));
+                        }
+                    }
                 }
                 out.push_str(close);
                 out
@@ -1534,6 +1549,9 @@ impl Printer<'_> {
                 // pending comment anywhere up to the closing `)` belongs to the
                 // argument list (including one right after the opening `(`).
                 let open_col = self.after(col, &callee);
+                if let Some(gen) = sole_generator(args) {
+                    return format!("{}{}", callee, self.expr_at(gen, base, open_col));
+                }
                 let list =
                     self.delimited("(", ")", args, (e.span.start, e.span.end), base, open_col);
                 format!("{}{}", callee, list)
@@ -1551,6 +1569,11 @@ impl Printer<'_> {
                     s.push_str(&render_type_args(generics));
                 }
                 let open_col = self.after(col, &s);
+                if let Some(gen) = sole_generator(args) {
+                    let g = self.expr_at(gen, base, open_col);
+                    s.push_str(&g);
+                    return s;
+                }
                 let list =
                     self.delimited("(", ")", args, (e.span.start, e.span.end), base, open_col);
                 s.push_str(&list);
@@ -2210,6 +2233,21 @@ fn render_generics(gens: &[GenericParam]) -> String {
         })
         .collect();
     format!("[{}]", parts.join(", "))
+}
+
+/// The argument of `f(x for x in xs)`, which prints with one pair of parens.
+fn sole_generator(args: &[Expr]) -> Option<&Expr> {
+    match args {
+        [g @ Expr {
+            kind:
+                ExprKind::Comprehension {
+                    kind: crate::ast::CompKind::Gen,
+                    ..
+                },
+            ..
+        }] => Some(g),
+        _ => None,
+    }
 }
 
 fn render_params(params: &[Param]) -> String {

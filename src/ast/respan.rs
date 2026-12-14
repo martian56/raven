@@ -162,7 +162,9 @@ impl<'a> Respan<'a> {
                     self.expr(m);
                 }
             }
-            StmtKind::Defer(e) | StmtKind::Spawn(e) | StmtKind::Expr(e) => self.expr(e),
+            StmtKind::Defer(e) | StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Yield(e) => {
+                self.expr(e)
+            }
             StmtKind::Assign { target, value, .. } => {
                 self.expr(target);
                 self.expr(value);
@@ -288,19 +290,21 @@ impl<'a> Respan<'a> {
             ExprKind::Comprehension {
                 key,
                 value,
-                pattern,
-                iter,
-                cond,
+                clauses,
                 ..
             } => {
                 if let Some(k) = key {
                     self.expr(k);
                 }
                 self.expr(value);
-                self.pattern(pattern);
-                self.expr(iter);
-                if let Some(c) = cond {
-                    self.expr(c);
+                for c in clauses {
+                    match c {
+                        crate::ast::CompClause::For { pattern, iter } => {
+                            self.pattern(pattern);
+                            self.expr(iter);
+                        }
+                        crate::ast::CompClause::If(x) => self.expr(x),
+                    }
                 }
             }
             ExprKind::Block(b) | ExprKind::Loop(b) => self.block(b),

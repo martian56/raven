@@ -24,10 +24,12 @@ use crate::lexer::{Token, TokenKind};
 use crate::span::Span;
 
 mod closures;
+mod comprehension;
 mod decl;
 mod desugar;
 mod expr;
 mod flow;
+mod generators;
 mod pattern;
 mod stmt;
 mod tailrec;
