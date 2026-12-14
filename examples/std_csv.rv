@@ -27,6 +27,11 @@ fun main() {
     dw.writerow({"id": "2.5"})
     print(dw.getvalue())
     print(csv.stringify([["a", "b,c"], ["d"]]).replace("\r\n", "|"))
+    print(
+        repr(
+            csv.stringify([["1\n", "2", "1,5"]], quoting: csv.QUOTE_NONNUMERIC, lineterminator: "|"),
+        ),
+    )
     let round = csv.stringify(csv.parse(text).unwrap())
     print(csv.parse(round).unwrap() == csv.parse(text).unwrap())
 }

@@ -925,8 +925,8 @@ fn rewrite(
 
 /// The merged name of the type (`want_type`) or module global `name` that
 /// the module behind alias `owner` declares. A stdlib module is matched by
-/// its file and a local one by its file name; the name must be declared
-/// there exactly once.
+/// its file and a local one by its canonical path; the name must be
+/// declared there exactly once.
 fn qualified_member(
     scope: &Visible,
     owner: &str,
@@ -934,16 +934,20 @@ fn qualified_member(
     file: &FileKey,
     want_type: bool,
 ) -> Option<String> {
-    let source = scope.module_sources.get(file).and_then(|m| m.get(owner));
-    let from_source = |f: &FileKey| match source {
-        Some(ImportSource::Std(segs)) => segs
-            .first()
-            .is_some_and(|m| f.as_path() == std::path::Path::new(&format!("<bundled>/std/{m}.rv"))),
-        Some(ImportSource::Quoted(path)) => {
-            let stem = path.trim_end_matches(".rv").rsplit(['/', '\\']).next();
-            f.file_stem().and_then(|s| s.to_str()) == stem
+    let target = match scope.module_sources.get(file).and_then(|m| m.get(owner))? {
+        ImportSource::Std(segs) => {
+            std::path::PathBuf::from(format!("<bundled>/std/{}.rv", segs.first()?))
         }
-        None => false,
+        ImportSource::Quoted(path) => {
+            let mut target = file.parent()?.join(path);
+            if target.extension().is_none() {
+                target.set_extension("rv");
+            }
+            std::fs::canonicalize(&target).ok()?
+        }
+    };
+    let from_source = |f: &FileKey| {
+        f.as_path() == target || std::fs::canonicalize(f.as_path()).is_ok_and(|p| p == target)
     };
     let suffix = format!(".{name}");
     let mut found = scope

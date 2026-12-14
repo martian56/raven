@@ -43,6 +43,10 @@ Err(toml: line 1: leading zeros are not allowed in "012")
 Err(toml: line 1: misplaced underscore in number "1_")
 Err(toml: line 1: expected the end of the line, found "y")
 Err(toml: line 1: expected `,` or `]` in array)
+Ok({"x":9223372036854775807}) Err(toml: line 1: integer 0x8000000000000000 does not fit in 64 bits)
+Ok({"x":"a#b\n  c"})
+Ok({"items":[{"sub":{"x":1}},{"sub":{"x":2}}]})
+Err(toml: line 3: table [items.sub] is defined twice)
 f = 2.0
 
 [empty]

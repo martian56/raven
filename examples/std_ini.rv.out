@@ -22,6 +22,8 @@ motd = hello
 key = v
 
 
+[("a", "1"), ("b", "2
+more")]
 Err(ini: line 1: option outside any section)
 Err(ini: line 1: unclosed section header "[open")
 {"A": "1", "B": "two

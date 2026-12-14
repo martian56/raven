@@ -21,6 +21,8 @@ fun main() {
     print(cfg.remove_option("server", "debug"), cfg.remove_option("server", "debug"))
     print(cfg.remove_section("new"))
     print(cfg)
+    let flat = ini.parse("[s]\n    a = 1\n    b = 2\n      more\n").unwrap()
+    print(flat.items("s"))
     print(ini.parse("x = 1"))
     print(ini.parse("[open"))
 

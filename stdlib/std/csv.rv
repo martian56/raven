@@ -255,7 +255,7 @@ fun _format_row(fields: list[str], delimiter: str, quotechar: str, quoting: int)
         if quoting == QUOTE_ALL {
             quote = true
         } else if quoting == QUOTE_NONNUMERIC {
-            quote = not _is_number(f)
+            quote = not _is_number(f) or _needs_quotes(f, delimiter, quotechar)
         } else if quoting == QUOTE_MINIMAL {
             quote = _needs_quotes(f, delimiter, quotechar) or (f == "" and len(fields) == 1)
         }

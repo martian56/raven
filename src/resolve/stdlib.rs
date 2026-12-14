@@ -1018,12 +1018,16 @@ fn import_rename_map(
                 if let Some(module) = segments.first() {
                     if let Ok(target) = parse_bundled_module(module) {
                         let fns = top_level_fn_names(&target);
+                        let globals = top_level_global_names(&target);
                         for sel in &import.selectors {
-                            // Only functions are namespaced; a type keeps its
-                            // own name (see `merge_module_items`), so a type
-                            // selector needs no rename. The call site uses the
-                            // local name, mapped to the exported name's symbol.
-                            if fns.contains(&sel.name) {
+                            // Functions and globals are namespaced; a type
+                            // keeps its own name (see `merge_module_items`),
+                            // so a type selector needs no rename. The call
+                            // site uses the local name, mapped to the
+                            // exported name's symbol.
+                            if fns.contains(&sel.name)
+                                || (globals.contains(&sel.name) && !sel.name.contains('.'))
+                            {
                                 map.insert(
                                     sel.local().to_string(),
                                     mangle_stdlib_fn(module, &sel.name),
@@ -1364,8 +1368,11 @@ fn external_import_rename_map(
                 if let Some(module) = segments.first() {
                     if let Ok(target) = parse_bundled_module(module) {
                         let fns = top_level_fn_names(&target);
+                        let globals = top_level_global_names(&target);
                         for sel in &import.selectors {
-                            if fns.contains(&sel.name) {
+                            if fns.contains(&sel.name)
+                                || (globals.contains(&sel.name) && !sel.name.contains('.'))
+                            {
                                 map.insert(
                                     sel.local().to_string(),
                                     mangle_stdlib_fn(module, &sel.name),

@@ -26,6 +26,7 @@ class ConfigParser {
     fun read_string(self, text: str) -> Result[ConfigParser, Error] {
         var section = ""
         var key = ""
+        var key_indent = 0
         var line_no = 0
         for raw in text.lines() {
             line_no += 1
@@ -34,7 +35,8 @@ class ConfigParser {
             if body == "" or body.startswith("#") or body.startswith(";") {
                 continue
             }
-            if len(body) < len(line) and key != "" {
+            let indent = len(line) - len(body)
+            if key != "" and indent > key_indent {
                 let target = self.defaults if section == DEFAULTSECT else self._sections[section]
                 target[key] = target[key] + "\n" + body
                 continue
@@ -71,6 +73,7 @@ class ConfigParser {
             let target = self.defaults if section == DEFAULTSECT else self._sections[section]
             target[name] = value
             key = name
+            key_indent = indent
         }
         return Ok(self)
     }
