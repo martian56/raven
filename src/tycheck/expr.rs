@@ -739,6 +739,10 @@ impl<'a, 'b> Checker<'a, 'b> {
                     && matches!(act_resolved.strip_self(), Ty::Int)
                 {
                     err = err.with_hint("did you mean to call `.to_float()`?");
+                } else if matches!(act_resolved.strip_self(), Ty::Function { .. })
+                    && !matches!(exp_resolved.strip_self(), Ty::Function { .. } | Ty::Var(_))
+                {
+                    err = err.with_hint("this is a function or method; call it with `(...)`");
                 }
                 // For OccursCheck, propagate the original
                 if matches!(e, RavenError::Type(ref b, _, _) if matches!(**b, TypeError::OccursCheck { .. }))
@@ -1337,6 +1341,33 @@ impl<'a, 'b> Checker<'a, 'b> {
                             )
                             .with_hint(format!("declare it with `var {name}` to reassign it")),
                         );
+                    }
+                }
+                // `x.name = v` through a setter.
+                if let ExprKind::Field { receiver, name } = &target.kind {
+                    if let Some(setter) = self.property_setter(receiver, name) {
+                        if *op != AssignOp::Assign {
+                            self.push_error(RavenError::ty(
+                                TypeError::Custom(format!(
+                                    "`{name}` is a property; write `x.{name} = x.{name} op value`"
+                                )),
+                                stmt.span.clone(),
+                            ));
+                            return;
+                        }
+                        if let Err(e) = self.check_method_call(
+                            receiver,
+                            &setter,
+                            &[],
+                            std::slice::from_ref(value),
+                            &stmt.span,
+                        ) {
+                            self.push_error(e);
+                        }
+                        self.types
+                            .members
+                            .insert(UseKey::from_span(&stmt.span), super::Member::Set(setter));
+                        return;
                     }
                 }
                 let target_ty = self.check_expr_recover(target);
@@ -3287,6 +3318,12 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
             None => name,
         };
+        if let Some(m) = (name.starts_with('_') && !name.starts_with("__"))
+            .then(|| self.method_sig(&recv_stripped, name))
+            .flatten()
+        {
+            self.check_private(name, &m.span, &format!("{recv_stripped}"), span)?;
+        }
         let env = self.env;
         let impls_snapshot = &env.impls;
         let mut inherent_matches: Vec<(usize, FnSig, HashMap<ParamId, Ty>)> = Vec::new();
@@ -3356,6 +3393,31 @@ impl<'a, 'b> Checker<'a, 'b> {
                     self.unify(pt, &a, &arg.span)?;
                 }
                 return Ok(ret);
+            }
+            // `b.on_click(x)` calls a field that holds a function.
+            if let Some(Ty::Function { params, ret }) = self.field_ty(&recv_stripped, name) {
+                if params.len() != args.len() {
+                    return Err(RavenError::ty(
+                        TypeError::WrongArity {
+                            func: name.to_string(),
+                            expected: params.len(),
+                            actual: args.len(),
+                        },
+                        span.clone(),
+                    ));
+                }
+                for (pt, arg) in params.iter().zip(args.iter()) {
+                    let a = self.check_arg(arg, pt)?;
+                    self.unify(pt, &a, &arg.span)?;
+                }
+                self.types.members.insert(
+                    UseKey::from_span(span),
+                    super::Member::FieldCall(Ty::Function {
+                        params: params.clone(),
+                        ret: ret.clone(),
+                    }),
+                );
+                return Ok(*ret);
             }
             return Err(RavenError::ty(
                 TypeError::UndefinedMethod {
@@ -4063,9 +4125,33 @@ impl<'a, 'b> Checker<'a, 'b> {
         if let Some(ty) = self.try_enum_variant_ctor(receiver, name, span)? {
             return Ok(ty);
         }
+        // `Type.method` as a value.
+        if let Some(type_ref) = self.type_ref_receiver(receiver)? {
+            if let Some(sig) = self.method_sig(&type_ref, name) {
+                self.record(&receiver.span, type_ref.clone());
+                let has_self = sig.has_self;
+                self.types.members.insert(
+                    UseKey::from_span(span),
+                    super::Member::MethodRef {
+                        method: name.to_string(),
+                        self_ty: type_ref.clone(),
+                        has_self,
+                    },
+                );
+                let mut params = sig.params.clone();
+                if has_self {
+                    params[0] = type_ref;
+                }
+                return Ok(Ty::Function {
+                    params,
+                    ret: Box::new(sig.ret),
+                });
+            }
+        }
         let recv = self.check_expr(receiver)?;
         let recv_resolved = self.infer.resolve(&recv);
         let stripped = recv_resolved.strip_self().clone();
+        let whole = stripped.clone();
         match stripped {
             Ty::Struct {
                 id,
@@ -4083,15 +4169,35 @@ impl<'a, 'b> Checker<'a, 'b> {
                 for (p, a) in sig.generics.iter().zip(args.iter()) {
                     subst.insert(p.id.clone(), a.clone());
                 }
+                self.check_private(name, &sig.span, &sname, span)?;
                 match sig.field(name) {
                     Some((_, ty)) => Ok(substitute(ty, &subst)),
-                    None => Err(RavenError::ty(
-                        TypeError::UndefinedField {
-                            struct_name: sname,
-                            field: name.to_string(),
-                        },
-                        span.clone(),
-                    )),
+                    None => {
+                        let getter = format!("__getter_{name}");
+                        if let Some(g) = self.method_sig(&whole, &getter) {
+                            self.types
+                                .members
+                                .insert(UseKey::from_span(span), super::Member::Get(getter));
+                            return Ok(g.ret);
+                        }
+                        if let Some(m) = self.method_sig(&whole, name).filter(|m| m.has_self) {
+                            self.types.members.insert(
+                                UseKey::from_span(span),
+                                super::Member::Bound(name.to_string()),
+                            );
+                            return Ok(Ty::Function {
+                                params: m.params[1..].to_vec(),
+                                ret: Box::new(m.ret),
+                            });
+                        }
+                        Err(RavenError::ty(
+                            TypeError::UndefinedField {
+                                struct_name: sname,
+                                field: name.to_string(),
+                            },
+                            span.clone(),
+                        ))
+                    }
                 }
             }
             Ty::Enum { name: ename, .. } => Err(RavenError::ty(
@@ -4107,6 +4213,93 @@ impl<'a, 'b> Checker<'a, 'b> {
                 span.clone(),
             )),
         }
+    }
+
+    /// The setter method for `receiver.name = v`, when the receiver's class
+    /// has no field `name` but a `set name` accessor.
+    fn property_setter(&mut self, receiver: &Expr, name: &str) -> Option<String> {
+        let t = self.check_expr(receiver).ok()?;
+        let t = self.infer.resolve(&t);
+        if !matches!(t.strip_self(), Ty::Struct { .. }) || self.field_ty(&t, name).is_some() {
+            return None;
+        }
+        let setter = format!("__setter_{name}");
+        self.method_sig(&t, &setter).map(|_| setter)
+    }
+
+    /// The type of field `name` on the class value type `recv`.
+    fn field_ty(&self, recv: &Ty, name: &str) -> Option<Ty> {
+        let Ty::Struct { id, args, .. } = recv.strip_self() else {
+            return None;
+        };
+        let sig = self.env.structs.get(id)?;
+        let subst: HashMap<ParamId, Ty> = sig
+            .generics
+            .iter()
+            .zip(args.iter())
+            .map(|(p, a)| (p.id.clone(), a.clone()))
+            .collect();
+        sig.field(name).map(|(_, t)| substitute(t, &subst))
+    }
+
+    /// The signature of method `name` on type `recv` (impl type parameters
+    /// bound from `recv`), when one impl has it.
+    pub(crate) fn method_sig(&self, recv: &Ty, name: &str) -> Option<FnSig> {
+        let recv = recv.strip_self();
+        let mut found: Option<FnSig> = None;
+        for &idx in self.env.impls_with_method(name) {
+            let imp = &self.env.impls[idx];
+            let params: Vec<&ParamId> = imp.generics.iter().map(|g| &g.id).collect();
+            let mut subst: HashMap<ParamId, Ty> = HashMap::new();
+            if !match_impl_ty(imp.self_ty.strip_self(), recv, &params, &mut subst) {
+                continue;
+            }
+            let m = &imp.methods[name];
+            if !m.generics.is_empty() {
+                return None;
+            }
+            self.env.demand_impl(idx);
+            let sig = FnSig {
+                params: m.params.iter().map(|p| substitute(p, &subst)).collect(),
+                ret: substitute(&m.ret, &subst),
+                ..m.clone()
+            };
+            if found.is_none() {
+                found = Some(sig);
+            }
+        }
+        found
+    }
+
+    /// A field or method whose name starts with one `_` is private to the
+    /// module that declares the class.
+    fn check_private(
+        &self,
+        name: &str,
+        decl: &Span,
+        class: &str,
+        span: &Span,
+    ) -> Result<(), RavenError> {
+        if !name.starts_with('_') || name.starts_with("__") {
+            return Ok(());
+        }
+        let file = |s: &Span| match s.interpolation_origin() {
+            Some((f, _)) => f,
+            None => (*s.file).clone(),
+        };
+        let (here, there) = (file(span), file(decl));
+        let generated = |f: &std::path::PathBuf| f.to_string_lossy().starts_with('<');
+        if generated(&here) || generated(&there) || here == there {
+            return Ok(());
+        }
+        Err(RavenError::ty(
+            TypeError::Custom(format!(
+                "`{name}` is private to the module that declares `{}`",
+                class.rsplit('.').next().unwrap_or(class)
+            )),
+            span.clone(),
+        )
+        .with_hint("a name that starts with `_` is only visible in its own module"))
     }
 
     /// If `receiver` is a bare enum name and `name` is one of its

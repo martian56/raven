@@ -578,6 +578,24 @@ impl fmt::Display for Warning {
 
 thread_local! {
     static WARNINGS: std::cell::RefCell<Vec<Warning>> = const { std::cell::RefCell::new(Vec::new()) };
+    static PARSE_WARNINGS: std::cell::RefCell<Vec<Warning>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record a warning found while parsing; type checking reports it with its
+/// own warnings.
+pub fn warn_parse(w: Warning) {
+    PARSE_WARNINGS.with(|ws| ws.borrow_mut().push(w));
+}
+
+/// Drop parse warnings left from an earlier run.
+pub fn clear_parse_warnings() {
+    PARSE_WARNINGS.with(|ws| ws.borrow_mut().clear());
+}
+
+/// Start a type check's warnings with the ones parsing found.
+pub fn reset_warnings() {
+    let parsed = PARSE_WARNINGS.with(|ws| std::mem::take(&mut *ws.borrow_mut()));
+    WARNINGS.with(|ws| *ws.borrow_mut() = parsed);
 }
 
 /// Record a warning for the current compilation.

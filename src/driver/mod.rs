@@ -367,6 +367,7 @@ fn mangled_type_head(ty: &str) -> &str {
 pub fn begin_compilation() {
     crate::span::reset_copy_ids();
     crate::resolve::stdlib::clear_parse_caches();
+    crate::error::clear_parse_warnings();
 }
 
 /// An executable needs `fun main()` with no parameters and no return type;

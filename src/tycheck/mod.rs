@@ -118,6 +118,30 @@ pub struct TypeMap {
     /// `opt or default` sites, keyed by the `or`; the value is true when the
     /// default is a plain value rather than another `Option`.
     pub or_defaults: rustc_hash::FxHashMap<UseKey, bool>,
+    /// Member accesses that are not plain field reads or method calls,
+    /// keyed by the access's span (the statement's for a property set).
+    pub members: rustc_hash::FxHashMap<UseKey, Member>,
+}
+
+/// How a `x.name` or `x.name(...)` site resolved when `name` is not a plain
+/// field or method of the expected kind.
+#[derive(Debug, Clone)]
+pub enum Member {
+    /// `x.f(args)` where `f` is a field holding a function of this type.
+    FieldCall(Ty),
+    /// `x.name` read through the getter method.
+    Get(String),
+    /// `x.name = v` written through the setter method.
+    Set(String),
+    /// `x.method` as a value: a closure bound to `x`.
+    Bound(String),
+    /// `Type.method` as a value; `has_self` when it takes the receiver as
+    /// its first argument.
+    MethodRef {
+        method: String,
+        self_ty: Ty,
+        has_self: bool,
+    },
 }
 
 impl TypeMap {
@@ -317,7 +341,7 @@ fn check_file_with<'a>(
     lazy_implicit: bool,
 ) -> Result<TypedFile<'a>, Vec<RavenError>> {
     let t0 = std::time::Instant::now();
-    let _ = crate::error::take_warnings();
+    crate::error::reset_warnings();
     let mut env = TypeEnv::new();
     collect::collect_declarations(resolved, &mut env).map_err(|e| vec![e])?;
     if std::env::var_os("RAVEN_TIMINGS").is_some() {

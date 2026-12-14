@@ -36,7 +36,26 @@ fn bundled(d: &Decl) -> bool {
 
 /// Name `Circle.MAX` through an import of `Circle`, and give every class a
 /// `copy()` when the program calls one.
-pub fn expand(items: &mut Vec<Decl>) {
+pub fn expand(items: &mut Vec<Decl>) -> Result<(), crate::error::RavenError> {
+    for d in items.iter() {
+        if let DeclKind::Import(im) = &d.kind {
+            if let crate::ast::ImportSource::Quoted(_) = &im.source {
+                if let Some(sel) = im
+                    .selectors
+                    .iter()
+                    .find(|s| s.name.starts_with('_') && !s.name.starts_with("__"))
+                {
+                    return Err(crate::error::RavenError::resolve(
+                        crate::error::ResolveError::Other(format!(
+                            "`{}` is private to its module; names that start with `_` cannot be imported",
+                            sel.name
+                        )),
+                        d.span.clone(),
+                    ));
+                }
+            }
+        }
+    }
     let names = Names::build(items);
     let globals: HashSet<String> = items
         .iter()
@@ -78,6 +97,7 @@ pub fn expand(items: &mut Vec<Decl>) {
     if wants_copy {
         add_copy(items, &names);
     }
+    Ok(())
 }
 
 /// `fun copy(self) -> Self = Class(..self)` for each program class that

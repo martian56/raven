@@ -57,7 +57,7 @@ impl Parser {
         if self.peek_word("pub")
             && !matches!(self.peek_kind_at(1), TokenKind::LParen | TokenKind::Eq)
         {
-            self.advance();
+            self.skip_pub();
         }
         if self.peek_word("def") && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) {
             return Err(self.python_form("`def`", "write `fun`"));
@@ -187,6 +187,29 @@ impl Parser {
     fn parse_function(&mut self, allow_signature_only: bool) -> ParseResult<Function> {
         let start = self.peek().span.clone();
         self.expect(&TokenKind::Fun, "`fun`")?;
+        self.parse_function_rest(start, allow_signature_only)
+    }
+
+    /// `pub` is accepted but has no effect: names are public unless they
+    /// start with `_`.
+    fn skip_pub(&mut self) {
+        let span = self.advance().span;
+        if !span.file.to_string_lossy().starts_with('<') {
+            crate::error::warn_parse(crate::error::Warning::new(
+                "`pub` has no effect; names are public unless they start with `_`",
+                span,
+                "remove `pub`",
+            ));
+        }
+    }
+
+    /// A function after its `fun` keyword (or `get`/`set`): name, generics,
+    /// parameters, return type, and body.
+    fn parse_function_rest(
+        &mut self,
+        start: crate::span::Span,
+        allow_signature_only: bool,
+    ) -> ParseResult<Function> {
         let (name, _) = self.expect_ident("function name")?;
         let generics = self.parse_generic_params_opt()?;
         self.expect(&TokenKind::LParen, "`(`")?;
@@ -424,7 +447,7 @@ impl Parser {
         let mut methods = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace) {
             if self.peek_word("pub") && matches!(self.peek_kind_at(1), TokenKind::Fun) {
-                self.advance();
+                self.skip_pub();
             }
             if matches!(self.peek_kind(), TokenKind::Fun) {
                 methods.push(self.parse_function(false)?);
@@ -732,7 +755,48 @@ impl Parser {
         let mut consts = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace) {
             if self.peek_word("pub") {
+                self.skip_pub();
+            }
+            // `get name(self) -> T { ... }`, `set name(self, v: T) { ... }`,
+            // and Python's `@property` / `@name.setter` before a `fun`.
+            let accessor = if (self.peek_word("get") || self.peek_word("set"))
+                && matches!(self.peek_kind_at(1), TokenKind::Identifier(_))
+                && matches!(self.peek_kind_at(2), TokenKind::LParen)
+            {
+                let kind = if self.peek_word("get") { "get" } else { "set" };
+                let start = self.advance().span;
+                Some((kind, start))
+            } else if matches!(self.peek_kind(), TokenKind::At) {
+                let start = self.advance().span;
+                let (word, wspan) = self.expect_ident("`property` or `name.setter`")?;
+                let kind = if word == "property" {
+                    "get"
+                } else if self.eat(&TokenKind::Dot) && self.peek_word("setter") {
+                    self.advance();
+                    "set"
+                } else {
+                    return Err(RavenError::parse(
+                        ParseError::Custom(format!(
+                            "`@{word}` is not a class member attribute; use `@property` or `@{word}.setter`"
+                        )),
+                        wspan,
+                    ));
+                };
+                self.skip_separators();
+                if !matches!(self.peek_kind(), TokenKind::Fun) {
+                    return Err(self.unexpected("`fun` after the attribute"));
+                }
                 self.advance();
+                Some((kind, start))
+            } else {
+                None
+            };
+            if let Some((kind, start)) = accessor {
+                let mut f = self.parse_function_rest(start, false)?;
+                f.name = format!("__{kind}ter_{}", f.name);
+                methods.push(f);
+                self.skip_separators();
+                continue;
             }
             if self.peek_word("def") && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) {
                 return Err(self.python_form("`def`", "write `fun`"));
