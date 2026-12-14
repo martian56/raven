@@ -70,6 +70,48 @@ fun main() {
 See [std.error](stdlib/error.md) for `Error`, `?`, and the `Result`/`Option`
 helpers.
 
+## Conventions
+
+The modules follow a few rules, so a name you have not looked up yet is
+usually the one you would guess. Older names that break a rule still work;
+their docs point to the name to use.
+
+- **Python's name comes first.** Where Python has a name, it is the primary
+  one: `startswith`, `upper`, `strip`, `isalpha`, `setdefault`, `issubset`.
+  Rust-style spellings (`starts_with`, `to_upper`, `trim`, `is_alpha`,
+  `get_or_insert`, `is_subset`) are kept as aliases.
+- **Length is `len`.** `len(x)` and `x.len()` work on every sized type.
+  `str.length()` is an older alias of `len`.
+- **Search results are `Option`.** `find`, `rfind`, `index_of` on lists,
+  `get`, and `pop` return `Option` when the value can be missing. Python's
+  forms that panic instead (`str.index`, `list.index`, `list.pop(i)`) exist
+  for code that knows the value is there. `str.index_of`, `str.last_index_of`,
+  and `str.byte_at` predate this rule and return `-1`; prefer `find`, `rfind`,
+  and indexing.
+- **Fallible calls return `Result`; `try_` marks the checked twin.** A
+  function that can fail returns `Result[T, Error]`. When a module also has a
+  convenient form that panics or returns a sentinel, the checked one is named
+  `try_...`: `time.try_zone`, `DateTime.try_of`, `fs.try_modified` (beside
+  `fs.modified`, which returns `-1`), `TlsConfig.try_add_ca_file` (its older
+  name `add_ca_file_checked` still works). Parsing follows Python:
+  `int(s)` and `s.as_int()` panic on bad input, `s.parse_int()` returns an
+  `Option`.
+- **Success with no value is `Result[bool, Error]`.** `fs.write`, `File.close`,
+  and similar calls return `Ok(true)`; check `is_ok()` or use `?`.
+- **Constants are functions.** `math.pi()`, `math.e()`, `math.infinity()`
+  calls and `log.DEBUG()` return the value; module-level constants are not
+  exported yet.
+- **Internal helpers start with `_`.** A module function or class whose name
+  starts with `_` is an implementation detail; do not import it.
+
+Where two modules overlap, one is the home of the feature and the other
+keeps a thin alias: paths belong to [std.path](stdlib/path.md) (`fs.join`,
+`fs.basename`, and friends forward to it), URL encoding to
+[std.url](stdlib/url.md) (`encoding.url_encode` is the same), byte hex to
+[std.encoding](stdlib/encoding.md) (`crypto.to_hex` is the same), and
+`fmt.to_hex` formats an int. `std.option` and `std.list` repeat prelude
+methods as free functions for older code; call the methods.
+
 ## The modules
 
 ### Text and formatting

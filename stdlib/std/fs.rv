@@ -47,7 +47,7 @@ extern "C" {
 
 // An Error tagged with kind "io" (the IoError realization), its message a
 // context prefix joined to the runtime's last-error text.
-fun io_error(ctx: str) -> Error {
+fun _io_error(ctx: str) -> Error {
     return error_kind("io", ctx.concat(": ").concat(raven_fs_last_error()))
 }
 
@@ -55,7 +55,7 @@ fun io_error(ctx: str) -> Error {
 fun read(path: str) -> Result[str, Error] {
     let out = raven_fs_read(path)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("read ${path}"))
+        return Err(_io_error("read ${path}"))
     }
     return Ok(out)
 }
@@ -66,7 +66,7 @@ fun read(path: str) -> Result[str, Error] {
 fun write(path: str, contents: str) -> Result[bool, Error] {
     raven_fs_write(path, contents)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("write ${path}"))
+        return Err(_io_error("write ${path}"))
     }
     return Ok(true)
 }
@@ -75,7 +75,7 @@ fun write(path: str, contents: str) -> Result[bool, Error] {
 fun append(path: str, contents: str) -> Result[bool, Error] {
     raven_fs_append(path, contents)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("append ${path}"))
+        return Err(_io_error("append ${path}"))
     }
     return Ok(true)
 }
@@ -84,7 +84,7 @@ fun append(path: str, contents: str) -> Result[bool, Error] {
 fun remove_file(path: str) -> Result[bool, Error] {
     raven_fs_remove_file(path)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("remove_file ${path}"))
+        return Err(_io_error("remove_file ${path}"))
     }
     return Ok(true)
 }
@@ -94,7 +94,7 @@ fun remove_file(path: str) -> Result[bool, Error] {
 fun create_dir(path: str) -> Result[bool, Error] {
     raven_fs_create_dir(path)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("create_dir ${path}"))
+        return Err(_io_error("create_dir ${path}"))
     }
     return Ok(true)
 }
@@ -104,7 +104,7 @@ fun create_dir(path: str) -> Result[bool, Error] {
 fun remove_dir(path: str) -> Result[bool, Error] {
     raven_fs_remove_dir(path)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("remove_dir ${path}"))
+        return Err(_io_error("remove_dir ${path}"))
     }
     return Ok(true)
 }
@@ -114,7 +114,7 @@ fun remove_dir(path: str) -> Result[bool, Error] {
 fun list_dir(path: str) -> Result[list[str], Error] {
     let joined = raven_fs_list(path)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("list_dir ${path}"))
+        return Err(_io_error("list_dir ${path}"))
     }
     // Names are joined by a NUL byte, which cannot appear in a filename, so a
     // name containing a newline is not split and a non-UTF-8 name is preserved.
@@ -129,7 +129,7 @@ fun list_dir(path: str) -> Result[list[str], Error] {
 fun size(path: str) -> Result[int, Error] {
     let n = raven_fs_size(path)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("size ${path}"))
+        return Err(_io_error("size ${path}"))
     }
     return Ok(n)
 }
@@ -139,6 +139,16 @@ fun size(path: str) -> Result[int, Error] {
 // change made by another program.
 fun modified(path: str) -> int {
     return raven_fs_modified(path)
+}
+
+// When `path` was last modified, in milliseconds since 1970-01-01 UTC, or an
+// Error when it does not exist or cannot be read.
+fun try_modified(path: str) -> Result[int, Error] {
+    let ms = raven_fs_modified(path)
+    if ms < 0 {
+        return Err(error_kind("io", "modified ${path}: cannot read its modification time"))
+    }
+    return Ok(ms)
 }
 
 // Whether anything exists at `path`. A missing path is a normal false.
@@ -212,7 +222,7 @@ fun walk(path: str) -> Result[list[str], Error] {
 // Split `s` on `\n` into a list of lines. An empty string yields an empty
 // `list` (not a one-element list of ""), so an empty directory listing maps
 // to an empty list.
-fun split_lines(s: str) -> list[str] {
+fun _split_lines(s: str) -> list[str] {
     if s.is_empty() {
         let out: list[str] = []
         return out
@@ -221,7 +231,7 @@ fun split_lines(s: str) -> list[str] {
 }
 
 // Path helpers kept for `from std.fs import join`; std.path does the work.
-fun last_slash(p: str) -> int = path_last_slash(p)
+fun _last_slash(p: str) -> int = path_last_slash(p)
 
 fun join(a: str, b: str) -> str = path_join(a, b)
 
@@ -236,7 +246,7 @@ fun split(p: str) -> list[str] = path_components(p)
 fun rename(from: str, to: str) -> Result[bool, Error] {
     raven_fs_rename(from, to)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("rename ${from} to ${to}"))
+        return Err(_io_error("rename ${from} to ${to}"))
     }
     return Ok(true)
 }
@@ -249,7 +259,7 @@ fun temp_dir() -> str = raven_fs_temp_dir()
 fun make_temp_dir(prefix: str) -> Result[str, Error] {
     let path = raven_fs_make_temp_dir(prefix)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("make temp dir ${prefix}"))
+        return Err(_io_error("make temp dir ${prefix}"))
     }
     return Ok(path)
 }
@@ -278,7 +288,7 @@ class File {
 fun _open(path: str, mode: str) -> Result[File, Error] {
     let id = raven_file_open(path, mode)
     if id == 0 {
-        return Err(io_error("open ${path}"))
+        return Err(_io_error("open ${path}"))
     }
     return Ok(File(id: id, path: path))
 }
@@ -295,7 +305,7 @@ fun open_append(path: str) -> Result[File, Error] = _open(path, "a")
 impl File {
     fun _check(self, what: str) -> Result[bool, Error] {
         if raven_fs_last_error().length() > 0 {
-            return Err(io_error("${what} ${self.path}"))
+            return Err(_io_error("${what} ${self.path}"))
         }
         return Ok(true)
     }

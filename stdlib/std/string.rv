@@ -344,7 +344,7 @@ impl str {
             if start >= n {
                 scanning = false
             } else {
-                if is_space_byte(__str_byte_at(self, start)) {
+                if _is_space_byte(__str_byte_at(self, start)) {
                     start = start + 1
                 } else {
                     scanning = false
@@ -357,7 +357,7 @@ impl str {
             if end <= start {
                 scanning = false
             } else {
-                if is_space_byte(__str_byte_at(self, end - 1)) {
+                if _is_space_byte(__str_byte_at(self, end - 1)) {
                     end = end - 1
                 } else {
                     scanning = false
@@ -371,7 +371,7 @@ impl str {
         let n = __str_len(self)
         var i = 0
         while i < n {
-            if is_space_byte(__str_byte_at(self, i)) {
+            if _is_space_byte(__str_byte_at(self, i)) {
                 i = i + 1
             } else {
                 return false
@@ -456,7 +456,7 @@ impl str {
         let n = __str_len(self)
         var start = 0
         while start < n {
-            if is_space_byte(__str_byte_at(self, start)) {
+            if _is_space_byte(__str_byte_at(self, start)) {
                 start = start + 1
             } else {
                 return __str_substring(self, start, n)
@@ -470,7 +470,7 @@ impl str {
         let n = __str_len(self)
         var end = n
         while end > 0 {
-            if is_space_byte(__str_byte_at(self, end - 1)) {
+            if _is_space_byte(__str_byte_at(self, end - 1)) {
                 end = end - 1
             } else {
                 return __str_substring(self, 0, end)
@@ -491,7 +491,7 @@ impl str {
         var i = 0
         var start = -1
         while i < n {
-            if is_space_byte(__str_byte_at(self, i)) {
+            if _is_space_byte(__str_byte_at(self, i)) {
                 if start >= 0 {
                     out.push(__str_substring(self, start, i))
                     start = -1
@@ -611,7 +611,7 @@ impl str {
 
 // ASCII whitespace: space, tab, newline, carriage return, vertical tab,
 // form feed.
-fun is_space_byte(b: int) -> bool {
+fun _is_space_byte(b: int) -> bool {
     if b == 32 {
         return true
     }

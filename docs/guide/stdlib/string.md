@@ -62,7 +62,8 @@ and `last_index_of` to `byte_index_of` and `byte_last_index_of`, and `find` to
 
 ### `length(self) -> int`
 
-The number of characters in the string, like `len`.
+The number of characters in the string. An older alias of `len`; prefer
+`len(s)` or `s.len()`.
 
 ```rust
 import std.string

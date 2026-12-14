@@ -137,8 +137,8 @@ impl Child {
 // the child runs; drain it incrementally with read_stdout/read_stderr. On a
 // spawn failure returns Err tagged with kind "process".
 fun start(program: str, args: list[str]) -> Result[Child, Error] {
-    validate_args(args)?
-    let id = raven_process_spawn(program, join_args(args))
+    _validate_args(args)?
+    let id = raven_process_spawn(program, _join_args(args))
     if id == 0 {
         return Err(Error(kind: "process", message: raven_process_last_error()))
     }
@@ -157,7 +157,7 @@ impl Output {
 // empty str (zero args); a one-element list `[""]` yields a single NUL, so a
 // lone empty argument is distinguishable from no arguments. An arg must not
 // contain NUL.
-fun join_args(args: list[str]) -> str {
+fun _join_args(args: list[str]) -> str {
     var out = ""
     let nul = __str_from_byte(0)
     var i = 0
@@ -169,7 +169,7 @@ fun join_args(args: list[str]) -> str {
     return out
 }
 
-fun validate_args(args: list[str]) -> Result[bool, Error] {
+fun _validate_args(args: list[str]) -> Result[bool, Error] {
     let nul = __str_from_byte(0)
     var i = 0
     let n = args.len()
@@ -183,7 +183,7 @@ fun validate_args(args: list[str]) -> Result[bool, Error] {
 }
 
 // Pull the finished child `id` into an Output and free the registry entry.
-fun collect(id: int) -> Output {
+fun _collect(id: int) -> Output {
     var out = Output(
         code: raven_process_exit_code(id),
         stdout: raven_process_stdout(id),
@@ -198,45 +198,45 @@ fun collect(id: int) -> Output {
 // exit is still Ok. On a spawn failure returns Err tagged with kind
 // "process".
 fun run(program: str, args: list[str]) -> Result[Output, Error] {
-    validate_args(args)?
-    let id = raven_process_run(program, join_args(args), "")
+    _validate_args(args)?
+    let id = raven_process_run(program, _join_args(args), "")
     if id == 0 {
         return Err(Error(kind: "process", message: raven_process_last_error()))
     }
-    return Ok(collect(id))
+    return Ok(_collect(id))
 }
 
 // Like `run`, but feeds `input` to the child's stdin (which is then
 // closed).
 fun run_with_input(program: str, args: list[str], input: str) -> Result[Output, Error] {
-    validate_args(args)?
-    let id = raven_process_run(program, join_args(args), input)
+    _validate_args(args)?
+    let id = raven_process_run(program, _join_args(args), input)
     if id == 0 {
         return Err(Error(kind: "process", message: raven_process_last_error()))
     }
-    return Ok(collect(id))
+    return Ok(_collect(id))
 }
 
 // Like `run`, with the child started in directory `dir`.
 fun run_in(dir: str, program: str, args: list[str]) -> Result[Output, Error] {
-    validate_args(args)?
+    _validate_args(args)?
     if dir != "" and not __process_dir_exists(dir) {
         return Err(Error(kind: "process", message: "no such directory: ${dir}"))
     }
-    let id = raven_process_run_in(dir, program, join_args(args), "")
+    let id = raven_process_run_in(dir, program, _join_args(args), "")
     if id == 0 {
         return Err(Error(kind: "process", message: raven_process_last_error()))
     }
-    return Ok(collect(id))
+    return Ok(_collect(id))
 }
 
 // Like `start`, with the child started in directory `dir`.
 fun start_in(dir: str, program: str, args: list[str]) -> Result[Child, Error] {
-    validate_args(args)?
+    _validate_args(args)?
     if dir != "" and not __process_dir_exists(dir) {
         return Err(Error(kind: "process", message: "no such directory: ${dir}"))
     }
-    let id = raven_process_spawn_in(dir, program, join_args(args))
+    let id = raven_process_spawn_in(dir, program, _join_args(args))
     if id == 0 {
         return Err(Error(kind: "process", message: raven_process_last_error()))
     }

@@ -52,10 +52,11 @@ Create a TLS client configuration. It starts with the bundled public roots.
 Trust PEM certificate(s) from `path` in addition to the bundled roots and return
 the config for chaining.
 
-### `add_ca_file_checked(path: str) -> Result[TlsConfig, Error]`
+### `try_add_ca_file(path: str) -> Result[TlsConfig, Error]`
 
 The checked form of `add_ca_file`. Missing, unreadable, or malformed CA files
-return an `Err` immediately.
+return an `Err` immediately. `add_ca_file_checked` is its older name and still
+works.
 
 ### `client_cert(cert_path: str, key_path: str) -> TlsConfig`
 

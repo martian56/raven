@@ -18,7 +18,7 @@ fun encoding_error(msg: str) -> Error {
 
 // Map a hex digit byte (0-9, a-f, A-F) to its 0..15 value. Any other
 // byte maps to 0.
-fun hex_value(b: int) -> int {
+fun _hex_value(b: int) -> int {
     if b >= 48 {
         if b <= 57 {
             return b - 48
@@ -51,8 +51,8 @@ fun hex_decode(s: str) -> Result[str, Error] {
     let out: list[str] = []
     var i = 0
     while i < n {
-        let hi = hex_value(__str_byte_at(s, i))
-        let lo = hex_value(__str_byte_at(s, i + 1))
+        let hi = _hex_value(__str_byte_at(s, i))
+        let lo = _hex_value(__str_byte_at(s, i + 1))
         if hi < 0 or lo < 0 {
             return Err(encoding_error("hex input has a non-hex character"))
         }
@@ -64,7 +64,7 @@ fun hex_decode(s: str) -> Result[str, Error] {
 
 // Map a base64 alphabet byte to its 0..63 value. Any other byte
 // (including padding) maps to 0; callers track padding separately.
-fun b64_value(b: int) -> int {
+fun _b64_value(b: int) -> int {
     if b >= 65 {
         if b <= 90 {
             return b - 65
@@ -108,10 +108,10 @@ fun base64_decode(s: str) -> Result[str, Error] {
         let c1 = __str_byte_at(s, i + 1)
         let c2 = __str_byte_at(s, i + 2)
         let c3 = __str_byte_at(s, i + 3)
-        let v0 = b64_value(c0)
-        let v1 = b64_value(c1)
-        let v2 = b64_value(c2)
-        let v3 = b64_value(c3)
+        let v0 = _b64_value(c0)
+        let v1 = _b64_value(c1)
+        let v2 = _b64_value(c2)
+        let v3 = _b64_value(c3)
         // The first two bytes must be alphabet; the last two may be `=` padding.
         if v0 < 0 or v1 < 0 {
             return Err(encoding_error("base64 input has a non-alphabet character"))
@@ -165,8 +165,8 @@ fun url_decode(s: str) -> str {
         let b = __str_byte_at(s, i)
         if b == 37 {
             if i + 2 < n {
-                let hi = hex_value(__str_byte_at(s, i + 1))
-                let lo = hex_value(__str_byte_at(s, i + 2))
+                let hi = _hex_value(__str_byte_at(s, i + 1))
+                let lo = _hex_value(__str_byte_at(s, i + 2))
                 if hi < 0 or lo < 0 {
                     // Not a valid `%XX` escape: keep the `%` as a literal byte.
                     out.push(__str_from_byte(b))
@@ -188,7 +188,7 @@ fun url_decode(s: str) -> str {
 }
 
 // Map a 0..31 value to its RFC 4648 base32 character (A-Z, 2-7).
-fun base32_char(v: int) -> int {
+fun _base32_char(v: int) -> int {
     if v < 26 {
         return 65 + v
     }
@@ -196,7 +196,7 @@ fun base32_char(v: int) -> int {
 }
 
 // Map a base32 character to its 0..31 value (accepts lowercase), or -1.
-fun base32_value(b: int) -> int {
+fun _base32_value(b: int) -> int {
     if b >= 65 {
         if b <= 90 {
             return b - 65
@@ -250,7 +250,7 @@ fun base32_encode(s: str) -> str {
             if j < out_chars {
                 let shift = 35 - j * 5
                 let v = (acc >> shift) & 31
-                out.push(__str_from_byte(base32_char(v)))
+                out.push(__str_from_byte(_base32_char(v)))
             } else {
                 out.push("=")
             }
@@ -286,7 +286,7 @@ fun base32_decode(s: str) -> Result[str, Error] {
             if seen_pad {
                 return Err(encoding_error("base32 data after padding"))
             }
-            let v = base32_value(b)
+            let v = _base32_value(b)
             if v < 0 {
                 return Err(encoding_error("base32 input has a non-alphabet character"))
             }

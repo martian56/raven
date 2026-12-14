@@ -12,7 +12,7 @@ extern "C" {
     fun raven_f32_from_bits(bits: int) -> float
 }
 
-fun bytes_error(msg: str) -> Error {
+fun _bytes_error(msg: str) -> Error {
     return Error(kind: "bytes", message: msg)
 }
 
@@ -125,7 +125,7 @@ impl ByteReader {
     fun _need(self, n: int) -> Result[int, Error] {
         if n < 0 or n > self.remaining() {
             return Err(
-                bytes_error("need ${n} bytes at offset ${self.pos}, only ${self.remaining()} remain"),
+                _bytes_error("need ${n} bytes at offset ${self.pos}, only ${self.remaining()} remain"),
             )
         }
         let at = self.pos
@@ -220,7 +220,7 @@ impl ByteReader {
             end += 1
         }
         if end >= n {
-            return Err(bytes_error("no NUL terminator after offset ${self.pos}"))
+            return Err(_bytes_error("no NUL terminator after offset ${self.pos}"))
         }
         let s = __str_substring(self.data, self.pos, end)
         self.pos = end + 1
