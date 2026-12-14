@@ -34,28 +34,37 @@ fn bundled(d: &Decl) -> bool {
     d.span.file.to_string_lossy().starts_with('<')
 }
 
+/// Reject `from "./m" import _name`. Every module is checked, not only the
+/// entry file; a module may still use its own `_` names.
+pub fn check_private_imports(items: &[Decl]) -> Result<(), crate::error::RavenError> {
+    for d in items {
+        let DeclKind::Import(im) = &d.kind else {
+            continue;
+        };
+        if !matches!(im.source, crate::ast::ImportSource::Quoted(_)) {
+            continue;
+        }
+        if let Some(sel) = im
+            .selectors
+            .iter()
+            .find(|s| s.name.starts_with('_') && !s.name.starts_with("__"))
+        {
+            return Err(crate::error::RavenError::resolve(
+                crate::error::ResolveError::Other(format!(
+                    "`{}` is private to its module; names that start with `_` cannot be imported",
+                    sel.name
+                )),
+                d.span.clone(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Name `Circle.MAX` through an import of `Circle`, and give every class a
 /// `copy()` when the program calls one.
 pub fn expand(items: &mut Vec<Decl>) -> Result<(), crate::error::RavenError> {
-    for d in items.iter() {
-        if let DeclKind::Import(im) = &d.kind {
-            if let crate::ast::ImportSource::Quoted(_) = &im.source {
-                if let Some(sel) = im
-                    .selectors
-                    .iter()
-                    .find(|s| s.name.starts_with('_') && !s.name.starts_with("__"))
-                {
-                    return Err(crate::error::RavenError::resolve(
-                        crate::error::ResolveError::Other(format!(
-                            "`{}` is private to its module; names that start with `_` cannot be imported",
-                            sel.name
-                        )),
-                        d.span.clone(),
-                    ));
-                }
-            }
-        }
-    }
+    check_private_imports(items)?;
     let names = Names::build(items);
     // Class constants are globals named `Class.NAME`. A module's own globals
     // have dotted namespaced names too, but no class owns them.
