@@ -432,9 +432,17 @@ impl ModuleCx {
     ///
     /// Method symbols must already be declared as functions (they are,
     /// because every reachable impl method is in the function table).
+    ///
+    /// The vtable opens with a fixed header (see `crate::mir::DYN_HEADER`):
+    /// the concrete type id, a static `String` naming the type for the
+    /// default `to_string`, then the concrete type's `to_string`, `equals`
+    /// and `hash`, each null when the type has none.
     pub fn intern_vtable(
         &mut self,
         key: &str,
+        type_id: u32,
+        type_name: &str,
+        header_symbols: &[String],
         method_symbols: &[String],
     ) -> Result<DataId, CodegenError> {
         if let Some(id) = self.vtables.get(key) {
@@ -446,13 +454,44 @@ impl ModuleCx {
         let data_id = self
             .module
             .declare_data(&name, Linkage::Local, false, false)?;
+        let repr = self.intern_static_string(format!("<{type_name} object>").as_bytes())?;
 
         let mut desc = DataDescription::new();
-        // A zeroed buffer of N pointer slots; each slot's bits are filled
-        // by a function-address relocation written below.
-        let total = ptr_bytes * method_symbols.len().max(1);
-        desc.define(vec![0u8; total].into_boxed_slice());
+        // Zeroed pointer slots; the type id is written in place and every
+        // other filled slot is an address relocation.
+        let first_method = crate::mir::DYN_METHODS_START;
+        let total = ptr_bytes * (first_method + method_symbols.len());
+        let mut bytes = vec![0u8; total];
+        bytes[..ptr_bytes].copy_from_slice(&(type_id as u64).to_le_bytes()[..ptr_bytes]);
+        desc.define(bytes.into_boxed_slice());
+        desc.set_align(8);
+        let repr_gv = self.module.declare_data_in_data(repr, &mut desc);
+        desc.write_data_addr(ptr_bytes as u32, repr_gv, 0);
+        // A header method is used only with the header's shape: `equals`
+        // takes the receiver and one value, `to_string` and `hash` only the
+        // receiver. A same-named method of another shape keeps the default.
+        for (i, sym) in header_symbols.iter().enumerate() {
+            let arity = if crate::mir::DYN_HEADER[i] == "equals" {
+                2
+            } else {
+                1
+            };
+            let fits = |id: FuncId| {
+                self.module
+                    .declarations()
+                    .get_function_decl(id)
+                    .signature
+                    .params
+                    .len()
+                    == arity
+            };
+            if let Some(func_id) = self.function_id(sym).filter(|id| fits(*id)) {
+                let func_ref = self.module.declare_func_in_data(func_id, &mut desc);
+                desc.write_function_addr(((2 + i) * ptr_bytes) as u32, func_ref);
+            }
+        }
         for (i, sym) in method_symbols.iter().enumerate() {
+            let i = first_method + i;
             let func_id = self.function_id(sym).ok_or_else(|| {
                 CodegenError::Unsupported(format!(
                     "vtable slot {} references undefined method symbol `{}`",

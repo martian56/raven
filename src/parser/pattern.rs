@@ -33,6 +33,23 @@ impl Parser {
 
     /// Parse one pattern, including `a | b` alternatives.
     pub(crate) fn parse_pattern(&mut self) -> ParseResult<Pattern> {
+        let pat = self.parse_or_pattern()?;
+        if !self.eat(&TokenKind::As) {
+            return Ok(pat);
+        }
+        let (name, name_span) = self.expect_ident("a name after `as`")?;
+        let span = merge_spans(&pat.span, &name_span);
+        Ok(Pattern {
+            kind: PatternKind::As {
+                pattern: Box::new(pat),
+                name,
+                name_span,
+            },
+            span,
+        })
+    }
+
+    fn parse_or_pattern(&mut self) -> ParseResult<Pattern> {
         let first = self.parse_single_pattern()?;
         if !matches!(self.peek_kind(), TokenKind::Pipe) {
             return Ok(first);

@@ -2357,9 +2357,18 @@ fn render_pattern(pat: &Pattern) -> String {
             let sep = if *inclusive { "..=" } else { ".." };
             format!("{}{}{}", lo, sep, hi)
         }
+        PatternKind::As { pattern, name, .. } => match pattern.kind {
+            PatternKind::As { .. } | PatternKind::Or(_) => {
+                format!("({}) as {}", render_pattern(pattern), name)
+            }
+            _ => format!("{} as {}", render_pattern(pattern), name),
+        },
         PatternKind::Or(alts) => alts
             .iter()
-            .map(render_pattern)
+            .map(|a| match a.kind {
+                PatternKind::As { .. } => format!("({})", render_pattern(a)),
+                _ => render_pattern(a),
+            })
             .collect::<Vec<_>>()
             .join(" | "),
         PatternKind::List {

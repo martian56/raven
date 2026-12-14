@@ -377,6 +377,10 @@ fn pattern_names(p: &crate::ast::Pattern, out: &mut Vec<String>) {
                 pattern_names(a, out);
             }
         }
+        PatternKind::As { pattern, name, .. } => {
+            pattern_names(pattern, out);
+            out.push(name.clone());
+        }
         PatternKind::List {
             prefix,
             rest,

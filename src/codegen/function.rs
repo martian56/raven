@@ -697,7 +697,17 @@ fn lower_rvalue(
             concrete_ty,
             trait_name,
             methods,
-        } => lower_dyn_coerce(cx, builder, value, concrete_ty, trait_name, methods, slots),
+            header,
+        } => lower_dyn_coerce(
+            cx,
+            builder,
+            value,
+            concrete_ty,
+            trait_name,
+            methods,
+            header,
+            slots,
+        ),
         MirRvalue::VirtualCall {
             receiver,
             slot,
@@ -705,6 +715,9 @@ fn lower_rvalue(
             param_tys,
             ret_ty,
         } => lower_virtual_call(cx, builder, receiver, *slot, args, param_tys, ret_ty, slots),
+        MirRvalue::DynIs { value, targets } => lower_dyn_is(cx, builder, value, targets, slots),
+        MirRvalue::DynData { value } => lower_dyn_data(cx, builder, value, slots),
+        MirRvalue::DynSameType { a, b } => lower_dyn_same_type(cx, builder, a, b, slots),
         MirRvalue::ArrayLit { ty, elements } => lower_array_lit(cx, builder, ty, elements, slots),
         MirRvalue::IndexAccess {
             base,
@@ -883,6 +896,25 @@ fn lower_any_box(
     slots: &[LocalSlot],
 ) -> Result<RValue, CodegenError> {
     let ptr = cx.pointer_type();
+    if let MirType::Dyn { .. } = value_ty {
+        // Box the value inside a trait object under its concrete type, so
+        // `cast[Circle]` on the `Any` sees a `Circle`.
+        let tid = dyn_type_id(cx, builder, value, slots)?;
+        let tid = builder.ins().ireduce(types::I32, tid);
+        let data = lower_dyn_data(cx, builder, value, slots)?.expect("dyn data");
+        let payload = if ptr == types::I64 {
+            data
+        } else {
+            builder.ins().uextend(types::I64, data)
+        };
+        let gc = builder.ins().iconst(types::I32, 1);
+        let func_id = cx
+            .runtime_id(intrinsics::RUNTIME_ANY_NEW)
+            .expect("any new declared at module init");
+        let fref = cx.module().declare_func_in_func(func_id, builder.func);
+        let inst = builder.ins().call(fref, &[payload, tid, gc]);
+        return Ok(builder.inst_results(inst).first().copied());
+    }
     let v = lower_operand(cx, builder, value, slots)?;
     let payload = widen_to_slot(builder, v, ptr);
     // The payload word is passed as u64; widen the pointer-width slot to
@@ -2591,6 +2623,7 @@ fn lower_dyn_coerce(
     concrete_ty: &MirType,
     trait_name: &str,
     methods: &[String],
+    header: &[bool; 3],
     slots: &[LocalSlot],
 ) -> Result<RValue, CodegenError> {
     let ptr = cx.pointer_type();
@@ -2610,7 +2643,26 @@ fn lower_dyn_coerce(
         .iter()
         .map(|m| concrete_ty.method_symbol(m))
         .collect();
-    let vtable_id = cx.intern_vtable(&vtable_key, &method_symbols)?;
+    // An empty symbol leaves the header slot to its default.
+    let header_symbols: Vec<String> = crate::mir::DYN_HEADER
+        .iter()
+        .zip(header)
+        .map(|(m, has)| {
+            if *has {
+                concrete_ty.method_symbol(m)
+            } else {
+                String::new()
+            }
+        })
+        .collect();
+    let type_id = cx.intern_descriptor(&concrete_ty.mangle(), 0);
+    let vtable_id = cx.intern_vtable(
+        &vtable_key,
+        type_id,
+        &concrete_ty.to_string(),
+        &header_symbols,
+        &method_symbols,
+    )?;
     let vtable_ref = cx.module().declare_data_in_func(vtable_id, builder.func);
     let vtable_ptr = builder.ins().symbol_value(ptr, vtable_ref);
 
@@ -2691,8 +2743,124 @@ fn lower_virtual_call(
             call_args.push(v);
         }
     }
+    let header =
+        (0..crate::mir::DYN_HEADER.len()).find(|i| crate::mir::dyn_header_slot(*i) == slot);
+    let (Some(header), Some(ret_cty)) = (header, cranelift_ty(ret_ty, ptr)) else {
+        let inst = builder.ins().call_indirect(sig_ref, method_ptr, &call_args);
+        return Ok(builder.inst_results(inst).first().copied());
+    };
+    // A header slot is null when the concrete type has no such method:
+    // `to_string` falls back to the vtable's `<Type object>` text, `equals`
+    // to identity, and `hash` to the object address.
+    let call_block = builder.create_block();
+    let fallback = builder.create_block();
+    let done = builder.create_block();
+    builder.append_block_param(done, ret_cty);
+    let missing = builder.ins().icmp_imm_s(IntCC::Equal, method_ptr, 0);
+    builder.ins().brif(missing, fallback, &[], call_block, &[]);
+    builder.seal_block(call_block);
+    builder.seal_block(fallback);
+
+    builder.switch_to_block(call_block);
     let inst = builder.ins().call_indirect(sig_ref, method_ptr, &call_args);
-    Ok(builder.inst_results(inst).first().copied())
+    let called = builder.inst_results(inst)[0];
+    builder.ins().jump(done, &[called.into()]);
+
+    builder.switch_to_block(fallback);
+    let value = match crate::mir::DYN_HEADER[header] {
+        "to_string" => builder
+            .ins()
+            .load(ptr, MemFlagsData::new(), vtable, ptr.bytes() as i32),
+        "equals" => {
+            let other = call_args.get(1).copied().unwrap_or(data);
+            let same = builder.ins().icmp(IntCC::Equal, data, other);
+            if ret_cty == types::I8 {
+                same
+            } else {
+                builder.ins().uextend(ret_cty, same)
+            }
+        }
+        // Values a class's own `equals` calls equal must hash alike, so a
+        // class without `hash` hashes by its type alone.
+        _ => {
+            let id = builder.ins().load(ptr, MemFlagsData::new(), vtable, 0);
+            if ret_cty == ptr {
+                id
+            } else {
+                builder.ins().uextend(ret_cty, id)
+            }
+        }
+    };
+    builder.ins().jump(done, &[value.into()]);
+    builder.seal_block(done);
+    builder.switch_to_block(done);
+    Ok(Some(builder.block_params(done)[0]))
+}
+
+/// The concrete type id a `dyn Trait` value's vtable records.
+fn dyn_type_id(
+    cx: &mut ModuleCx,
+    builder: &mut FunctionBuilder<'_>,
+    value: &MirOperand,
+    slots: &[LocalSlot],
+) -> Result<Value, CodegenError> {
+    let ptr = cx.pointer_type();
+    let box_ptr = require_value(lower_operand(cx, builder, value, slots)?, "dyn value")?;
+    let base = call_struct_fields(cx, builder, box_ptr, ptr);
+    let vtable = builder
+        .ins()
+        .load(ptr, MemFlagsData::new(), base, layout::slot_offset(1));
+    Ok(builder.ins().load(ptr, MemFlagsData::new(), vtable, 0))
+}
+
+/// `DynIs`: whether the concrete type behind a trait object is one of
+/// `targets`.
+fn lower_dyn_is(
+    cx: &mut ModuleCx,
+    builder: &mut FunctionBuilder<'_>,
+    value: &MirOperand,
+    targets: &[MirType],
+    slots: &[LocalSlot],
+) -> Result<RValue, CodegenError> {
+    let id = dyn_type_id(cx, builder, value, slots)?;
+    let mut hit = builder.ins().iconst(types::I8, 0);
+    for t in targets {
+        let want = cx.intern_descriptor(&t.mangle(), 0);
+        let eq = builder.ins().icmp_imm_s(IntCC::Equal, id, want as i64);
+        hit = builder.ins().bor(hit, eq);
+    }
+    Ok(Some(hit))
+}
+
+/// `DynData`: the concrete value inside a trait object.
+fn lower_dyn_data(
+    cx: &mut ModuleCx,
+    builder: &mut FunctionBuilder<'_>,
+    value: &MirOperand,
+    slots: &[LocalSlot],
+) -> Result<RValue, CodegenError> {
+    let ptr = cx.pointer_type();
+    let box_ptr = require_value(lower_operand(cx, builder, value, slots)?, "dyn value")?;
+    let base = call_struct_fields(cx, builder, box_ptr, ptr);
+    Ok(Some(builder.ins().load(
+        ptr,
+        MemFlagsData::new(),
+        base,
+        layout::slot_offset(0),
+    )))
+}
+
+/// `DynSameType`: whether two trait objects hold the same concrete type.
+fn lower_dyn_same_type(
+    cx: &mut ModuleCx,
+    builder: &mut FunctionBuilder<'_>,
+    a: &MirOperand,
+    b: &MirOperand,
+    slots: &[LocalSlot],
+) -> Result<RValue, CodegenError> {
+    let ia = dyn_type_id(cx, builder, a, slots)?;
+    let ib = dyn_type_id(cx, builder, b, slots)?;
+    Ok(Some(builder.ins().icmp(IntCC::Equal, ia, ib)))
 }
 
 /// Emit a call to `raven_struct_new(field_count, type_id)`.

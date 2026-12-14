@@ -635,6 +635,15 @@ fn pretty_pattern(buf: &mut String, pat: &HirPattern, _depth: usize) {
             let dots = if *inclusive { "..=" } else { ".." };
             write!(buf, "{}{}{}", lo, dots, hi).unwrap();
         }
+        HirPatternKind::Class { ty, pattern } => {
+            write!(buf, "(class {} ", ty).unwrap();
+            pretty_pattern(buf, pattern, _depth);
+            buf.push(')');
+        }
+        HirPatternKind::As { pattern, name } => {
+            pretty_pattern(buf, pattern, _depth);
+            write!(buf, " as {}", name).unwrap();
+        }
         HirPatternKind::Or(alts) => {
             for (i, a) in alts.iter().enumerate() {
                 if i > 0 {

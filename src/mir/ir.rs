@@ -219,6 +219,8 @@ pub enum MirRvalue {
         trait_name: String,
         /// The trait's method names in declaration order (vtable slots).
         methods: Vec<String>,
+        /// Which `DYN_HEADER` methods the concrete type implements.
+        header: [bool; 3],
     },
     /// Raw FFI pointer load: read the pointee of type `pointee` from the
     /// address `addr` (a pointer-width value). The back end emits a single
@@ -272,6 +274,23 @@ pub enum MirRvalue {
         /// call signature.
         param_tys: Vec<MirType>,
         ret_ty: MirType,
+    },
+    /// Whether the concrete type behind the `dyn Trait` value `value` is one
+    /// of `targets`. One compare per target against the vtable's type id;
+    /// a class test passes the class and its subclasses.
+    DynIs {
+        value: MirOperand,
+        targets: Vec<MirType>,
+    },
+    /// The concrete value stored in the `dyn Trait` value `value`. Only
+    /// valid after a `DynIs` test proved its type.
+    DynData {
+        value: MirOperand,
+    },
+    /// Whether two `dyn Trait` values hold the same concrete type.
+    DynSameType {
+        a: MirOperand,
+        b: MirOperand,
     },
     /// `to_any<T>(v)`: box `value` (of `value_ty`) into a fresh `Any`,
     /// tagging it with `value_ty`'s runtime type id. The back end interns

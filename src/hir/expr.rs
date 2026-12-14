@@ -107,6 +107,9 @@ pub enum ReflectBuiltinOp {
     GetField,
     /// `set_field(a, name, value)`: write `value` into the named field.
     SetField,
+    /// `isinstance(x, C)`: whether the value behind the trait object `x` is
+    /// a `C` (a compile-time answer for any other `x`).
+    IsInstance,
 }
 
 /// Binary infix operators. Compound assignment is gone (it is desugared
@@ -388,5 +391,8 @@ pub enum HirExprKind {
         methods: Vec<String>,
         /// The concrete source type being coerced.
         concrete_ty: HirTy,
+        /// Which of `crate::mir::DYN_HEADER` the concrete type implements
+        /// through its trait (`ToString`, `Eq`, `Hash`).
+        header: [bool; 3],
     },
 }

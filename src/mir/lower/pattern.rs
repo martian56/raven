@@ -340,8 +340,11 @@ fn lower_sequential_match(
                     },
                 );
             }
-            HirPatternKind::Or(_) | HirPatternKind::List { .. } => {
-                unreachable!("or and list patterns take the nested lowering")
+            HirPatternKind::Or(_)
+            | HirPatternKind::List { .. }
+            | HirPatternKind::Class { .. }
+            | HirPatternKind::As { .. } => {
+                unreachable!("these patterns take the nested lowering")
             }
             HirPatternKind::Constructor { .. } | HirPatternKind::Struct { .. } => {
                 match variant_index_of(&arm.pattern, scrut_ty, cx) {
@@ -459,7 +462,10 @@ fn has_nested(pat: &HirPattern) -> bool {
         HirPatternKind::Struct { fields, .. } => {
             !fields.iter().filter_map(|f| f.pattern.as_ref()).all(simple)
         }
-        HirPatternKind::Or(_) | HirPatternKind::List { .. } => true,
+        HirPatternKind::Or(_)
+        | HirPatternKind::List { .. }
+        | HirPatternKind::Class { .. }
+        | HirPatternKind::As { .. } => true,
         _ => false,
     }
 }
@@ -486,6 +492,11 @@ fn bound_names(pat: &HirPattern, out: &mut Vec<String>) {
                 bound_names(a, out);
             }
         }
+        HirPatternKind::Class { pattern, .. } => bound_names(pattern, out),
+        HirPatternKind::As { pattern, name } => {
+            bound_names(pattern, out);
+            out.push(name.clone());
+        }
         HirPatternKind::List {
             prefix,
             rest,
@@ -503,6 +514,34 @@ fn bound_names(pat: &HirPattern, out: &mut Vec<String>) {
         }
         HirPatternKind::Wildcard | HirPatternKind::Literal(_) | HirPatternKind::Range { .. } => {}
     }
+}
+
+/// Continue only when the trait object `scrut` holds a `class`, and return
+/// the value inside it.
+fn narrow_to_class(
+    cx: &mut LowerCx<'_>,
+    class: &Ty,
+    scrut: &MirOperand,
+    fail: MirBlockId,
+) -> MirOperand {
+    let mty = MirType::from_ty(class);
+    require(
+        cx,
+        MirRvalue::DynIs {
+            value: scrut.clone(),
+            targets: vec![mty.clone()],
+        },
+        fail,
+    );
+    let data = cx.builder.fresh_temp("narrow", mty);
+    cx.builder.assign(
+        cx.current,
+        data,
+        MirRvalue::DynData {
+            value: scrut.clone(),
+        },
+    );
+    MirOperand::Copy(data)
 }
 
 /// Test each alternative in turn. The names an alternative binds are copied
@@ -782,6 +821,34 @@ fn test_pattern(
         HirPatternKind::Wildcard => {}
         HirPatternKind::Binding(_) => bind_pattern(cx, pat, scrut_ty, scrut),
         HirPatternKind::Or(alts) => test_or_pattern(cx, alts, scrut_ty, scrut, fail),
+        HirPatternKind::Class { ty, pattern } => {
+            let data = narrow_to_class(cx, ty, scrut, fail);
+            test_pattern(cx, pattern, ty, &data, fail);
+        }
+        HirPatternKind::As { pattern, name } => {
+            test_pattern(cx, pattern, scrut_ty, scrut, fail);
+            let mut inner = &**pattern;
+            while let HirPatternKind::As { pattern, .. } = &inner.kind {
+                inner = pattern;
+            }
+            let (ty, value) = match &inner.kind {
+                HirPatternKind::Class { ty, .. } => {
+                    let data = cx.builder.fresh_temp("as", MirType::from_ty(ty));
+                    cx.builder.assign(
+                        cx.current,
+                        data,
+                        MirRvalue::DynData {
+                            value: scrut.clone(),
+                        },
+                    );
+                    (ty.clone(), MirOperand::Copy(data))
+                }
+                _ => (scrut_ty.clone(), scrut.clone()),
+            };
+            let local = cx.builder.named_local(name.clone(), MirType::from_ty(&ty));
+            cx.builder.assign(cx.current, local, MirRvalue::Use(value));
+            cx.bind(name.clone(), local);
+        }
         HirPatternKind::List {
             prefix,
             rest,
@@ -853,7 +920,13 @@ fn test_pattern(
                     part,
                     MirRvalue::FieldAccess {
                         base: scrut.clone(),
-                        index: i + 1,
+                        // A class keeps its fields from slot 0; an enum
+                        // value has its discriminant there.
+                        index: if matches!(scrut_ty, Ty::Struct { .. }) {
+                            i
+                        } else {
+                            i + 1
+                        },
                     },
                 );
                 test_pattern(cx, element, &part_ty, &MirOperand::Copy(part), fail);
@@ -944,7 +1017,9 @@ fn bind_pattern(cx: &mut LowerCx<'_>, pat: &HirPattern, scrut_ty: &Ty, scrut: &M
         | HirPatternKind::Literal(_)
         | HirPatternKind::Range { .. }
         | HirPatternKind::Or(_)
-        | HirPatternKind::List { .. } => {}
+        | HirPatternKind::List { .. }
+        | HirPatternKind::Class { .. }
+        | HirPatternKind::As { .. } => {}
         HirPatternKind::Binding(name) => {
             let mty = MirType::from_ty(scrut_ty);
             let local = cx.builder.named_local(name.clone(), mty);

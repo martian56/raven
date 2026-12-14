@@ -404,6 +404,13 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                     if let Some((op, has_type_arg)) = reflect_builtin_op(name) {
                         let type_arg = has_type_arg.then(|| cx.ty_at(&callee.span));
                         let mut lowered = Vec::with_capacity(args.len());
+                        // `isinstance(x, Circle)` names the class in its second
+                        // argument, which is not a value.
+                        let args = if op == ReflectBuiltinOp::IsInstance {
+                            &args[..1]
+                        } else {
+                            &args[..]
+                        };
                         for a in args {
                             lowered.push(lower_expr(a, &Ty::Error, cx)?);
                         }
@@ -781,11 +788,13 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
             args: c.args.clone(),
         };
         let coerce_span = inner.span.clone();
+        let has = |t: &str| crate::tycheck::expr::implements_trait_in(cx.env, &c.concrete_ty, t, 0);
         return Ok(HirExpr {
             kind: HirExprKind::DynCoerce {
                 trait_name: c.trait_name.clone(),
                 methods: c.methods.clone(),
                 concrete_ty: c.concrete_ty.clone(),
+                header: [has("ToString"), has("Eq"), has("Hash")],
                 value: Box::new(inner),
             },
             ty: dyn_ty,
@@ -955,6 +964,7 @@ fn reflect_builtin_op(name: &str) -> Option<(ReflectBuiltinOp, bool)> {
         "field_names_of" => (ReflectBuiltinOp::FieldNamesOf, false),
         "get_field" => (ReflectBuiltinOp::GetField, false),
         "set_field" => (ReflectBuiltinOp::SetField, false),
+        "isinstance" => (ReflectBuiltinOp::IsInstance, true),
         _ => return None,
     })
 }
@@ -987,6 +997,9 @@ fn eq_head(ty: &Ty) -> Option<String> {
 /// the concrete and generic (`impl<T: Eq> Eq for Pair<T>` / `Option<T>`)
 /// cases the derive pass and hand-written impls produce.
 fn type_has_equals(env: &crate::tycheck::TypeEnv, ty: &Ty) -> bool {
+    if matches!(ty, Ty::Dyn { .. }) {
+        return true;
+    }
     let Some(head) = eq_head(ty) else {
         return false;
     };
@@ -1006,7 +1019,8 @@ fn first_type_without_eq(env: &crate::tycheck::TypeEnv, ty: &Ty) -> Option<Ty> {
         Ty::Struct { args, .. } | Ty::Enum { args, .. } => args.iter().collect(),
         Ty::Option(t) | Ty::List(t) => vec![&**t],
         Ty::Result(t, e) => vec![&**t, &**e],
-        Ty::Function { .. } | Ty::Dyn { .. } => return Some(ty.clone()),
+        Ty::Function { .. } => return Some(ty.clone()),
+        Ty::Dyn { .. } => return None,
         _ => return None,
     };
     if !type_has_equals(env, ty) {
@@ -1941,7 +1955,10 @@ fn hir_pattern_is_refutable(pat: &HirPattern) -> bool {
     match &pat.kind {
         HirPatternKind::Wildcard | HirPatternKind::Binding(_) => false,
         HirPatternKind::Literal(_) | HirPatternKind::Range { .. } => true,
-        HirPatternKind::Constructor { .. } | HirPatternKind::List { .. } => true,
+        HirPatternKind::Constructor { .. }
+        | HirPatternKind::List { .. }
+        | HirPatternKind::Class { .. } => true,
+        HirPatternKind::As { pattern, .. } => hir_pattern_is_refutable(pattern),
         HirPatternKind::Or(alts) => alts.iter().all(hir_pattern_is_refutable),
         HirPatternKind::Struct { fields, .. } => fields
             .iter()
@@ -2231,7 +2248,36 @@ fn reclassify_unit_variant(pat: &mut HirPattern, scrut_ty: &Ty, cx: &LowerCtx<'_
     use std::collections::HashMap;
 
     let scrut_ty = scrut_ty.strip_self();
+    if matches!(scrut_ty, Ty::Dyn { .. }) {
+        let class = match &pat.kind {
+            HirPatternKind::Constructor { name: Some(n), .. }
+            | HirPatternKind::Struct { name: n, .. } => cx
+                .env
+                .structs
+                .iter()
+                .find(|(_, s)| s.name == *n && s.generics.is_empty())
+                .map(|(id, s)| Ty::Struct {
+                    id: *id,
+                    name: s.name.clone(),
+                    args: Vec::new(),
+                }),
+            _ => None,
+        };
+        if let Some(ty) = class {
+            let mut inner = HirPattern {
+                kind: std::mem::replace(&mut pat.kind, HirPatternKind::Wildcard),
+                span: pat.span.clone(),
+            };
+            reclassify_unit_variant(&mut inner, &ty, cx);
+            pat.kind = HirPatternKind::Class {
+                ty,
+                pattern: Box::new(inner),
+            };
+            return;
+        }
+    }
     match &mut pat.kind {
+        HirPatternKind::As { pattern, .. } => reclassify_unit_variant(pattern, scrut_ty, cx),
         HirPatternKind::Binding(name) => {
             let is_ctor = match scrut_ty {
                 Ty::Option(_) => name == "None",
@@ -2273,6 +2319,21 @@ fn reclassify_unit_variant(pat: &mut HirPattern, scrut_ty: &Ty, cx: &LowerCtx<'_
                     }
                 }
                 (None, Ty::Struct { args, .. }) => args.clone(),
+                (Some(_), Ty::Struct { id, args, .. }) => {
+                    let Some(decl) = cx.env.structs.get(id) else {
+                        return;
+                    };
+                    let subst: HashMap<_, _> = decl
+                        .generics
+                        .iter()
+                        .zip(args.iter())
+                        .map(|(p, a)| (p.id.clone(), a.clone()))
+                        .collect();
+                    decl.fields
+                        .iter()
+                        .map(|f| substitute(&f.ty, &subst))
+                        .collect()
+                }
                 _ => return,
             };
             for (elem, ty) in elements.iter_mut().zip(sub_tys.iter()) {

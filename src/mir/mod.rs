@@ -35,6 +35,19 @@ pub use pretty::pretty_program;
 pub const PROMOTE_TO_FLOAT: &str = "__promote_float";
 pub use ty::{MirFfiTy, MirType};
 
+/// Methods every `dyn Trait` vtable carries for the prelude traits, in
+/// header order. A trait object prints, compares, and hashes through them.
+pub const DYN_HEADER: [&str; 3] = ["to_string", "equals", "hash"];
+
+/// Vtable slot of `DYN_HEADER[i]`: slot 0 holds the concrete type id and
+/// slot 1 the type's default text.
+pub const fn dyn_header_slot(i: usize) -> usize {
+    2 + i
+}
+
+/// Vtable slot of the first trait method.
+pub const DYN_METHODS_START: usize = 2 + DYN_HEADER.len();
+
 use crate::error::RavenError;
 use crate::hir::HirProgram;
 

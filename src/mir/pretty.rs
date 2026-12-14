@@ -352,6 +352,26 @@ fn pretty_rvalue(buf: &mut String, r: &MirRvalue) {
             pretty_operand(buf, any);
             buf.push(')');
         }
+        MirRvalue::DynIs { value, targets } => {
+            buf.push_str("(dyn-is ");
+            pretty_operand(buf, value);
+            for t in targets {
+                write!(buf, " {}", t).unwrap();
+            }
+            buf.push(')');
+        }
+        MirRvalue::DynData { value } => {
+            buf.push_str("(dyn-data ");
+            pretty_operand(buf, value);
+            buf.push(')');
+        }
+        MirRvalue::DynSameType { a, b } => {
+            buf.push_str("(dyn-same-type ");
+            pretty_operand(buf, a);
+            buf.push(' ');
+            pretty_operand(buf, b);
+            buf.push(')');
+        }
         MirRvalue::AnyTypeName { any } => {
             buf.push_str("(any-type-name ");
             pretty_operand(buf, any);

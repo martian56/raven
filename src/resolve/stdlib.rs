@@ -1447,6 +1447,10 @@ fn collect_pattern_bindings(pat: &Pattern, out: &mut Vec<String>) {
                 collect_pattern_bindings(e, out);
             }
         }
+        PatternKind::As { pattern, name, .. } => {
+            collect_pattern_bindings(pattern, out);
+            out.push(name.clone());
+        }
         PatternKind::List {
             prefix,
             rest,
@@ -1540,6 +1544,7 @@ fn rewrite_pattern(pat: &mut Pattern, rename: &HashMap<String, String>) {
                 rewrite_pattern(a, rename);
             }
         }
+        PatternKind::As { pattern, .. } => rewrite_pattern(pattern, rename),
         PatternKind::List { prefix, suffix, .. } => {
             for e in prefix.iter_mut().chain(suffix.iter_mut()) {
                 rewrite_pattern(e, rename);

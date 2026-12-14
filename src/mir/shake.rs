@@ -61,9 +61,15 @@ pub(crate) fn collect_refs(f: &MirFunction, out: &mut Vec<String>) {
                 MirRvalue::DynCoerce {
                     concrete_ty,
                     methods,
+                    header,
                     ..
                 } => {
-                    for m in methods {
+                    let header = super::DYN_HEADER
+                        .iter()
+                        .zip(header)
+                        .filter(|(_, has)| **has)
+                        .map(|(m, _)| *m);
+                    for m in methods.iter().map(String::as_str).chain(header) {
                         out.push(concrete_ty.method_symbol(m));
                     }
                 }

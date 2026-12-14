@@ -80,6 +80,8 @@ enum Shape {
     /// A struct: one constructor whose parts are the fields.
     Struct(Vec<(String, Ty)>),
     List(Ty),
+    /// A trait object: open, split by the class behind it.
+    Dyn,
     /// Infinitely many values (numbers, strings, unknown types).
     Open,
 }
@@ -88,6 +90,8 @@ enum Shape {
 enum Ctor {
     Variant(usize),
     Struct,
+    /// A class behind a trait object.
+    Class(String),
     Int(i64),
     Str(String),
     Char(char),
@@ -179,6 +183,7 @@ impl<'e> Cx<'e> {
                 )
             }
             Ty::List(t) => Shape::List((**t).clone()),
+            Ty::Dyn { .. } => Shape::Dyn,
             _ => Shape::Open,
         }
     }
@@ -187,6 +192,14 @@ impl<'e> Cx<'e> {
         let Pat::Ast(p) = p else {
             return Head::Wild;
         };
+        let p = peel(p);
+        if let (
+            Shape::Dyn,
+            PatternKind::Tuple { name: Some(n), .. } | PatternKind::Struct { name: n, .. },
+        ) = (shape, &p.kind)
+        {
+            return Head::Ctor(Ctor::Class(n.clone()));
+        }
         let variant = |name: &str| match shape {
             Shape::Variants(vs) => vs.iter().position(|(n, _)| n == name),
             _ => None,
@@ -197,9 +210,10 @@ impl<'e> Cx<'e> {
                 Some(i) => Head::Ctor(Ctor::Variant(i)),
                 None => Head::Wild,
             },
-            PatternKind::Tuple { name: Some(n), .. } => match variant(n) {
-                Some(i) => Head::Ctor(Ctor::Variant(i)),
-                None => Head::Opaque,
+            PatternKind::Tuple { name: Some(n), .. } => match (shape, variant(n)) {
+                (_, Some(i)) => Head::Ctor(Ctor::Variant(i)),
+                (Shape::Struct(_), None) => Head::Ctor(Ctor::Struct),
+                _ => Head::Opaque,
             },
             PatternKind::Tuple { name: None, .. } => Head::Opaque,
             PatternKind::Struct { name, .. } => match (shape, variant(name)) {
@@ -219,6 +233,7 @@ impl<'e> Cx<'e> {
             },
             PatternKind::Range { .. } => Head::Opaque,
             PatternKind::Or(alts) => Head::Or(alts),
+            PatternKind::As { .. } => Head::Wild,
             PatternKind::List {
                 prefix,
                 rest,
@@ -244,11 +259,11 @@ impl<'e> Cx<'e> {
         let mut out = Vec::with_capacity(rows.len());
         let mut stack: Vec<Row<'a>> = rows.iter().rev().cloned().collect();
         while let Some(row) = stack.pop() {
-            match row.first() {
-                Some(Pat::Ast(Pattern {
-                    kind: PatternKind::Or(alts),
-                    ..
-                })) => {
+            match row.first().map(|p| match p {
+                Pat::Ast(a) => Some(&peel(a).kind),
+                Pat::Wild => None,
+            }) {
+                Some(Some(PatternKind::Or(alts))) => {
                     for a in alts.iter().rev() {
                         let mut r = Vec::with_capacity(row.len());
                         r.push(Pat::Ast(a));
@@ -269,8 +284,26 @@ impl<'e> Cx<'e> {
             (Shape::Struct(fs), Ctor::Struct) => fs.iter().map(|(_, t)| t.clone()).collect(),
             (Shape::List(t), Ctor::Len(n)) => vec![t.clone(); *n],
             (Shape::List(t), Ctor::AtLeast { len, .. }) => vec![t.clone(); *len],
+            (Shape::Dyn, Ctor::Class(n)) => {
+                self.class_fields(n).into_iter().map(|(_, t)| t).collect()
+            }
             _ => Vec::new(),
         }
+    }
+
+    /// The fields of the non-generic class named `name`.
+    fn class_fields(&self, name: &str) -> Vec<(String, Ty)> {
+        self.env
+            .structs
+            .values()
+            .find(|s| s.name == name && s.generics.is_empty())
+            .map(|s| {
+                s.fields
+                    .iter()
+                    .map(|f| (f.name.clone(), f.ty.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The parts of `p` when the value is built by `c`, or `None` when `p`
@@ -286,6 +319,7 @@ impl<'e> Cx<'e> {
         let Pat::Ast(ast) = p else {
             return Some(wilds());
         };
+        let ast = peel(ast);
         match self.head(p, shape) {
             Head::Wild => Some(wilds()),
             Head::Or(_) | Head::Opaque => None,
@@ -295,16 +329,26 @@ impl<'e> Cx<'e> {
                     _ => None,
                 },
                 _ if pc == *c => Some(match (&ast.kind, shape) {
-                    (PatternKind::Tuple { elements, .. }, _) if elements.len() == arity => {
-                        elements.iter().map(Pat::Ast).collect()
+                    (PatternKind::Tuple { elements, .. }, _) if elements.len() <= arity => {
+                        let mut parts = wilds();
+                        for (i, e) in elements.iter().enumerate() {
+                            parts[i] = Pat::Ast(e);
+                        }
+                        parts
                     }
-                    (PatternKind::Struct { fields, .. }, Shape::Struct(fs)) => {
+                    (PatternKind::Struct { fields, .. }, Shape::Struct(_) | Shape::Dyn) => {
+                        let names: Vec<String> = match (shape, c) {
+                            (Shape::Struct(fs), _) => fs.iter().map(|(n, _)| n.clone()).collect(),
+                            (_, Ctor::Class(n)) => {
+                                self.class_fields(n).into_iter().map(|(n, _)| n).collect()
+                            }
+                            _ => Vec::new(),
+                        };
                         let mut parts = wilds();
                         for f in fields {
-                            if let (Some(i), Some(sub)) = (
-                                fs.iter().position(|(n, _)| *n == f.name),
-                                f.pattern.as_ref(),
-                            ) {
+                            if let (Some(i), Some(sub)) =
+                                (names.iter().position(|n| *n == f.name), f.pattern.as_ref())
+                            {
                                 parts[i] = Pat::Ast(sub);
                             }
                         }
@@ -416,7 +460,7 @@ impl<'e> Cx<'e> {
                 .any(|h| matches!(h, Head::Ctor(Ctor::Struct)))
                 .then(|| vec![Ctor::Struct]),
             Shape::List(_) => self.list_ctors(heads),
-            Shape::Open => None,
+            Shape::Open | Shape::Dyn => None,
         }
     }
 
@@ -536,6 +580,14 @@ impl<'e> Cx<'e> {
             }
         }
     }
+}
+
+/// The pattern under any `as name` wrappers.
+fn peel(mut p: &Pattern) -> &Pattern {
+    while let PatternKind::As { pattern, .. } = &p.kind {
+        p = pattern;
+    }
+    p
 }
 
 /// Witness rows are built back to front: the last element is the first

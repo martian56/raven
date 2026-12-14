@@ -37,7 +37,14 @@ macro_rules! operand_visitors {
                     f(receiver);
                     args.into_iter().for_each(&mut *f);
                 }
-                MirRvalue::DynCoerce { value, .. } | MirRvalue::AnyBox { value, .. } => f(value),
+                MirRvalue::DynCoerce { value, .. }
+                | MirRvalue::AnyBox { value, .. }
+                | MirRvalue::DynIs { value, .. }
+                | MirRvalue::DynData { value } => f(value),
+                MirRvalue::DynSameType { a, b } => {
+                    f(a);
+                    f(b);
+                }
                 MirRvalue::PtrLoad { addr, .. } | MirRvalue::PtrIsNull { addr } => f(addr),
                 MirRvalue::PtrOffset { addr, count, .. } => {
                     f(addr);
