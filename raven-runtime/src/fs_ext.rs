@@ -148,23 +148,43 @@ pub extern "C" fn raven_fs_set_readonly(path: *const object::String, readonly: b
 }
 
 fn make_symlink(target: &Path, link: &Path) -> io::Result<()> {
+    let resolved = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        link.parent().unwrap_or(Path::new(".")).join(target)
+    };
+    symlink_kind(target, link, resolved.is_dir())
+}
+
+/// Create a link; `dir` picks a directory link on Windows, where the two
+/// kinds differ.
+#[cfg_attr(unix, allow(unused_variables))]
+fn symlink_kind(target: &Path, link: &Path, dir: bool) -> io::Result<()> {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(target, link)
     }
     #[cfg(windows)]
     {
-        let resolved = if target.is_absolute() {
-            target.to_path_buf()
-        } else {
-            link.parent().unwrap_or(Path::new(".")).join(target)
-        };
-        if resolved.is_dir() {
+        if dir {
             std::os::windows::fs::symlink_dir(target, link)
         } else {
             std::os::windows::fs::symlink_file(target, link)
         }
     }
+}
+
+/// An error when `src` and `dst` name the same existing file.
+fn not_same_file(src: &Path, dst: &Path) -> io::Result<()> {
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(src), std::fs::canonicalize(dst)) {
+        if a == b {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "source and destination are the same file",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Create a symbolic link at `link` pointing to `target`.
@@ -218,12 +238,16 @@ pub extern "C" fn raven_fs_copy_file(
     dst: *const object::String,
 ) -> i64 {
     let (src, dst) = (fs_path(src), fs_path(dst));
-    let result = crate::gc::blocking(|| std::fs::copy(src?, dst?));
+    let result = crate::gc::blocking(|| {
+        let (src, dst) = (src?, dst?);
+        not_same_file(Path::new(&src), Path::new(&dst))?;
+        std::fs::copy(src, dst)
+    });
     fs_record(result).map(|n| n as i64).unwrap_or(0)
 }
 
+/// Copy the contents of `src` into the existing directory `dst`.
 fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(dst)?;
     let mut entries: Vec<_> = std::fs::read_dir(src)?.collect::<io::Result<_>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -232,22 +256,38 @@ fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
         let ft = entry.file_type()?;
         if ft.is_symlink() {
             let target = std::fs::read_link(&from)?;
-            if make_symlink(&target, &to).is_err() {
-                // Windows needs a privilege to create links; copy the
-                // contents instead.
-                if from.is_dir() {
-                    copy_tree(&from, &to)?;
-                } else {
-                    std::fs::copy(&from, &to)?;
-                }
-            }
+            symlink_kind(&target, &to, from.is_dir())?;
         } else if ft.is_dir() {
+            std::fs::create_dir(&to)?;
             copy_tree(&from, &to)?;
         } else {
             std::fs::copy(&from, &to)?;
         }
     }
     Ok(())
+}
+
+/// Create `dst` (which must not exist) for a copy of `src`, refusing a
+/// destination inside the source.
+fn start_tree_copy(src: &Path, dst: &Path) -> io::Result<()> {
+    let parent = dst
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    if std::fs::canonicalize(parent)?.starts_with(std::fs::canonicalize(src)?) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "destination is inside the source",
+        ));
+    }
+    std::fs::create_dir(dst)
+}
+
+fn cross_device(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::CrossesDevices
+        || (cfg!(unix) && e.raw_os_error() == Some(18))
+        || (cfg!(windows) && e.raw_os_error() == Some(17))
 }
 
 /// Copy the directory `src` and everything below it to `dst`. Links are
@@ -260,16 +300,12 @@ pub extern "C" fn raven_fs_copy_tree(
     let (src, dst) = (fs_path(src), fs_path(dst));
     let result = crate::gc::blocking(|| {
         let (src, dst) = (src?, dst?);
-        if !Path::new(&src).is_dir() {
+        let (src, dst) = (Path::new(&src), Path::new(&dst));
+        if !src.is_dir() {
             return Err(io::Error::new(io::ErrorKind::NotFound, "not a directory"));
         }
-        if Path::new(&dst).exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "destination already exists",
-            ));
-        }
-        copy_tree(Path::new(&src), Path::new(&dst))
+        start_tree_copy(src, dst)?;
+        copy_tree(src, dst)
     });
     fs_record(result).is_some()
 }
@@ -290,12 +326,23 @@ pub extern "C" fn raven_fs_move(
                 dst = dst.join(name);
             }
         }
-        if std::fs::rename(&src, &dst).is_err() {
+        if let Err(e) = std::fs::rename(&src, &dst) {
+            if !cross_device(&e) {
+                return Err(e);
+            }
             let meta = std::fs::symlink_metadata(&src)?;
-            if meta.is_dir() {
+            if meta.file_type().is_symlink() {
+                let target = std::fs::read_link(&src)?;
+                symlink_kind(&target, &dst, src.is_dir())?;
+                std::fs::remove_file(&src)?;
+            } else if meta.is_dir() {
+                start_tree_copy(&src, &dst)?;
                 copy_tree(&src, &dst)?;
                 std::fs::remove_dir_all(&src)?;
             } else {
+                if dst.exists() {
+                    not_same_file(&src, &dst)?;
+                }
                 std::fs::copy(&src, &dst)?;
                 std::fs::remove_file(&src)?;
             }
@@ -324,6 +371,10 @@ pub extern "C" fn raven_fs_remove_tree(path: *const object::String) -> bool {
     fs_record(result).is_some()
 }
 
+fn lower(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
 fn class_match(class: &[char], c: char, fold: bool) -> Option<(bool, usize)> {
     // `class` starts after `[`. Returns whether `c` matched and how many
     // pattern chars the class used, or None for an unterminated class.
@@ -334,7 +385,7 @@ fn class_match(class: &[char], c: char, fold: bool) -> Option<(bool, usize)> {
     }
     let mut matched = false;
     let mut first = true;
-    let norm = |x: char| if fold { x.to_ascii_lowercase() } else { x };
+    let norm = |x: char| if fold { lower(x) } else { x };
     let c = norm(c);
     while i < class.len() {
         let lo = class[i];
@@ -364,13 +415,7 @@ pub(crate) fn fnmatch(name: &str, pattern: &str, fold: bool) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let (mut ni, mut pi) = (0usize, 0usize);
     let mut star: Option<(usize, usize)> = None;
-    let eq = |a: char, b: char| {
-        if fold {
-            a.eq_ignore_ascii_case(&b)
-        } else {
-            a == b
-        }
-    };
+    let eq = |a: char, b: char| a == b || (fold && lower(a) == lower(b));
     while ni < n.len() {
         if pi < p.len() {
             match p[pi] {
@@ -450,15 +495,30 @@ fn glob_split(pattern: &str) -> (String, Vec<String>) {
             rest = &pattern[2..];
         }
     }
-    if rest.starts_with(is_sep) {
+    if cfg!(windows)
+        && root.is_empty()
+        && rest.len() > 2
+        && rest.starts_with(is_sep)
+        && rest[1..].starts_with(is_sep)
+    {
+        // `//server/share/`: the share is part of the root.
+        let mut parts = rest[2..].splitn(3, is_sep);
+        let server = parts.next().unwrap_or("");
+        let share = parts.next().unwrap_or("");
+        root = format!("//{server}/{share}/");
+        rest = parts.next().unwrap_or("");
+    } else if rest.starts_with(is_sep) {
         root.push('/');
         rest = rest.trim_start_matches(is_sep);
     }
-    let comps = rest
-        .split(is_sep)
-        .filter(|c| !c.is_empty())
-        .map(str::to_string)
-        .collect();
+    let mut comps: Vec<String> = Vec::new();
+    for c in rest.split(is_sep).filter(|c| !c.is_empty()) {
+        // `**/**` matches what one `**` does; scanning it twice is waste.
+        if c == "**" && comps.last().is_some_and(|l| l == "**") {
+            continue;
+        }
+        comps.push(c.to_string());
+    }
     (root, comps)
 }
 
@@ -609,6 +669,25 @@ pub extern "C" fn raven_fs_glob(pattern: *const object::String) -> *mut object::
     out_str(&found.join("\0"))
 }
 
+/// A temp name prefix or suffix must not reach outside its directory.
+pub(crate) fn check_name_part(part: &str) -> io::Result<()> {
+    if part.contains(['/', '\\']) || part == ".." {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "prefix and suffix must not contain a path separator",
+        ));
+    }
+    Ok(())
+}
+
+/// Remove the empty directory `path`.
+#[no_mangle]
+pub extern "C" fn raven_fs_rmdir(path: *const object::String) -> bool {
+    let path = fs_path(path);
+    let result = crate::gc::blocking(|| std::fs::remove_dir(path?));
+    fs_record(result).is_some()
+}
+
 /// Create a new empty file in `dir` (the temp directory when empty) named
 /// `prefix`, a random tag, then `suffix`, and return its path.
 #[no_mangle]
@@ -620,6 +699,8 @@ pub extern "C" fn raven_fs_temp_file(
     let (dir, prefix, suffix) = (fs_path(dir), fs_path(prefix), fs_path(suffix));
     let result = crate::gc::blocking(|| -> io::Result<String> {
         let (dir, prefix, suffix) = (dir?, prefix?, suffix?);
+        check_name_part(&prefix)?;
+        check_name_part(&suffix)?;
         let base = if dir.is_empty() {
             std::env::temp_dir()
         } else {
@@ -628,11 +709,11 @@ pub extern "C" fn raven_fs_temp_file(
         for _ in 0..32 {
             let tag = raven_random_entropy() as u64;
             let path = base.join(format!("{prefix}{tag:016x}{suffix}"));
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+            match opts.open(&path) {
                 Ok(_) => return Ok(path.to_string_lossy().into_owned()),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
@@ -786,6 +867,8 @@ mod tests {
         assert!(fnmatch("", "*", false));
         assert!(fnmatch("abcabc", "*abc", false));
         assert!(fnmatch("[x", "[x", false));
+        assert!(fnmatch("Ä.TXT", "ä.txt", true));
+        assert!(fnmatch("data[old]", "data[[]old]", false));
     }
 
     #[test]
@@ -809,6 +892,16 @@ mod tests {
             vec!["src/a.rv", "src/sub/b.rv"]
         );
         assert_eq!(rel(glob(&format!("{root}/*/"))), vec!["src"]);
+        assert_eq!(
+            rel(glob(&format!("{root}/src/**/**/*.rv"))),
+            vec!["src/a.rv", "src/sub/b.rv"]
+        );
+        let src = base.join("src");
+        assert!(start_tree_copy(&src, &src.join("sub/inner")).is_err());
+        start_tree_copy(&src, &base.join("copy")).unwrap();
+        copy_tree(&src, &base.join("copy")).unwrap();
+        assert!(base.join("copy/sub/b.rv").is_file());
+        assert!(start_tree_copy(&src, &base.join("copy")).is_err());
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

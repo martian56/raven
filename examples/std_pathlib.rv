@@ -61,6 +61,13 @@ fun main() {
         let renamed = (src / "sub" / "util.rv").rename((src / "util2.rv").text).unwrap()
         print("renamed:", renamed.name(), (src / "sub").rmdir().is_ok())
 
+        let odd = root / "data[old]"
+        odd.mkdir().unwrap()
+        (odd / "a.txt").touch().unwrap()
+        print("literal dir glob:", odd.glob("*.txt").len(), glob.glob_in(odd.text, "*"))
+        print("copy into itself fails:", shutil.copytree(src.text, (src / "inner").text).is_err())
+        print("copy onto itself fails:", fs.copy(f.text, f.text).is_err(), f.read_text().unwrap().length())
+        print("prefix with separator fails:", mkstemp(prefix: "../x").is_err())
         print("which missing:", shutil.which("no-such-program-raven").is_none())
         let du = shutil.disk_usage(root.text).unwrap()
         print("disk:", du.total > 0, du.free <= du.total, du.used + du.free == du.total)

@@ -402,7 +402,10 @@ fun main() {
   `src` and `dst` are on different volumes. A `dst` that is a directory
   receives `src` inside it. Returns where it ended up.
 - `copy_tree(src, dst)` copies a directory and everything below it to `dst`,
-  which must not exist. Symbolic links are copied as links.
+  which must not exist and must not be inside `src`. Symbolic links are
+  copied as links; where the system refuses to create one (Windows without
+  developer mode), the copy fails rather than following the link.
+- `copy(src, dst)` refuses to copy a file onto itself.
 - `remove_tree(path)` removes a directory and everything below it. A link
   inside is removed, never followed.
 - `write_atomic(path, contents)` writes a temporary file beside `path` and
@@ -451,7 +454,9 @@ fun main() {
 - `temp_dir()` is the system's temporary directory.
 - `make_temp_dir(prefix)` creates a new, uniquely named directory in it.
 - `temp_file(prefix = "tmp", suffix = "")` creates a new empty file in it.
-  The caller removes either.
+  The caller removes either. On Unix the file is readable only by its owner
+  (`0o600`) and the directory only by its owner (`0o700`). A prefix or suffix
+  with a path separator is an error.
 - `TempDir.new(prefix)` is a directory that `cleanup()`, or the end of a
   `with` block, removes with everything in it.
 

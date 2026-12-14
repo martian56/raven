@@ -19,6 +19,10 @@ missing resolve fails: true
 unlink missing_ok: true
 rmdir non-empty fails: true
 renamed: util2.rv true
+literal dir glob: 1 ["a.txt"]
+copy into itself fails: true
+copy onto itself fails: true 14
+prefix with separator fails: true
 which missing: true
 disk: true true true
 named: temporary true

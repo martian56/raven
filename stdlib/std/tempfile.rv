@@ -70,8 +70,13 @@ class NamedTemporaryFile {
 impl NamedTemporaryFile {
     fun new(suffix: str = "", prefix: str = "tmp", dir: str = "") -> Result[NamedTemporaryFile, Error] {
         let name = mkstemp(suffix, prefix, dir)?
-        let file = fs_create(name)?
-        return Ok(NamedTemporaryFile(name: name, file: file))
+        return match fs_create(name) {
+            case Ok(file) { Ok(NamedTemporaryFile(name: name, file: file)) }
+            case Err(e) {
+                let _ = fs_remove_file(name)
+                Err(e)
+            }
+        }
     }
 
     fun write(self, data: str) -> Result[bool, Error] = self.file.write(data)

@@ -29,7 +29,7 @@ fun glob_in(root_dir: str, pattern: str) -> list[str] {
     }
     let out: list[str] = []
     let n = base.length()
-    for p in _split_nul(raven_fs_glob(base + pattern)) {
+    for p in _split_nul(raven_fs_glob(escape(base) + pattern)) {
         out.push(p.substring(n, p.length()))
     }
     return out

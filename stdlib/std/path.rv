@@ -23,7 +23,6 @@ extern "C" {
     fun raven_fs_mkdir(path: str) -> bool
     fun raven_fs_create_dir(path: str) -> bool
     fun raven_fs_remove_file(path: str) -> bool
-    fun raven_fs_remove_dir(path: str) -> bool
     fun raven_fs_rename(from: str, to: str) -> bool
     fun raven_fs_canonicalize(path: str) -> str
     fun raven_fs_glob(pattern: str) -> str
@@ -31,6 +30,7 @@ extern "C" {
     fun raven_fs_symlink(target: str, link: str) -> bool
     fun raven_fs_read_link(path: str) -> str
     fun raven_fs_set_mode(path: str, mode: int) -> bool
+    fun raven_fs_rmdir(path: str) -> bool
 }
 
 fun _win() -> bool = raven_env_os_name() == "windows"
@@ -334,6 +334,19 @@ fun metadata(p: str) -> Result[Metadata, Error] = _stat(p, true)
 // The metadata of `p` itself, even when it is a symbolic link.
 fun symlink_metadata(p: str) -> Result[Metadata, Error] = _stat(p, false)
 
+// `s` with the glob wildcards bracketed, so it matches only itself.
+fun _glob_literal(s: str) -> str {
+    var out = ""
+    for c in s {
+        if c == "*" or c == "?" or c == "[" {
+            out = out + "[" + c + "]"
+        } else {
+            out = out + c
+        }
+    }
+    return out
+}
+
 fun _split_nul(joined: str) -> list[str] {
     if joined.length() == 0 {
         let empty: list[str] = []
@@ -453,7 +466,7 @@ impl Path {
     // directories.
     fun glob(self, pattern: str) -> list[Path] {
         let out: list[Path] = []
-        for p in _split_nul(raven_fs_glob(join(self.text, pattern))) {
+        for p in _split_nul(raven_fs_glob(join(_glob_literal(self.text), pattern))) {
             out.push(Path(text: p))
         }
         return out
@@ -497,14 +510,7 @@ impl Path {
 
     // Remove this directory, which must be empty.
     fun rmdir(self) -> Result[bool, Error] {
-        let joined = raven_fs_list(self.text)
-        if _failed() {
-            return Err(_io("rmdir", self.text))
-        }
-        if joined.length() > 0 {
-            return Err(Error(kind: "io", message: "rmdir ${self.text}: directory is not empty"))
-        }
-        raven_fs_remove_dir(self.text)
+        raven_fs_rmdir(self.text)
         return _done("rmdir", self.text)
     }
 

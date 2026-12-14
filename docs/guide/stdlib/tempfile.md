@@ -29,6 +29,8 @@ fun main() {
 | `TemporaryDirectory.new(prefix = "tmp")` | a directory with a `name` field; `cleanup()` removes it and its contents |
 | `NamedTemporaryFile.new(suffix = "", prefix = "tmp", dir = "")` | a file open for writing, with `name`, `write`, `flush`, and `close`; closing removes it |
 
-Files from `mkdtemp` and `mkstemp` stay until you remove them. A
+On Unix the files are created with mode `0o600` and the directories with
+`0o700`, so other users cannot read them. Files from `mkdtemp` and `mkstemp`
+stay until you remove them. A
 `NamedTemporaryFile` is removed by `close()` or the end of its `with` block;
 reopen it by `name` (with `fs.read` or `fs.open`) to read it back first.
