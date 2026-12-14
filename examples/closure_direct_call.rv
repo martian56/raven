@@ -20,8 +20,8 @@ fun main() {
     }
     print(acc)
 
-    // A captured variable changed after the closure exists keeps its old
-    // value inside the closure.
+    // A captured `var` changed after the closure exists is shared, so the
+    // closure sees the new value, as in Python.
     var k = 2
     let add_k = (x: int) -> int => x + k
     k = 100

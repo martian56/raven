@@ -50,7 +50,11 @@ pub fn expand_calls(items: &mut [Decl], strict: bool) -> Result<(), RavenError> 
         }
         let mut each = |func: &mut Function, self_class: Option<&String>| {
             let (locals, bindings) = local_bindings(func);
-            let types = Receivers::of(func, bindings, self_class, &scope);
+            let types = if strict {
+                Receivers::of(func, bindings, self_class, &scope)
+            } else {
+                Receivers::default()
+            };
             visit::exprs_in_fn(func, &mut |e: &mut Expr| {
                 if error.is_some() {
                     return;
@@ -97,8 +101,12 @@ struct Visible {
     /// here, so defaults and named arguments apply only when every method of
     /// that name agrees.
     methods: HashMap<String, Vec<Vec<Param>>>,
-    /// Method parameters (without `self`) by class and method name.
-    class_methods: HashMap<(String, String), Vec<Param>>,
+    /// Where each class's method sits in `methods`, by class and method
+    /// name.
+    class_methods: HashMap<(String, String), usize>,
+    /// The last segment of every class name, so a namespaced class is found
+    /// by its own name.
+    class_tails: std::collections::HashSet<String>,
     /// Per file, the names bound by whole-module imports (`import std.time`,
     /// `import "./geo" as g`). Only these can qualify a class as `g.Point`.
     module_aliases: HashMap<FileKey, std::collections::HashSet<String>>,
@@ -121,6 +129,7 @@ impl Visible {
             declared: HashMap::new(),
             methods: HashMap::new(),
             class_methods: HashMap::new(),
+            class_tails: Default::default(),
             module_aliases: HashMap::new(),
             module_sources: HashMap::new(),
             pending: Default::default(),
@@ -206,11 +215,12 @@ impl Visible {
                             .filter(|p| p.name != "self")
                             .cloned()
                             .collect();
+                        let sigs = v.methods.entry(f.name.clone()).or_default();
                         if let Some(c) = &class {
                             v.class_methods
-                                .insert((c.clone(), f.name.clone()), params.clone());
+                                .insert((c.clone(), f.name.clone()), sigs.len());
                         }
-                        v.methods.entry(f.name.clone()).or_default().push(params);
+                        sigs.push(params);
                     }
                 }
                 DeclKind::Import(im) => {
@@ -243,6 +253,11 @@ impl Visible {
                 _ => {}
             }
         }
+        v.class_tails = v
+            .structs
+            .keys()
+            .map(|k| k.rsplit('.').next().unwrap_or(k).to_string())
+            .collect();
         v
     }
 
@@ -300,18 +315,18 @@ impl Visible {
     /// The parameters of method `name` on class `class` (or a class whose
     /// namespaced name ends in `class`).
     fn class_method(&self, class: &str, name: &str) -> Option<&Vec<Param>> {
-        if let Some(p) = self
-            .class_methods
-            .get(&(class.to_string(), name.to_string()))
-        {
-            return Some(p);
+        let sigs = self.methods.get(name)?;
+        let key = (class.to_string(), name.to_string());
+        if let Some(&i) = self.class_methods.get(&key) {
+            return sigs.get(i);
         }
+        let tail = class.rsplit('.').next();
         let mut found = self
             .class_methods
             .iter()
-            .filter(|((c, m), _)| m == name && c.rsplit('.').next() == class.rsplit('.').next());
+            .filter(|((c, m), _)| m == name && c.rsplit('.').next() == tail);
         match (found.next(), found.next()) {
-            (Some((_, p)), None) => Some(p),
+            (Some((_, &i)), None) => sigs.get(i),
             _ => None,
         }
     }

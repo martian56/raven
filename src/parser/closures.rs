@@ -134,25 +134,42 @@ fn lower_fn(
     Ok(cells)
 }
 
-/// Whether `f` has a nested function or a lambda that assigns something.
+/// Whether `f` has a nested function, or a lambda that uses a name the
+/// function assigns somewhere. Anything else needs no rewrite.
 fn needs_work(f: &mut Function) -> bool {
-    let mut found = false;
-    let mut lambdas = 0usize;
-    crate::ast::visit::walk_decl(
-        &mut Decl {
-            span: f.span.clone(),
-            kind: DeclKind::Function(f.clone()),
-        },
-        &mut |e: &mut Expr| {
-            if matches!(e.kind, ExprKind::Lambda { .. }) {
-                lambdas += 1;
+    use std::cell::RefCell;
+    let nested = RefCell::new(false);
+    let assigned: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    let in_lambdas: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    crate::ast::visit::walk_fn(
+        f,
+        &mut |e: &mut Expr| match &mut e.kind {
+            ExprKind::Lambda { .. } => crate::ast::visit::expr(e, &mut |x: &mut Expr| {
+                if let ExprKind::Ident { name, .. } = &x.kind {
+                    in_lambdas.borrow_mut().insert(name.clone());
+                }
+            }),
+            ExprKind::Walrus { name, .. } => {
+                assigned.borrow_mut().insert(name.clone());
             }
+            _ => {}
         },
         &mut |b: &mut Block| {
-            found |= b.stmts.iter().any(|s| matches!(s.kind, StmtKind::Fun(_)));
+            for s in &b.stmts {
+                match &s.kind {
+                    StmtKind::Fun(_) => *nested.borrow_mut() = true,
+                    StmtKind::Assign { target, .. } => {
+                        if let ExprKind::Ident { name, .. } = &target.kind {
+                            assigned.borrow_mut().insert(name.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
         },
     );
-    found || lambdas > 0
+    let assigned = assigned.into_inner();
+    nested.into_inner() || in_lambdas.into_inner().iter().any(|n| assigned.contains(n))
 }
 
 impl<'a> Walk<'a> {
