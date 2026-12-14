@@ -518,7 +518,9 @@ fn pretty_expr(buf: &mut String, expr: &HirExpr, depth: usize) {
             indent(buf, depth);
             buf.push_str(")\n");
         }
-        HirExprKind::ReflectBuiltin { op, type_arg, args } => {
+        HirExprKind::ReflectBuiltin {
+            op, type_arg, args, ..
+        } => {
             let arg = type_arg
                 .as_ref()
                 .map(|t| t.to_string())
@@ -635,7 +637,7 @@ fn pretty_pattern(buf: &mut String, pat: &HirPattern, _depth: usize) {
             let dots = if *inclusive { "..=" } else { ".." };
             write!(buf, "{}{}{}", lo, dots, hi).unwrap();
         }
-        HirPatternKind::Class { ty, pattern } => {
+        HirPatternKind::Class { ty, pattern, .. } => {
             write!(buf, "(class {} ", ty).unwrap();
             pretty_pattern(buf, pattern, _depth);
             buf.push(')');

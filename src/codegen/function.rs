@@ -716,6 +716,9 @@ fn lower_rvalue(
             ret_ty,
         } => lower_virtual_call(cx, builder, receiver, *slot, args, param_tys, ret_ty, slots),
         MirRvalue::DynIs { value, targets } => lower_dyn_is(cx, builder, value, targets, slots),
+        MirRvalue::StructIs { value, targets } => {
+            lower_struct_is(cx, builder, value, targets, slots)
+        }
         MirRvalue::DynData { value } => lower_dyn_data(cx, builder, value, slots),
         MirRvalue::DynSameType { a, b } => lower_dyn_same_type(cx, builder, a, b, slots),
         MirRvalue::ArrayLit { ty, elements } => lower_array_lit(cx, builder, ty, elements, slots),
@@ -2823,6 +2826,26 @@ fn lower_dyn_is(
     slots: &[LocalSlot],
 ) -> Result<RValue, CodegenError> {
     let id = dyn_type_id(cx, builder, value, slots)?;
+    let mut hit = builder.ins().iconst(types::I8, 0);
+    for t in targets {
+        let want = cx.intern_descriptor(&t.mangle(), 0);
+        let eq = builder.ins().icmp_imm_s(IntCC::Equal, id, want as i64);
+        hit = builder.ins().bor(hit, eq);
+    }
+    Ok(Some(hit))
+}
+
+/// `StructIs`: whether a class value's header type id is one of `targets`.
+fn lower_struct_is(
+    cx: &mut ModuleCx,
+    builder: &mut FunctionBuilder<'_>,
+    value: &MirOperand,
+    targets: &[MirType],
+    slots: &[LocalSlot],
+) -> Result<RValue, CodegenError> {
+    let obj = require_value(lower_operand(cx, builder, value, slots)?, "class value")?;
+    // `ObjectHeader.cap` holds the type id.
+    let id = builder.ins().uload32(MemFlagsData::new(), obj, 12);
     let mut hit = builder.ins().iconst(types::I8, 0);
     for t in targets {
         let want = cx.intern_descriptor(&t.mangle(), 0);

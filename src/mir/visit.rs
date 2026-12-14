@@ -40,6 +40,7 @@ macro_rules! operand_visitors {
                 MirRvalue::DynCoerce { value, .. }
                 | MirRvalue::AnyBox { value, .. }
                 | MirRvalue::DynIs { value, .. }
+                | MirRvalue::StructIs { value, .. }
                 | MirRvalue::DynData { value } => f(value),
                 MirRvalue::DynSameType { a, b } => {
                     f(a);

@@ -38,7 +38,59 @@ pub struct StructSig {
     pub fields: Vec<FieldSig>,
     /// `@repr(C)`: C memory layout, eligible to cross the FFI by value.
     pub repr_c: bool,
+    /// The base class this class extends.
+    pub base: Option<DeclId>,
+    /// Methods without a body; a class with any cannot be constructed.
+    pub abstract_methods: Vec<String>,
     pub span: Span,
+}
+
+impl TypeEnv {
+    /// Whether class `sub` is `base` or extends it, directly or not.
+    pub fn is_subclass(&self, sub: DeclId, base: DeclId) -> bool {
+        let mut cur = Some(sub);
+        let mut steps = 0;
+        while let Some(c) = cur {
+            if c == base {
+                return true;
+            }
+            steps += 1;
+            if steps > self.structs.len() {
+                return false;
+            }
+            cur = self.structs.get(&c).and_then(|s| s.base);
+        }
+        false
+    }
+
+    /// The nearest class both `a` and `b` are or extend.
+    pub fn common_base(&self, a: DeclId, b: DeclId) -> Option<DeclId> {
+        let mut cur = Some(a);
+        let mut steps = 0;
+        while let Some(c) = cur {
+            if self.is_subclass(b, c) {
+                return Some(c);
+            }
+            steps += 1;
+            if steps > self.structs.len() {
+                return None;
+            }
+            cur = self.structs.get(&c).and_then(|s| s.base);
+        }
+        None
+    }
+
+    /// `class` and every class that extends it.
+    pub fn class_and_subclasses(&self, class: DeclId) -> Vec<DeclId> {
+        let mut out: Vec<DeclId> = self
+            .structs
+            .keys()
+            .copied()
+            .filter(|&id| self.is_subclass(id, class))
+            .collect();
+        out.sort_by_key(|d| d.0);
+        out
+    }
 }
 
 impl StructSig {
@@ -388,6 +440,8 @@ mod tests {
                 },
             ],
             repr_c: false,
+            base: None,
+            abstract_methods: Vec::new(),
             span: span(),
         };
         let (idx, ty) = sig.field("y").expect("y is present");

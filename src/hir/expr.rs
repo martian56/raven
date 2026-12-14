@@ -110,6 +110,9 @@ pub enum ReflectBuiltinOp {
     /// `isinstance(x, C)`: whether the value behind the trait object `x` is
     /// a `C` (a compile-time answer for any other `x`).
     IsInstance,
+    /// `__downcast[C](x)`: the class value `x` viewed as its subclass `C`,
+    /// after a class test proved it is one.
+    Downcast,
 }
 
 /// Binary infix operators. Compound assignment is gone (it is desugared
@@ -345,6 +348,9 @@ pub enum HirExprKind {
         op: ReflectBuiltinOp,
         type_arg: Option<HirTy>,
         args: Vec<HirExpr>,
+        /// For `isinstance` and `cast` naming a class: the class and its
+        /// subclasses, any of which passes the test.
+        targets: Vec<HirTy>,
     },
 
     // ----- lambda -----
@@ -394,5 +400,9 @@ pub enum HirExprKind {
         /// Which of `crate::mir::DYN_HEADER` the concrete type implements
         /// through its trait (`ToString`, `Eq`, `Hash`).
         header: [bool; 3],
+        /// Subclasses of a class `concrete_ty` that implement the trait,
+        /// with their header flags: a value whose class is one of them gets
+        /// that class's vtable.
+        subclasses: Vec<(HirTy, [bool; 3])>,
     },
 }

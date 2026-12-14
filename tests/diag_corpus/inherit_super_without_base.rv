@@ -1,0 +1,6 @@
+class A {
+    x: int
+
+    fun f(self) -> int = super().f()
+}
+fun main() {}

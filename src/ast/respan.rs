@@ -72,7 +72,7 @@ impl<'a> Respan<'a> {
         self.ty(&mut p.ty);
     }
 
-    fn ty(&self, t: &mut Type) {
+    pub fn ty(&self, t: &mut Type) {
         if let TypeKind::Path(p) = &t.kind {
             if p.segments.len() == 1 && p.segments[0].generics.is_empty() {
                 if let Some(rep) = self.subst.get(&p.segments[0].name) {
@@ -98,7 +98,7 @@ impl<'a> Respan<'a> {
         }
     }
 
-    fn path(&self, p: &mut TypePath) {
+    pub fn path(&self, p: &mut TypePath) {
         self.span(&mut p.span);
         for seg in &mut p.segments {
             self.span(&mut seg.span);

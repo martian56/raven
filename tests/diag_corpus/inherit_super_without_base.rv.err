@@ -1,0 +1,5 @@
+error: `super().f()` needs a base class or a trait default for `f`, and `A` has neither
+  ┌─ inherit_super_without_base.rv:4:26
+  │
+4 │     fun f(self) -> int = super().f()
+  │                          ^^^^^^^^^^^

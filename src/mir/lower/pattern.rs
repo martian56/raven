@@ -521,26 +521,34 @@ fn bound_names(pat: &HirPattern, out: &mut Vec<String>) {
 fn narrow_to_class(
     cx: &mut LowerCx<'_>,
     class: &Ty,
+    targets: &[Ty],
+    from_class: bool,
     scrut: &MirOperand,
     fail: MirBlockId,
 ) -> MirOperand {
     let mty = MirType::from_ty(class);
-    require(
-        cx,
+    let targets: Vec<MirType> = targets.iter().map(MirType::from_ty).collect();
+    let test = if from_class {
+        MirRvalue::StructIs {
+            value: scrut.clone(),
+            targets,
+        }
+    } else {
         MirRvalue::DynIs {
             value: scrut.clone(),
-            targets: vec![mty.clone()],
-        },
-        fail,
-    );
+            targets,
+        }
+    };
+    require(cx, test, fail);
     let data = cx.builder.fresh_temp("narrow", mty);
-    cx.builder.assign(
-        cx.current,
-        data,
+    let value = if from_class {
+        MirRvalue::Use(scrut.clone())
+    } else {
         MirRvalue::DynData {
             value: scrut.clone(),
-        },
-    );
+        }
+    };
+    cx.builder.assign(cx.current, data, value);
     MirOperand::Copy(data)
 }
 
@@ -821,8 +829,13 @@ fn test_pattern(
         HirPatternKind::Wildcard => {}
         HirPatternKind::Binding(_) => bind_pattern(cx, pat, scrut_ty, scrut),
         HirPatternKind::Or(alts) => test_or_pattern(cx, alts, scrut_ty, scrut, fail),
-        HirPatternKind::Class { ty, pattern } => {
-            let data = narrow_to_class(cx, ty, scrut, fail);
+        HirPatternKind::Class {
+            ty,
+            pattern,
+            targets,
+        } => {
+            let from_class = matches!(scrut_ty.strip_self(), Ty::Struct { .. });
+            let data = narrow_to_class(cx, ty, targets, from_class, scrut, fail);
             test_pattern(cx, pattern, ty, &data, fail);
         }
         HirPatternKind::As { pattern, name } => {
@@ -834,13 +847,14 @@ fn test_pattern(
             let (ty, value) = match &inner.kind {
                 HirPatternKind::Class { ty, .. } => {
                     let data = cx.builder.fresh_temp("as", MirType::from_ty(ty));
-                    cx.builder.assign(
-                        cx.current,
-                        data,
+                    let value = if matches!(scrut_ty.strip_self(), Ty::Struct { .. }) {
+                        MirRvalue::Use(scrut.clone())
+                    } else {
                         MirRvalue::DynData {
                             value: scrut.clone(),
-                        },
-                    );
+                        }
+                    };
+                    cx.builder.assign(cx.current, data, value);
                     (ty.clone(), MirOperand::Copy(data))
                 }
                 _ => (scrut_ty.clone(), scrut.clone()),

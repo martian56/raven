@@ -1,0 +1,11 @@
+trait T {
+    fun f(self) -> int
+}
+class A {
+    x: int
+}
+class B: T, A {
+
+    fun f(self) -> int = 1
+}
+fun main() {}

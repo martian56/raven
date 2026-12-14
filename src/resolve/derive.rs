@@ -824,7 +824,7 @@ fn derive_error(detail: String) -> RavenError {
 /// For each implicitly derived trait, the type names that implement it.
 pub type TraitTable = std::collections::HashMap<String, std::collections::HashSet<String>>;
 
-const IMPLICIT: [&str; 3] = ["Eq", "Hash", "ToString"];
+pub const IMPLICIT: [&str; 3] = ["Eq", "Hash", "ToString"];
 
 /// Derive `Eq`, `Hash`, and `ToString` for every type whose fields support
 /// them. `known` lists types declared elsewhere (the stdlib, other modules)

@@ -935,6 +935,7 @@ fn is_builtin_ctor_name(name: &str) -> bool {
             | "get_field"
             | "set_field"
             | "isinstance"
+            | "__downcast"
             | "__ptr_alloc"
             | "__ptr_free"
             | "__ptr_load"

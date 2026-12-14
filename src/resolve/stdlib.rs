@@ -17,7 +17,7 @@
 //! See `docs/guide/standard-library.md` for the full mechanism.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -427,6 +427,16 @@ pub fn expand_with_stdlib_ctx(
     let mut known = super::derive::TraitTable::new();
     add_stdlib_implicit_derives(&mut std_items, &shadowed);
     super::derive::extend_trait_table(&mut known, &std_items);
+    let std_traits: HashSet<String> = std_items
+        .iter()
+        .filter_map(|d| match &d.kind {
+            DeclKind::Trait(t) => Some(t.name.clone()),
+            _ => None,
+        })
+        .collect();
+    // Module classes that may extend a class from another module derive
+    // once the base's fields are known.
+    let mut deferred: Vec<crate::span::Span> = Vec::new();
     let mut std_items = std_items.into_iter();
     for (rename, range) in renames.iter().zip(ranges) {
         let items: Vec<Decl> = std_items.by_ref().take(range.len()).collect();
@@ -503,8 +513,13 @@ pub fn expand_with_stdlib_ctx(
         // A per-module label keeps the generated source's use-site spans from
         // colliding with another module's `<derive>` source.
         let t1 = std::time::Instant::now();
-        let (items, needs) =
-            expand_module_derives(module_file.items, &format!("<derive:{key}>"), &mut known)?;
+        let (items, needs) = expand_module_derives(
+            module_file.items,
+            &format!("<derive:{key}>"),
+            &mut known,
+            &std_traits,
+            &mut deferred,
+        )?;
         needs_json_helpers |= needs;
         let t2 = std::time::Instant::now();
         merge_module_items(items, &rename, &mut combined_items);
@@ -566,8 +581,13 @@ pub fn expand_with_stdlib_ctx(
             for name in top_level_global_names(&ext.file) {
                 rename.insert(name.clone(), mangle_external_fn(&key, &name));
             }
-            let (items, needs) =
-                expand_module_derives(ext.file.items, &format!("<derive:{key}>"), &mut known)?;
+            let (items, needs) = expand_module_derives(
+                ext.file.items,
+                &format!("<derive:{key}>"),
+                &mut known,
+                &std_traits,
+                &mut deferred,
+            )?;
             needs_json_helpers |= needs;
             merge_module_items(items, &rename, &mut combined_items);
         }
@@ -577,7 +597,19 @@ pub fn expand_with_stdlib_ctx(
     // fixed, known amount but otherwise keep their relative order. The
     // combined file's span borrows the user's file path for diagnostics
     // that key off the top level file.
-    let mut user_items = user.items.clone();
+    let mut split = combined_items.len();
+    combined_items.extend(user.items.iter().cloned());
+    let hierarchy = super::inherit::expand(&mut combined_items, &mut split)?;
+    for (d, full) in super::inherit::deferred_derives(&mut combined_items, &deferred, &known) {
+        let DeclKind::Struct(s) = &d.kind else {
+            continue;
+        };
+        let rename = HashMap::from([(s.name.clone(), full)]);
+        let mut out = Vec::new();
+        needs_json_helpers |= super::derive::expand_derives(&[d], &mut out, "<derive:inherit>")?;
+        merge_module_items(out, &rename, &mut combined_items);
+    }
+    let mut user_items = combined_items.split_off(split);
     super::derive::add_implicit_derives(&mut user_items, &known);
     combined_items.extend(user_items);
 
@@ -609,6 +641,7 @@ pub fn expand_with_stdlib_ctx(
     let t_sugar = std::time::Instant::now();
     super::sugar::expand(&mut combined_items)?;
     inject_default_methods(&mut combined_items);
+    super::inherit::dispatch(&mut combined_items, &hierarchy)?;
     if std::env::var_os("RAVEN_TIMINGS").is_some() {
         eprintln!(
             "  (sugar {:.1} ms)",
@@ -715,10 +748,23 @@ fn strip_derives(items: &mut [Decl]) {
 /// would fail, since the generated source is re-lexed and a namespaced name
 /// carries dots and a hash that do not lex as one identifier.
 fn expand_module_derives(
-    mut items: Vec<Decl>,
+    items: Vec<Decl>,
     source_label: &str,
     known: &mut super::derive::TraitTable,
+    std_traits: &HashSet<String>,
+    deferred: &mut Vec<crate::span::Span>,
 ) -> Result<(Vec<Decl>, bool), RavenError> {
+    let held_names = super::inherit::maybe_subclasses(&items, std_traits);
+    let (held, mut items): (Vec<Decl>, Vec<Decl>) = items
+        .into_iter()
+        .partition(|d| matches!(&d.kind, DeclKind::Struct(s) if held_names.contains(&s.name)));
+    // A class holding a held-back one derives as if that one will too.
+    for t in super::derive::IMPLICIT {
+        known
+            .entry(t.to_string())
+            .or_default()
+            .extend(held_names.iter().cloned());
+    }
     super::derive::add_implicit_derives(&mut items, known);
     super::derive::extend_trait_table(known, &items);
     super::sugar::expand_calls(&mut items, false)?;
@@ -726,6 +772,12 @@ fn expand_module_derives(
     let needs_json = super::derive::expand_derives(&items, &mut derived, source_label)?;
     strip_derives(&mut items);
     items.extend(derived);
+    for d in &held {
+        if let DeclKind::Struct(s) = &d.kind {
+            deferred.push(s.name_span.clone());
+        }
+    }
+    items.extend(held);
     Ok((items, needs_json))
 }
 

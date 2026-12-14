@@ -82,6 +82,8 @@ pub fn collect_declarations(
                         generics,
                         fields: Vec::new(),
                         repr_c: s.repr_c,
+                        base: None,
+                        abstract_methods: s.abstract_methods.clone(),
                         span: s.span.clone(),
                     },
                 );
@@ -112,6 +114,24 @@ pub fn collect_declarations(
                 );
             }
             _ => {}
+        }
+    }
+
+    let by_name: HashMap<&str, DeclId> = file
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| match &d.kind {
+            DeclKind::Struct(s) => Some((s.name.as_str(), DeclId(i))),
+            _ => None,
+        })
+        .collect();
+    for (idx, decl) in file.items.iter().enumerate() {
+        if let DeclKind::Struct(s) = &decl.kind {
+            let base = s.base.as_deref().and_then(|b| by_name.get(b).copied());
+            if let Some(sig) = env.structs.get_mut(&DeclId(idx)) {
+                sig.base = base;
+            }
         }
     }
 
