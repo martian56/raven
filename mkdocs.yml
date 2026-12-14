@@ -112,6 +112,7 @@ nav:
       - std.bytes: guide/stdlib/bytes.md
       - std.compress: guide/stdlib/compress.md
       - std.crypto: guide/stdlib/crypto.md
+      - std.secrets: guide/stdlib/secrets.md
       - std.encoding: guide/stdlib/encoding.md
       - std.url: guide/stdlib/url.md
       - std.uuid: guide/stdlib/uuid.md

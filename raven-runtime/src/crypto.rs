@@ -1,5 +1,6 @@
 //! std.crypto primitives over `ring`: digests, HMAC, PBKDF2, secure random
-//! bytes, constant-time comparison, and password hashing.
+//! bytes, constant-time comparison, and password hashing. MD5, which ring
+//! does not have, is implemented here for checksums.
 
 use crate::object;
 use ring::{digest, hmac, pbkdf2, rand::SecureRandom};
@@ -50,6 +51,7 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 
 fn algorithm(name: &[u8]) -> Option<&'static digest::Algorithm> {
     match name {
+        b"sha1" => Some(&digest::SHA1_FOR_LEGACY_USE_ONLY),
         b"sha256" => Some(&digest::SHA256),
         b"sha384" => Some(&digest::SHA384),
         b"sha512" => Some(&digest::SHA512),
@@ -59,6 +61,7 @@ fn algorithm(name: &[u8]) -> Option<&'static digest::Algorithm> {
 
 fn hmac_algorithm(name: &[u8]) -> Option<hmac::Algorithm> {
     match name {
+        b"sha1" => Some(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY),
         b"sha256" => Some(hmac::HMAC_SHA256),
         b"sha384" => Some(hmac::HMAC_SHA384),
         b"sha512" => Some(hmac::HMAC_SHA512),
@@ -73,12 +76,141 @@ pub extern "C" fn raven_crypto_digest(
     alg: *const object::String,
     data: *const object::String,
 ) -> *mut object::String {
-    let Some(a) = algorithm(&bytes_of(alg)) else {
+    let alg = bytes_of(alg);
+    let data = bytes_of(data);
+    if alg == b"md5" {
+        let mut m = Md5::new();
+        m.update(&data);
+        return new_string(&m.finish());
+    }
+    let Some(a) = algorithm(&alg) else {
         return new_string(&[]);
     };
-    let data = bytes_of(data);
     let d = crate::gc::blocking(|| digest::digest(a, &data));
     new_string(d.as_ref())
+}
+
+/// Incremental MD5 (RFC 1321).
+#[derive(Clone)]
+struct Md5 {
+    state: [u32; 4],
+    buf: Vec<u8>,
+    len: u64,
+}
+
+const MD5_S: [u32; 64] = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,
+    14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15,
+    21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+];
+
+impl Md5 {
+    fn new() -> Md5 {
+        Md5 {
+            state: [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476],
+            buf: Vec::with_capacity(64),
+            len: 0,
+        }
+    }
+
+    fn block(&mut self, chunk: &[u8]) {
+        let mut m = [0u32; 16];
+        for (i, w) in m.iter_mut().enumerate() {
+            *w = u32::from_le_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        let [mut a, mut b, mut c, mut d] = self.state;
+        for (i, &shift) in MD5_S.iter().enumerate() {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let k = ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32;
+            let f = f.wrapping_add(a).wrapping_add(k).wrapping_add(m[g]);
+            a = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(f.rotate_left(shift));
+        }
+        for (s, v) in self.state.iter_mut().zip([a, b, c, d]) {
+            *s = s.wrapping_add(v);
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.len = self.len.wrapping_add(data.len() as u64);
+        if !self.buf.is_empty() {
+            let need = 64 - self.buf.len();
+            let take = need.min(data.len());
+            self.buf.extend_from_slice(&data[..take]);
+            data = &data[take..];
+            if self.buf.len() == 64 {
+                let full = std::mem::take(&mut self.buf);
+                self.block(&full);
+            }
+        }
+        let (blocks, rest) = data.as_chunks::<64>();
+        for chunk in blocks {
+            self.block(chunk);
+        }
+        self.buf.extend_from_slice(rest);
+    }
+
+    fn finish(mut self) -> [u8; 16] {
+        let bits = self.len.wrapping_mul(8);
+        let mut pad = vec![0x80u8];
+        let rem = (self.len as usize + 1) % 64;
+        pad.resize(1 + if rem <= 56 { 56 - rem } else { 120 - rem }, 0);
+        pad.extend_from_slice(&bits.to_le_bytes());
+        let len = self.len;
+        self.update(&pad);
+        self.len = len;
+        let mut out = [0u8; 16];
+        for (i, s) in self.state.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&s.to_le_bytes());
+        }
+        out
+    }
+}
+
+/// Hex digest of the file at `path` with `alg`, read in pieces. Empty with
+/// the fs last-error set when the file cannot be read or `alg` is unknown.
+#[no_mangle]
+pub extern "C" fn raven_crypto_file_digest(
+    path: *const object::String,
+    alg: *const object::String,
+) -> *mut object::String {
+    use std::io::Read;
+    let path = crate::fs_path(path);
+    let alg = bytes_of(alg);
+    let result = crate::gc::blocking(|| -> std::io::Result<String> {
+        let mut h = match new_hashing(&alg) {
+            Some(h) => h,
+            None => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "unknown hash algorithm",
+                ))
+            }
+        };
+        let mut f = std::fs::File::open(path?)?;
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            h.update(&chunk[..n]);
+        }
+        Ok(hex(&h.finish()))
+    });
+    new_string(crate::fs_record(result).unwrap_or_default().as_bytes())
 }
 
 /// HMAC of `data` under `key` as raw bytes, or empty for an unknown algorithm.
@@ -222,6 +354,32 @@ pub extern "C" fn raven_crypto_hex(data: *const object::String) -> *mut object::
 enum Hashing {
     Digest(digest::Context),
     Mac(hmac::Context),
+    Md5(Md5),
+}
+
+impl Hashing {
+    fn update(&mut self, data: &[u8]) {
+        match self {
+            Hashing::Digest(c) => c.update(data),
+            Hashing::Mac(c) => c.update(data),
+            Hashing::Md5(m) => m.update(data),
+        }
+    }
+
+    fn finish(self) -> Vec<u8> {
+        match self {
+            Hashing::Digest(c) => c.finish().as_ref().to_vec(),
+            Hashing::Mac(c) => c.sign().as_ref().to_vec(),
+            Hashing::Md5(m) => m.finish().to_vec(),
+        }
+    }
+}
+
+fn new_hashing(alg: &[u8]) -> Option<Hashing> {
+    if alg == b"md5" {
+        return Some(Hashing::Md5(Md5::new()));
+    }
+    algorithm(alg).map(|a| Hashing::Digest(digest::Context::new(a)))
 }
 
 fn hashers() -> &'static std::sync::Mutex<std::collections::HashMap<i64, Hashing>> {
@@ -241,8 +399,8 @@ fn register(h: Hashing) -> i64 {
 /// Start an incremental digest; 0 for an unknown algorithm.
 #[no_mangle]
 pub extern "C" fn raven_crypto_hasher_new(alg: *const object::String) -> i64 {
-    match algorithm(&bytes_of(alg)) {
-        Some(a) => register(Hashing::Digest(digest::Context::new(a))),
+    match new_hashing(&bytes_of(alg)) {
+        Some(h) => register(h),
         None => 0,
     }
 }
@@ -268,8 +426,7 @@ pub extern "C" fn raven_crypto_hasher_update(id: i64, data: *const object::Strin
     let data = bytes_of(data);
     let mut map = hashers().lock().unwrap();
     match map.get_mut(&id) {
-        Some(Hashing::Digest(c)) => c.update(&data),
-        Some(Hashing::Mac(c)) => c.update(&data),
+        Some(h) => h.update(&data),
         None => return false,
     }
     true
@@ -281,8 +438,7 @@ pub extern "C" fn raven_crypto_hasher_update(id: i64, data: *const object::Strin
 pub extern "C" fn raven_crypto_hasher_finish(id: i64) -> *mut object::String {
     let taken = hashers().lock().unwrap().remove(&id);
     match taken {
-        Some(Hashing::Digest(c)) => new_string(c.finish().as_ref()),
-        Some(Hashing::Mac(c)) => new_string(c.sign().as_ref()),
+        Some(h) => new_string(&h.finish()),
         None => new_string(&[]),
     }
 }
@@ -297,5 +453,28 @@ mod tests {
         assert_eq!(unhex("000fff"), Some(vec![0, 15, 255]));
         assert_eq!(unhex("0g"), None);
         assert_eq!(unhex("abc"), None);
+    }
+
+    fn md5_hex(data: &[u8]) -> String {
+        let mut m = Md5::new();
+        m.update(data);
+        hex(&m.finish())
+    }
+
+    #[test]
+    fn md5_known_answers() {
+        assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(
+            md5_hex(b"The quick brown fox jumps over the lazy dog"),
+            "9e107d9d372bb6826bd81d3542a419d6"
+        );
+        let long = vec![b'a'; 1000];
+        let mut m = Md5::new();
+        for piece in long.chunks(7) {
+            m.update(piece);
+        }
+        assert_eq!(hex(&m.finish()), md5_hex(&long));
+        assert_eq!(md5_hex(&long), "cabe45dcc9ae5b66ba86600cca6b8ba8");
     }
 }

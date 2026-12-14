@@ -7,6 +7,7 @@
 // accepted connection). See docs/guide/stdlib/net.md.
 
 from std.error import error_kind
+from std.io import Reader, Writer
 import std.string
 
 class TcpStream {
@@ -98,9 +99,7 @@ fun _addr_result(addr: str, ctx: str) -> Result[str, Error] {
 }
 
 impl TcpStream {
-    // Read up to `max` bytes, returning them as a `str` byte buffer. A
-    // clean EOF yields Ok("").
-    fun read(self, max: int) -> Result[str, Error] {
+    fun _read(self, max: int) -> Result[str, Error] {
         let data = raven_net_read(self.id, max)
         if raven_net_last_error().length() > 0 {
             return Err(_net_error("read"))
@@ -120,8 +119,7 @@ impl TcpStream {
         return Ok(out)
     }
 
-    // Write all bytes of `data`, returning the count written.
-    fun write(self, data: str) -> Result[int, Error] {
+    fun _write(self, data: str) -> Result[int, Error] {
         let n = raven_net_write(self.id, data)
         if n < 0 {
             return Err(_net_error("write"))
@@ -186,6 +184,20 @@ fun _split_lines(s: str) -> list[str] {
 }
 
 // `with` closes the socket when the block ends.
+impl Reader for TcpStream {
+    // Read up to `n` bytes, returning them as a `str` byte buffer. A clean
+    // EOF yields Ok("").
+    fun read(self, n: int) -> Result[str, Error] = self._read(n)
+}
+
+impl Writer for TcpStream {
+    // Write all bytes of `data`, returning the count written.
+    fun write(self, data: str) -> Result[int, Error] = self._write(data)
+
+    // Writes are not buffered, so there is nothing to flush.
+    fun flush(self) -> Result[bool, Error] = Ok(true)
+}
+
 impl Resource for TcpStream {
     fun exit(self, failed: bool) {
         raven_net_close(self.id)

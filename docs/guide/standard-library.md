@@ -144,12 +144,13 @@ methods as free functions for older code; call the methods.
 |--------|----------------|
 | [std.math](stdlib/math.md) | float and integer math, constants |
 | [std.random](stdlib/random.md) | a seeded random number generator |
+| [std.secrets](stdlib/secrets.md) | secure tokens and random choices, like Python's `secrets` |
 
 ### Input, output, and the system
 
 | Module | What it is for |
 |--------|----------------|
-| [std.io](stdlib/io.md) | console input and output |
+| [std.io](stdlib/io.md) | console input and output, `StringIO`, the `Reader` and `Writer` traits |
 | [std.fs](stdlib/fs.md) | files and directories |
 | [std.path](stdlib/path.md) | path strings, and `Path`, Python's `pathlib.Path` |
 | [std.glob](stdlib/glob.md) | finding files by pattern, `fnmatch` |
@@ -157,7 +158,7 @@ methods as free functions for older code; call the methods.
 | [std.tempfile](stdlib/tempfile.md) | temporary files and directories that clean up after themselves |
 | [std.env](stdlib/env.md) | environment, arguments, platform, `.env` files |
 | [std.cli](stdlib/cli.md) | command line parsing, like Python's `argparse` |
-| [std.process](stdlib/process.md) | run external programs |
+| [std.process](stdlib/process.md) | run external programs, `Command` with env, cwd, and timeout |
 | [std.time](stdlib/time.md) | timestamps and calendar conversions |
 
 ### Data formats

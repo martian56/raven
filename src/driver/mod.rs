@@ -54,7 +54,14 @@ fn source_for<'a>(
         Some((file, _)) => std::sync::Arc::new(file),
         None => span.file.clone(),
     };
-    if span_file.as_path() == input {
+    let bundled = span_file
+        .to_str()
+        .and_then(|f| f.strip_prefix("<bundled>/std/"))
+        .and_then(|f| f.strip_suffix(".rv"))
+        .and_then(crate::resolve::stdlib::bundled_source);
+    if let Some(text) = bundled {
+        std::borrow::Cow::Borrowed(text)
+    } else if span_file.as_path() == input {
         std::borrow::Cow::Borrowed(source)
     } else {
         match std::fs::read_to_string(span_file.as_path()) {
@@ -498,6 +505,19 @@ impl Drop for TempDir {
 mod tests {
     use super::{mangled_type_head, uses_skipped_implicit};
     use std::path::PathBuf;
+
+    #[test]
+    fn a_bundled_span_renders_the_bundled_source() {
+        let span = crate::span::Span::new(
+            std::sync::Arc::new(PathBuf::from("<bundled>/std/glob.rv")),
+            0,
+            1,
+            1,
+            1,
+        );
+        let text = super::source_for(&span, std::path::Path::new("main.rv"), "user source");
+        assert!(text.starts_with("// std.glob"), "{text}");
+    }
 
     #[test]
     fn mangled_type_head_stops_at_the_type_arguments() {

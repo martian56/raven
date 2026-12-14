@@ -13,6 +13,7 @@
 
 from std.error import error_kind
 from std.net import TcpStream
+from std.io import Reader, Writer
 import std.string
 
 // An established TLS connection. The id keys the runtime's TLS registry.
@@ -175,7 +176,7 @@ impl TlsConfig {
 impl TlsStream {
     // Read up to `max` decrypted bytes, returning them as a `str` byte buffer.
     // A clean close yields Ok("").
-    fun read(self, max: int) -> Result[str, Error] {
+    fun _read(self, max: int) -> Result[str, Error] {
         let data = raven_tls_read(self.id, max)
         if raven_tls_last_error().length() > 0 {
             return Err(tls_error("read"))
@@ -196,7 +197,7 @@ impl TlsStream {
     }
 
     // Encrypt and write all bytes of `data`, returning the count written.
-    fun write(self, data: str) -> Result[int, Error] {
+    fun _write(self, data: str) -> Result[int, Error] {
         let n = raven_tls_write(self.id, data)
         if n < 0 {
             return Err(tls_error("write"))
@@ -221,4 +222,14 @@ impl TlsStream {
     fun close(self) {
         raven_tls_close(self.id)
     }
+}
+
+impl Reader for TlsStream {
+    fun read(self, n: int) -> Result[str, Error] = self._read(n)
+}
+
+impl Writer for TlsStream {
+    fun write(self, data: str) -> Result[int, Error] = self._write(data)
+
+    fun flush(self) -> Result[bool, Error] = Ok(true)
 }

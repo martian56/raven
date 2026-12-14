@@ -9,6 +9,7 @@
 // docs/guide/stdlib/fs.md.
 
 from std.error import error_kind
+from std.io import Reader, Writer
 import std.string
 from std.path import (
     last_slash as path_last_slash,
@@ -495,13 +496,6 @@ impl File {
         return Ok(true)
     }
 
-    // Up to `n` bytes; "" at the end of the file.
-    fun read(self, n: int) -> Result[str, Error] {
-        let out = raven_file_read(self.id, n)
-        self._check("read")?
-        return Ok(out)
-    }
-
     // The next line without its line ending, or None at the end of the file.
     fun read_line(self) -> Result[Option[str], Error] {
         let raw = raven_file_read_line(self.id)
@@ -519,16 +513,6 @@ impl File {
         return Ok(Some(line))
     }
 
-    fun write(self, data: str) -> Result[bool, Error] {
-        raven_file_write(self.id, data)
-        return self._check("write")
-    }
-
-    fun flush(self) -> Result[bool, Error] {
-        raven_file_flush(self.id)
-        return self._check("flush")
-    }
-
     // Move to byte offset `pos` from the start.
     fun seek(self, pos: int) -> Result[bool, Error] {
         raven_file_seek(self.id, pos)
@@ -538,6 +522,31 @@ impl File {
     fun close(self) -> Result[bool, Error] {
         raven_file_close(self.id)
         return self._check("close")
+    }
+}
+
+// `read`, `write`, and `flush` come from std.io's Reader and Writer, so a
+// File goes wherever a stream is expected.
+impl Reader for File {
+    // Up to `n` bytes; "" at the end of the file.
+    fun read(self, n: int) -> Result[str, Error] {
+        let out = raven_file_read(self.id, n)
+        self._check("read")?
+        return Ok(out)
+    }
+}
+
+impl Writer for File {
+    // Write `data` and return its length in bytes.
+    fun write(self, data: str) -> Result[int, Error] {
+        raven_file_write(self.id, data)
+        self._check("write")?
+        return Ok(__str_len(data))
+    }
+
+    fun flush(self) -> Result[bool, Error] {
+        raven_file_flush(self.id)
+        return self._check("flush")
     }
 }
 

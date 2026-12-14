@@ -111,6 +111,11 @@ or `""` when it cannot be read.
 The user's home directory (`HOME`, or `USERPROFILE` on Windows) with
 forward slashes, or `""` when it is not set.
 
+### `set_current_dir(path: str) -> Result[bool, Error]`
+
+Change the working directory, like Python's `os.chdir`. Programs started
+afterwards inherit it.
+
 ## Command-line arguments
 
 ### `arg_count() -> int`
@@ -177,6 +182,27 @@ from std.env import os_name, arch
 fun main() {
     print(os_name()) // linux
     print(arch()) // x86_64
+}
+```
+
+## System information
+
+| Function | Returns |
+|---|---|
+| `vars()` | every environment variable as a `dict[str, str]`, like `os.environ` |
+| `pid()` | this program's process id |
+| `cpu_count()` | how many CPUs the program may use |
+| `hostname()` | the machine's network name, `""` when unknown |
+| `user()` | the login name (`USER`/`LOGNAME`, or `USERNAME` on Windows), `""` when unknown |
+| `executable()` | the full path of the running program |
+| `read_password(prompt = "Password: ")` | a line read without echoing it, like `getpass.getpass`; the prompt goes to stderr |
+
+```rust
+import std.env
+
+fun main() {
+    print(env.pid(), env.cpu_count(), env.hostname(), env.user())
+    print(env.vars().len() > 0)
 }
 ```
 

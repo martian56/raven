@@ -145,6 +145,7 @@ pub const STDLIB_MODULES: &[&str] = &[
     "glob",
     "shutil",
     "tempfile",
+    "secrets",
 ];
 
 /// Resolve every import declaration in `file`, inserting alias /

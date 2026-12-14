@@ -47,6 +47,12 @@ A finished child's captured result.
 
 True when `code` is `0`.
 
+### `check(self) -> Result[Output, Error]`
+
+The output itself when `code` is `0`, otherwise an `Err` of kind
+`"process"` whose message has the code and the child's stderr, like
+Python's `check=True`.
+
 ```rust
 from std.process import run
 
@@ -225,6 +231,57 @@ fun main() {
     }
 }
 ```
+
+## Command
+
+`Command` sets up a run step by step, like the keyword arguments of Python's
+`subprocess.run`:
+
+```rust
+from std.process import Command
+
+fun main() {
+    let out = Command.new("git")
+        .args(["status", "--short"])
+        .cwd(".")
+        .env("GIT_PAGER", "cat")
+        .timeout_ms(10000)
+        .run()
+    match out {
+        case Ok(o) { print(o.code, o.stdout) }
+        case Err(e) { print(e.kind, e.message) }
+    }
+}
+```
+
+| Method | Effect |
+|---|---|
+| `Command.new(program)` | run `program` directly, no shell |
+| `Command.shell(line)` | run `line` with `sh -c` on Unix or `cmd /C` on Windows |
+| `arg(a)`, `args(list)` | add arguments |
+| `cwd(dir)` | run in `dir`; a missing directory is an `Err` |
+| `env(name, value)`, `envs(dict)` | set variables for the child |
+| `env_remove(name)` | leave a variable out |
+| `env_clear()` | start from an empty environment |
+| `timeout_ms(ms)` | kill the child after `ms` milliseconds; `run` then returns an `Err` of kind `"timeout"` |
+| `input(data)` | feed `data` to stdin, then close it |
+| `run()` | `Result[Output, Error]`, waiting for the child |
+| `start()` | `Result[Child, Error]`, without waiting |
+
+`process.shell(line)` is `Command.shell(line).run()`:
+
+```rust
+import std.process
+
+fun main() {
+    let out = process.shell("echo hello").unwrap()
+    print(out.stdout.trim()) // hello
+}
+```
+
+A `Child` also has `pid()`, the operating system's process id, and
+`wait_timeout(ms)`, which returns `Some(code)` once the child exits or
+`None` if it is still running after `ms` milliseconds.
 
 ## A non-zero exit is not an error
 

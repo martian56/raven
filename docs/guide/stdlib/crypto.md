@@ -29,8 +29,11 @@ base64, pass raw bytes to `base64_encode` from [std.encoding](encoding.md).
 | Function | Returns |
 |----------|---------|
 | `sha256(data)`, `sha384(data)`, `sha512(data)` | the digest as raw bytes |
-| `sha256_hex(data)`, `sha512_hex(data)` | the digest as hex |
-| `hmac_sha256(key, data)`, `hmac_sha512(key, data)` | the MAC as raw bytes |
+| `sha256_hex(data)`, `sha384_hex(data)`, `sha512_hex(data)` | the digest as hex |
+| `md5(data)`, `md5_hex(data)`, `sha1(data)`, `sha1_hex(data)` | the legacy digests, for checksums and protocols that need them |
+| `file_digest(path, algorithm = "sha256")` | `Result[str, Error]`: the hex digest of a file, read a piece at a time |
+| `algorithms()` | the names `Hasher.new` and `file_digest` accept |
+| `hmac_sha256(key, data)`, `hmac_sha512(key, data)`, `hmac_sha1(key, data)` | the MAC as raw bytes |
 | `hmac_sha256_hex(key, data)` | the MAC as hex |
 | `pbkdf2_sha256(password, salt, iterations, length)` | `length` derived bytes (1 to 1024), or `""` when an argument is out of range |
 | `random_bytes(n)` | `n` bytes (0 to 65536) from the operating system's secure random source |
@@ -44,14 +47,22 @@ base64, pass raw bytes to `base64_encode` from [std.encoding](encoding.md).
 
 `Hasher` hashes data as it arrives, so a large file or stream never has to
 be in memory at once. Start one with `Hasher.sha256()`, `sha384()`,
-`sha512()`, `hmac_sha256(key)`, or `hmac_sha512(key)`; feed it with
-`update(data)` (which chains), and read the result once with `digest()` or
-`hex_digest()`.
+`sha512()`, `sha1()`, `md5()`, `hmac_sha256(key)`, or `hmac_sha512(key)`;
+feed it with `update(data)` (which chains), and read the result once with
+`digest()` or `hex_digest()`. `Hasher.new(name)` picks the algorithm at run
+time, like Python's `hashlib.new`, and returns an `Err` for an unknown name.
+
+MD5 and SHA-1 are broken for security. Use them for checksums, ETags, cache
+keys, and protocols such as the WebSocket handshake; use SHA-256 or better
+for anything an attacker could forge.
 
 ```rust
+import std.crypto
 from std.crypto import Hasher
 
 fun main() {
+    print(crypto.md5_hex("abc")) // 900150983cd24fb0d6963f7d28e17f72
+    print(Hasher.new("sha1").unwrap().update("abc").hex_digest()) // a9993e36...
     let h = Hasher.sha256()
     for chunk in ["first part, ", "second part"] {
         h.update(chunk)
