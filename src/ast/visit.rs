@@ -267,6 +267,18 @@ impl Walker<'_> {
                     self.expr(x);
                 }
             }
+            ExprKind::StepSlice {
+                receiver,
+                start,
+                end,
+                step,
+            } => {
+                self.expr(receiver);
+                for x in [start, end].into_iter().flatten() {
+                    self.expr(x);
+                }
+                self.expr(step);
+            }
             ExprKind::For { iter, body, .. } => {
                 self.expr(iter);
                 self.block(body);

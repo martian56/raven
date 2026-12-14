@@ -578,6 +578,7 @@ fn walk_expr_inner(
         }
         ExprKind::LoopElse { .. } | ExprKind::Walrus { .. } => {}
         ExprKind::CompareChain { .. } => {}
+        ExprKind::StepSlice { .. } => {}
         ExprKind::For {
             pattern,
             iter,

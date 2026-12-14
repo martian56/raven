@@ -704,6 +704,70 @@ impl[T] list[T] {
         }
     }
 
+    // `xs[a:b:k]`, Python's slice with a step. A bound that was left out
+    // takes Python's default, which depends on the sign of the step.
+    fun __step_slice(self, start: int, end: int, step: int, has_start: bool, has_end: bool) -> list[T] {
+        if step == 0 {
+            panic("slice step cannot be zero")
+        }
+        let n = self.len()
+        var out: list[T] = []
+        if step > 0 {
+            var lo = 0
+            if has_start {
+                lo = start + n if start < 0 else start
+                lo = 0 if lo < 0 else (n if lo > n else lo)
+            }
+            var hi = n
+            if has_end {
+                hi = end + n if end < 0 else end
+                hi = 0 if hi < 0 else (n if hi > n else hi)
+            }
+            var i = lo
+            while i < hi {
+                out.push(self[i])
+                i += step
+            }
+        } else {
+            var hi = n - 1
+            if has_start {
+                hi = start + n if start < 0 else start
+                hi = -1 if hi < -1 else (n - 1 if hi > n - 1 else hi)
+            }
+            var lo = -1
+            if has_end {
+                lo = end + n if end < 0 else end
+                lo = -1 if lo < -1 else (n - 1 if lo > n - 1 else lo)
+            }
+            var i = hi
+            while i > lo {
+                out.push(self[i])
+                i += step
+            }
+        }
+        return out
+    }
+
+    // `xs[a..b] = ys`: replace items `a..b` with `ys`, whose length may differ.
+    fun __set_slice(self, start: int, end: int, items: list[T]) {
+        let n = self.len()
+        var lo = start + n if start < 0 else start
+        var hi = end + n if end < 0 else end
+        lo = 0 if lo < 0 else (n if lo > n else lo)
+        hi = lo if hi < lo else (n if hi > n else hi)
+        let add = items.slice(0, items.len())
+        let tail = self.slice(hi, n)
+        while self.len() > lo {
+            let _ = self.pop()
+        }
+        for x in add {
+            self.push(x)
+        }
+        for x in tail {
+            self.push(x)
+        }
+    }
+
     // `xs[a..b]`. Negative bounds count from the end, and out of range
     // bounds clamp, as in Python.
     fun slice(self, start: int, end: int) -> list[T] {

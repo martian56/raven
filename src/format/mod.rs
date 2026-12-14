@@ -1597,6 +1597,26 @@ impl Printer<'_> {
                 }
                 s
             }
+            ExprKind::StepSlice {
+                receiver,
+                start,
+                end,
+                step,
+            } => {
+                let mut s = self.expr_at(receiver, base, col);
+                s.push('[');
+                if let Some(a) = start {
+                    s.push_str(&self.render_expr(a));
+                }
+                s.push(':');
+                if let Some(b) = end {
+                    s.push_str(&self.render_expr(b));
+                }
+                s.push(':');
+                s.push_str(&self.render_expr(step));
+                s.push(']');
+                s
+            }
             ExprKind::For {
                 pattern,
                 iter,
@@ -1816,10 +1836,13 @@ impl Printer<'_> {
             match frag {
                 StrFragment::Literal(text) => s.push_str(&escape_str_body(text)),
                 StrFragment::Expr(e) => {
-                    let (value, spec) = split_formatted(e);
-                    let inner = self.render_expr(value);
+                    let (value, label, conv, spec) = split_decorated(e);
                     s.push_str("${");
-                    s.push_str(&inner);
+                    match label {
+                        Some(text) => s.push_str(text),
+                        None => s.push_str(&self.render_expr(value)),
+                    }
+                    s.push_str(conv);
                     if let Some(spec) = spec {
                         s.push(':');
                         s.push_str(&spec);
@@ -2509,6 +2532,60 @@ fn assign_op(op: AssignOp) -> &'static str {
 
 #[cfg(test)]
 mod tests;
+
+/// A fragment the parser built from `${x=!r:spec}`: the value, the `x=` label
+/// as written, the conversion, and the spec. Only compiler-made nodes count,
+/// so `${x.repr()}` written by hand stays as it is.
+fn split_decorated(e: &Expr) -> (&Expr, Option<&str>, &'static str, Option<String>) {
+    let made = |x: &Expr| x.span.copy_id() != 0;
+    let mut core = e;
+    let mut label = None;
+    if let ExprKind::Binary {
+        op: BinaryOp::Add,
+        lhs,
+        rhs,
+    } = &e.kind
+    {
+        if let ExprKind::Str(t) = &lhs.kind {
+            if made(e) && t.trim_end().ends_with('=') {
+                label = Some(t.as_str());
+                core = rhs;
+            }
+        }
+    }
+    let (mut value, spec) = match &core.kind {
+        ExprKind::MethodCall {
+            receiver,
+            name,
+            args,
+            ..
+        } if made(core) && name == "__format" && args.len() == 1 => match &args[0].kind {
+            ExprKind::Str(raw) => (&**receiver, Some(raw.clone())),
+            _ => (core, None),
+        },
+        _ => split_formatted(core),
+    };
+    let mut conv = "";
+    if let ExprKind::MethodCall {
+        receiver,
+        name,
+        args,
+        ..
+    } = &value.kind
+    {
+        if made(value) && args.is_empty() && (name == "repr" || name == "to_string") {
+            conv = if name == "to_string" {
+                "!s"
+            } else if label.is_some() && spec.is_none() {
+                ""
+            } else {
+                "!r"
+            };
+            value = receiver;
+        }
+    }
+    (value, label, conv, spec)
+}
 
 /// The value and format spec of a `${value:spec}` fragment, which the parser
 /// expands into calls to the prelude formatting helpers.

@@ -51,6 +51,9 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     if let Some(e) = pow_error {
         return Err(e);
     }
+    for decl in &mut items {
+        visit::walk_decl(decl, &mut |_| {}, &mut lower_slice_assign);
+    }
     let mut error = None;
     let mut uses_builtins = false;
     // The stdlib's own and generated sources never use the Python method
@@ -521,6 +524,26 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
                 generics,
                 args: key.into_iter().collect(),
             }
+        }
+        ExprKind::StepSlice {
+            receiver,
+            start,
+            end,
+            step,
+        } => {
+            let at = || span.in_copy(crate::span::next_copy_id());
+            let lit = |kind: ExprKind| Expr { kind, span: at() };
+            let has = |x: &Option<Box<Expr>>| lit(ExprKind::Bool(x.is_some()));
+            let (has_start, has_end) = (has(&start), has(&end));
+            let bound =
+                |x: Option<Box<Expr>>| x.map(|b| *b).unwrap_or_else(|| lit(ExprKind::Int(0)));
+            method(
+                *receiver,
+                "__step_slice",
+                vec![bound(start), bound(end), *step, has_start, has_end],
+                &at(),
+            )
+            .into_kind()
         }
         ExprKind::Index { receiver, index } if matches!(index.kind, ExprKind::Range { .. }) => {
             let ExprKind::Range {
@@ -1532,6 +1555,67 @@ fn compare_chain(first: Expr, rest: Vec<(BinaryOp, Expr)>) -> ExprKind {
         })
     }
     snapshot(first, |first, _| build(first, rest)).into_kind()
+}
+
+/// `xs[a..b] = ys` as `xs.__set_slice(a, b, ys)`.
+fn lower_slice_assign(b: &mut Block) {
+    for s in &mut b.stmts {
+        let StmtKind::Assign {
+            target,
+            op: crate::ast::AssignOp::Assign,
+            ..
+        } = &s.kind
+        else {
+            continue;
+        };
+        let ExprKind::Index { index, .. } = &target.kind else {
+            continue;
+        };
+        if !matches!(index.kind, ExprKind::Range { .. }) {
+            continue;
+        }
+        let StmtKind::Assign { target, value, .. } =
+            std::mem::replace(&mut s.kind, StmtKind::Continue)
+        else {
+            unreachable!()
+        };
+        let ExprKind::Index { receiver, index } = target.into_kind() else {
+            unreachable!()
+        };
+        let ExprKind::Range {
+            start,
+            end,
+            inclusive,
+        } = index.into_kind()
+        else {
+            unreachable!()
+        };
+        let at = |e: &Expr| e.span.in_copy(crate::span::next_copy_id());
+        let end = if inclusive {
+            let one = Expr {
+                kind: ExprKind::Int(1),
+                span: at(&end),
+            };
+            let span = at(&end);
+            Expr {
+                kind: ExprKind::Binary {
+                    op: BinaryOp::Add,
+                    lhs: end,
+                    rhs: Box::new(one),
+                },
+                span,
+            }
+        } else {
+            *end
+        };
+        let call = method(
+            *receiver,
+            "__set_slice",
+            vec![*start, end, value],
+            &s.span.in_copy(crate::span::next_copy_id()),
+        );
+        s.kind = StmtKind::Expr(call);
+    }
 }
 
 fn method(receiver: Expr, name: &str, args: Vec<Expr>, span: &Span) -> Expr {

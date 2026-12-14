@@ -1519,7 +1519,8 @@ impl<'a, 'b> Checker<'a, 'b> {
             | ExprKind::WhileLet { .. }
             | ExprKind::LoopElse { .. }
             | ExprKind::Walrus { .. }
-            | ExprKind::CompareChain { .. } => {
+            | ExprKind::CompareChain { .. }
+            | ExprKind::StepSlice { .. } => {
                 unreachable!("surface syntax is desugared after parsing")
             }
             // Macros are expanded before type checking, so a call left here
