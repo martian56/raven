@@ -96,6 +96,18 @@ impl InferCtx {
         self.trait_impls = impls;
     }
 
+    /// Each pending bound with the type its variable resolved to.
+    pub fn bound_types(&self) -> Vec<(String, Ty)> {
+        let mut out = Vec::new();
+        for (v, bs) in &self.bounds {
+            let ty = self.resolve(&Ty::Var(*v));
+            for b in bs {
+                out.push((b.trait_name.clone(), ty.clone()));
+            }
+        }
+        out
+    }
+
     /// Attach a trait bound to a variable.
     pub fn add_bound(&mut self, v: InferVarId, trait_name: impl Into<String>, span: Span) {
         let root = self.find(v);
