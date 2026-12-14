@@ -328,11 +328,12 @@ fun main() {
 }
 ```
 
-### `splitn(self, sep: str, limit: int) -> list[str]` and `rsplit(self, sep: str, limit: int) -> list[str]`
+### `splitn(self, sep: str, limit: int) -> list[str]` and `rsplit(self, sep: str, maxsplit: int) -> list[str]`
 
-Split into at most `limit` pieces, the last piece keeping the rest. `splitn`
-works from the left and `rsplit` from the right. A `limit` below 1 splits on
-every separator, like `split`.
+`splitn` splits into at most `limit` pieces from the left, the last piece
+keeping the rest; a `limit` below 1 splits on every separator. `rsplit` is
+Python's: at most `maxsplit` splits from the right, no limit when negative.
+`s.split(sep, maxsplit)` is the same from the left.
 
 ### `partition(self, sep: str) -> (str, str, str)` and `rpartition(self, sep: str) -> (str, str, str)`
 
@@ -349,7 +350,7 @@ start with `p`; `strip_suffix` is the same at the end. `remove_prefix` and
 ```rust
 fun main() {
     print("a.b.c".splitn(".", 2)) // ["a", "b.c"]
-    print("a.b.c".rsplit(".", 2)) // ["a.b", "c"]
+    print("a.b.c".rsplit(".", 1)) // ["a.b", "c"]
     print("k=v=w".partition("=")) // ("k", "=", "v=w")
     print("v1.2".strip_prefix("v")) // Some("1.2")
     print("a.rv".remove_suffix(".py")) // a.rv
@@ -384,6 +385,40 @@ fun main() {
     for l in "x\r\ny".lines() {
         print(l) // x, then y
     }
+}
+```
+
+## Python names and signatures
+
+Python's spellings work with Python's arguments. Where Raven had another name
+first, both work; the Python one is the one to reach for.
+
+| Python | Notes |
+|---|---|
+| `strip()`, `lstrip()`, `rstrip()` | also `strip(chars)` and friends, which remove any of `chars`; `trim`, `trim_start`, `trim_end` are the same without `chars` |
+| `split()`, `split(sep)`, `split(sep, maxsplit)` | no argument splits on runs of whitespace (`split_whitespace`) |
+| `rsplit(sep, maxsplit)`, `splitlines()` | `splitlines` is `lines` |
+| `index(sub)`, `rindex(sub)` | panic when `sub` is absent; `find` and `rfind` return an `Option` instead |
+| `startswith(p)`, `endswith(p)` | `p` may be a tuple or list of strings: true when any matches |
+| `isalpha()`, `isdigit()`, `isalnum()`, `isspace()`, `isupper()`, `islower()` | `isalpha`, `isdigit`, and `isalnum` look at ASCII |
+| `upper()`, `lower()`, `swapcase()`, `capitalize()`, `title()` | |
+| `zfill(width)` | zeros after any sign |
+| `center(width)`, `ljust(width)`, `rjust(width)` | each also takes a fill character |
+| `removeprefix(p)`, `removesuffix(s)` | also `remove_prefix`, `remove_suffix` |
+| `expandtabs()`, `expandtabs(tabsize)` | |
+| `count(sub)`, `replace(old, new)`, `partition(sep)`, `rpartition(sep)`, `join(xs)` | |
+| `format(...)` | `{}`, `{0}`, `{!r}`, `{{`, and the specs of `${x:spec}` (`{:>8}`, `{:.2f}`, `{:05}`); one to six arguments |
+
+`format` is for a template held in a variable; for a literal, interpolation
+(`"${a} and ${b}"`) is shorter and faster.
+
+```rust
+fun main() {
+    print("xxhixx".strip("x"), "a  b\tc".split(), "a,b,c".split(",", 1)) // hi ["a", "b", "c"] ["a", "b,c"]
+    print("hello".index("l"), "-7".zfill(4), "ab".center(6, "*")) // 2 -007 **ab**
+    print("file.rv".endswith((".rv", ".py")), "  ".isspace()) // true true
+    let template = "{} scored {:.1f}"
+    print(template.format("ann", 9.25)) // ann scored 9.2
 }
 ```
 

@@ -605,9 +605,13 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                         _ => {}
                     }
                 }
+                let name = match cx.typed.types.method_rename(&span) {
+                    Some(alt) => alt.to_string(),
+                    None => name.clone(),
+                };
                 HirExprKind::MethodCall {
                     receiver: Box::new(r),
-                    name: name.clone(),
+                    name,
                     args: lowered,
                 }
             }

@@ -79,6 +79,29 @@ Element, key, and value types are inferred from the literal contents:
 `{1, 2}` is `set[int]`, and `{"x": true}` is `dict[str, bool]`. The set's
 `T` and the dict's `K` must implement `Eq + Hash`.
 
+## Python names and signatures
+
+Lists, dicts, and sets take Python's method names and argument forms:
+
+| Type | Methods |
+|---|---|
+| `list` | `pop()`, `pop(i)` (negative counts from the end), `index(x)` (panics when absent; `index_of` returns an `Option`), `count(x)` (equal items), `count(pred)` or `count_by(pred)`, `insert`, `extend`, `remove`, `copy`, `clear`, `reverse`, `sort(key: f, reverse: true)` |
+| `dict` | `get(k)` (an `Option`), `get(k, default)` (the value), `pop(k)`, `pop(k, default)`, `setdefault`, `update(other)` (a dict or a list of pairs), `copy`, `keys`, `values`, `items` |
+| `set` | `issubset`, `issuperset`, `isdisjoint` (also `is_subset` and so on), `discard`, `update`, `copy`, `union`, `intersection`, `difference`, `symmetric_difference` |
+
+```rust
+fun main() {
+    var xs = [3, 1, 2, 1]
+    print(xs.pop(0), xs.index(2), xs.count(1), xs.count(x => x > 1)) // 3 1 2 1
+    let d = {"a": 1}
+    print(d.get("z", 0), d.pop("z", -1), d.get("a")) // 0 -1 Some(1)
+    d.update([("b", 2)])
+    let s = {1, 2}
+    s.discard(1)
+    print(d, s.issubset({2, 3})) // {"a": 1, "b": 2} true
+}
+```
+
 ## set[T: Eq + Hash]
 
 A set of distinct elements. Construct with a set literal `{1, 2}`, or

@@ -395,6 +395,8 @@ struct Checker<'a, 'b> {
     in_main: bool,
     /// Expected parameter types for the lambda argument being checked.
     lambda_hint: Option<Vec<Ty>>,
+    /// Checking `s[i]`, which calls `index` itself and takes no overload.
+    in_subscript: bool,
 }
 
 /// Keys used by the locals map. Mirrors the resolver's `Binding`
@@ -461,6 +463,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             deferred_to_string: Vec::new(),
             in_main: false,
             lambda_hint: None,
+            in_subscript: false,
         }
     }
 
@@ -2992,6 +2995,18 @@ impl<'a, 'b> Checker<'a, 'b> {
         // unify the substituted self_ty against the receiver type. An
         // impl is a candidate when unification succeeds and the method
         // name exists in its method table.
+        let overload = if std::mem::take(&mut self.in_subscript) {
+            None
+        } else {
+            self.overload(&recv_stripped, name, args)?
+        };
+        let name = match &overload {
+            Some(alt) => {
+                self.types.record_method_rename(span, alt);
+                alt.as_str()
+            }
+            None => name,
+        };
         let env = self.env;
         let impls_snapshot = &env.impls;
         let mut inherent_matches: Vec<(usize, FnSig, HashMap<ParamId, Ty>)> = Vec::new();
@@ -3396,6 +3411,77 @@ impl<'a, 'b> Checker<'a, 'b> {
     }
 
     /// Whether some impl for `ty`'s declared type has a method `name`.
+    /// The overload a call of method `name` with `args` on `recv` resolves
+    /// to. A type declares `__{name}_{n}` for a call with `n` arguments that
+    /// `name` itself does not take (`s.split()`, `d.get(k, default)`), and
+    /// `__{name}_on_{kind}` for one whose first argument is a `str`, a list,
+    /// or a function where `name` takes something else (`s.index("x")`),
+    /// with `__{name}_on_item` for any other first argument (`xs.count(x)`
+    /// beside `xs.count(pred)`).
+    fn overload(
+        &mut self,
+        recv: &Ty,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<Option<String>, RavenError> {
+        if !self.env.has_overloads(name) {
+            return Ok(None);
+        }
+        let by_count = format!("__{}_{}", name, args.len());
+        if self.type_has_method(recv, &by_count) && !self.method_takes(recv, name, args.len()) {
+            return Ok(Some(by_count));
+        }
+        let Some(first) = args.first() else {
+            return Ok(None);
+        };
+        let by_kind = |k: &str| format!("__{name}_on_{k}");
+        if !["str", "list", "fun", "item"]
+            .iter()
+            .any(|k| self.type_has_method(recv, &by_kind(k)))
+        {
+            return Ok(None);
+        }
+        let kind = if matches!(first.kind, ExprKind::Lambda { .. }) {
+            Some("fun")
+        } else {
+            let t = self.check_expr(first)?;
+            match self.infer.resolve(&t).strip_self() {
+                Ty::Str => Some("str"),
+                Ty::List(_) => Some("list"),
+                Ty::Function { .. } => Some("fun"),
+                _ => None,
+            }
+        };
+        let alt = kind
+            .map(by_kind)
+            .filter(|alt| self.type_has_method(recv, alt));
+        if alt.is_some() || kind == Some("fun") {
+            return Ok(alt);
+        }
+        Ok(Some(by_kind("item")).filter(|alt| self.type_has_method(recv, alt)))
+    }
+
+    /// Whether some method `name` on `ty` takes `n` arguments.
+    fn method_takes(&self, ty: &Ty, name: &str, n: usize) -> bool {
+        if let Some((params, _)) = builtin::lookup_method(ty.strip_self(), name) {
+            if params.len() == n {
+                return true;
+            }
+        }
+        let head = type_head(ty.strip_self());
+        self.env.impls_with_method(name).iter().any(|&i| {
+            let imp = &self.env.impls[i];
+            let same = match (head, type_head(imp.self_ty.strip_self())) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            };
+            same && imp
+                .methods
+                .get(name)
+                .is_some_and(|m| m.params.len() - usize::from(m.has_self) == n)
+        })
+    }
+
     fn type_has_method(&self, ty: &Ty, name: &str) -> bool {
         if matches!(ty.strip_self(), Ty::Str | Ty::List(_)) {
             let list = matches!(ty.strip_self(), Ty::List(_));
@@ -3783,8 +3869,11 @@ impl<'a, 'b> Checker<'a, 'b> {
             Ty::Struct { .. } | Ty::Enum { .. } | Ty::Str
         ) && self.type_has_method(rt.strip_self(), "index")
         {
+            self.in_subscript = true;
             let t =
-                self.check_method_call(receiver, "index", &[], std::slice::from_ref(index), span)?;
+                self.check_method_call(receiver, "index", &[], std::slice::from_ref(index), span);
+            self.in_subscript = false;
+            let t = t?;
             self.types.record_operator(span);
             return Ok(t);
         }

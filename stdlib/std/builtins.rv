@@ -1,7 +1,9 @@
 // std.builtins: what Python's builtins lower to when they have no plain
-// method form (`any(xs)`, `ord(c)`, `round(x, n)`, `set(xs)`, ...). The
-// compiler merges this module only into programs that use one of them, so
-// the prelude stays small; nothing here is meant to be called by name.
+// method form (`any(xs)`, `ord(c)`, `round(x, n)`, `set(xs)`, ...), and
+// Python's str, list, dict, and set methods. The compiler merges this module
+// only into programs that use one of them, so the prelude stays small; the
+// `__` names here are reached through the builtins and overloads, not
+// called by name.
 
 extern "C" {
     fun raven_str_code_point(s: str) -> int
@@ -207,4 +209,440 @@ impl[K: Eq + Hash, V] dict[K, V] {
     fun __to_dict(self) -> dict[K, V] = self.items().__to_dict()
 
     fun __to_set(self) -> set[K] = self.keys().__to_set()
+}
+// ----- Python's str methods -----
+//
+// Calls with another argument count or argument type resolve to the
+// `__name_N` and `__name_on_kind` methods below: `s.split()` is `__split_0`,
+// `s.strip("x")` is `__strip_1`, `s.index("x")` is `__index_on_str`.
+
+impl str {
+    fun lstrip(self) -> str = self.trim_start()
+
+    fun rstrip(self) -> str = self.trim_end()
+
+    // `s.strip(chars)`: without any leading or trailing character in `chars`.
+    fun __strip_1(self, chars: str) -> str = self.__rstrip_1(chars).__lstrip_1(chars)
+
+    fun __lstrip_1(self, chars: str) -> str {
+        let cs = self.chars()
+        var i = 0
+        while i < cs.len() and chars.contains(cs[i]) {
+            i += 1
+        }
+        return self.slice(i, cs.len())
+    }
+
+    fun __rstrip_1(self, chars: str) -> str {
+        let cs = self.chars()
+        var j = cs.len()
+        while j > 0 and chars.contains(cs[j - 1]) {
+            j -= 1
+        }
+        return self.slice(0, j)
+    }
+
+    // `s.split()`: split on runs of whitespace, dropping empty pieces.
+    fun __split_0(self) -> list[str] = self.split_whitespace()
+
+    // `s.split(sep, maxsplit)`: at most `maxsplit` splits from the left; a
+    // negative `maxsplit` means no limit.
+    fun __split_2(self, sep: str, maxsplit: int) -> list[str] {
+        if maxsplit < 0 {
+            return self.split(sep)
+        }
+        return self.splitn(sep, maxsplit + 1)
+    }
+
+    fun __rsplit_0(self) -> list[str] = self.split_whitespace()
+
+    fun __rsplit_1(self, sep: str) -> list[str] = self.split(sep)
+
+    // The lines of the string, without their line endings.
+    fun splitlines(self) -> list[str] = self.lines()
+
+    // `s.index(sub)`: where `sub` first occurs; panics when it does not.
+    // `find` returns an `Option` instead.
+    fun __index_on_str(self, sub: str) -> int {
+        let i = self.index_of(sub)
+        if i < 0 {
+            panic("substring not found")
+        }
+        return i
+    }
+
+    // Where `sub` last occurs; panics when it does not.
+    fun rindex(self, sub: str) -> int {
+        let i = self.last_index_of(sub)
+        if i < 0 {
+            panic("substring not found")
+        }
+        return i
+    }
+
+    // `s.startswith(["a", "b"])` and `s.startswith(("a", "b"))`: any of them.
+    fun __startswith_on_list(self, prefixes: list[str]) -> bool {
+        for p in prefixes {
+            if self.starts_with(p) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun __endswith_on_list(self, suffixes: list[str]) -> bool {
+        for p in suffixes {
+            if self.ends_with(p) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isalpha(self) -> bool = self.is_alpha()
+
+    fun isdigit(self) -> bool = self.is_digit()
+
+    fun isalnum(self) -> bool = self.is_alnum()
+
+    // True when the string is not empty and all whitespace.
+    fun isspace(self) -> bool {
+        let n = __str_len(self)
+        if n == 0 {
+            return false
+        }
+        var i = 0
+        while i < n {
+            let b = __str_byte_at(self, i)
+            if not (b == 32 or (b >= 9 and b <= 13)) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    // True when the string has a cased character and none is lowercase.
+    fun isupper(self) -> bool = self.to_upper() == self and self.to_lower() != self
+
+    // True when the string has a cased character and none is uppercase.
+    fun islower(self) -> bool = self.to_lower() == self and self.to_upper() != self
+
+    fun swapcase(self) -> str {
+        let out: list[str] = []
+        for c in self.chars() {
+            let u = c.to_upper()
+            out.push(u if u != c else c.to_lower())
+        }
+        return "".join(out)
+    }
+
+    fun removeprefix(self, prefix: str) -> str = self.remove_prefix(prefix)
+
+    fun removesuffix(self, suffix: str) -> str = self.remove_suffix(suffix)
+
+    // Padded on the left with zeros to `width`, after any sign.
+    fun zfill(self, width: int) -> str {
+        let n = self.len()
+        if n >= width {
+            return self
+        }
+        let zeros = "0".repeat(width - n)
+        if self.starts_with("-") or self.starts_with("+") {
+            return self.slice(0, 1) + zeros + self.slice(1, n)
+        }
+        return zeros + self
+    }
+
+    // Centered in `width` characters, padded with spaces or with `fill`.
+    fun center(self, width: int) -> str = self.__center_2(width, " ")
+
+    fun __center_2(self, width: int, fill: str) -> str {
+        let pad = width - self.len()
+        if pad <= 0 {
+            return self
+        }
+        let left = pad div 2 + (pad & width & 1)
+        return fill.repeat(left) + self + fill.repeat(pad - left)
+    }
+
+    fun ljust(self, width: int) -> str = self.__ljust_2(width, " ")
+
+    fun __ljust_2(self, width: int, fill: str) -> str {
+        let pad = width - self.len()
+        return self + fill.repeat(pad) if pad > 0 else self
+    }
+
+    fun rjust(self, width: int) -> str = self.__rjust_2(width, " ")
+
+    fun __rjust_2(self, width: int, fill: str) -> str {
+        let pad = width - self.len()
+        return fill.repeat(pad) + self if pad > 0 else self
+    }
+
+    // Tabs replaced by spaces up to the next multiple of 8 (or `tabsize`).
+    fun expandtabs(self) -> str = self.__expandtabs_1(8)
+
+    fun __expandtabs_1(self, tabsize: int) -> str {
+        let out: list[str] = []
+        var col = 0
+        for c in self.chars() {
+            if c == "\t" {
+                if tabsize > 0 {
+                    let n = tabsize - col % tabsize
+                    out.push(" ".repeat(n))
+                    col += n
+                }
+            } else if c == "\n" or c == "\r" {
+                out.push(c)
+                col = 0
+            } else {
+                out.push(c)
+                col += 1
+            }
+        }
+        return "".join(out)
+    }
+
+    // `"{} and {}".format(a, b)`, with `{0}` positions, `{!r}`, and the
+    // specs of `${x:spec}`. Calls with one to six arguments resolve to
+    // `__format_N`.
+    fun __format_args(self, vals: list[str], reprs: list[str]) -> str {
+        let cs = self.chars()
+        let out: list[str] = []
+        var auto = 0
+        var i = 0
+        while i < cs.len() {
+            let c = cs[i]
+            if c == "}" {
+                if i + 1 < cs.len() and cs[i + 1] == "}" {
+                    out.push("}")
+                    i += 2
+                    continue
+                }
+                panic("single '}' encountered in format string")
+            }
+            if c != "{" {
+                out.push(c)
+                i += 1
+                continue
+            }
+            if i + 1 < cs.len() and cs[i + 1] == "{" {
+                out.push("{")
+                i += 2
+                continue
+            }
+            var j = i + 1
+            while j < cs.len() and cs[j] != "}" {
+                j += 1
+            }
+            if j >= cs.len() {
+                panic("single '{' encountered in format string")
+            }
+            let (head, _, spec) = self.slice(i + 1, j).partition(":")
+            let (name, _, conv) = head.partition("!")
+            var idx = auto
+            if name.len() == 0 {
+                auto += 1
+            } else {
+                idx = name.as_int()
+            }
+            if idx < 0 or idx >= vals.len() {
+                panic("format index ${idx} out of range for ${vals.len()} arguments")
+            }
+            let numeric = vals[idx] == reprs[idx] and vals[idx].parse_float().is_some()
+            let v = reprs[idx] if conv == "r" else vals[idx]
+            out.push(__format_spec(v, spec, numeric))
+            i = j + 1
+        }
+        return "".join(out)
+    }
+
+    fun __format_1[A: ToString](self, a: A) -> str = self.__format_args([a.to_string()], [a.repr()])
+
+    fun __format_2[A: ToString, B: ToString](self, a: A, b: B) -> str = self.__format_args(
+        [a.to_string(), b.to_string()],
+        [a.repr(), b.repr()],
+    )
+
+    fun __format_3[A: ToString, B: ToString, C: ToString](self, a: A, b: B, c: C) -> str = self.__format_args(
+        [a.to_string(), b.to_string(), c.to_string()],
+        [a.repr(), b.repr(), c.repr()],
+    )
+
+    fun __format_4[A: ToString, B: ToString, C: ToString, D: ToString](
+        self,
+        a: A,
+        b: B,
+        c: C,
+        d: D,
+    ) -> str = self.__format_args(
+        [a.to_string(), b.to_string(), c.to_string(), d.to_string()],
+        [a.repr(), b.repr(), c.repr(), d.repr()],
+    )
+
+    fun __format_5[A: ToString, B: ToString, C: ToString, D: ToString, E: ToString](
+        self,
+        a: A,
+        b: B,
+        c: C,
+        d: D,
+        e: E,
+    ) -> str = self.__format_args(
+        [a.to_string(), b.to_string(), c.to_string(), d.to_string(), e.to_string()],
+        [a.repr(), b.repr(), c.repr(), d.repr(), e.repr()],
+    )
+
+    fun __format_6[A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString](
+        self,
+        a: A,
+        b: B,
+        c: C,
+        d: D,
+        e: E,
+        f: F,
+    ) -> str = self.__format_args(
+        [a.to_string(), b.to_string(), c.to_string(), d.to_string(), e.to_string(), f.to_string()],
+        [a.repr(), b.repr(), c.repr(), d.repr(), e.repr(), f.repr()],
+    )
+}
+
+// One `{...:spec}` field: `[[fill]align][0][width][.precision][f|d|s]`.
+fun __format_spec(v: str, spec: str, numeric: bool) -> str {
+    if spec.len() == 0 {
+        return v
+    }
+    let cs = spec.chars()
+    var fill = " "
+    var align = ""
+    var k = 0
+    if cs.len() >= 2 and "<>^".contains(cs[1]) {
+        fill = cs[0]
+        align = cs[1]
+        k = 2
+    } else if "<>^".contains(cs[0]) {
+        align = cs[0]
+        k = 1
+    }
+    if k < cs.len() and cs[k] == "0" and align == "" {
+        fill = "0"
+        align = ">"
+        k += 1
+    }
+    var width = 0
+    while k < cs.len() and cs[k].is_digit() {
+        width = width * 10 + cs[k].as_int()
+        k += 1
+    }
+    var out = v
+    if k < cs.len() and cs[k] == "." {
+        k += 1
+        var p = 0
+        while k < cs.len() and cs[k].is_digit() {
+            p = p * 10 + cs[k].as_int()
+            k += 1
+        }
+        let x = v.parse_float()
+        if numeric and x.is_some() {
+            out = __fmt_float(x.unwrap(), p)
+        } else if p < v.len() {
+            out = v.slice(0, p)
+        }
+    }
+    if k < cs.len() and "fds".contains(cs[k]) {
+        k += 1
+    }
+    if k != cs.len() {
+        panic("invalid format spec '${spec}'")
+    }
+    if align == "" {
+        align = ">" if numeric else "<"
+    }
+    return __fmt_pad(out, width, align, fill) if width > 0 else out
+}
+
+// ----- Python's list, dict, and set methods -----
+
+impl[T] list[T] {
+    // The number of items `pred` holds for; `xs.count(pred)` is the same.
+    fun count_by(self, pred: fun(T) -> bool) -> int = self.count(pred)
+
+    // `xs.pop(i)`: remove and return the item at `i` (negative counts from
+    // the end).
+    fun __pop_1(self, i: int) -> T {
+        let at = i + self.len() if i < 0 else i
+        if at < 0 or at >= self.len() {
+            panic("pop index ${i} out of range for a list of length ${self.len()}")
+        }
+        return self.remove_at(at)
+    }
+}
+
+impl[T: Eq] list[T] {
+    // `xs.count(x)`: how many items equal `x`.
+    fun __count_on_item(self, x: T) -> int {
+        var n = 0
+        for y in self {
+            if y.equals(x) {
+                n += 1
+            }
+        }
+        return n
+    }
+
+    // The position of the first item equal to `x`; panics when there is
+    // none, as in Python. `index_of` returns an `Option` instead.
+    fun index(self, x: T) -> int {
+        return match self.index_of(x) {
+            case Some(i) { i }
+            case None { panic("list.index(x): x not in list") }
+        }
+    }
+}
+
+impl[K: Eq + Hash, V] dict[K, V] {
+    // `d.get(k, default)`: the value at `k`, or `default`.
+    fun __get_2(self, k: K, default: V) -> V = self.get_or(k, default)
+
+    // `d.pop(k, default)`: remove `k` and return its value, or `default`.
+    fun __pop_2(self, k: K, default: V) -> V = self.pop(k).unwrap_or(default)
+
+    // `d.update(pairs)` from a list of `(key, value)` tuples.
+    fun __update_on_list(self, pairs: list[(K, V)]) {
+        for (k, v) in pairs {
+            self.set(k, v)
+        }
+    }
+
+    fun copy(self) -> dict[K, V] {
+        let out: dict[K, V] = {}
+        out.update(self)
+        return out
+    }
+}
+
+impl[T: Eq + Hash] set[T] {
+    fun issubset(self, other: set[T]) -> bool = self.is_subset(other)
+
+    fun issuperset(self, other: set[T]) -> bool = other.is_subset(self)
+
+    fun isdisjoint(self, other: set[T]) -> bool = self.is_disjoint(other)
+
+    // Remove `x` when present.
+    fun discard(self, x: T) {
+        let _ = self.remove(x)
+    }
+
+    // Add every item of `other`.
+    fun update(self, other: set[T]) {
+        for x in other.to_list() {
+            self.add(x)
+        }
+    }
+
+    fun copy(self) -> set[T] {
+        let out: set[T] = set()
+        out.update(self)
+        return out
+    }
 }

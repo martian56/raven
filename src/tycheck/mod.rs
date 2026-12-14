@@ -108,6 +108,9 @@ pub struct TypeMap {
     /// Spans of closure values passed where a `CPtr` is expected: the closure
     /// object pointer is handed to C as the trampoline's `userdata`.
     pub closure_userdata: HashSet<UseKey>,
+    /// Method calls resolved to an overload (`s.split()` to `__split_0`),
+    /// keyed by the call's span.
+    pub method_renames: rustc_hash::FxHashMap<UseKey, String>,
 }
 
 impl TypeMap {
@@ -145,6 +148,19 @@ impl TypeMap {
     /// Look up a `dyn Trait` coercion recorded at `span`, if any.
     pub fn lookup_coercion(&self, span: &Span) -> Option<&DynCoercion> {
         self.coercions.get(&UseKey::from_span(span))
+    }
+
+    /// Record that the method call at `span` calls `method` instead.
+    pub fn record_method_rename(&mut self, span: &Span, method: &str) {
+        self.method_renames
+            .insert(UseKey::from_span(span), method.to_string());
+    }
+
+    /// The overload the method call at `span` resolved to, if any.
+    pub fn method_rename(&self, span: &Span) -> Option<&str> {
+        self.method_renames
+            .get(&UseKey::from_span(span))
+            .map(String::as_str)
     }
 
     /// Record that the operator at `span` calls its operand's method.

@@ -1,0 +1,21 @@
+[hi  ] [  hi] hi
+a.. ..a
+["a", "b", "c"] ["a", "b,c"] ["a.b", "c"]
+["a", "b", "c"] 2 3
+00x -007 [  ab ] **ab**
+[ab  ] [  ab] ab..
+true true true true false
+true true false AbC
+true true
+1.2 a a   b
+1 and two b-a {}
+    1|x    |  y  |3.14|00042
+"q" [1, 2]
+Hello, world!
+3 1 [1, 2]
+2 2 2 1
+2
+0 1 Some(1) -1
+{"a": 1, "b": 2, "c": 3} 4 ["a", "b", "c"] [1, 2, 3] [("a", 1), ("b", 2), ("c", 3)]
+true true true
+{2, 7, 8} 4 {2, 7, 8, 0} {2, 7} {2, 7}

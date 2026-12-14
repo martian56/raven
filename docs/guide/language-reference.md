@@ -581,6 +581,10 @@ Lists carry `push`, `pop`, `insert(i, x)`, `remove_at(i)`, `clear`, `copy`,
 `list[str]`. Dicts carry `get` (an `Option`), `get_or`, `set`, `has`,
 `remove`, `pop` (an `Option`), `get_or_insert` (also `setdefault`), `update`,
 `keys`, `values`, `items`, and `len`. None of these need an import.
+Python's argument forms work too: `xs.pop(i)`, `xs.index(x)`, `xs.count(x)`,
+`d.get(k, default)`, `d.pop(k, default)`, `s.split()`, `s.strip(chars)`, and
+`template.format(a, b)`; see [std.string](stdlib/string.md#python-names-and-signatures)
+and [std.collections](stdlib/collections.md#python-names-and-signatures).
 
 ```rust
 class Person {

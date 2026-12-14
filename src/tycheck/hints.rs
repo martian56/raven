@@ -296,7 +296,7 @@ fn improve_one(
             method,
         } => {
             let h = if receiver_ty == "str" && method == "format" {
-                Some("Raven strings interpolate: write \"${a} and ${b}\"".to_string())
+                Some("`str.format` takes one to six arguments; for more, interpolate: \"${a} and ${b}\"".to_string())
             } else {
                 let names = methods_of(env, &receiver_ty);
                 closest_match(&method, names.iter().map(String::as_str))
@@ -332,18 +332,6 @@ fn improve_one(
             };
             (TypeError::UndefinedField { struct_name, field }, h.or(hint))
         }
-        TypeError::WrongArity {
-            func,
-            expected: 1,
-            actual: 2,
-        } if func == "get" => (
-            TypeError::WrongArity {
-                func,
-                expected: 1,
-                actual: 2,
-            },
-            Some("`get` returns an `Option`; write `d.get(key).unwrap_or(default)`".into()),
-        ),
         other => (other, hint),
     }
 }
