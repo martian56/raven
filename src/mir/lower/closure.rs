@@ -305,6 +305,7 @@ fn lift_body(
         lambda_seq: 0,
         enclosing: name.to_string(),
         reflect_types: std::collections::HashMap::new(),
+        display: format!("lambda in {}", cx.display).into(),
     };
 
     // Read each capture from the env into a local bound under its source

@@ -41,19 +41,34 @@ pub enum DriverError {
 /// when it differs from the entry file (for example an error inside a local
 /// module or a dependency).
 fn render_one(e: &crate::error::RavenError, input: &Path, source: &str) -> String {
-    let span_file = match e.span().interpolation_origin() {
+    e.display(&source_for(e.span(), input, source))
+}
+
+/// The text of the file `span` points into.
+fn source_for<'a>(
+    span: &crate::span::Span,
+    input: &Path,
+    source: &'a str,
+) -> std::borrow::Cow<'a, str> {
+    let span_file = match span.interpolation_origin() {
         Some((file, _)) => std::sync::Arc::new(file),
-        None => e.span().file.clone(),
+        None => span.file.clone(),
     };
-    let src: std::borrow::Cow<str> = if span_file.as_path() == input {
+    if span_file.as_path() == input {
         std::borrow::Cow::Borrowed(source)
     } else {
         match std::fs::read_to_string(span_file.as_path()) {
             Ok(s) => std::borrow::Cow::Owned(s),
             Err(_) => std::borrow::Cow::Borrowed(source),
         }
-    };
-    e.display(&src)
+    }
+}
+
+/// Print warnings to stderr. They never fail the build.
+fn print_warnings(warnings: &[crate::error::Warning], input: &Path, source: &str) {
+    for w in warnings {
+        eprintln!("{}", w.display(&source_for(w.span(), input, source)));
+    }
 }
 
 /// Render a single front-end error into a [`DriverError::Diagnostic`].
@@ -192,7 +207,8 @@ pub fn check(source: &str, input: &Path, ctx: Option<&PackageContext>) -> Result
     let mut loader = FsLoader;
     let resolved = resolve_file_ctx_all(&file, &mut loader, ctx, macro_def_sites)
         .map_err(|es| frontend_diags(es, input, source))?;
-    check_file_all(&resolved).map_err(|es| frontend_diags(es, input, source))?;
+    let typed = check_file_all(&resolved).map_err(|es| frontend_diags(es, input, source))?;
+    print_warnings(&typed.warnings, input, source);
     Ok(())
 }
 
@@ -245,15 +261,27 @@ pub fn lower_to_mir(
     let resolved = resolve_file_ctx_all(&file, &mut loader, ctx, macro_def_sites)
         .map_err(|es| frontend_diags(es, input, source))?;
     t.mark("resolve");
-    let typed = check_file_all(&resolved).map_err(|es| frontend_diags(es, input, source))?;
+    let typed = crate::tycheck::check_file_lazy(&resolved)
+        .map_err(|es| frontend_diags(es, input, source))?;
+    print_warnings(&typed.warnings, input, source);
     t.mark("typecheck");
     check_entry_point(&file, input).map_err(|e| frontend_diag(e, input, source))?;
-    let hir = lower_file(&typed).map_err(|e| frontend_diag(e, input, source))?;
+    let mut hir = lower_file(&typed).map_err(|e| frontend_diag(e, input, source))?;
     t.mark("hir");
+    let mut mir = lower_program(&hir).map_err(|e| frontend_diag(e, input, source))?;
+    // A use of an implicit impl that only HIR or MIR introduces points at a
+    // body the lazy check skipped. Check every body and lower again.
+    if uses_skipped_implicit(&typed, &mir) {
+        if std::env::var_os("RAVEN_TIMINGS").is_some() {
+            eprintln!("  (an implicit impl is needed after checking; checking all bodies)");
+        }
+        let typed = check_file_all(&resolved).map_err(|es| frontend_diags(es, input, source))?;
+        hir = lower_file(&typed).map_err(|e| frontend_diag(e, input, source))?;
+        mir = lower_program(&hir).map_err(|e| frontend_diag(e, input, source))?;
+    }
     if std::env::var("RAVEN_DUMP_HIR").is_ok() {
         eprintln!("{}", crate::hir::pretty_program(&hir));
     }
-    let mut mir = lower_program(&hir).map_err(|e| frontend_diag(e, input, source))?;
     if std::env::var_os("RAVEN_NO_INLINE").is_none() {
         crate::mir::inline::inline_small_functions(&mut mir);
         crate::mir::shake::remove_unreachable(&mut mir);
@@ -269,6 +297,69 @@ pub fn lower_to_mir(
         eprintln!("{}", crate::mir::pretty::pretty_program(&mir));
     }
     Ok(mir)
+}
+
+/// Whether `mir` calls a method of an implicitly derived impl whose body the
+/// lazy type check skipped.
+fn uses_skipped_implicit(
+    typed: &crate::tycheck::TypedFile<'_>,
+    mir: &crate::mir::MirProgram,
+) -> bool {
+    use crate::tycheck::Ty;
+    use std::collections::HashSet;
+    let env = &typed.env;
+    if env.skipped_implicit.is_empty() {
+        return false;
+    }
+    let mut skipped: HashSet<(String, &str)> = HashSet::new();
+    for imp in &env.impls {
+        if !crate::resolve::derive::is_implicit_span(&imp.span)
+            || !env
+                .skipped_implicit
+                .contains(&crate::tycheck::env::span_key(&imp.span))
+        {
+            continue;
+        }
+        let (Ty::Struct { name, .. } | Ty::Enum { name, .. }) = imp.self_ty.strip_self() else {
+            continue;
+        };
+        for m in imp.methods.keys() {
+            skipped.insert((name.replace('_', "__"), m.as_str()));
+        }
+    }
+    let defined: HashSet<&str> = mir.functions.iter().map(|f| f.name.as_str()).collect();
+    let mut refs = Vec::new();
+    for f in &mir.functions {
+        crate::mir::shake::collect_refs(f, &mut refs);
+    }
+    refs.iter().any(|r| {
+        if defined.contains(r.as_str()) {
+            return false;
+        }
+        let Some((ty, rest)) = r.split_once('$') else {
+            return false;
+        };
+        let method = rest.split('$').next().unwrap_or(rest);
+        skipped.contains(&(mangled_type_head(ty).to_string(), method))
+    })
+}
+
+/// The escaped type name at the front of a mangled type: everything before
+/// the first single `_` (escaping doubles each `_` of the name itself).
+fn mangled_type_head(ty: &str) -> &str {
+    let bytes = ty.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'_' {
+            if bytes.get(i + 1) == Some(&b'_') {
+                i += 2;
+                continue;
+            }
+            return &ty[..i];
+        }
+        i += 1;
+    }
+    ty
 }
 
 /// Reset the per-compilation state so a second compile in this process
@@ -399,5 +490,37 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mangled_type_head, uses_skipped_implicit};
+    use std::path::PathBuf;
+
+    #[test]
+    fn mangled_type_head_stops_at_the_type_arguments() {
+        assert_eq!(mangled_type_head("Point"), "Point");
+        assert_eq!(mangled_type_head("Box_Int"), "Box");
+        assert_eq!(mangled_type_head("My__Box_List_Int"), "My__Box");
+    }
+
+    // The checker must see every use of an implicit impl in these shapes, so
+    // the lazy check needs no second, eager pass.
+    #[test]
+    fn lazy_check_sees_the_implicit_impls_a_program_uses() {
+        let src = "class Point { x: int, y: int }\nclass Pair[T] { a: T, b: T }\nclass Key { k: str }\nclass Unused { z: int }\nfun show[T: ToString](x: T) -> str = \"${x}\"\nfun main() {\n    print(Point(x: 1, y: 2))\n    print(Pair(a: 1, b: 2) == Pair(a: 1, b: 3))\n    var d: dict[Key, int] = {}\n    d[Key(k: \"a\")] = 1\n    print(show([Point(x: 3, y: 4)]))\n    let u = Unused(z: 0)\n}\n";
+        let tokens = crate::lexer::Lexer::new(src.to_string(), PathBuf::from("lazy.rv"))
+            .tokenize()
+            .expect("lex");
+        let file = crate::parser::parse(&tokens).expect("parse");
+        let file = crate::resolve::expand_with_stdlib(&file).expect("expand");
+        let resolved =
+            crate::resolve::resolve_file(&file, &mut crate::resolve::FsLoader).expect("resolve");
+        let typed = crate::tycheck::check_file_lazy(&resolved).expect("check");
+        let hir = crate::hir::lower_file(&typed).expect("hir");
+        let mir = crate::mir::lower_program(&hir).expect("mir");
+        assert!(!uses_skipped_implicit(&typed, &mir));
+        assert!(!typed.env.skipped_implicit.is_empty());
     }
 }

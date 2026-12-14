@@ -185,8 +185,13 @@ pub enum Ty {
     Function { params: Vec<Ty>, ret: Box<Ty> },
     /// A `dyn Trait` trait object. `name` is the trait's short name and
     /// `methods` is the trait's method names in declaration order, which
-    /// fixes the vtable slot order used by dynamic dispatch.
-    Dyn { name: String, methods: Vec<String> },
+    /// fixes the vtable slot order used by dynamic dispatch. `args` are the
+    /// trait's type arguments (`Source[int]`).
+    Dyn {
+        name: String,
+        methods: Vec<String>,
+        args: Vec<Ty>,
+    },
     /// `Self` inside an `impl` block, bound to the implementing type.
     /// The contained type is the implementing type for convenience.
     SelfTy(Box<Ty>),
@@ -233,7 +238,7 @@ impl Ty {
             Ty::Struct { args, .. } | Ty::Enum { args, .. } => args.iter().any(|t| t.has_var()),
             Ty::Function { params, ret } => params.iter().any(|t| t.has_var()) || ret.has_var(),
             Ty::Ffi(FfiTy::CPtr(inner)) => inner.has_var(),
-            Ty::Dyn { .. } => false,
+            Ty::Dyn { args, .. } => args.iter().any(|t| t.has_var()),
             _ => false,
         }
     }
@@ -303,7 +308,14 @@ impl fmt::Display for Ty {
                 write!(f, ") -> {}", ret)
             }
             Ty::Any => f.write_str("Any"),
-            Ty::Dyn { name, .. } => write!(f, "dyn {}", name),
+            Ty::Dyn { name, args, .. } => {
+                write!(f, "dyn {}", name)?;
+                if !args.is_empty() {
+                    let parts: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+                    write!(f, "[{}]", parts.join(", "))?;
+                }
+                Ok(())
+            }
             Ty::SelfTy(inner) => write!(f, "Self/* = {} */", inner),
             Ty::Ffi(ffi) => write!(f, "{}", ffi),
             Ty::Param(p) => f.write_str(&p.name),

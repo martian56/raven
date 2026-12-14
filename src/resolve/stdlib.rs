@@ -40,6 +40,7 @@ use super::imports::{CachingLoader, FsLoader, GithubPath, SourceLoader};
 /// `include_str!` row here.
 pub const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("core", include_str!("../../stdlib/std/core.rv")),
+    ("builtins", include_str!("../../stdlib/std/builtins.rv")),
     ("io", include_str!("../../stdlib/std/io.rv")),
     ("string", include_str!("../../stdlib/std/string.rv")),
     ("iter", include_str!("../../stdlib/std/iter.rv")),
@@ -1574,6 +1575,7 @@ pub fn clear_parse_caches() {
     BUNDLED.with(|c| c.borrow_mut().clear());
     NAMES_CACHE.with(|c| c.borrow_mut().clear());
     PARSED_LOCAL.with(|c| c.borrow_mut().clear());
+    super::derive::clear_implicit();
 }
 
 /// A local module's source parsed without macro expansion, shared by the

@@ -82,7 +82,8 @@ fn forward_field_loads(f: &mut MirFunction) {
                 MirStatement::StoreIndex { .. }
                 | MirStatement::StoreGlobal { .. }
                 | MirStatement::StorageLive(_)
-                | MirStatement::Nop => {}
+                | MirStatement::Nop
+                | MirStatement::Loc(_) => {}
                 _ => clear = true,
             }
             if clear {

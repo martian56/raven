@@ -42,6 +42,39 @@ fn check_all(src: &str) -> Vec<RavenError> {
 /// Like `check`, but merges the bundled prelude first so `print` of a
 /// scalar resolves through its `ToString` impl. Tests that print need
 /// this, since `print` requires the prelude's `impl ToString for Int`.
+fn warnings_with_prelude(src: &str) -> Vec<(u32, String)> {
+    let tokens = Lexer::new(src.to_string(), PathBuf::from("t.rv"))
+        .tokenize()
+        .expect("lex");
+    let file = parse(&tokens).expect("parse");
+    let file = crate::resolve::expand_with_stdlib(&file).expect("stdlib");
+    let mut loader = NoLoader;
+    let resolved = resolve_file(&file, &mut loader).expect("resolve");
+    let typed = check_file(&resolved).expect("check");
+    typed
+        .warnings
+        .iter()
+        .map(|w| (w.span().line, w.to_string()))
+        .collect()
+}
+
+#[test]
+fn int_division_shown_as_text_warns() {
+    let ws = warnings_with_prelude(
+        "fun main() {\n    let a = 10\n    let b = 4\n    print(a / b)\n    print(str(a / b))\n    print((a / b).to_string())\n    print(\"avg ${a / b}\")\n}\n",
+    );
+    assert_eq!(ws.len(), 4, "{ws:?}");
+    assert!(ws[0].1.contains("`/` on two ints gives a float"), "{ws:?}");
+}
+
+#[test]
+fn int_division_used_as_a_number_does_not_warn() {
+    let ws = warnings_with_prelude(
+        "fun main() {\n    let a = 10\n    let b = 4\n    let r = a / b\n    print(r)\n    print(a div b)\n    print(a.as_float() / b)\n    print(\"${r} ${a div b} ${a * b}\")\n}\n",
+    );
+    assert!(ws.is_empty(), "{ws:?}");
+}
+
 fn check_with_prelude(src: &str) -> Result<(), RavenError> {
     let tokens = Lexer::new(src.to_string(), PathBuf::from("t.rv"))
         .tokenize()
@@ -1660,4 +1693,40 @@ fn list_patterns_count_lengths() {
         }
         other => panic!("expected TypeError, got {:?}", other),
     }
+}
+
+#[test]
+fn lazy_check_skips_implicit_impls_nothing_uses() {
+    let src = "class Used { x: int }\nclass Shown { y: int }\nclass Outer { s: Shown }\nclass Unused { z: int }\nfun main() {\n    let a = Used(x: 1)\n    print(a == Used(x: 2))\n    print(Outer(s: Shown(y: 3)))\n    let c = Unused(z: 4)\n}\n";
+    let tokens = Lexer::new(src.to_string(), PathBuf::from("t.rv"))
+        .tokenize()
+        .expect("lex");
+    let file = parse(&tokens).expect("parse");
+    let file = crate::resolve::expand_with_stdlib(&file).expect("expand");
+    let mut loader = NoLoader;
+    let resolved = resolve_file(&file, &mut loader).expect("resolve");
+    let typed = super::check_file_lazy(&resolved).expect("check");
+    let skipped = |ty: &str, tr: &str| {
+        let imp = typed
+            .env
+            .impls
+            .iter()
+            .find(|i| {
+                i.trait_name.as_deref() == Some(tr)
+                    && matches!(i.self_ty.strip_self(), Ty::Struct { name, .. } if name == ty)
+            })
+            .unwrap_or_else(|| panic!("no implicit {tr} for {ty}"));
+        typed
+            .env
+            .skipped_implicit
+            .contains(&super::env::span_key(&imp.span))
+    };
+    assert!(!skipped("Used", "Eq"));
+    assert!(skipped("Used", "Hash"));
+    assert!(skipped("Used", "ToString"));
+    // Printing `Outer` needs its `to_string`, whose body needs `Shown`'s.
+    assert!(!skipped("Outer", "ToString"));
+    assert!(!skipped("Shown", "ToString"));
+    assert!(skipped("Unused", "Eq"));
+    assert!(skipped("Unused", "ToString"));
 }

@@ -1445,6 +1445,18 @@ impl Printer<'_> {
                 };
                 format!("spawn {}", self.render_block(b, base))
             }
+            ExprKind::Call { callee, args }
+                if matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "__spawn_task")
+                    && matches!(
+                        args.as_slice(),
+                        [Expr {
+                            kind: ExprKind::Call { .. } | ExprKind::MethodCall { .. },
+                            ..
+                        }]
+                    ) =>
+            {
+                format!("spawn {}", self.expr_at(&args[0], base, col + 6))
+            }
             ExprKind::Call { callee, args } => {
                 let callee = self.expr_at(callee, base, col);
                 // The callee already consumed any comments inside it, so a

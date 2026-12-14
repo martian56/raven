@@ -113,7 +113,12 @@ Numbers behave like Python's, with a fixed 64-bit `int`.
 - An `int` compared with a `float` compares the exact values, as in Python:
   `3 == 3.0` is true, and `2 ** 53 + 1 > 2.0 ** 53` is true even though the
   int does not fit a float exactly.
-- `/` is true division and always gives a `float`: `7 / 2` is `3.5`.
+- `/` is true division and always gives a `float`: `7 / 2` is `3.5`. Before
+  3.9 two ints gave an int, so the compiler warns when `int / int` is only
+  printed, interpolated into a string, or passed to `str`/`to_string`, where
+  the change would show up silently as `2.5` or `3.0`. Write `a div b` for
+  the integer result, or `a.as_float() / b` to keep the float and silence the
+  warning. Warnings are printed like errors but never stop the build.
 - `a div b` is floor division. It rounds toward negative infinity, so
   `7 div 2` is `3` and `-7 div 2` is `-4`. On floats it gives the floor as a
   `float`: `7.5 div 2.0` is `3.0`. (`//` starts a comment, so floor division
@@ -556,10 +561,13 @@ let firsts = {w[0..1] for w in ["ant", "bee", "ape"]}
 ```
 
 Python's builtins work on these types: `len`, `sum`, `min`, `max`, `sorted`,
-`reversed`, `enumerate`, `zip`, `range`, `abs`, `round`, and `print`, which
-takes any number of arguments. Each is an ordinary method underneath
-(`len(x)` is `x.len()`), so a file can still define its own function by one
-of these names.
+`reversed`, `enumerate`, `zip`, `range`, `abs`, `round`, `any`, `all`, `map`,
+`filter`, `list`, `dict`, `set`, `divmod`, `pow`, `ord`, `chr`, `bool`,
+`hash`, `repr`, `input`, and `print`, which takes any number of arguments,
+with the usual extras such as `key:`, `reverse:`, `start`, and `round(x, n)`.
+Each is an ordinary method or prelude call underneath (`len(x)` is
+`x.len()`), so a file can still define its own function by one of these
+names. The [std.core page](stdlib/core.md#builtin-functions) lists every form.
 
 Lists carry `push`, `pop`, `insert(i, x)`, `remove_at(i)`, `clear`, `copy`,
 `len`, `map`, `filter`, `fold`, `each`, `any`, `all`, `find`, `position`,
@@ -686,6 +694,35 @@ fun main() {
 }
 ```
 
+A generic trait works as a type too. Its type arguments carry into the
+methods, so `Iterator[int]` accepts any iterator of ints:
+
+```rust
+class Countdown: Iterator[int] {
+    n: int
+
+    fun next(self) -> Option[int] {
+        if self.n == 0 {
+            return None
+        }
+        self.n -= 1
+        return Some(self.n + 1)
+    }
+}
+
+fun drain(it: Iterator[int]) -> list[int] {
+    let out: list[int] = []
+    while let Some(x) = it.next() {
+        out.push(x * 10)
+    }
+    return out
+}
+
+fun main() {
+    print(drain(Countdown(3)))
+}
+```
+
 ## Generics
 
 Type parameters go in square brackets, with bounds after `:`:
@@ -750,10 +787,26 @@ fun main() {
 
 A `Channel[T]` carries values of any type: classes, strings, tuples. A send on
 a full channel and a receive on an empty one block only the goroutine.
-`let task = spawn { ... }` keeps a handle (a prelude `Task`), and
-`task.join()` waits for the block to finish. When `main` returns, the program
-exits. `std.sync` also provides `select_recv`, a mutex, a wait group, and
-`sleep_millis`.
+`spawn` used as a value returns a handle, a prelude `Task[T]`:
+`let t = spawn f(x)` or `let t = spawn { ... return v }`. `t.join()` waits
+and returns what the goroutine returned. A panic in a task ends only its
+goroutine and is raised again by `join()`; `try_join()` returns it as an
+`Err(Panic)` instead.
+
+```rust
+fun square(x: int) -> int = x * x
+
+fun main() {
+    let t = spawn square(7)
+    print(t.join()) // 49
+}
+```
+
+`ch.close()` ends a channel, and `for v in ch` receives until it is closed
+and drained. When `main` returns, the program exits. `std.sync` also
+provides `Select` (waiting on several channels, timers, and contexts at
+once), a worker `Pool`, locks with scoped `with_lock`, wait groups,
+cancellation contexts, and `sleep_millis`.
 
 ## Modules and imports
 

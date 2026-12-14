@@ -61,6 +61,8 @@ pub struct DynCoercion {
     /// order). Carried so the back end can lay out and dispatch through
     /// the vtable without re-reading the trait declaration.
     pub methods: Vec<String>,
+    /// The trait's type arguments.
+    pub args: Vec<Ty>,
     /// The source concrete type being coerced. Used by the back end to
     /// select the `(concrete_type, trait)` vtable.
     pub concrete_ty: Ty,
@@ -242,6 +244,8 @@ pub struct TypedFile<'a> {
     pub resolved: &'a ResolvedFile<'a>,
     pub env: TypeEnv,
     pub types: TypeMap,
+    /// Warnings found while checking; they never fail the build.
+    pub warnings: Vec<crate::error::Warning>,
 }
 
 /// Run the type checker on `resolved` and return either a `TypedFile`
@@ -255,7 +259,26 @@ pub struct TypedFile<'a> {
 pub fn check_file_all<'a>(
     resolved: &'a ResolvedFile<'a>,
 ) -> Result<TypedFile<'a>, Vec<RavenError>> {
+    check_file_with(resolved, false)
+}
+
+/// Like [`check_file_all`], but checks the body of an implicitly derived
+/// `Eq`, `Hash` or `ToString` impl only when checked code needs it. The
+/// impls nothing needs are listed in `env.skipped_implicit` and left out of
+/// HIR. A use only HIR or MIR introduces shows up as a call to a skipped
+/// impl, and the driver then checks everything again eagerly.
+pub fn check_file_lazy<'a>(
+    resolved: &'a ResolvedFile<'a>,
+) -> Result<TypedFile<'a>, Vec<RavenError>> {
+    check_file_with(resolved, true)
+}
+
+fn check_file_with<'a>(
+    resolved: &'a ResolvedFile<'a>,
+    lazy_implicit: bool,
+) -> Result<TypedFile<'a>, Vec<RavenError>> {
     let t0 = std::time::Instant::now();
+    let _ = crate::error::take_warnings();
     let mut env = TypeEnv::new();
     collect::collect_declarations(resolved, &mut env).map_err(|e| vec![e])?;
     if std::env::var_os("RAVEN_TIMINGS").is_some() {
@@ -275,8 +298,9 @@ pub fn check_file_all<'a>(
     }
     let mut types = TypeMap::new();
     let t1 = std::time::Instant::now();
-    expr::check_bodies(resolved, &env, &mut types)
-        .map_err(|es| hints::improve(es, resolved, &env))?;
+    if let Err(es) = expr::check_bodies(resolved, &mut env, &mut types, lazy_implicit) {
+        return Err(hints::improve(es, resolved, &env));
+    }
     if std::env::var_os("RAVEN_TIMINGS").is_some() {
         eprintln!("  (bodies {:.1} ms)", t1.elapsed().as_secs_f64() * 1000.0);
     }
@@ -285,6 +309,7 @@ pub fn check_file_all<'a>(
         resolved,
         env,
         types,
+        warnings: crate::error::take_warnings(),
     })
 }
 
