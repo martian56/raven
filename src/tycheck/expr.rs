@@ -579,15 +579,23 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// and unification succeeds.
     fn unify(&mut self, expected: &Ty, actual: &Ty, span: &Span) -> Result<(), RavenError> {
         let exp_resolved = self.infer.resolve(expected);
-        if let Ty::Dyn { name, methods } = exp_resolved.strip_self() {
+        if let Ty::Dyn {
+            name,
+            methods,
+            args,
+        } = exp_resolved.strip_self()
+        {
             let act_resolved = self.infer.resolve(actual);
             let concrete = act_resolved.strip_self().clone();
-            if self.implements_trait(&concrete, name) {
+            if self.implements_trait(&concrete, name)
+                && self.impl_trait_args_match(&concrete, name, args)
+            {
                 self.types.record_coercion(
                     span,
                     crate::tycheck::DynCoercion {
                         trait_name: name.clone(),
                         methods: methods.clone(),
+                        args: args.clone(),
                         concrete_ty: concrete,
                     },
                 );
@@ -671,6 +679,31 @@ impl<'a, 'b> Checker<'a, 'b> {
         };
         self.push_error(RavenError::ty(TypeError::Custom(msg), span.clone()));
         Ty::Error
+    }
+
+    /// Whether the impl of `trait_name` for `concrete` names the type
+    /// arguments `args` (`class S: Source[int]` fits `Source[int]`, not
+    /// `Source[str]`). A trait without arguments always matches.
+    fn impl_trait_args_match(&self, concrete: &Ty, trait_name: &str, args: &[Ty]) -> bool {
+        if args.is_empty() {
+            return true;
+        }
+        let args: Vec<Ty> = args.iter().map(|a| self.infer.resolve(a)).collect();
+        self.env.impls.iter().any(|imp| {
+            if imp.trait_name.as_deref() != Some(trait_name) {
+                return false;
+            }
+            let params: Vec<&ParamId> = imp.generics.iter().map(|g| &g.id).collect();
+            let mut subst: HashMap<ParamId, Ty> = HashMap::new();
+            if !match_impl_ty(imp.self_ty.strip_self(), concrete, &params, &mut subst) {
+                return false;
+            }
+            imp.trait_args.len() == args.len()
+                && imp.trait_args.iter().zip(args.iter()).all(|(t, a)| {
+                    let t = substitute(t, &subst);
+                    assignable(&t, a) && assignable(a, &t)
+                })
+        })
     }
 
     /// Whether `concrete` has a trait impl for the trait named `trait_name`.
@@ -2828,10 +2861,12 @@ impl<'a, 'b> Checker<'a, 'b> {
         // trait declaration with `Self` standing for the erased concrete
         // type. The return type is the trait method's return type.
         if let Ty::Dyn {
-            name: trait_name, ..
+            name: trait_name,
+            args: trait_args,
+            ..
         } = &recv_stripped
         {
-            return self.check_dyn_method_call(trait_name, name, args, span);
+            return self.check_dyn_method_call(trait_name, trait_args, name, args, span);
         }
 
         // A receiver of generic-parameter type `T` dispatches through one
@@ -3347,16 +3382,31 @@ impl<'a, 'b> Checker<'a, 'b> {
     fn check_dyn_method_call(
         &mut self,
         trait_name: &str,
+        trait_args: &[Ty],
         method: &str,
         args: &[Expr],
         span: &Span,
     ) -> Result<Ty, RavenError> {
+        // `dyn Source[int]`: the trait's own parameters take the object's
+        // type arguments in the method signature.
         let sig = self
             .env
             .traits
             .values()
             .find(|t| t.name == trait_name)
-            .and_then(|t| t.methods.get(method).cloned());
+            .and_then(|t| {
+                let subst: HashMap<ParamId, Ty> = t
+                    .generics
+                    .iter()
+                    .zip(trait_args.iter())
+                    .map(|(p, a)| (p.id.clone(), a.clone()))
+                    .collect();
+                t.methods.get(method).map(|m| FnSig {
+                    params: m.params.iter().map(|p| substitute(p, &subst)).collect(),
+                    ret: substitute(&m.ret, &subst),
+                    ..m.clone()
+                })
+            });
         let Some(sig) = sig else {
             return Err(RavenError::ty(
                 TypeError::UndefinedMethod {
@@ -4364,7 +4414,9 @@ fn ty_mentions_param(ty: &Ty) -> bool {
         Ty::Param(_) => true,
         Ty::Option(t) | Ty::List(t) | Ty::SelfTy(t) => ty_mentions_param(t),
         Ty::Result(a, b) => ty_mentions_param(a) || ty_mentions_param(b),
-        Ty::Struct { args, .. } | Ty::Enum { args, .. } => args.iter().any(ty_mentions_param),
+        Ty::Struct { args, .. } | Ty::Enum { args, .. } | Ty::Dyn { args, .. } => {
+            args.iter().any(ty_mentions_param)
+        }
         Ty::Function { params, ret } => {
             params.iter().any(ty_mentions_param) || ty_mentions_param(ret)
         }

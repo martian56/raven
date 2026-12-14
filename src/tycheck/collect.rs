@@ -1001,7 +1001,7 @@ pub fn resolve_ty(
             Ok(Ty::Option(Box::new(t)))
         }
         TypeKind::Path(p) => resolve_type_path(p, resolved, env, self_ty, scope),
-        TypeKind::Dyn(p) => resolve_dyn(p, resolved, env),
+        TypeKind::Dyn(p) => resolve_dyn(p, resolved, env, self_ty, scope),
         TypeKind::Function { params, ret } => {
             let mut ps = Vec::with_capacity(params.len());
             for p in params {
@@ -1024,6 +1024,8 @@ fn resolve_dyn(
     path: &TypePath,
     resolved: &ResolvedFile<'_>,
     env: &TypeEnv,
+    self_ty: Option<&Ty>,
+    scope: &GenericScope,
 ) -> Result<Ty, RavenError> {
     let head = &path.segments[0];
     let name = &head.name;
@@ -1056,9 +1058,25 @@ fn resolve_dyn(
             head.span.clone(),
         ));
     }
+    if !head.generics.is_empty() && head.generics.len() != sig.generics.len() {
+        return Err(RavenError::ty(
+            TypeError::GenericArityMismatch {
+                decl: name.clone(),
+                expected: sig.generics.len(),
+                actual: head.generics.len(),
+            },
+            head.span.clone(),
+        ));
+    }
+    let args = head
+        .generics
+        .iter()
+        .map(|g| resolve_ty(g, resolved, env, self_ty, scope))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Ty::Dyn {
         name: sig.name.clone(),
         methods: sig.method_order.clone(),
+        args,
     })
 }
 
@@ -1198,7 +1216,7 @@ fn resolve_type_path(
         }
         // A trait used as a type is a trait object, as `dyn Trait`: any
         // value whose type implements the trait fits.
-        Binding::Trait(_) => resolve_dyn(path, resolved, env),
+        Binding::Trait(_) => resolve_dyn(path, resolved, env, self_ty, scope),
         Binding::SelfType => self_ty
             .cloned()
             .map(|t| Ty::SelfTy(Box::new(t)))

@@ -61,6 +61,8 @@ pub struct DynCoercion {
     /// order). Carried so the back end can lay out and dispatch through
     /// the vtable without re-reading the trait declaration.
     pub methods: Vec<String>,
+    /// The trait's type arguments.
+    pub args: Vec<Ty>,
     /// The source concrete type being coerced. Used by the back end to
     /// select the `(concrete_type, trait)` vtable.
     pub concrete_ty: Ty,
