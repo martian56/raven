@@ -16,6 +16,9 @@ from std.path import (
     basename as path_basename,
     dirname as path_dirname,
     components as path_components,
+    metadata as path_metadata,
+    symlink_metadata as path_symlink_metadata,
+    Metadata,
 )
 
 extern "C" {
@@ -43,6 +46,20 @@ extern "C" {
     fun raven_file_flush(id: int) -> bool
     fun raven_file_seek(id: int, pos: int) -> bool
     fun raven_file_close(id: int) -> bool
+    fun raven_fs_set_mode(path: str, mode: int) -> bool
+    fun raven_fs_set_readonly(path: str, readonly: bool) -> bool
+    fun raven_fs_symlink(target: str, link: str) -> bool
+    fun raven_fs_read_link(path: str) -> str
+    fun raven_fs_canonicalize(path: str) -> str
+    fun raven_fs_copy_file(src: str, dst: str) -> int
+    fun raven_fs_copy_tree(src: str, dst: str) -> bool
+    fun raven_fs_remove_tree(path: str) -> bool
+    fun raven_fs_move(src: str, dst: str) -> str
+    fun raven_fs_glob(pattern: str) -> str
+    fun raven_fs_fnmatch(name: str, pattern: str, fold: bool) -> bool
+    fun raven_fs_temp_file(dir: str, prefix: str, suffix: str) -> str
+    fun raven_fs_which(name: str) -> str
+    fun raven_fs_disk_usage(path: str) -> str
 }
 
 // An Error tagged with kind "io" (the IoError realization), its message a
@@ -188,10 +205,141 @@ fun read_lines(path: str) -> Result[list[str], Error] {
     return Ok(content.lines())
 }
 
-// Copy the contents of `src` to `dst`, creating or truncating `dst`.
+// Copy the file `src` to `dst` with its permission bits, creating or
+// truncating `dst`.
 fun copy(src: str, dst: str) -> Result[bool, Error] {
-    let content = read(src)?
-    return write(dst, content)
+    raven_fs_copy_file(src, dst)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("copy ${src} to ${dst}"))
+    }
+    return Ok(true)
+}
+
+// Copy the directory `src` and everything in it to `dst`, which must not
+// exist yet. Symbolic links are copied as links, not followed.
+fun copy_tree(src: str, dst: str) -> Result[bool, Error] {
+    raven_fs_copy_tree(src, dst)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("copy_tree ${src} to ${dst}"))
+    }
+    return Ok(true)
+}
+
+// Remove the directory `path` and everything in it. A symbolic link inside
+// is removed, never followed; `path` itself must be a real directory.
+fun remove_tree(path: str) -> Result[bool, Error] {
+    raven_fs_remove_tree(path)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("remove_tree ${path}"))
+    }
+    return Ok(true)
+}
+
+// Move a file or directory and return where it ended up. A `dst` that is a
+// directory receives `src` inside it. Across volumes this copies, then
+// removes `src`.
+fun move(src: str, dst: str) -> Result[str, Error] {
+    let out = raven_fs_move(src, dst)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("move ${src} to ${dst}"))
+    }
+    return Ok(out)
+}
+
+// The paths matching `pattern`, sorted within each directory. `*`, `?`,
+// and `[abc]` match within a name, `**` matches any number of directories,
+// and a name starting with `.` matches only a pattern that starts with `.`.
+fun glob(pattern: str) -> list[str] = _split_nul(raven_fs_glob(pattern))
+
+// Whether `name` matches the shell pattern `pattern` (`*`, `?`, `[abc]`,
+// `[!abc]`). Case matters on every platform.
+fun matches(name: str, pattern: str) -> bool = raven_fs_fnmatch(name, pattern, false)
+
+// The full path of the program `name` as found on PATH, or None.
+fun which(name: str) -> Option[str] {
+    let found = raven_fs_which(name)
+    if found.length() == 0 {
+        return None
+    }
+    return Some(found)
+}
+
+fun _split_nul(joined: str) -> list[str] {
+    if joined.length() == 0 {
+        let empty: list[str] = []
+        return empty
+    }
+    return joined.split(__str_from_byte(0))
+}
+
+// The metadata of `path`, following symbolic links.
+fun metadata(path: str) -> Result[Metadata, Error] = path_metadata(path)
+
+// The metadata of `path` itself, even when it is a symbolic link.
+fun symlink_metadata(path: str) -> Result[Metadata, Error] = path_symlink_metadata(path)
+
+// Set the permission bits, such as 0o644. On Windows only the write bits
+// count: clearing them all makes the file read-only.
+fun set_permissions(path: str, mode: int) -> Result[bool, Error] {
+    raven_fs_set_mode(path, mode)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("set_permissions ${path}"))
+    }
+    return Ok(true)
+}
+
+fun set_readonly(path: str, readonly: bool) -> Result[bool, Error] {
+    raven_fs_set_readonly(path, readonly)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("set_readonly ${path}"))
+    }
+    return Ok(true)
+}
+
+// Create a symbolic link at `link` that points to `target`. Windows allows
+// this only with developer mode or administrator rights.
+fun symlink(target: str, link: str) -> Result[bool, Error] {
+    raven_fs_symlink(target, link)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("symlink ${link}"))
+    }
+    return Ok(true)
+}
+
+// Where the symbolic link `path` points.
+fun read_link(path: str) -> Result[str, Error] {
+    let out = raven_fs_read_link(path)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("read_link ${path}"))
+    }
+    return Ok(out)
+}
+
+// The absolute form of `path` with every link resolved. The path must exist.
+fun canonicalize(path: str) -> Result[str, Error] {
+    let out = raven_fs_canonicalize(path)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("canonicalize ${path}"))
+    }
+    return Ok(out)
+}
+
+// Space on the volume that holds `path`, in bytes.
+class DiskUsage {
+    total: int
+    used: int
+    free: int
+}
+
+fun disk_usage(path: str) -> Result[DiskUsage, Error] {
+    let raw = raven_fs_disk_usage(path)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("disk_usage ${path}"))
+    }
+    let parts = raw.split(";")
+    let total = parts[0].parse_int().unwrap_or(0)
+    let free = parts[1].parse_int().unwrap_or(0)
+    return Ok(DiskUsage(total: total, used: total - free, free: free))
 }
 
 // Recursively list every path under `path`, directories included, in
@@ -262,6 +410,43 @@ fun make_temp_dir(prefix: str) -> Result[str, Error] {
         return Err(_io_error("make temp dir ${prefix}"))
     }
     return Ok(path)
+}
+
+// Create a new empty file in the temp directory named `prefix`, a random
+// part, then `suffix`, and return its path. The caller removes it.
+fun temp_file(prefix: str = "tmp", suffix: str = "") -> Result[str, Error] {
+    let path = raven_fs_temp_file("", prefix, suffix)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("temp file ${prefix}"))
+    }
+    return Ok(path)
+}
+
+// A temporary directory removed with everything in it by `cleanup`, or at
+// the end of a `with` block.
+class TempDir {
+    path: str
+}
+
+impl TempDir {
+    fun new(prefix: str = "tmp") -> Result[TempDir, Error] {
+        let path = make_temp_dir(prefix)?
+        return Ok(TempDir(path: path))
+    }
+
+    fun join(self, name: str) -> str = join(self.path, name)
+
+    fun cleanup(self) {
+        if raven_fs_is_dir(self.path) {
+            raven_fs_remove_tree(self.path)
+        }
+    }
+}
+
+impl Resource for TempDir {
+    fun exit(self, failed: bool) {
+        self.cleanup()
+    }
 }
 
 // Write `contents` to a temporary file next to `path`, then rename it over

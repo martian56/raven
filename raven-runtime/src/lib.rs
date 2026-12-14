@@ -19,6 +19,7 @@ pub mod crypto;
 pub mod debug;
 pub mod ffi_test;
 pub mod fmtspec;
+pub mod fs_ext;
 pub mod gc;
 pub(crate) mod json;
 pub mod netpoll;

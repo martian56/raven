@@ -151,7 +151,10 @@ methods as free functions for older code; call the methods.
 |--------|----------------|
 | [std.io](stdlib/io.md) | console input and output |
 | [std.fs](stdlib/fs.md) | files and directories |
-| [std.path](stdlib/path.md) | path string manipulation (no IO) |
+| [std.path](stdlib/path.md) | path strings, and `Path`, Python's `pathlib.Path` |
+| [std.glob](stdlib/glob.md) | finding files by pattern, `fnmatch` |
+| [std.shutil](stdlib/shutil.md) | copying, moving, and removing trees, `which`, disk usage |
+| [std.tempfile](stdlib/tempfile.md) | temporary files and directories that clean up after themselves |
 | [std.env](stdlib/env.md) | environment, arguments, platform, `.env` files |
 | [std.cli](stdlib/cli.md) | command line parsing, like Python's `argparse` |
 | [std.process](stdlib/process.md) | run external programs |

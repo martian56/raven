@@ -1,0 +1,28 @@
+mkdir again fails: true exist_ok: true
+true true false main.rv main rv
+fun main() {}
+size 14 file true dir false recent true
+iterdir: [".hidden.rv", "main.rv", "sub"]
+glob: src/main.rv
+glob: src/sub/util.rv
+rglob: src/sub/notes.txt
+glob_in: ["src/sub"]
+true false true a[*]b[?]
+["a.rv", "c.rv"]
+true false
+copied: // util
+moved: dist/sub/main.rv false
+copy into dir: dist/main.rv
+rmtree: false
+resolved is absolute: true main.rv
+missing resolve fails: true
+unlink missing_ok: true
+rmdir non-empty fails: true
+renamed: util2.rv true
+which missing: true
+disk: true true true
+named: temporary true
+named temp left: []
+mkstemp: true true
+home set: true true
+expand_user: true

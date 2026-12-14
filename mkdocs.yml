@@ -134,6 +134,9 @@ nav:
       - std.io: guide/stdlib/io.md
       - std.fs: guide/stdlib/fs.md
       - std.path: guide/stdlib/path.md
+      - std.glob: guide/stdlib/glob.md
+      - std.shutil: guide/stdlib/shutil.md
+      - std.tempfile: guide/stdlib/tempfile.md
       - std.log: guide/stdlib/log.md
       - std.env: guide/stdlib/env.md
       - std.cli: guide/stdlib/cli.md

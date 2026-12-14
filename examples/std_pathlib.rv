@@ -1,0 +1,79 @@
+// Path with filesystem methods, plus std.glob, std.shutil, and std.tempfile.
+import std.fs
+import std.glob
+import std.shutil
+from std.path import Path
+from std.tempfile import TemporaryDirectory, NamedTemporaryFile, mkstemp
+
+fun rel(root: Path, p: Path) -> str = p.text.substring(root.text.length() + 1, p.text.length())
+
+fun main() {
+    with TemporaryDirectory.new("raven-pathlib-").unwrap() as tmp {
+        let root = Path(tmp.name)
+        let src = root / "src"
+        (src / "sub").mkdir(parents: true).unwrap()
+        print("mkdir again fails:", src.mkdir().is_err(), "exist_ok:", src.mkdir(exist_ok: true).is_ok())
+        (src / "main.rv").write_text("fun main() {}\n").unwrap()
+        (src / "sub" / "util.rv").write_text("// util\n").unwrap()
+        (src / "sub" / "notes.txt").write_text("notes").unwrap()
+        (src / ".hidden.rv").touch().unwrap()
+
+        let f = src / "main.rv"
+        print(f.exists(), f.is_file(), f.is_dir(), f.name(), f.stem(), f.extension())
+        print(f.read_text().unwrap().trim())
+        let meta = f.stat().unwrap()
+        print("size", meta.size, "file", meta.is_file, "dir", meta.is_dir, "recent", meta.modified > 0)
+
+        let names: list[str] = []
+        for child in src.iterdir().unwrap() {
+            names.push(child.name())
+        }
+        names.sort()
+        print("iterdir:", names)
+
+        for p in root.glob("src/**/*.rv") {
+            print("glob:", rel(root, p))
+        }
+        for p in src.rglob("*.txt") {
+            print("rglob:", rel(root, p))
+        }
+        print("glob_in:", glob.glob_in(root.text, "src/*/"))
+        print(glob.fnmatch("main.rv", "*.rv"), glob.fnmatchcase("MAIN.RV", "*.rv"), glob.has_magic("a[b]"), glob.escape("a*b?"))
+        print(glob.filter(["a.rv", "b.txt", "c.rv"], "*.rv"))
+        print(fs.matches("lib_test.rv", "*_test.rv"), fs.matches("x.rv", "[!x]*"))
+
+        let dist = root / "dist"
+        shutil.copytree(src.text, dist.text).unwrap()
+        print("copied:", (dist / "sub" / "util.rv").read_text().unwrap().trim())
+        let moved = shutil.move((dist / "main.rv").text, (dist / "sub").text).unwrap()
+        print("moved:", rel(root, Path(moved)), (dist / "main.rv").exists())
+        print("copy into dir:", rel(root, Path(shutil.copy(f.text, dist.text).unwrap())))
+        shutil.rmtree(dist.text).unwrap()
+        print("rmtree:", dist.exists())
+
+        let resolved = f.resolve().unwrap()
+        print("resolved is absolute:", resolved.is_absolute(), resolved.name())
+        print("missing resolve fails:", (root / "nope").resolve().is_err())
+        (src / "sub" / "notes.txt").unlink().unwrap()
+        print("unlink missing_ok:", (src / "sub" / "notes.txt").unlink(missing_ok: true).is_ok())
+        print("rmdir non-empty fails:", (src / "sub").rmdir().is_err())
+
+        let renamed = (src / "sub" / "util.rv").rename((src / "util2.rv").text).unwrap()
+        print("renamed:", renamed.name(), (src / "sub").rmdir().is_ok())
+
+        print("which missing:", shutil.which("no-such-program-raven").is_none())
+        let du = shutil.disk_usage(root.text).unwrap()
+        print("disk:", du.total > 0, du.free <= du.total, du.used + du.free == du.total)
+
+        with NamedTemporaryFile.new(".txt", "raven-", root.text).unwrap() as nt {
+            nt.write("temporary").unwrap()
+            nt.flush().unwrap()
+            print("named:", fs.read(nt.name).unwrap(), nt.name.ends_with(".txt"))
+        }
+        print("named temp left:", glob.glob_in(root.text, "raven-*"))
+        let made = mkstemp(prefix: "k-", dir: root.text).unwrap()
+        print("mkstemp:", fs.exists(made), Path(made).name().starts_with("k-"))
+        print("home set:", Path.home().text.length() > 0, Path.cwd().is_absolute())
+        print("expand_user:", Path("~/x").expand_user().text == Path.home().join("x").text)
+    }
+}
