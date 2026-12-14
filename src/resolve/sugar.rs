@@ -471,6 +471,13 @@ fn local_bindings(
                     found.extend(params.iter().map(|p| p.name.clone()));
                 }
                 ExprKind::For { pattern, .. } => pattern_names(pattern, &mut found),
+                ExprKind::Comprehension { clauses, .. } => {
+                    for c in clauses {
+                        if let crate::ast::CompClause::For { pattern, .. } = c {
+                            pattern_names(pattern, &mut found);
+                        }
+                    }
+                }
                 ExprKind::Match { arms, .. } => {
                     for a in arms {
                         pattern_names(&a.pattern, &mut found);

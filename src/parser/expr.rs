@@ -837,7 +837,22 @@ impl Parser {
                         span,
                     });
                 } else {
-                    args.push(self.parse_expr()?);
+                    let value = self.parse_expr()?;
+                    self.skip_newlines();
+                    if args.is_empty() && matches!(self.peek_kind(), TokenKind::For) {
+                        // `f(x for x in xs)`: a generator as the only argument.
+                        let start = value.span.clone();
+                        let gen = self.parse_comprehension(
+                            start,
+                            crate::ast::CompKind::Gen,
+                            None,
+                            value,
+                        )?;
+                        let rparen = gen.span.clone();
+                        args.push(gen);
+                        return Ok((args, rparen));
+                    }
+                    args.push(value);
                 }
                 self.skip_newlines();
                 if !self.eat(&TokenKind::Comma) {
@@ -1183,6 +1198,9 @@ impl Parser {
         }
         let first = self.parse_expr()?;
         self.skip_newlines();
+        if matches!(self.peek_kind(), TokenKind::For) {
+            return self.parse_comprehension(lparen.span, crate::ast::CompKind::Gen, None, first);
+        }
         if matches!(self.peek_kind(), TokenKind::RParen) {
             let rp = self.advance();
             let span = merge_spans(&lparen.span, &rp.span);
@@ -1283,20 +1301,26 @@ impl Parser {
         key: Option<Expr>,
         value: Expr,
     ) -> ParseResult<Expr> {
-        self.expect(&TokenKind::For, "`for`")?;
-        let pattern = self.parse_for_pattern()?;
-        self.expect(&TokenKind::In, "`in`")?;
-        let iter = self.parse_logical_or()?;
-        self.skip_newlines();
-        let cond = if self.eat(&TokenKind::If) {
-            let c = self.parse_logical_or()?;
+        super::note(|s| s.comprehensions = true);
+        let mut clauses = Vec::new();
+        loop {
+            if self.eat(&TokenKind::For) {
+                let pattern = self.parse_for_pattern()?;
+                self.expect(&TokenKind::In, "`in`")?;
+                let iter = self.parse_logical_or()?;
+                clauses.push(crate::ast::CompClause::For { pattern, iter });
+            } else if !clauses.is_empty() && self.eat(&TokenKind::If) {
+                clauses.push(crate::ast::CompClause::If(self.parse_logical_or()?));
+            } else if clauses.is_empty() {
+                return Err(self.unexpected("`for`"));
+            } else {
+                break;
+            }
             self.skip_newlines();
-            Some(Box::new(c))
-        } else {
-            None
-        };
+        }
         let close = match kind {
             crate::ast::CompKind::List => self.expect(&TokenKind::RBracket, "`]`")?,
+            crate::ast::CompKind::Gen => self.expect(&TokenKind::RParen, "`)`")?,
             _ => self.expect(&TokenKind::RBrace, "`}`")?,
         };
         Ok(Expr {
@@ -1304,9 +1328,7 @@ impl Parser {
                 kind,
                 key: key.map(Box::new),
                 value: Box::new(value),
-                pattern,
-                iter: Box::new(iter),
-                cond,
+                clauses,
             },
             span: merge_spans(&open, &close.span),
         })

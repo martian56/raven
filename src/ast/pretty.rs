@@ -283,6 +283,7 @@ fn pretty_stmt(buf: &mut String, stmt: &Stmt, depth: usize) {
         StmtKind::ChainAssign { .. } => writeln!(buf, "(chain-assign)").unwrap(),
         StmtKind::Pass => writeln!(buf, "(pass)").unwrap(),
         StmtKind::Fun(f) => writeln!(buf, "(fun {})", f.name).unwrap(),
+        StmtKind::Yield(_) => writeln!(buf, "(yield)").unwrap(),
         StmtKind::LetTuple { .. } => writeln!(buf, "(let-tuple)").unwrap(),
         StmtKind::Let {
             name,
@@ -472,10 +473,15 @@ fn pretty_expr(buf: &mut String, expr: &Expr, depth: usize) {
             indent(buf, depth);
             buf.push_str(")\n");
         }
-        ExprKind::Comprehension { value, iter, .. } => {
+        ExprKind::Comprehension { value, clauses, .. } => {
             buf.push_str("(comprehension\n");
             pretty_expr(buf, value, depth + 1);
-            pretty_expr(buf, iter, depth + 1);
+            for c in clauses {
+                match c {
+                    crate::ast::CompClause::For { iter, .. } => pretty_expr(buf, iter, depth + 1),
+                    crate::ast::CompClause::If(x) => pretty_expr(buf, x, depth + 1),
+                }
+            }
             indent(buf, depth);
             buf.push_str(")\n");
         }

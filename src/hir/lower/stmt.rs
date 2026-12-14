@@ -21,6 +21,7 @@ pub(crate) fn lower_stmt(stmt: &Stmt, cx: &LowerCtx<'_>) -> Result<Vec<HirStmt>,
         | StmtKind::Assert { .. }
         | StmtKind::ChainAssign { .. }
         | StmtKind::Fun(_)
+        | StmtKind::Yield(_)
         | StmtKind::Pass => {
             unreachable!("surface syntax is desugared after parsing")
         }
@@ -30,11 +31,13 @@ pub(crate) fn lower_stmt(stmt: &Stmt, cx: &LowerCtx<'_>) -> Result<Vec<HirStmt>,
             init,
             mutable: _,
         } => {
-            let init = init
-                .as_ref()
-                .ok_or_else(|| super::ty_error("missing initializer in let", &stmt.span))?;
-            let init_ty = cx.ty_at(&init.span);
-            let lowered_init = lower_expr(init, &init_ty, cx)?;
+            let lowered_init = match init {
+                Some(init) => {
+                    let init_ty = cx.ty_at(&init.span);
+                    lower_expr(init, &init_ty, cx)?
+                }
+                None => zero_value(cx.ty_at(&stmt.span), &stmt.span)?,
+            };
             let ty = lowered_init.ty.clone();
             Ok(vec![HirStmt {
                 kind: HirStmtKind::Let {
@@ -187,4 +190,38 @@ fn compound_to_binop(op: AssignOp) -> HirBinaryOp {
         AssignOp::Pow => unreachable!("`**=` is desugared after parsing"),
         AssignOp::Assign => HirBinaryOp::Add, // unreachable: handled by caller
     }
+}
+
+/// The starting value of a `var` declared without one.
+fn zero_value(ty: Ty, span: &crate::span::Span) -> Result<HirExpr, RavenError> {
+    let kind = match &ty {
+        Ty::Int => HirExprKind::Int(0),
+        Ty::Float => HirExprKind::Float(0.0),
+        Ty::Bool => HirExprKind::Bool(false),
+        Ty::Str => HirExprKind::Str(String::new()),
+        // A reference starts out null. The variables this covers are the
+        // ones generated code declares, and each is assigned before it is
+        // read.
+        Ty::Struct { .. }
+        | Ty::Enum { .. }
+        | Ty::Option(_)
+        | Ty::Result(..)
+        | Ty::List(_)
+        | Ty::Function { .. } => HirExprKind::PtrBuiltin {
+            op: crate::hir::expr::PtrBuiltinOp::Null,
+            pointee: Ty::Unit,
+            args: Vec::new(),
+        },
+        _ => {
+            return Err(super::ty_error(
+                format!("a variable of type `{ty}` needs a starting value"),
+                span,
+            ))
+        }
+    };
+    Ok(HirExpr {
+        kind,
+        ty,
+        span: span.clone(),
+    })
 }

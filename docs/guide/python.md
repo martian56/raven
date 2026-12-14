@@ -30,7 +30,9 @@ has the full rules.
 | `xs[1:3]` | `xs[1..3]` | Ranges are `a..b` (exclusive) and `a..=b`; `range(n)` also works. |
 | `xs[::-1]`, `s[::2]`, `xs[1:3] = ys` | `xs[::-1]`, `s[::2]`, `xs[1..3] = ys` | Stepped slices keep Python's colons. |
 | `f"{n:,} {x=} {s!r}"` | `"${n:,} ${x=} ${s!r}"` | The whole format mini-language works. |
-| `for i, x in enumerate(xs):` | `for i, x in xs.enumerate() {` | Comprehensions are the same: `[x * 2 for x in xs if x > 0]`. |
+| `for i, x in enumerate(xs):` | `for i, x in xs.enumerate() {` | Comprehensions are the same: `[x * 2 for x in xs if x > 0]`, with any number of `for` and `if` clauses. |
+| `sum(x * x for x in xs)` | the same | A generator expression fed to `sum`, `any`, `all` or `for` runs as one loop with no list. |
+| `def gen(): yield x` | `fun gen() -> Iterator[int] { yield x }` | Compiled to a state machine, not a thread. `yield from xs` works. |
 | `a, b = b, a`, `first, *rest = xs` | the same | Use `let a, b = ...` or `var` for new names. `x = y = 0` chains. |
 | `for ... else`, `while ... else` | the same | `pass` and the walrus `(n := f())` work too. |
 | a script with top-level statements | the same | Only in the file you run; a module with top-level statements is an error. |

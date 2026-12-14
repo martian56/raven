@@ -522,19 +522,15 @@ impl<'a> Walk<'a> {
                 if let Some(e) = init {
                     self.expr(e);
                 }
-                let kind = if *mutable && init.is_some() {
-                    Kind::Var
-                } else {
-                    Kind::Other
-                };
+                let kind = if *mutable { Kind::Var } else { Kind::Other };
                 let id = self.bind(name, kind);
                 if self.boxed(id) {
-                    let value = init.take().expect("a boxed var has an initializer");
                     // `{ let v: T = value; v }` keeps the annotation's check
                     // and its typing of `[]` and `{}`.
-                    let value = match ty.as_ref() {
-                        Some(t) => typed(copy_ty(t), value, &stmt.span),
-                        None => value,
+                    let value = match (init.take(), ty.as_ref()) {
+                        (Some(v), Some(t)) => typed(copy_ty(t), v, &stmt.span),
+                        (Some(v), None) => v,
+                        (None, t) => unset(t.map(copy_ty), &stmt.span),
                     };
                     *init = Some(cell_new(ty.take(), value, &stmt.span));
                     *mutable = false;
@@ -565,7 +561,8 @@ impl<'a> Walk<'a> {
             | StmtKind::Break(Some(e))
             | StmtKind::Defer(e)
             | StmtKind::Spawn(e)
-            | StmtKind::Expr(e) => self.expr(e),
+            | StmtKind::Expr(e)
+            | StmtKind::Yield(e) => self.expr(e),
             StmtKind::LetTuple { init, .. } => self.expr(init),
             StmtKind::ChainAssign { targets, value } => {
                 for t in targets {
@@ -806,16 +803,18 @@ impl<'a> Walk<'a> {
             ExprKind::Comprehension {
                 key,
                 value,
-                pattern,
-                iter,
-                cond,
+                clauses,
                 ..
             } => {
-                self.expr(iter);
                 self.scopes.push(Vec::new());
-                self.pattern_scope(pattern);
-                if let Some(c) = cond {
-                    self.expr(c);
+                for c in clauses {
+                    match c {
+                        crate::ast::CompClause::For { pattern, iter } => {
+                            self.expr(iter);
+                            self.pattern_scope(pattern);
+                        }
+                        crate::ast::CompClause::If(x) => self.expr(x),
+                    }
                 }
                 if let Some(k) = key {
                     self.expr(k);
@@ -1002,6 +1001,28 @@ fn cell_new(ty: Option<Type>, value: Expr, span: &Span) -> Expr {
                 value,
             }],
         },
+        span: at,
+    }
+}
+
+/// `{ var v; v }`: the starting value of a `var` declared without one.
+fn unset(ty: Option<Type>, span: &Span) -> Expr {
+    let at = span.in_copy(crate::span::next_copy_id());
+    let name = format!("__unset${}", crate::span::next_copy_id());
+    Expr {
+        kind: ExprKind::Block(Block {
+            stmts: vec![Stmt {
+                kind: StmtKind::Let {
+                    name: name.clone(),
+                    ty,
+                    init: None,
+                    mutable: true,
+                },
+                span: at.clone(),
+            }],
+            trailing: Some(Box::new(ident(&name, &at))),
+            span: at.clone(),
+        }),
         span: at,
     }
 }

@@ -113,6 +113,7 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
             }
         }))
         .collect();
+    let comprehensions = super::seen().comprehensions;
     for decl in &mut items {
         let mut each = |f: &mut crate::ast::Function| {
             let mut values = crate::resolve::sugar::local_names(f);
@@ -120,6 +121,9 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
             visit::exprs_in_fn(f, &mut |e: &mut Expr| {
                 index_not_type_args(e, &values);
                 empty_collection_call(e, &values);
+                if comprehensions && super::comprehension::fuse(e, &values) {
+                    return;
+                }
                 if let Some(err) = builtin_call(e, &values) {
                     error.get_or_insert(err);
                 }
@@ -137,6 +141,8 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     if let Some(e) = error {
         return Err(e);
     }
+    super::comprehension::lower_all(&mut items);
+    uses_builtins |= super::generators::lower(&mut items)?;
     uses_builtins |= super::closures::lower(&mut items)?;
     for decl in &mut items {
         collector_types(decl);
@@ -166,6 +172,15 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     }
     file.items = items;
     Ok(())
+}
+
+/// A copy of `t` with fresh spans, for generated code that names a type the
+/// source already names once.
+pub(super) fn copy_type(t: &Type) -> Type {
+    let mut t = t.clone();
+    let subst = std::collections::HashMap::new();
+    crate::ast::respan::Respan::new(crate::span::next_copy_id(), &subst).ty(&mut t);
+    t
 }
 
 /// `*name: T` is a `list[T]` and `**name: T` a `dict[str, T]` inside the
@@ -573,7 +588,7 @@ fn statement_block(mut b: Block) -> Block {
     b
 }
 
-fn lower_expr(e: &mut Expr, own_sort: bool) {
+pub(super) fn lower_expr(e: &mut Expr, own_sort: bool) {
     crate::stack::guard(|| lower_expr_inner(e, own_sort))
 }
 
@@ -782,14 +797,6 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
             )
             .into_kind()
         }
-        ExprKind::Comprehension {
-            kind,
-            key,
-            value,
-            pattern,
-            iter,
-            cond,
-        } => comprehension(kind, key, *value, pattern, *iter, cond, &span),
         ExprKind::Cast { value, ty } => {
             let target = match &ty.kind {
                 TypeKind::Path(p) if p.segments.len() == 1 => p.segments[0].name.to_lowercase(),
@@ -1012,7 +1019,7 @@ fn tuple_patterns(p: &mut Pattern) {
 }
 
 /// Bind the parts of tuple pattern `p` from `init` as plain lets.
-fn destructure(p: &Pattern, init: Expr, mutable: bool, out: &mut Vec<Stmt>) {
+pub(super) fn destructure(p: &Pattern, init: Expr, mutable: bool, out: &mut Vec<Stmt>) {
     let PatternKind::Tuple { elements, .. } = &p.kind else {
         return;
     };
@@ -1822,7 +1829,7 @@ fn lower_slice_assign(b: &mut Block) {
     }
 }
 
-fn method(receiver: Expr, name: &str, args: Vec<Expr>, span: &Span) -> Expr {
+pub(super) fn method(receiver: Expr, name: &str, args: Vec<Expr>, span: &Span) -> Expr {
     Expr {
         kind: ExprKind::MethodCall {
             receiver: Box::new(receiver),
@@ -1854,7 +1861,7 @@ fn print_keywords(args: &[Expr]) -> bool {
     sep + end > 0 && sep <= 1 && end <= 1
 }
 
-fn ident(name: &str, span: &Span) -> Expr {
+pub(super) fn ident(name: &str, span: &Span) -> Expr {
     Expr {
         kind: ExprKind::Ident {
             name: name.into(),
@@ -2212,93 +2219,4 @@ fn empty_collection_call(e: &mut Expr, values: &std::collections::HashSet<String
         "dict" => ExprKind::MapLit(Vec::new()),
         _ => return,
     };
-}
-
-/// `[v for p in xs if c]` as `{ let out = []; for p in xs { if c { out.push(v) } }; out }`,
-/// and likewise for sets (`add`) and dicts (`set(k, v)`).
-fn comprehension(
-    kind: crate::ast::CompKind,
-    key: Option<Box<Expr>>,
-    value: Expr,
-    pattern: Pattern,
-    iter: Expr,
-    cond: Option<Box<Expr>>,
-    span: &Span,
-) -> ExprKind {
-    use crate::ast::CompKind;
-    let at = || span.in_copy(crate::span::next_copy_id());
-    let out = format!("__comp${}", crate::span::next_copy_id());
-    let ident = |name: &str| Expr {
-        kind: ExprKind::Ident {
-            name: name.to_string(),
-            generics: Vec::new(),
-        },
-        span: at(),
-    };
-    let (empty, add, args) = match kind {
-        CompKind::List => (ExprKind::Array(Vec::new()), "push", vec![value]),
-        CompKind::Set => (ExprKind::SetLit(Vec::new()), "add", vec![value]),
-        CompKind::Dict => (
-            ExprKind::MapLit(Vec::new()),
-            "set",
-            vec![*key.expect("a dict comprehension has a key"), value],
-        ),
-    };
-    let push = Stmt {
-        kind: StmtKind::Expr(method(ident(&out), add, args, &at())),
-        span: at(),
-    };
-    let body_stmt = match cond {
-        Some(c) => Stmt {
-            kind: StmtKind::Expr(Expr {
-                kind: ExprKind::If {
-                    cond: c,
-                    then_branch: Block {
-                        stmts: vec![push],
-                        trailing: None,
-                        span: at(),
-                    },
-                    else_branch: None,
-                },
-                span: at(),
-            }),
-            span: at(),
-        },
-        None => push,
-    };
-    let mut for_loop = Expr {
-        kind: ExprKind::For {
-            pattern,
-            iter: Box::new(iter),
-            body: Block {
-                stmts: vec![body_stmt],
-                trailing: None,
-                span: at(),
-            },
-        },
-        span: at(),
-    };
-    lower_expr(&mut for_loop, false);
-    ExprKind::Block(Block {
-        stmts: vec![
-            Stmt {
-                kind: StmtKind::Let {
-                    name: out.clone(),
-                    ty: None,
-                    init: Some(Expr {
-                        kind: empty,
-                        span: at(),
-                    }),
-                    mutable: false,
-                },
-                span: at(),
-            },
-            Stmt {
-                kind: StmtKind::Expr(for_loop),
-                span: at(),
-            },
-        ],
-        trailing: Some(Box::new(ident(&out))),
-        span: at(),
-    })
 }

@@ -300,6 +300,14 @@ fn walk_stmt(
             )
             .with_hint("declare it inside a function body, or at the top level"))
         }
+        StmtKind::Yield(_) => {
+            return Err(RavenError::resolve(
+                ResolveError::Other(
+                    "`yield` only works in a `fun` that returns `Iterator[T]`".into(),
+                ),
+                stmt.span.clone(),
+            ))
+        }
         StmtKind::Let {
             name,
             ty,

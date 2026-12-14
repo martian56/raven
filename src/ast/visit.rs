@@ -128,7 +128,10 @@ impl Walker<'_> {
                     }
                     self.expr(value);
                 }
-                StmtKind::Defer(e) | StmtKind::Spawn(e) | StmtKind::Expr(e) => self.expr(e),
+                StmtKind::Defer(e)
+                | StmtKind::Spawn(e)
+                | StmtKind::Expr(e)
+                | StmtKind::Yield(e) => self.expr(e),
                 StmtKind::Assign { target, value, .. } => {
                     self.expr(target);
                     self.expr(value);
@@ -180,17 +183,18 @@ impl Walker<'_> {
             ExprKind::Comprehension {
                 key,
                 value,
-                iter,
-                cond,
+                clauses,
                 ..
             } => {
                 if let Some(k) = key {
                     self.expr(k);
                 }
                 self.expr(value);
-                self.expr(iter);
-                if let Some(c) = cond {
-                    self.expr(c);
+                for c in clauses {
+                    match c {
+                        super::expr::CompClause::For { iter: x, .. }
+                        | super::expr::CompClause::If(x) => self.expr(x),
+                    }
                 }
             }
             ExprKind::Paren(x)
@@ -300,5 +304,204 @@ impl Walker<'_> {
             _ => {}
         }
         (self.on_expr)(e);
+    }
+}
+
+/// A direct child of an expression or statement.
+pub enum Child<'a> {
+    Expr(&'a mut Expr),
+    Block(&'a mut Block),
+}
+
+/// Call `f` on each direct child expression and block of `e`, in evaluation
+/// order. Statements inside a child block are the caller's to walk.
+pub fn each_child(e: &mut Expr, f: &mut dyn FnMut(Child<'_>)) {
+    let else_branch = |eb: &mut ElseBranch, f: &mut dyn FnMut(Child<'_>)| match eb {
+        ElseBranch::If(x) => f(Child::Expr(x)),
+        ElseBranch::Block(b) => f(Child::Block(b)),
+    };
+    match &mut e.kind {
+        ExprKind::InterpolatedString(frags) => {
+            for frag in frags {
+                if let StrFragment::Expr(x) = frag {
+                    f(Child::Expr(x));
+                }
+            }
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for fi in fields {
+                f(Child::Expr(&mut fi.value));
+            }
+        }
+        ExprKind::Array(xs) | ExprKind::SetLit(xs) | ExprKind::Tuple(xs) => {
+            for x in xs {
+                f(Child::Expr(x));
+            }
+        }
+        ExprKind::MapLit(pairs) => {
+            for (k, v) in pairs {
+                f(Child::Expr(k));
+                f(Child::Expr(v));
+            }
+        }
+        ExprKind::Comprehension {
+            key,
+            value,
+            clauses,
+            ..
+        } => {
+            for c in clauses {
+                match c {
+                    super::expr::CompClause::For { iter: x, .. }
+                    | super::expr::CompClause::If(x) => f(Child::Expr(x)),
+                }
+            }
+            if let Some(k) = key {
+                f(Child::Expr(k));
+            }
+            f(Child::Expr(value));
+        }
+        ExprKind::Paren(x)
+        | ExprKind::Try(x)
+        | ExprKind::NamedArg { value: x, .. }
+        | ExprKind::Cast { value: x, .. }
+        | ExprKind::Unary { operand: x, .. }
+        | ExprKind::Field { receiver: x, .. }
+        | ExprKind::Walrus { value: x, .. } => f(Child::Expr(x)),
+        ExprKind::Block(b) | ExprKind::Loop(b) => f(Child::Block(b)),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            f(Child::Expr(lhs));
+            f(Child::Expr(rhs));
+        }
+        ExprKind::Range { start, end, .. } => {
+            f(Child::Expr(start));
+            f(Child::Expr(end));
+        }
+        ExprKind::Call { callee, args } => {
+            f(Child::Expr(callee));
+            for a in args {
+                f(Child::Expr(a));
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            f(Child::Expr(receiver));
+            for a in args {
+                f(Child::Expr(a));
+            }
+        }
+        ExprKind::Index { receiver, index } => {
+            f(Child::Expr(receiver));
+            f(Child::Expr(index));
+        }
+        ExprKind::If {
+            cond,
+            then_branch,
+            else_branch: eb,
+        } => {
+            f(Child::Expr(cond));
+            f(Child::Block(then_branch));
+            if let Some(eb) = eb {
+                else_branch(eb, f);
+            }
+        }
+        ExprKind::IfLet {
+            scrutinee,
+            then_branch,
+            else_branch: eb,
+            ..
+        } => {
+            f(Child::Expr(scrutinee));
+            f(Child::Block(then_branch));
+            if let Some(eb) = eb {
+                else_branch(eb, f);
+            }
+        }
+        ExprKind::WhileLet {
+            scrutinee, body, ..
+        } => {
+            f(Child::Expr(scrutinee));
+            f(Child::Block(body));
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            f(Child::Expr(scrutinee));
+            for a in arms {
+                if let Some(g) = &mut a.guard {
+                    f(Child::Expr(g));
+                }
+                f(Child::Expr(&mut a.body));
+            }
+        }
+        ExprKind::While { cond, body } => {
+            f(Child::Expr(cond));
+            f(Child::Block(body));
+        }
+        ExprKind::LoopElse { looped, else_block } => {
+            f(Child::Expr(looped));
+            f(Child::Block(else_block));
+        }
+        ExprKind::CompareChain { first, rest } => {
+            f(Child::Expr(first));
+            for (_, x) in rest {
+                f(Child::Expr(x));
+            }
+        }
+        ExprKind::StepSlice {
+            receiver,
+            start,
+            end,
+            step,
+        } => {
+            f(Child::Expr(receiver));
+            for x in [start, end].into_iter().flatten() {
+                f(Child::Expr(x));
+            }
+            f(Child::Expr(step));
+        }
+        ExprKind::For { iter, body, .. } => {
+            f(Child::Expr(iter));
+            f(Child::Block(body));
+        }
+        ExprKind::Lambda { body, .. } => match body {
+            LambdaBody::Block(b) => f(Child::Block(b)),
+            LambdaBody::Expr(x) => f(Child::Expr(x)),
+        },
+        _ => {}
+    }
+}
+
+/// Call `f` on each direct child expression and block of statement `s`.
+pub fn each_stmt_child(s: &mut super::stmt::Stmt, f: &mut dyn FnMut(Child<'_>)) {
+    match &mut s.kind {
+        StmtKind::Let { init: Some(e), .. }
+        | StmtKind::Return(Some(e))
+        | StmtKind::Break(Some(e))
+        | StmtKind::Defer(e)
+        | StmtKind::Spawn(e)
+        | StmtKind::Expr(e)
+        | StmtKind::Yield(e)
+        | StmtKind::LetTuple { init: e, .. } => f(Child::Expr(e)),
+        StmtKind::Assign { target, value, .. } => {
+            f(Child::Expr(target));
+            f(Child::Expr(value));
+        }
+        StmtKind::ChainAssign { targets, value } => {
+            for t in targets {
+                f(Child::Expr(t));
+            }
+            f(Child::Expr(value));
+        }
+        StmtKind::Assert { cond, message, .. } => {
+            f(Child::Expr(cond));
+            if let Some(m) = message {
+                f(Child::Expr(m));
+            }
+        }
+        StmtKind::LetElse {
+            init, else_block, ..
+        } => {
+            f(Child::Expr(init));
+            f(Child::Block(else_block));
+        }
+        _ => {}
     }
 }

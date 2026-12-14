@@ -209,6 +209,11 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
     if cx.is_closure_callback(&span) {
         return Ok(make_expr(HirExprKind::FnTrampoline, ty, span));
     }
+    if let ExprKind::MethodCall { receiver, name, .. } = &expr.kind {
+        if name == "__gen_iter" && cx.typed.types.is_for_iter(&span) {
+            return lower_expr(receiver, &ty, cx);
+        }
+    }
     if let ExprKind::Binary {
         op: BinaryOp::Or,
         lhs,

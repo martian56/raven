@@ -19,6 +19,38 @@ class __Cell[T] {
     value: T
 }
 
+// What a function with `yield` returns: `next` resumes its body.
+class __Gen[T]: Iterator[T] {
+    step: fun() -> Option[T]
+
+    fun next(self) -> Option[T] {
+        let step = self.step
+        return step()
+    }
+
+    fun to_list(self) -> list[T] {
+        let out: list[T] = []
+        for x in self {
+            out.push(x)
+        }
+        return out
+    }
+}
+
+// The position of a `for` loop over a list inside a generator.
+class __ListCursor[T]: Iterator[T] {
+    items: list[T]
+    pos: int = 0
+
+    fun next(self) -> Option[T] {
+        if self.pos >= self.items.len() {
+            return None
+        }
+        self.pos += 1
+        return Some(self.items[self.pos - 1])
+    }
+}
+
 fun __any(xs: list[bool]) -> bool {
     for x in xs {
         if x {
@@ -157,6 +189,8 @@ impl[T] Option[T] {
 impl[T] list[T] {
     fun __bool(self) -> bool = self.len() > 0
 
+    fun __gen_iter(self) -> __ListCursor[T] = __ListCursor(self)
+
     fun __enumerate_from(self, start: int) -> list[(int, T)] {
         let out: list[(int, T)] = []
         var i = 0
@@ -205,11 +239,15 @@ impl[K: Eq + Hash, V] list[(K, V)] {
 impl[T: Eq + Hash] set[T] {
     fun __bool(self) -> bool = self.len() > 0
 
+    fun __gen_iter(self) -> __ListCursor[T] = __ListCursor(self.to_list())
+
     fun __to_set(self) -> set[T] = self.to_list().__to_set()
 }
 
 impl[K: Eq + Hash, V] dict[K, V] {
     fun __bool(self) -> bool = self.len() > 0
+
+    fun __gen_iter(self) -> __ListCursor[K] = __ListCursor(self.keys())
 
     fun __to_dict(self) -> dict[K, V] = self.items().__to_dict()
 
@@ -222,6 +260,8 @@ impl[K: Eq + Hash, V] dict[K, V] {
 // `s.strip("x")` is `__strip_1`, `s.index("x")` is `__index_on_str`.
 
 impl str {
+    fun __gen_iter(self) -> __ListCursor[str] = __ListCursor(self.iter())
+
     fun lstrip(self) -> str = self.trim_start()
 
     fun rstrip(self) -> str = self.trim_end()
