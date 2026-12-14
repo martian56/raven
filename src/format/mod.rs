@@ -1070,6 +1070,63 @@ impl Printer<'_> {
                 let text = format!("defer {}", self.render_expr_col(e, "defer ".len()));
                 self.emit_multiline(&text);
             }
+            StmtKind::Raise(e) => {
+                let text = format!("raise {}", self.render_expr_col(e, "raise ".len()));
+                self.emit_multiline(&text);
+            }
+            StmtKind::With { items, body } => {
+                let mut text = String::from("with ");
+                for (i, it) in items.iter().enumerate() {
+                    if i > 0 {
+                        text.push_str(", ");
+                    }
+                    let v = self.render_expr_col(&it.value, text.chars().count());
+                    text.push_str(&v);
+                    if let Some(n) = &it.name {
+                        text.push_str(" as ");
+                        text.push_str(n);
+                    }
+                }
+                text.push(' ');
+                text.push_str(&self.render_block(body, 0));
+                self.emit_multiline(&text);
+            }
+            StmtKind::Try {
+                body,
+                handlers,
+                finally,
+            } => {
+                let mut text = format!("try {}", self.render_block(body, 0));
+                for h in handlers {
+                    text.push_str(" except ");
+                    match (&h.kind, &h.pattern.kind) {
+                        (Some(k), PatternKind::Ident(n)) if n.starts_with("__except$") => {
+                            text.push_str(&format!("{k:?}"));
+                        }
+                        (Some(k), PatternKind::Ident(n)) => {
+                            text.push_str(&format!("{k:?} as {n}"));
+                        }
+                        (None, PatternKind::Wildcard) if h.guard.is_none() => {
+                            text.truncate(text.len() - 1)
+                        }
+                        _ => text.push_str(&render_pattern(&h.pattern)),
+                    }
+                    if h.kind.is_none() {
+                        if let Some(g) = &h.guard {
+                            text.push_str(" if ");
+                            let g = self.render_expr_col(g, text.chars().count());
+                            text.push_str(&g);
+                        }
+                    }
+                    text.push(' ');
+                    text.push_str(&self.render_block(&h.body, 0));
+                }
+                if let Some(f) = finally {
+                    text.push_str(" finally ");
+                    text.push_str(&self.render_block(f, 0));
+                }
+                self.emit_multiline(&text);
+            }
             StmtKind::Yield(e) => {
                 let (lead, e) = match &e.kind {
                     ExprKind::NamedArg { name, value } if name == "from" => {

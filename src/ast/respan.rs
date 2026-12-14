@@ -136,6 +136,30 @@ impl<'a> Respan<'a> {
             }
             StmtKind::Continue | StmtKind::Pass => {}
             StmtKind::Fun(f) => self.function(f),
+            StmtKind::With { items, body } => {
+                for it in items {
+                    self.expr(&mut it.value);
+                }
+                self.block(body);
+            }
+            StmtKind::Try {
+                body,
+                handlers,
+                finally,
+            } => {
+                self.block(body);
+                for h in handlers {
+                    self.pattern(&mut h.pattern);
+                    if let Some(g) = &mut h.guard {
+                        self.expr(g);
+                    }
+                    self.block(&mut h.body);
+                }
+                if let Some(f) = finally {
+                    self.block(f);
+                }
+            }
+            StmtKind::Raise(e) => self.expr(e),
             StmtKind::ChainAssign { targets, value } => {
                 for t in targets {
                     self.expr(t);

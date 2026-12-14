@@ -1185,6 +1185,9 @@ impl<'a, 'b> Checker<'a, 'b> {
             | StmtKind::ChainAssign { .. }
             | StmtKind::Fun(_)
             | StmtKind::Yield(_)
+            | StmtKind::With { .. }
+            | StmtKind::Try { .. }
+            | StmtKind::Raise(_)
             | StmtKind::Pass => {
                 unreachable!("surface syntax is desugared after parsing")
             }

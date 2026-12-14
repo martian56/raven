@@ -31,6 +31,7 @@ mod expr;
 mod flow;
 mod generators;
 mod pattern;
+mod scoped;
 mod stmt;
 mod tailrec;
 mod ty;
@@ -80,6 +81,9 @@ pub struct Parser {
     def_sites: crate::macros::DefSites,
     /// Parsing a `case` pattern, where `{` opens the arm body.
     pub(crate) in_case_pattern: bool,
+    /// Set while parsing the value of a `with` item, where `as` names it
+    /// instead of starting a cast. Parentheses lift it.
+    pub(crate) no_cast: bool,
     /// Open `(` and `[` groups around the cursor, reset inside a `{` block.
     /// Inside a group a newline never ends the expression, as in Python.
     pub(crate) group_depth: u32,
@@ -101,6 +105,7 @@ impl Parser {
             token_edits: Vec::new(),
             def_sites: crate::macros::DefSites::new(),
             in_case_pattern: false,
+            no_cast: false,
             group_depth: 0,
         }
     }
@@ -120,6 +125,7 @@ impl Parser {
             token_edits: Vec::new(),
             def_sites: crate::macros::DefSites::new(),
             in_case_pattern: false,
+            no_cast: false,
             group_depth: 0,
         }
     }

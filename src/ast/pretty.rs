@@ -284,6 +284,9 @@ fn pretty_stmt(buf: &mut String, stmt: &Stmt, depth: usize) {
         StmtKind::Pass => writeln!(buf, "(pass)").unwrap(),
         StmtKind::Fun(f) => writeln!(buf, "(fun {})", f.name).unwrap(),
         StmtKind::Yield(_) => writeln!(buf, "(yield)").unwrap(),
+        StmtKind::With { .. } => writeln!(buf, "(with)").unwrap(),
+        StmtKind::Try { .. } => writeln!(buf, "(try)").unwrap(),
+        StmtKind::Raise(_) => writeln!(buf, "(raise)").unwrap(),
         StmtKind::LetTuple { .. } => writeln!(buf, "(let-tuple)").unwrap(),
         StmtKind::Let {
             name,

@@ -355,3 +355,10 @@ impl File {
         return self._check("close")
     }
 }
+
+// `with open(path)? as f { ... }` closes the file when the block ends.
+impl Resource for File {
+    fun exit(self, failed: bool) {
+        raven_file_close(self.id)
+    }
+}

@@ -45,6 +45,14 @@ trait Iterator[T] {
     fun next(self) -> Option[T]
 }
 
+// What `with x { ... }` calls: `enter` before the block, `exit` after it,
+// with `failed` set when the block left through a failing `?` or `raise`.
+trait Resource {
+    fun enter(self) {}
+
+    fun exit(self, failed: bool)
+}
+
 // `min(a, b)` and `max(a, b)` when no other `min` or `max` is in scope.
 fun __min2[T: Ord](a: T, b: T) -> T = a if a.compare(b) <= 0 else b
 

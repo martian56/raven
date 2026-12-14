@@ -42,6 +42,7 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     for decl in &mut items {
         visit::walk_decl(decl, &mut lower_spawn_expr, &mut lower_spawn_calls);
     }
+    let scoped = super::scoped::lower(&mut items)?;
     super::flow::lower_loops_and_walrus(&mut items)?;
     let mut pow_error = None;
     for decl in &mut items {
@@ -58,7 +59,7 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
         visit::walk_decl(decl, &mut |_| {}, &mut lower_slice_assign);
     }
     let mut error = None;
-    let mut uses_builtins = false;
+    let mut uses_builtins = scoped;
     // The stdlib's own and generated sources never use the Python method
     // forms, and the prelude must not pull `std.builtins` into every program.
     let bundled = file.span.file.to_string_lossy().starts_with('<');

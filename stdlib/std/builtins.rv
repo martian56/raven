@@ -184,6 +184,18 @@ impl str {
 
 impl[T] Option[T] {
     fun __bool(self) -> bool = self.is_some()
+
+    // A `?` on `None` inside `try` or `with`.
+    fun __failed(self) -> bool = self.is_none()
+
+    fun __error(self) -> Error = Error(kind: "none", message: "no value")
+}
+
+impl[T, E] Result[T, E] {
+    // A `?` on `Err` inside `try` or `with`.
+    fun __failed(self) -> bool = self.is_err()
+
+    fun __error(self) -> E = self.unwrap_err()
 }
 
 impl[T] list[T] {

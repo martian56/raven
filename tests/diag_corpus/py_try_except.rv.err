@@ -1,5 +1,5 @@
-error: Raven has no exceptions: return a `Result` and handle it with `?` or `match`
+error: Raven blocks use braces, not `:` and indentation: write `try { ... }`
   ┌─ py_try_except.rv:2:5
   │
-2 │     try {
+2 │     try:
   │     ^^^

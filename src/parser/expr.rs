@@ -482,7 +482,7 @@ impl Parser {
     /// `value as T`, binding tighter than `*` and looser than unary `-`.
     fn parse_cast(&mut self) -> ParseResult<Expr> {
         let mut e = self.parse_unary()?;
-        while matches!(self.peek_kind(), TokenKind::As) {
+        while !self.no_cast && matches!(self.peek_kind(), TokenKind::As) {
             self.advance();
             let ty = self.parse_type()?;
             let span = merge_spans(&e.span, &ty.span);
@@ -1161,7 +1161,9 @@ impl Parser {
     /// expression.
     pub(crate) fn in_group<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         self.group_depth += 1;
+        let no_cast = std::mem::replace(&mut self.no_cast, false);
         let r = f(self);
+        self.no_cast = no_cast;
         self.group_depth -= 1;
         r
     }

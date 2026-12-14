@@ -292,6 +292,9 @@ fn walk_stmt(
         | StmtKind::ChainAssign { .. }
         | StmtKind::Fun(_)
         | StmtKind::Yield(_)
+        | StmtKind::With { .. }
+        | StmtKind::Try { .. }
+        | StmtKind::Raise(_)
         | StmtKind::Pass => {
             unreachable!("surface syntax is desugared after parsing")
         }
@@ -842,12 +845,11 @@ fn foreign_hint(name: &str, in_type: bool) -> Option<&'static str> {
         "nil" | "null" | "NULL" => "Raven writes the empty option as `None`",
         "pass" => "an empty block is just `{}`; `pass` is not needed",
         "global" | "nonlocal" => {
-            "not needed in Raven: a function can assign a module-level `var` directly"
+            "not needed in Raven: a function can assign a module-level `var` directly, and a lambda can assign the `var`s it uses"
         }
         "del" => "Raven has no `del`; remove an item with the collection's `remove` method",
-        "try" | "except" | "finally" | "raise" => {
-            "Raven has no exceptions: return a `Result` and handle it with `?` or `match`"
-        }
+        "except" | "finally" => "`except` and `finally` follow a `try { ... }` block",
+        "raise" => "`raise` needs an error value: `raise error(\"bad input\")`",
         "await" => "Raven has no `async`; run work concurrently with `spawn` and channels",
         _ => return None,
     })
