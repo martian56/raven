@@ -19,9 +19,8 @@ fun main() {
 from std.io import print, println, input, read_line
 ```
 
-`std.io` is a set of free functions, so use a selective import and list the
-names you want. A bare `import std.io` does not bring the functions into
-scope.
+Use a selective import and list the names you want, or `import std.io` and
+call them as `io.read_line_opt()`.
 
 ### The global `print` builtin
 
@@ -165,6 +164,121 @@ fun main() {
         println(line.trim())
         line = read_line()
     }
+}
+```
+
+## Reading all of stdin
+
+`read_line()` returns `""` both for a blank line and at the end of input.
+`read_line_opt()` tells them apart: `Some(line)` without its line ending, or
+`None` at the end. `stdin_lines()` yields the lines one at a time, and
+`read_all()` returns everything left.
+
+```rust
+import std.io
+
+fun main() {
+    var count = 0
+    for line in io.stdin_lines() {
+        if line.trim() != "" {
+            count += 1
+        }
+    }
+    print("${count} non-blank lines")
+}
+```
+
+`flush()` pushes pending standard output out, so a prompt or a progress
+message shows before a long computation even when stdout is a pipe:
+
+```rust
+import std.io
+
+fun main() {
+    io.print("working... ")
+    io.flush()
+    print("done")
+}
+```
+
+## Reader and Writer
+
+`Reader` and `Writer` are the traits every stream shares, so one function
+can take a file, a socket, a TLS stream, standard input, or a buffer:
+
+```rust
+trait Reader {
+    fun read(self, n: int) -> Result[str, Error]   // up to n bytes, "" at the end
+}
+
+trait Writer {
+    fun write(self, data: str) -> Result[int, Error]   // bytes written
+    fun flush(self) -> Result[bool, Error]
+}
+```
+
+| Type | Reader | Writer |
+|---|---|---|
+| `fs.File` | yes | yes |
+| `net.TcpStream`, `tls.TlsStream` | yes | yes |
+| `io.stdin()` (`Stdin`) | yes | |
+| `io.stdout()`, `io.stderr()` (`Stdout`) | | yes |
+| `StringIO` | yes | yes |
+| `BufReader` | yes | |
+
+`BufReader.new(reader)` adds `read_line()` (`Ok(Some(line))` without its line
+ending, `Ok(None)` at the end) and `lines()` to any Reader.
+
+```rust
+import std.fs
+from std.io import BufReader, Reader, Writer, StringIO
+
+fun copy_all(r: Reader, w: Writer) -> Result[int, Error] {
+    var total = 0
+    while true {
+        let chunk = r.read(8192)?
+        if chunk == "" {
+            break
+        }
+        total += w.write(chunk)?
+    }
+    w.flush()?
+    return Ok(total)
+}
+
+fun main() {
+    let buf = StringIO.new()
+    copy_all(StringIO.new("one\ntwo\n"), buf).unwrap()
+    let lines = BufReader.new(StringIO.new(buf.getvalue())).lines().unwrap()
+    print(lines) // ["one", "two"]
+}
+```
+
+## In-memory buffers
+
+`StringIO` is Python's `io.StringIO`: write to it, read it back.
+`StringIO.new(initial = "")` starts with `initial`; `write(s)` appends,
+`getvalue()` is everything written, and `read(n)`, `readline()` (with its
+`\n`, `""` at the end), `readlines()`, `read_all()`, `seek(pos)`, and `tell()`
+read from a position that starts at 0. Positions are byte offsets. A `str`
+holds bytes, so it serves for `BytesIO` too.
+
+`StringBuilder` builds a string from many pieces without copying it each
+time. `write(s)` and `write_line(s = "")` return the builder, so calls chain,
+and `to_string()` joins the pieces. Because its `write` returns the builder,
+it is not a `Writer`; use `StringIO` where one is wanted.
+
+```rust
+from std.io import StringBuilder, StringIO
+
+fun main() {
+    let sb = StringBuilder.new()
+    sb.write("a").write("b").write_line("c")
+    print(sb.to_string(), sb.len()) // abc\n 4
+
+    let f = StringIO.new("first\nsecond\n")
+    print(f.readline()) // first\n
+    print(f.readlines()) // ["second"]
 }
 ```
 

@@ -49,6 +49,10 @@ extern "C" {
     fun raven_process_poll(id: int) -> int
     fun raven_process_kill(id: int) -> int
     fun raven_process_spawn_free(id: int)
+    fun raven_process_run_opts(dir: str, program: str, args: str, stdin_data: str, env: str, clear_env: bool, timeout_ms: int, shell: bool) -> int
+    fun raven_process_timed_out(id: int) -> bool
+    fun raven_process_spawn_opts(dir: str, program: str, args: str, env: str, clear_env: bool, shell: bool) -> int
+    fun raven_process_pid(id: int) -> int
 }
 
 // A child started with `start`, still possibly running. Output streams in:
@@ -120,6 +124,25 @@ impl Child {
         return code
     }
 
+    // The operating system's process id, or -1 once the handle is freed.
+    fun pid(self) -> int = raven_process_pid(self.id)
+
+    // Wait up to `ms` milliseconds for the child to exit. Its code, or None
+    // when it is still running.
+    fun wait_timeout(self, ms: int) -> Option[int] {
+        var waited = 0
+        while waited < ms {
+            match self.poll() {
+                case Some(c) { return Some(c) }
+                case None {
+                    sleep_millis(5)
+                    waited += 5
+                }
+            }
+        }
+        return self.poll()
+    }
+
     // Stop the child. True when the kill was delivered or it had already
     // exited.
     fun kill(self) -> bool {
@@ -149,6 +172,20 @@ impl Output {
     // Whether the child exited with code 0.
     fun success(self) -> bool {
         return self.code == 0
+    }
+
+    // This output when the code is 0, otherwise an Err of kind "process"
+    // with the code and stderr, like Python's `check=True`.
+    fun check(self) -> Result[Output, Error] {
+        if self.code == 0 {
+            return Ok(self)
+        }
+        var msg = "exited with code ${self.code}"
+        let err = self.stderr.trim()
+        if err.length() > 0 {
+            msg = msg + ": " + err
+        }
+        return Err(Error(kind: "process", message: msg))
     }
 }
 
@@ -244,3 +281,151 @@ fun start_in(dir: str, program: str, args: list[str]) -> Result[Child, Error] {
 }
 
 fun __process_dir_exists(dir: str) -> bool = raven_fs_is_dir(dir)
+
+// A program to run, set up step by step like Python's subprocess.run
+// arguments: `Command.new("git").args(["status"]).cwd("repo").run()`.
+class Command {
+    program: str
+    argv: list[str]
+    dir: str
+    env_items: list[str]
+    clear: bool
+    timeout: int
+    stdin_data: str
+    use_shell: bool
+}
+
+impl Command {
+    fun new(program: str) -> Command {
+        let empty: list[str] = []
+        let env: list[str] = []
+        return Command(
+            program: program,
+            argv: empty,
+            dir: "",
+            env_items: env,
+            clear: false,
+            timeout: 0,
+            stdin_data: "",
+            use_shell: false,
+        )
+    }
+
+    // A command line run by the shell: `sh -c` on Unix, `cmd /C` on Windows.
+    fun shell(line: str) -> Command {
+        let c = Command.new(line)
+        c.use_shell = true
+        return c
+    }
+
+    fun arg(self, a: str) -> Command {
+        self.argv.push(a)
+        return self
+    }
+
+    fun args(self, items: list[str]) -> Command {
+        for a in items {
+            self.argv.push(a)
+        }
+        return self
+    }
+
+    // Run in directory `dir`.
+    fun cwd(self, dir: str) -> Command {
+        self.dir = dir
+        return self
+    }
+
+    // Set an environment variable for the child.
+    fun env(self, name: str, value: str) -> Command {
+        self.env_items.push("${name}=${value}")
+        return self
+    }
+
+    fun envs(self, vars: dict[str, str]) -> Command {
+        for (k, v) in vars.items() {
+            self.env_items.push("${k}=${v}")
+        }
+        return self
+    }
+
+    // Leave `name` out of the child's environment.
+    fun env_remove(self, name: str) -> Command {
+        self.env_items.push(name)
+        return self
+    }
+
+    // Start the child with only the variables set through `env`.
+    fun env_clear(self) -> Command {
+        self.clear = true
+        self.env_items.clear()
+        return self
+    }
+
+    // Kill the child and fail with kind "timeout" after `ms` milliseconds.
+    fun timeout_ms(self, ms: int) -> Command {
+        self.timeout = ms
+        return self
+    }
+
+    // Feed `data` to the child's stdin, then close it.
+    fun input(self, data: str) -> Command {
+        self.stdin_data = data
+        return self
+    }
+
+    fun _check(self) -> Result[bool, Error] {
+        _validate_args(self.argv)?
+        _validate_args(self.env_items)?
+        for item in self.env_items {
+            if item.starts_with("=") or item == "" {
+                return Err(Error(kind: "process", message: "empty environment variable name"))
+            }
+        }
+        return Ok(true)
+    }
+
+    // Run to completion and capture the output. A non-zero exit is still Ok;
+    // call `check()` on the output to turn it into an Err.
+    fun run(self) -> Result[Output, Error] {
+        self._check()?
+        let id = raven_process_run_opts(
+            self.dir,
+            self.program,
+            _join_args(self.argv),
+            self.stdin_data,
+            _join_args(self.env_items),
+            self.clear,
+            self.timeout,
+            self.use_shell,
+        )
+        if id == 0 {
+            return Err(Error(kind: "process", message: raven_process_last_error()))
+        }
+        if raven_process_timed_out(id) {
+            raven_process_free(id)
+            return Err(Error(kind: "timeout", message: "${self.program} timed out after ${self.timeout} ms"))
+        }
+        return Ok(_collect(id))
+    }
+
+    // Start without waiting, like `start`.
+    fun start(self) -> Result[Child, Error] {
+        self._check()?
+        let id = raven_process_spawn_opts(
+            self.dir,
+            self.program,
+            _join_args(self.argv),
+            _join_args(self.env_items),
+            self.clear,
+            self.use_shell,
+        )
+        if id == 0 {
+            return Err(Error(kind: "process", message: raven_process_last_error()))
+        }
+        return Ok(Child(id: id))
+    }
+}
+
+// Run `line` through the shell (`sh -c` or `cmd /C`) and capture its output.
+fun shell(line: str) -> Result[Output, Error] = Command.shell(line).run()

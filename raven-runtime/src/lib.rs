@@ -28,6 +28,7 @@ pub mod reflect;
 pub mod roots;
 pub mod sched;
 pub mod stw;
+pub mod sys;
 pub mod text;
 pub mod tls;
 pub mod tz;
@@ -222,6 +223,7 @@ struct ProcResult {
     // and a Raven String is a byte buffer, so the output is captured verbatim.
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    timed_out: bool,
 }
 
 /// The process-wide child-result registry keyed by an incrementing id. Ids
@@ -3042,6 +3044,7 @@ fn process_run_impl(
         code,
         stdout: output.stdout,
         stderr: output.stderr,
+        timed_out: false,
     };
     let id = process_next_id();
     process_registry().lock().unwrap().insert(id, result);
@@ -3156,6 +3159,11 @@ fn process_spawn_impl(
         command.current_dir(d);
     }
     command.args(&args);
+    spawn_command(command)
+}
+
+/// Start `command` with piped stdio and register it as a streaming child.
+fn spawn_command(mut command: process::Command) -> i64 {
     // stdin is piped and kept open so the caller can stream to a long-lived
     // child (write_stdin / close_stdin); this is what a persistent protocol
     // such as MCP over stdio needs.

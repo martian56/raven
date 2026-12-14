@@ -480,7 +480,10 @@ fun main() {
 appending to, open a `File`: `open(path)` to read, `create(path)` to write
 (truncating), or `open_append(path)`. A `File` has `read(n)` (up to `n` bytes,
 `""` at the end), `read_line()` (`Some(line)` without its line ending, or
-`None` at the end), `write(data)`, `flush()`, `seek(pos)`, and `close()`.
+`None` at the end), `write(data)` (the bytes written), `flush()`, `seek(pos)`,
+and `close()`. `read`, `write`, and `flush` come from the
+[`Reader` and `Writer`](io.md#reader-and-writer) traits, so a `File` can go
+to any function that takes a stream, and `io.BufReader` reads its lines.
 Writes are buffered until `flush` or `close`, and reading a file opened for
 writing (or the reverse) is an error. A `File` is a `Resource`, so
 `with fs.open(path)? as f { ... }` closes it when the block ends.
