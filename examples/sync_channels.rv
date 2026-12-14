@@ -1,0 +1,110 @@
+// Channel close and iteration, non-blocking and timed sends, and a select
+// over channels of different element types with a default arm.
+from std.sync import channel, channel_buffered, Select, after, sleep_millis
+
+class Job {
+    id: int
+    name: str
+}
+
+fun main() {
+    // A producer closes the channel; `for v in ch` ends once it is drained.
+    let ch = channel_buffered[int](4)
+    spawn {
+        for i in range(6) {
+            ch.send(i * i)
+        }
+        ch.close()
+    }
+    var total = 0
+    for v in ch {
+        total += v
+    }
+    print("sum of squares: ${total}")
+    print("closed: ${ch.is_closed()} recv_opt: ${ch.recv_opt()}")
+
+    // try_send fails on a full buffer instead of blocking.
+    let small = channel_buffered[str](1)
+    print("first: ${small.try_send("a")} second: ${small.try_send("b")}")
+    print("send_timeout on full: ${small.send_timeout("c", 20)}")
+    print("try_recv: ${small.try_recv()} then ${small.try_recv()}")
+
+    // An unbuffered channel hands each value to a waiting receiver.
+    let rendezvous = channel[str]()
+    spawn {
+        rendezvous.send("hello")
+        rendezvous.send("world")
+        rendezvous.close()
+    }
+    let words: list[str] = []
+    for w in rendezvous {
+        words.push(w)
+    }
+    print(" ".join(words))
+
+    // Select over a Channel[Job] and a Channel[int] together.
+    let jobs = channel[Job]()
+    let stop = channel[int]()
+    let results = channel_buffered[str](8)
+    spawn {
+        jobs.send(Job(id: 1, name: "build"))
+        jobs.send(Job(id: 2, name: "test"))
+        stop.send(0)
+    }
+    var running = true
+    while running {
+        let sel = Select.new()
+        let job_arm = sel.recv(jobs)
+        let stop_arm = sel.recv(stop)
+        let fired = sel.wait()
+        if fired == job_arm.index {
+            let job = job_arm.value()
+            results.send("job ${job.id}: ${job.name}")
+        } else if fired == stop_arm.index {
+            running = false
+        }
+    }
+    results.close()
+    for r in results {
+        print(r)
+    }
+
+    // A default arm: poll returns -1 when nothing is ready.
+    let idle = channel[int]()
+    let sel = Select.new()
+    sel.recv(idle)
+    print("poll on idle: ${sel.poll()}")
+
+    // A send arm next to a timer: the send wins once a receiver shows up.
+    let out = channel[int]()
+    let receiver = spawn {
+        sleep_millis(10)
+        return out.recv()
+    }
+    let sel2 = Select.new()
+    let send_arm = sel2.send(out, 99)
+    let timeout = sel2.after(5000)
+    let fired = sel2.wait()
+    print("send fired: ${fired == send_arm.index} timeout fired: ${fired == timeout}")
+    print("received ${receiver.join()}")
+
+    // Timers are selectable too.
+    let sel3 = Select.new()
+    let never = channel[int]()
+    sel3.recv(never)
+    let t = sel3.timer(after(10))
+    print("timer fired: ${sel3.wait() == t}")
+
+    // recv_timeout and a closed channel inside select.
+    let quiet = channel[int]()
+    print("recv_timeout: ${quiet.recv_timeout(10)}")
+    let gone = channel_buffered[int](2)
+    gone.send(7)
+    gone.close()
+    let sel4 = Select.new()
+    let arm = sel4.recv(gone)
+    sel4.wait()
+    print("drain closed: ${arm.received}")
+    sel4.wait()
+    print("after close: ${arm.received} ok=${arm.ok()}")
+}

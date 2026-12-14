@@ -246,3 +246,20 @@ fn rvpm_run_describes_a_crash() {
     assert!(stderr.contains("the program crashed"), "{}", text(&out));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_unjoined_task_panic_fails_the_program() {
+    let dir = workdir();
+    std::fs::write(
+        dir.join("main.rv"),
+        "fun boom() -> int {\n    let xs: list[int] = []\n    return xs[1]\n}\n\nfun main() {\n    let t = spawn boom()\n    let joined = spawn boom()\n    print(joined.try_join().is_err())\n    while not t.is_done() {}\n    print(\"end\")\n}\n",
+    )
+    .unwrap();
+    let out = raven(&dir, &["run", "main.rv"]);
+    assert_eq!(out.status.code(), Some(101), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("true\nend"), "{}", text(&out));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("never joined"), "{}", text(&out));
+    let _ = std::fs::remove_dir_all(&dir);
+}

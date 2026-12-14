@@ -21,7 +21,8 @@ fun main() {
 }
 ```
 
-Channels in this slice carry `int` values.
+A channel carries values of one type, `Channel[T]`; the element type is
+inferred from use or written out as `channel[str]()`.
 
 ## Importing
 
@@ -76,14 +77,14 @@ fun main() {
 
 ## Channel methods
 
-### `send(self, value: int)`
+### `send(self, value: T)`
 
 Send `value`, blocking until the channel can accept it. On an unbuffered
 channel it blocks until a receiver is ready; on a buffered channel it blocks
 only when the buffer is full. When a `send` blocks, the goroutine yields to the
 scheduler so other goroutines can run.
 
-### `recv(self) -> int`
+### `recv(self) -> T`
 
 Receive a value, blocking until one is available. On an empty channel the
 goroutine yields to the scheduler and resumes when a sender delivers a value.
@@ -194,13 +195,62 @@ fun main() {
 }
 ```
 
-## Releasing a channel
+## Closing and iterating
 
-### `free(self)`
+### `close(self)`, `is_closed(self)`
 
-Release a channel's runtime resources now. You do not need to call it: the
-collector releases them once nothing refers to the channel. `free` only makes
-the release immediate, and the channel must not be used afterward.
+`close()` tells receivers no more values are coming. Values already sent can
+still be received; after that, `for v in ch` ends and `recv_opt()` returns
+`None`. Sending on a closed channel panics, `recv()` on a closed and drained
+channel panics, and closing twice does nothing.
+
+```rust
+from std.sync import channel_buffered
+
+fun main() {
+    let ch = channel_buffered[int](8)
+    spawn {
+        for i in range(5) {
+            ch.send(i)
+        }
+        ch.close()
+    }
+    var total = 0
+    for v in ch {
+        total += v
+    }
+    print(total) // 10
+}
+```
+
+### `recv_opt(self) -> Option[T]`
+
+Receive a value, or `None` once the channel is closed and drained.
+
+## Sending and receiving without blocking
+
+- `try_send(value) -> bool` sends only if the channel can take the value
+  now, for load shedding: a full buffer returns `false` instead of blocking.
+- `send_timeout(value, ms) -> bool` waits at most `ms` milliseconds.
+- `try_recv() -> Option[T]` takes a value that is already waiting.
+- `recv_timeout(ms) -> Option[T]` waits at most `ms` milliseconds.
+- `len()` is the number of buffered values and `capacity()` the buffer size.
+
+None of the non-blocking forms creates a timer.
+
+```rust
+from std.sync import channel_buffered
+
+fun main() {
+    let metrics = channel_buffered[str](1)
+    print(metrics.try_send("a")) // true
+    print(metrics.try_send("b")) // false: full, dropped
+    print(metrics.try_recv()) // Some("a")
+}
+```
+
+`free()` is kept for older code and does nothing: the collector releases a
+channel once nothing refers to it.
 
 ## Sleeping
 
@@ -227,7 +277,7 @@ fun main() {
 A mutex guards a critical section so only one goroutine holds it at a time,
 which matters now that goroutines run in parallel across worker threads.
 
-### `Mutex.new()`, `lock(self)`, `unlock(self)`, `try_lock(self)`
+### `Mutex.new()`, `lock(self)`, `unlock(self)`, `try_lock(self)`, `with_lock(self, f)`
 
 `mutex()` is the same constructor as a free function. Locking a free mutex and
 unlocking one nobody waits for are a single atomic operation each, so
@@ -245,6 +295,27 @@ fun main() {
     m.lock()
     // ... exclusive section ...
     m.unlock()
+}
+```
+
+`with_lock(f)` runs `f` holding the lock and returns what `f` returns. The
+lock is released however `f` ends, including by a panic, so it cannot be
+left held by an early `return`.
+
+```rust
+from std.sync import Mutex
+
+class Counter {
+    n: int
+}
+
+fun main() {
+    let m = Mutex.new()
+    let c = Counter(n: 0)
+    m.with_lock(() => {
+        c.n += 1
+    })
+    print(m.with_lock(() => c.n * 10)) // 10
 }
 ```
 
@@ -283,14 +354,59 @@ fun main() {
 }
 ```
 
-## Selecting over several channels
+## Select
 
-### `select_recv(channels: list[Channel]) -> SelectResult`
+`Select` waits on several operations at once: receives and sends on
+channels of different element types, timers, and contexts. Add arms, then
+call `wait()` to block until one is ready or `poll()` for a non-blocking
+select (a `default` arm: it returns `-1` when nothing is ready). Both run
+exactly one operation and return the index of its arm. When several arms are
+ready, the one added first wins.
 
-Block until one of `channels` has a value to receive, then return a
-`SelectResult` with `index` (the position in the list of the channel that
-produced the value, or `-1` when the list is empty) and `value` (that value).
-When several channels are ready, the lowest index wins.
+- `sel.recv(ch)` returns a `RecvArm[T]`. Once it fires, `arm.value()` is the
+  value; `arm.received` is `None` (and `arm.ok()` false) when the channel was
+  closed and drained.
+- `sel.send(ch, value)` returns a `SendArm`. It fires when the value has
+  been sent; a closed channel panics.
+- `sel.after(ms)`, `sel.timer(t)`, and `sel.ticker(t)` fire on time.
+  Timers made by `after` stop once any arm fires.
+- `sel.done(ctx)` fires when a context ends (see below).
+
+```rust
+from std.sync import channel, channel_buffered, Select
+
+class Job {
+    id: int
+}
+
+fun main() {
+    let jobs = channel_buffered[Job](4)
+    let stop = channel_buffered[int](1)
+    jobs.send(Job(id: 1))
+    stop.send(0)
+    var running = true
+    while running {
+        let sel = Select.new()
+        let job = sel.recv(jobs)
+        let quit = sel.recv(stop)
+        let timeout = sel.after(1000)
+        let fired = sel.wait()
+        if fired == job.index {
+            print("job ${job.value().id}")
+        } else {
+            running = false
+        }
+    }
+}
+```
+
+A select can be waited on again; its arms stay registered.
+
+### `select_recv(channels: list[Channel[T]]) -> SelectResult[T]`
+
+The older form for channels of one element type: block until one of
+`channels` has a value, then return a `SelectResult` with `index` (the
+position in the list) and `value`. The lowest ready index wins.
 
 ```rust
 from std.sync import channel_buffered, select_recv
@@ -308,8 +424,8 @@ fun main() {
 ## Timeouts
 
 `ch.recv_timeout(ms)` returns `Some(value)`, or `None` if nothing arrives in
-time. `ch.try_recv()` takes a value only if one is already waiting.
-`select_recv_timeout(channels, ms)` is `select_recv` with the same limit.
+time. `select_recv_timeout(channels, ms)` is `select_recv` with the same
+limit.
 
 ```rust
 from std.sync import channel_buffered
@@ -356,12 +472,15 @@ one), and `compare_and_swap(expected, new)`. It needs no explicit release;
 
 - `RwLock.new()`: any number of goroutines hold `read_lock()` at once, or one
   holds `write_lock()`. A waiting writer blocks new readers so it is not
-  starved. Pair each with `read_unlock()` or `write_unlock()`.
+  starved. Pair each with `read_unlock()` or `write_unlock()`, or use the
+  scoped `with_read(f)` and `with_write(f)`.
 - `Once.new()`: `call(f)` runs `f` the first time only, and other callers wait
   until it has finished. `is_done()` reports whether it ran.
 - `Semaphore.new(n)`: at most `n` goroutines hold a permit between
   `acquire()` and `release()`. `try_acquire()` takes a permit only if one is
-  free and returns whether it did.
+  free and returns whether it did. `with_permit(f)` runs `f` holding one.
+- `Event.new()`: a flag goroutines wait on, like Python's `threading.Event`.
+  `set()` wakes every `wait()`er; `wait_timeout(ms)` returns whether it is set.
 
 ```rust
 from std.sync import Semaphore, WaitGroup, sleep_millis
@@ -385,11 +504,109 @@ fun main() {
 }
 ```
 
+## Tasks
+
+`spawn` used as a value starts a goroutine and returns a `Task[T]` handle,
+where `T` is what the goroutine returns. `spawn f(x)` evaluates `f` and `x`
+where the `spawn` runs; `spawn { ... }` runs a block, which can `return` a
+value.
+
+- `join()` waits and returns the result. If the goroutine panicked, the
+  panic is raised again in the caller.
+- `try_join()` returns `Result[T, Panic]`; a `Panic` has the `message` and
+  the `goroutine` id.
+- `is_done()` reports whether it finished, without waiting.
+
+A panic in a task ends only that goroutine (running its `defer`s first) and
+waits in the handle. If nothing joins the task, the panic is reported when
+the handle is collected or the program ends, with exit status 101. A panic
+in a plain `spawn` statement still ends the program at once.
+
+```rust
+fun square(x: int) -> int = x * x
+
+fun main() {
+    let t = spawn square(12)
+    let label = spawn {
+        return "done"
+    }
+    print(t.join()) // 144
+    print(label.join())
+
+    let empty: list[int] = []
+    let bad = spawn {
+        return empty[3]
+    }
+    match bad.try_join() {
+        case Ok(v) { print(v) }
+        case Err(p) { print("task failed: ${p.message}") }
+    }
+}
+```
+
+`join_all(tasks)` joins a list of tasks in order.
+
+## Worker pool
+
+`Pool.new(n)` runs submitted functions on goroutines, at most `n` at a time,
+like Python's `concurrent.futures.ThreadPoolExecutor`.
+
+- `submit(f)` returns a `Task` (a future) to join for the result.
+- `map(items, f)` applies `f` to every item on the pool and returns the
+  results in order, raising the first panic after every call finished.
+- `wait()` blocks until everything submitted has finished.
+
+```rust
+from std.sync import Pool
+
+fun square(x: int) -> int = x * x
+
+fun main() {
+    let pool = Pool.new(4)
+    let fut = pool.submit(() => square(9))
+    print(fut.join()) // 81
+    print(pool.map([1, 2, 3], square)) // [1, 4, 9]
+}
+```
+
+## Contexts: cancellation and deadlines
+
+A `Context` carries cancellation and a deadline down a call tree, like Go's
+`context.Context`. `background()` is the root and is never cancelled.
+
+- `ctx.with_cancel()` derives a child that `cancel()` ends.
+- `ctx.with_timeout(ms)` derives a child that ends after `ms` milliseconds.
+  A child never outlives its parent: cancelling a context cancels everything
+  derived from it.
+- `is_cancelled()`, `err()` (`None` while live, else an `Error` of kind
+  `"cancelled"` or `"deadline"`), and `remaining_ms()` (`None` without a
+  deadline).
+- `done()` is a channel closed when the context ends; `Select.done(ctx)`
+  waits on it next to other arms.
+- `ctx.sleep(ms)` sleeps unless the context ends first and returns whether
+  it slept the whole time.
+- `recv_ctx(ctx, ch)`, `send_ctx(ctx, ch, value)`, and `join_ctx(ctx, task)`
+  are the context-aware forms of receiving, sending, and joining.
+
+```rust
+from std.sync import background, channel, recv_ctx
+
+fun main() {
+    let ctx = background().with_timeout(20)
+    let replies = channel[str]()
+    match recv_ctx(ctx, replies) {
+        case Ok(r) { print(r) }
+        case Err(e) { print(e.kind) } // deadline
+    }
+}
+```
+
 ## Catching a panic
 
 ### `catch_panic(f: fun() -> Unit) -> Option[str]`
 
-Run `f` on a goroutine of its own and wait for it. It returns `None` when `f`
+Run `f` on a goroutine of its own and wait for it (a task with `try_join` does
+the same and also returns a value). It returns `None` when `f`
 finishes, or `Some(message)` when `f` panics: the panic runs that goroutine's
 pending `defer`s, then ends the goroutine instead of the whole program. Pass
 results out through an object the closure captures.

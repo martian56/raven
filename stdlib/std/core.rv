@@ -1387,39 +1387,77 @@ extern "C" {
     fun raven_float_pow(x: float, y: float) -> float
     fun raven_int_pow(x: int, n: int) -> int
     fun raven_float_round_even(x: float) -> float
-    fun raven_waitgroup_new() -> int
-    fun raven_waitgroup_add(id: int, delta: int)
-    fun raven_waitgroup_wait(id: int)
-    fun raven_waitgroup_free(id: int)
-    fun raven_waitgroup_owner(id: int) -> str
+    fun raven_task_new() -> str
+    fun raven_task_arm(task: str)
+    fun raven_task_finish(task: str)
+    fun raven_task_panicked(task: str) -> bool
+    fun raven_task_panic_message(task: str) -> str
+    fun raven_task_goroutine(task: str) -> int
+    fun raven_chan_recv_begin(chan: str) -> int
+    fun raven_chan_is_closed(chan: str) -> bool
 }
 
-// A running `spawn { ... }` block. `join()` waits for it to finish.
-class Task {
-    wg: int
-    // A runtime object, not text: releases `wg` once the task is collected.
-    owner: str
-    joined: bool
+// A panic that ended a task's goroutine, as `Task.try_join` reports it.
+class Panic {
+    message: str
+    goroutine: int
 }
 
-impl Task {
-    fun join(self) {
-        if self.joined {
-            return
+impl ToString for Panic {
+    fun to_string(self) -> str = "goroutine ${self.goroutine} panicked: ${self.message}"
+}
+
+// A goroutine started with `let t = spawn ...`. `join()` waits for it and
+// returns what its body returned. A panic in the body ends only that
+// goroutine: `join()` raises it again in the caller and `try_join()` returns
+// it as an `Err`. A task that panics and is never joined still ends the
+// program, when its handle is collected or at exit.
+class Task[T] {
+    // A runtime object, not text: closed when the body returns or panics.
+    done: str
+    result: Option[T]
+}
+
+impl[T] Task[T] {
+    // Wait for the task and return its result, raising its panic if it had
+    // one.
+    fun join(self) -> T {
+        return match self.try_join() {
+            case Ok(v) { v }
+            case Err(p) { panic(p.message) }
         }
-        raven_waitgroup_wait(self.wg)
-        raven_waitgroup_free(self.wg)
-        self.joined = true
     }
+
+    // Wait for the task; `Err` holds its panic.
+    fun try_join(self) -> Result[T, Panic] {
+        raven_chan_recv_begin(self.done)
+        if raven_task_panicked(self.done) {
+            return Err(
+                Panic(
+                    message: raven_task_panic_message(self.done),
+                    goroutine: raven_task_goroutine(self.done),
+                ),
+            )
+        }
+        return match self.result {
+            case Some(v) { Ok(v) }
+            case None {
+                Err(Panic(message: "task has no result", goroutine: raven_task_goroutine(self.done)))
+            }
+        }
+    }
+
+    // Whether the task has finished, without waiting.
+    fun is_done(self) -> bool = raven_chan_is_closed(self.done)
 }
 
-// `let t = spawn { ... }`.
-fun __spawn_task(f: fun() -> Unit) -> Task {
-    let wg = raven_waitgroup_new()
-    raven_waitgroup_add(wg, 1)
+// `let t = spawn f()` and `let t = spawn { ... }`.
+fun __spawn_task[T](f: fun() -> T) -> Task[T] {
+    let t: Task[T] = Task(done: raven_task_new(), result: None)
     spawn {
-        f()
-        raven_waitgroup_add(wg, -1)
+        raven_task_arm(t.done)
+        t.result = Some(f())
+        raven_task_finish(t.done)
     }
-    return Task(wg: wg, owner: raven_waitgroup_owner(wg), joined: false)
+    return t
 }
