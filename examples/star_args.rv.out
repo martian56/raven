@@ -6,6 +6,7 @@ web:80 tls=true
 <a href=x.html id=top>
 <div class=big>
 log: a-b
+10
 Rect { w: 3, h: 6 }
 Rect { w: 4, h: 4 }
 Circle { r: 3 }
