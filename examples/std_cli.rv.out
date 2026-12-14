@@ -1,0 +1,80 @@
+  width = ["640"]
+  verbose = ["true"]
+  q = ["2"]
+  tag = ["a", "b"]
+  dir = ["imgs"]
+  files = ["x.png", "y.png"]
+  format = []
+  width = ["10"]
+  dir = ["imgs"]
+  files = ["-z"]
+  verbose = ["false"]
+  q = ["0"]
+  format = []
+  tag = []
+[usage] usage: resize [-h] [-w WIDTH] [-v] [-q] [-f {png,jpg}] [--tag T] [--version] dir [files ...]
+resize: error: argument -w/--width: invalid int value: "abc"
+
+[usage] usage: resize [-h] [-w WIDTH] [-v] [-q] [-f {png,jpg}] [--tag T] [--version] dir [files ...]
+resize: error: argument -f/--format: invalid choice: "gif" (choose from "png", "jpg")
+
+[usage] usage: resize [-h] [-w WIDTH] [-v] [-q] [-f {png,jpg}] [--tag T] [--version] dir [files ...]
+resize: error: the following arguments are required: dir
+
+[usage] usage: resize [-h] [-w WIDTH] [-v] [-q] [-f {png,jpg}] [--tag T] [--version] dir [files ...]
+resize: error: unrecognized arguments: --nope
+
+[version] resize 1.2
+
+[help] usage: resize [-h] [-w WIDTH] [-v] [-q] [-f {png,jpg}] [--tag T] [--version] dir [files ...]
+
+Resize images in a folder
+
+positional arguments:
+  dir                   folder to scan
+  files
+
+options:
+  -h, --help            show this help message and exit
+  -w WIDTH, --width WIDTH
+                        target width (default: 800)
+  -v, --verbose         print each file
+  -q
+  -f {png,jpg}, --format {png,jpg}
+                        output format
+  --tag T
+  --version             show program's version number and exit
+
+d 10 false None
+  verbose = ["true"]
+  cmd = ["build"]
+  release = ["true"]
+  target = ["all"]
+  verbose = ["false"]
+  cmd = ["test"]
+[usage] usage: tool [-h] [-v] {build,test} ...
+tool: error: argument cmd: invalid choice: "deploy" (choose from "build", "test")
+
+[usage] usage: tool [-h] [-v] {build,test} ...
+tool: error: the following arguments are required: cmd
+
+[help] usage: tool [-h] [-v] {build,test} ...
+
+positional arguments:
+  {build,test}
+    build               compile the project
+    test                run the tests
+
+options:
+  -h, --help            show this help message and exit
+  -v, --verbose
+
+[help] usage: tool build [-h] [--release] [target]
+
+positional arguments:
+  target
+
+options:
+  -h, --help            show this help message and exit
+  --release
+

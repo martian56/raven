@@ -82,6 +82,7 @@ pub const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("csv", include_str!("../../stdlib/std/csv.rv")),
     ("toml", include_str!("../../stdlib/std/toml.rv")),
     ("ini", include_str!("../../stdlib/std/ini.rv")),
+    ("cli", include_str!("../../stdlib/std/cli.rv")),
 ];
 
 /// The prelude module that is implicitly imported into every program.
@@ -626,9 +627,12 @@ pub fn expand_with_stdlib_ctx(
         let DeclKind::Struct(s) = &d.kind else {
             continue;
         };
+        // One label per class, so two subclasses' generated sources do not
+        // share spans.
+        let label = format!("<derive:inherit:{full}>");
         let rename = HashMap::from([(s.name.clone(), full)]);
         let mut out = Vec::new();
-        needs_json_helpers |= super::derive::expand_derives(&[d], &mut out, "<derive:inherit>")?;
+        needs_json_helpers |= super::derive::expand_derives(&[d], &mut out, &label)?;
         merge_module_items(out, &rename, &mut combined_items);
     }
     let mut user_items = combined_items.split_off(split);
