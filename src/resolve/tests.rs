@@ -330,10 +330,10 @@ fn enum_use_resolves_to_enum_binding() {
 }
 
 #[test]
-fn assigning_a_captured_local_in_a_lambda_is_an_error() {
+fn assigning_a_captured_let_in_a_lambda_is_an_error() {
     for src in [
-        "fun main() {\n    var n = 0\n    let f = () => {\n        n = n + 1\n        return n\n    }\n    print(f())\n}\n",
-        "fun main() {\n    var n = 0\n    let f = (x: int) => {\n        n += x\n    }\n    f(1)\n}\n",
+        "fun main() {\n    let n = 0\n    let f = () => {\n        n = n + 1\n        return n\n    }\n    print(f())\n}\n",
+        "fun main() {\n    let n = 0\n    let f = (x: int) => {\n        n += x\n    }\n    f(1)\n}\n",
     ] {
         let err = resolve_file(&parse_src(src, "test.rv"), &mut NoLoader).unwrap_err();
         assert!(

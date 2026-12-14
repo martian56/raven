@@ -135,6 +135,7 @@ impl<'a> Respan<'a> {
                 }
             }
             StmtKind::Continue | StmtKind::Pass => {}
+            StmtKind::Fun(f) => self.function(f),
             StmtKind::ChainAssign { targets, value } => {
                 for t in targets {
                     self.expr(t);

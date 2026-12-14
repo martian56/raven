@@ -23,6 +23,7 @@ use crate::error::{ParseError, RavenError};
 use crate::lexer::{Token, TokenKind};
 use crate::span::Span;
 
+mod closures;
 mod decl;
 mod desugar;
 mod expr;

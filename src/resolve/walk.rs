@@ -290,6 +290,7 @@ fn walk_stmt(
         | StmtKind::LetTuple { .. }
         | StmtKind::Assert { .. }
         | StmtKind::ChainAssign { .. }
+        | StmtKind::Fun(_)
         | StmtKind::Pass => {
             unreachable!("surface syntax is desugared after parsing")
         }
@@ -327,7 +328,7 @@ fn walk_stmt(
                         target.span.clone(),
                     )
                     .with_hint(format!(
-                        "a lambda copies `{name}` when it is created, so this assignment would be lost; keep shared state in a class field or list, or return the new value"
+                        "declare `{name}` with `var` so the lambda and this function share it"
                     )));
                 }
             }

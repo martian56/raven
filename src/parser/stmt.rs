@@ -22,6 +22,13 @@ impl Parser {
                 self.parse_let_stmt(true)
             }
             TokenKind::Const => Err(self.legacy("`const`", "declare it with `let`")),
+            TokenKind::Fun if matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) => {
+                let f = self.parse_function(false)?;
+                Ok(Stmt {
+                    span: f.span.clone(),
+                    kind: StmtKind::Fun(Box::new(f)),
+                })
+            }
             TokenKind::Identifier(w)
                 if w == "pass"
                     && matches!(

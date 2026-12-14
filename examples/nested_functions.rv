@@ -1,0 +1,90 @@
+// Nested `fun` declarations and closures that update a captured `var`.
+
+fun make_counter() -> fun() -> int {
+    var n = 0
+    return () => {
+        n += 1
+        return n
+    }
+}
+
+fun outer(n: int) -> int {
+    fun inner(x: int) -> int = x + n
+    return inner(1)
+}
+
+// `go` uses nothing from `factorial`, so it compiles to a plain function.
+fun factorial(n: int) -> int {
+    fun go(k: int, acc: int) -> int {
+        if k <= 1 {
+            return acc
+        }
+        return go(k - 1, acc * k)
+    }
+    return go(n, 1)
+}
+
+fun count_down(start: int) -> list[int] {
+    var out: list[int] = []
+    fun step(k: int) {
+        if k < 0 {
+            return
+        }
+        out.append(k)
+        step(k - 1)
+    }
+    step(start)
+    return out
+}
+
+fun parity(n: int) -> str {
+    fun is_even(k: int) -> bool {
+        if k == 0 {
+            return true
+        }
+        return is_odd(k - 1)
+    }
+    fun is_odd(k: int) -> bool {
+        if k == 0 {
+            return false
+        }
+        return is_even(k - 1)
+    }
+    if is_even(n) {
+        return "even"
+    }
+    return "odd"
+}
+
+class Scaler {
+    factor: int
+
+    fun apply(self, xs: list[int]) -> list[int] {
+        fun one(x: int) -> int = x * self.factor
+        return [one(x) for x in xs]
+    }
+}
+
+fun main() {
+    let c = make_counter()
+    let d = make_counter()
+    print(c(), c(), d())
+    print(outer(2))
+    print(factorial(5))
+    print(count_down(3))
+    print(parity(7), parity(10))
+    print(Scaler(3).apply([1, 2]))
+
+    var total = 0
+    let add = (x: int) => {
+        total += x
+    }
+    add(4)
+    add(5)
+    print(total)
+
+    var later = 1
+    let show = () => later
+    later = 7
+    print(show())
+}

@@ -1183,6 +1183,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             | StmtKind::LetTuple { .. }
             | StmtKind::Assert { .. }
             | StmtKind::ChainAssign { .. }
+            | StmtKind::Fun(_)
             | StmtKind::Pass => {
                 unreachable!("surface syntax is desugared after parsing")
             }

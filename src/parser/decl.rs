@@ -3,8 +3,8 @@
 use crate::ast::ExprKind;
 use crate::ast::{
     ClassConst, Const, Decl, DeclKind, Enum, EnumVariant, Extern, ExternFn, Function, FunctionBody,
-    GenericParam, Impl, Import, ImportSource, LetDecl, MacroDef, Param, Struct, StructField, Trait,
-    VariantPayload,
+    GenericParam, Impl, Import, ImportSource, LetDecl, MacroDef, Param, ParamKind, Struct,
+    StructField, Trait, VariantPayload,
 };
 use crate::error::{ParseError, RavenError};
 use crate::lexer::TokenKind;
@@ -184,7 +184,7 @@ impl Parser {
     /// Parse `fun ...` producing a [`Function`]. When `allow_signature_only`
     /// is true, the function body may be absent (trait member without
     /// default).
-    fn parse_function(&mut self, allow_signature_only: bool) -> ParseResult<Function> {
+    pub(crate) fn parse_function(&mut self, allow_signature_only: bool) -> ParseResult<Function> {
         let start = self.peek().span.clone();
         self.expect(&TokenKind::Fun, "`fun`")?;
         self.parse_function_rest(start, allow_signature_only)
@@ -318,6 +318,7 @@ impl Parser {
                 name: "self".to_string(),
                 ty: self_ty,
                 default: None,
+                kind: Default::default(),
                 span,
             });
             self.skip_newlines();
@@ -325,8 +326,48 @@ impl Parser {
                 return Ok(params);
             }
         }
+        let mut keyword_only = false;
         loop {
             self.skip_newlines();
+            let star = self.peek().span.clone();
+            let mut kind = if keyword_only {
+                ParamKind::KeywordOnly
+            } else {
+                ParamKind::Plain
+            };
+            if params.iter().any(|p: &Param| p.kind == ParamKind::Keywords) {
+                return Err(RavenError::parse(
+                    ParseError::Custom("`**` collects the rest of the named arguments, so it must be the last parameter".into()),
+                    star,
+                ));
+            }
+            if self.eat(&TokenKind::Star) {
+                if keyword_only {
+                    return Err(RavenError::parse(
+                        ParseError::Custom(
+                            "only one `*` or `*name` is allowed in a parameter list".into(),
+                        ),
+                        star,
+                    ));
+                }
+                keyword_only = true;
+                if matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen) {
+                    self.eat(&TokenKind::Comma);
+                    self.skip_newlines();
+                    if matches!(self.peek_kind(), TokenKind::RParen) {
+                        return Err(RavenError::parse(
+                            ParseError::Custom(
+                                "a bare `*` must be followed by keyword-only parameters".into(),
+                            ),
+                            star,
+                        ));
+                    }
+                    continue;
+                }
+                kind = ParamKind::Rest;
+            } else if self.eat(&TokenKind::StarStar) {
+                kind = ParamKind::Keywords;
+            }
             let (name, name_span) = self.expect_ident("parameter name")?;
             if matches!(
                 self.peek_kind(),
@@ -345,11 +386,20 @@ impl Parser {
             } else {
                 None
             };
+            if default.is_some() && matches!(kind, ParamKind::Rest | ParamKind::Keywords) {
+                return Err(RavenError::parse(
+                    ParseError::Custom(format!(
+                        "`{name}` collects arguments, so it cannot have a default"
+                    )),
+                    span,
+                ));
+            }
             params.push(Param {
                 name,
                 ty,
                 default,
-                span,
+                kind,
+                span: merge_spans(&star, &span),
             });
             self.skip_newlines();
             if !self.eat(&TokenKind::Comma) {
@@ -581,6 +631,7 @@ impl Parser {
                     let span = merge_spans(&name_span, &ty.span);
                     params.push(Param {
                         default: None,
+                        kind: Default::default(),
                         name: pname,
                         ty,
                         span,

@@ -371,12 +371,14 @@ fun main() {
 }
 ```
 
-Methods work the same way, with one limit: the receiver's type is not known
-when arguments are matched to parameters, so defaults and named arguments on a
-method apply only when every method with that name, across all types in the
-program, has the same parameters. Named arguments on an ambiguous name such as
-`get` (which `dict` also has) are an error. A class reached through a module
-alias takes named arguments too: `geo.Point(x: 1, y: 2)`, `time.DateTime.of(...)`.
+Methods work the same way. Arguments are matched to the method of the
+receiver's class when that class is visible in the source: `self`, a parameter
+or `let` with a class annotation, a local built with `Class(...)`, or a
+`Class(...)` call itself. Otherwise defaults and named arguments on a method
+apply only when every method with that name, across all types in the program,
+has the same parameters, and named arguments on an ambiguous name such as `get`
+(which `dict` also has) are an error. A class reached through a module alias
+takes named arguments too: `geo.Point(x: 1, y: 2)`, `time.DateTime.of(...)`.
 A function called through its module (`math.isclose(a, b)`) fills its defaults
 the same way. A default value is evaluated in the module that declares the
 function, so it can name that module's private helpers and constants.
@@ -394,6 +396,55 @@ fun main() {
     let s = Server(name: "app")
     print(s.listen(8080))
     print(s.listen(8080, host: "0.0.0.0"))
+}
+```
+
+`*name: T` collects the remaining positional arguments into a `list[T]`, and
+`**name: T` collects named arguments that match no other parameter into a
+`dict[str, T]`. Parameters after `*name`, or after a bare `*`, can only be
+passed by name. At the call site, `*xs` passes a list as all of the `*`
+parameter and `**d` passes a dict as all of the `**` parameter. The list and
+dict are built where the function is called, so there is no lookup at run
+time.
+
+```rust
+fun total(*nums: int) -> int = sum(nums)
+
+fun connect(host: str, *, port: int = 80, tls: bool = false) -> str {
+    return "${host}:${port} tls=${tls}"
+}
+
+fun tag(name: str, **attrs: str) -> str {
+    return name + " " + str(len(attrs))
+}
+
+fun main() {
+    print(total(1, 2, 3))
+    let xs = [4, 5]
+    print(total(*xs))
+    print(connect("db", port: 5432))
+    print(tag("a", href: "x.html", id: "top"))
+}
+```
+
+A function can declare functions inside its body. A nested function sees the
+enclosing function's parameters and locals and can call itself and the nested
+functions next to it. One that uses none of them, nor `self`, compiles to an
+ordinary top-level function; the others become lambdas, so they cannot be
+generic or have defaults.
+
+```rust
+fun count_down(start: int) -> list[int] {
+    var out: list[int] = []
+    fun step(k: int) {
+        if k < 0 {
+            return
+        }
+        out.append(k)
+        step(k - 1)
+    }
+    step(start)
+    return out
 }
 ```
 
@@ -426,12 +477,30 @@ let clamp = (x: int) => {
 }
 ```
 
-`return` in a block-bodied lambda leaves the lambda. Lambdas capture the
-values of surrounding locals when they are created, so assigning to a
-captured local inside a lambda is a compile error: the change would only
-reach the lambda's copy. Keep state the lambda should update in a class
-field or a list, which the lambda and its creator share. A function type is
-written `fun(int) -> int`.
+`return` in a block-bodied lambda leaves the lambda. A lambda shares the
+`var`s and parameters it uses with the function that created it, so either
+side sees the other's assignments, as in Python. Only a variable that a lambda
+uses and that is assigned somewhere pays for this: it lives in a small heap
+cell. Every other variable is copied into the lambda when it is created, and a
+`let` cannot be assigned at all. A function type is written `fun(int) -> int`.
+
+```rust
+fun make_counter() -> fun() -> int {
+    var n = 0
+    return () => {
+        n += 1
+        return n
+    }
+}
+
+fun main() {
+    let next = make_counter()
+    print(next(), next())
+}
+```
+
+A goroutine started with `spawn` gets its own copy of each variable it uses,
+taken when the `spawn` runs.
 
 ## Control flow
 

@@ -13,9 +13,9 @@ use std::fmt::Write as _;
 use crate::ast::{
     AssignOp, BinaryOp, Block, Const, Decl, DeclKind, ElseBranch, Enum, Expr, ExprKind, Extern,
     ExternFn, File, Function, FunctionBody, GenericParam, Impl, Import, ImportSource, LambdaBody,
-    LambdaParam, LetDecl, LiteralPattern, MacroDef, MacroDelim, MatchArm, Param, Pattern,
-    PatternKind, Stmt, StmtKind, StrFragment, Struct, StructField, Trait, Type, TypeKind, TypePath,
-    UnaryOp, VariantPayload,
+    LambdaParam, LetDecl, LiteralPattern, MacroDef, MacroDelim, MatchArm, Param, ParamKind,
+    Pattern, PatternKind, Stmt, StmtKind, StrFragment, Struct, StructField, Trait, Type, TypeKind,
+    TypePath, UnaryOp, VariantPayload,
 };
 use crate::lexer::{Lexer, Token, TokenKind};
 use crate::parser::parse_syntax as parse;
@@ -562,7 +562,10 @@ impl Printer<'_> {
             shown,
             render_generics(&f.generics)
         );
-        let params_text: Vec<String> = f.params.iter().map(|p| self.param_text(p)).collect();
+        let mut params_text: Vec<String> = f.params.iter().map(|p| self.param_text(p)).collect();
+        if let Some(i) = bare_star_at(&f.params) {
+            params_text.insert(i, "*".into());
+        }
         let single = format!("{}{}){}", open, params_text.join(", "), ret_suffix);
         let body_marker = match &f.body {
             FunctionBody::Block(b)
@@ -1142,6 +1145,11 @@ impl Printer<'_> {
                 self.emit_multiline(&text);
             }
             StmtKind::Pass => self.line("pass"),
+            StmtKind::Fun(f) => {
+                if let Some(c) = self.function(f, "") {
+                    self.attach_trailing(&c);
+                }
+            }
             StmtKind::Expr(e) => {
                 let text = match &e.kind {
                     ExprKind::If {
@@ -1220,8 +1228,8 @@ impl Printer<'_> {
 
     fn expr_at_inner(&mut self, e: &Expr, base: usize, col: usize) -> String {
         match &e.kind {
-            ExprKind::NamedArg { name, value } if name == ".." => {
-                format!("..{}", self.expr_at(value, base, col + 2))
+            ExprKind::NamedArg { name, value } if matches!(name.as_str(), ".." | "*" | "**") => {
+                format!("{name}{}", self.expr_at(value, base, col + name.len()))
             }
             ExprKind::NamedArg { name, value } => {
                 format!(
@@ -2205,11 +2213,20 @@ fn render_generics(gens: &[GenericParam]) -> String {
 }
 
 fn render_params(params: &[Param]) -> String {
-    params
+    let mut out: Vec<String> = params.iter().map(render_param).collect();
+    if let Some(i) = bare_star_at(params) {
+        out.insert(i, "*".into());
+    }
+    out.join(", ")
+}
+
+/// Where a bare `*` marker goes: before the first keyword-only parameter
+/// when no `*name` parameter precedes it.
+fn bare_star_at(params: &[Param]) -> Option<usize> {
+    let i = params
         .iter()
-        .map(render_param)
-        .collect::<Vec<_>>()
-        .join(", ")
+        .position(|p| matches!(p.kind, ParamKind::KeywordOnly | ParamKind::Rest))?;
+    (params[i].kind == ParamKind::KeywordOnly).then_some(i)
 }
 
 fn render_param(p: &Param) -> String {
@@ -2221,7 +2238,12 @@ fn render_param(p: &Param) -> String {
             }
         }
     }
-    format!("{}: {}", p.name, render_type(&p.ty))
+    let star = match p.kind {
+        ParamKind::Rest => "*",
+        ParamKind::Keywords => "**",
+        _ => "",
+    };
+    format!("{star}{}: {}", p.name, render_type(&p.ty))
 }
 
 /// The opening and closing bracket characters for a macro call delimiter.

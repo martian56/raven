@@ -134,10 +134,14 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
             _ => {}
         }
     }
-    crate::resolve::sugar::distribute_class_methods(&mut items);
     if let Some(e) = error {
         return Err(e);
     }
+    uses_builtins |= super::closures::lower(&mut items)?;
+    for decl in &mut items {
+        collector_types(decl);
+    }
+    crate::resolve::sugar::distribute_class_methods(&mut items);
     if uses_builtins {
         // The helpers live in `std.builtins`, merged only when a program
         // needs one, so programs that use none do not pay to check them.
@@ -162,6 +166,45 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     }
     file.items = items;
     Ok(())
+}
+
+/// `*name: T` is a `list[T]` and `**name: T` a `dict[str, T]` inside the
+/// function.
+fn collector_types(decl: &mut Decl) {
+    let fix = |f: &mut crate::ast::Function| {
+        for p in &mut f.params {
+            let (outer, mut generics) = match p.kind {
+                crate::ast::ParamKind::Rest => ("List", Vec::new()),
+                crate::ast::ParamKind::Keywords => {
+                    ("Map", vec![named_type("String", Vec::new(), &p.ty.span)])
+                }
+                _ => continue,
+            };
+            generics.push(p.ty.clone());
+            p.ty = named_type(outer, generics, &p.ty.span);
+        }
+    };
+    match &mut decl.kind {
+        DeclKind::Function(f) => fix(f),
+        DeclKind::Impl(i) => i.items.iter_mut().for_each(fix),
+        DeclKind::Trait(t) => t.members.iter_mut().for_each(fix),
+        DeclKind::Struct(s) => s.methods.iter_mut().for_each(fix),
+        _ => {}
+    }
+}
+
+fn named_type(name: &str, generics: Vec<Type>, span: &Span) -> Type {
+    Type {
+        kind: TypeKind::Path(TypePath {
+            segments: vec![TypePathSegment {
+                name: name.into(),
+                generics,
+                span: span.clone(),
+            }],
+            span: span.clone(),
+        }),
+        span: span.clone(),
+    }
 }
 
 /// Class constants become module globals named `Class.NAME`. Inside the
@@ -1370,7 +1413,7 @@ fn lower_assert(b: &mut Block) {
 }
 
 /// Names a pattern binds, in order. A capitalized bare name is a variant.
-fn pattern_bindings(p: &Pattern, out: &mut Vec<String>) {
+pub(super) fn pattern_bindings(p: &Pattern, out: &mut Vec<String>) {
     match &p.kind {
         PatternKind::Ident(n) => {
             if !n.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
