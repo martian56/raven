@@ -176,6 +176,21 @@ pub struct TypeEnv {
     /// The implicit impls whose bodies were never checked; HIR lowering
     /// leaves them out.
     pub skipped_implicit: HashSet<SpanKey>,
+    pub overloaded: std::cell::OnceCell<HashSet<String>>,
+}
+
+/// The suffix of an overload method name after `__{name}_`: an argument
+/// count (`__split_0`) or the first argument's kind (`__index_on_str`).
+pub fn overload_suffix(method: &str) -> Option<(&str, &str)> {
+    let rest = method.strip_prefix("__")?;
+    if let Some((base, tag)) = rest.rsplit_once("_on_") {
+        if matches!(tag, "str" | "list" | "fun" | "item") && !base.is_empty() {
+            return Some((base, tag));
+        }
+    }
+    let (base, n) = rest.rsplit_once('_')?;
+    (!base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .then_some((base, n))
 }
 
 impl TypeEnv {
@@ -244,6 +259,24 @@ impl TypeEnv {
             m
         });
         index.get(name).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    /// Whether some impl declares an overload of method `name` (see
+    /// [`overload_suffix`]).
+    pub fn has_overloads(&self, name: &str) -> bool {
+        self.overloaded
+            .get_or_init(|| {
+                let mut set = HashSet::new();
+                for imp in &self.impls {
+                    for m in imp.methods.keys() {
+                        if let Some((base, _)) = overload_suffix(m) {
+                            set.insert(base.to_string());
+                        }
+                    }
+                }
+                set
+            })
+            .contains(name)
     }
 
     pub fn trait_impl_pairs(&self) -> std::rc::Rc<Vec<(String, Ty)>> {

@@ -204,15 +204,16 @@ impl str {
         return out
     }
 
-    // Like `splitn`, splitting from the right: `"a.b.c".rsplit(".", 2)` is
-    // `["a.b", "c"]`.
-    fun rsplit(self, sep: str, limit: int) -> list[str] {
-        if limit < 1 or __str_len(sep) == 0 {
+    // Split on `sep` at most `maxsplit` times from the right, as in Python:
+    // `"a.b.c".rsplit(".", 1)` is `["a.b", "c"]`. A negative `maxsplit`
+    // means no limit.
+    fun rsplit(self, sep: str, maxsplit: int) -> list[str] {
+        if maxsplit < 0 or __str_len(sep) == 0 {
             return self.split(sep)
         }
         let out: list[str] = []
         var rest = self
-        while out.len() < limit - 1 {
+        while out.len() < maxsplit {
             let i = raven_str_rfind(rest, sep)
             if i < 0 {
                 break

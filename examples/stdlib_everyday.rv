@@ -13,7 +13,7 @@ class Person {
 fun main() {
     let s = "key=value=more"
     print(s.find("="), s.rfind("="), s.find("#"), s.index_of("#"))
-    print(s.splitn("=", 2), s.rsplit("=", 2), s.splitn("=", 0))
+    print(s.splitn("=", 2), s.rsplit("=", 1), s.splitn("=", 0))
     print(s.partition("="), s.rpartition("="), "abc".partition("#"))
     print("v1.2".strip_prefix("v"), "v1.2".strip_prefix("x"), "a.rv".strip_suffix(".rv"))
     print("v1.2".remove_prefix("v"), "a.rv".remove_suffix(".py"))

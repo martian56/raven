@@ -1,0 +1,43 @@
+// Python's names and signatures for str, list, dict, and set methods.
+fun is_even(n: int) -> bool = n % 2 == 0
+
+fun main() {
+    let s = "  hi  "
+    print("[" + s.lstrip() + "]", "[" + s.rstrip() + "]", "xxhixx".strip("x"))
+    print("..a..".lstrip("."), "..a..".rstrip("."))
+    print("a  b\tc".split(), "a,b,c".split(",", 1), "a.b.c".rsplit(".", 1))
+    print("a\nb\r\nc".splitlines(), "hello".index("l"), "hello".rindex("l"))
+    print("x".zfill(3), "-7".zfill(4), "[" + "ab".center(5) + "]", "ab".center(6, "*"))
+    print("[" + "ab".ljust(4) + "]", "[" + "ab".rjust(4) + "]", "ab".ljust(4, "."))
+    print("abc".isalpha(), "123".isdigit(), "a1".isalnum(), "  ".isspace(), "".isspace())
+    print("ABC1".isupper(), "abc".islower(), "123".isupper(), "aBc".swapcase())
+    print("file.rv".endswith((".rv", ".py")), "v1".startswith(["x", "v"]))
+    print("v1.2".removeprefix("v"), "a.rv".removesuffix(".rv"), "a\tb".expandtabs(4))
+    print("{} and {}".format(1, "two"), "{1}-{0}".format("a", "b"), "{{}}".format(0))
+    print("{:>5}|{:<5}|{:^5}|{:.2f}|{:05}".format(1, "x", "y", 3.14159, 42))
+    print("{!r} {}".format("q", [1, 2]))
+    let template = "Hello, {}!"
+    print(template.format("world"))
+
+    var xs = [3, 1, 2, 1]
+    print(xs.pop(0), xs.pop(-1), xs)
+    xs = [3, 1, 2, 1]
+    print(xs.index(2), xs.count(1), xs.count(x => x > 1), xs.count(is_even))
+    print(xs.count_by(x => x == 1))
+
+    let d = {"a": 1}
+    print(d.get("z", 0), d.get("a", 0), d.get("a"), d.pop("z", -1))
+    d.update([("b", 2), ("c", 3)])
+    let e = d.copy()
+    e["d"] = 4
+    print(d, e.len(), d.keys(), d.values(), d.items())
+
+    let a = {1, 2}
+    print(a.issubset({1, 2, 3}), a.issuperset({1,}), a.isdisjoint({5,}))
+    a.discard(1)
+    a.discard(9)
+    a.update({7, 8})
+    let b = a.copy()
+    b.add(100)
+    print(a, b.len(), a.union({0,}), a.intersection({2, 7}), a.difference({8,}))
+}

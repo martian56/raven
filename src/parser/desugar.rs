@@ -40,6 +40,9 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     }
     let mut error = None;
     let mut uses_builtins = false;
+    // The stdlib's own and generated sources never use the Python method
+    // forms, and the prelude must not pull `std.builtins` into every program.
+    let bundled = file.span.file.to_string_lossy().starts_with('<');
     // `xs.sort(reverse: true)` is rewritten for lists only when no type in the
     // file declares its own `sort`, which would take the named argument.
     let own_sort = items.iter().any(|d| match &d.kind {
@@ -100,7 +103,7 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
                 if let Some(err) = builtin_call(e, &values) {
                     error.get_or_insert(err);
                 }
-                uses_builtins |= needs_builtins_module(e);
+                uses_builtins |= needs_builtins_module(e) || (!bundled && python_method(e));
             });
         };
         match &mut decl.kind {
@@ -395,6 +398,32 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
                     op: crate::ast::UnaryOp::Not,
                     operand: Box::new(call),
                 }
+            }
+        }
+        // `s.startswith(("a", "b"))` takes the tuple as a list.
+        ExprKind::MethodCall {
+            receiver,
+            name,
+            generics,
+            mut args,
+        } if (name == "startswith" || name == "endswith")
+            && args.len() == 1
+            && is_tuple_call(&args[0]) =>
+        {
+            let arg = args.pop().expect("one argument");
+            let span = arg.span.clone();
+            let ExprKind::Call { args: items, .. } = arg.into_kind() else {
+                unreachable!()
+            };
+            args.push(Expr {
+                kind: ExprKind::Array(items),
+                span,
+            });
+            ExprKind::MethodCall {
+                receiver,
+                name,
+                generics,
+                args,
             }
         }
         // `xs.sort(reverse: true)` and `xs.sort(key: f)`, as in Python.
@@ -1128,6 +1157,34 @@ fn sort_keywords(args: &[Expr]) -> bool {
     key + rev > 0 && key <= 1 && rev <= 1
 }
 
+/// Whether `e` calls a Python method whose forms live in `std.builtins`.
+fn python_method(e: &Expr) -> bool {
+    let ExprKind::MethodCall { name, args, .. } = &e.kind else {
+        return false;
+    };
+    let first = args.first().map(|a| &a.kind);
+    match name.as_str() {
+        "lstrip" | "rstrip" | "splitlines" | "rindex" | "isalpha" | "isdigit" | "isalnum"
+        | "isspace" | "isupper" | "islower" | "swapcase" | "removeprefix" | "removesuffix"
+        | "zfill" | "center" | "ljust" | "rjust" | "expandtabs" | "format" | "count_by"
+        | "update" | "copy" | "issubset" | "issuperset" | "isdisjoint" | "discard" => true,
+        "strip" | "index" => args.len() == 1,
+        "split" => args.len() != 1,
+        "rsplit" => args.len() < 2,
+        "get" => args.len() == 2,
+        "pop" => !args.is_empty(),
+        "count" => args.len() == 1 && !matches!(first, Some(ExprKind::Lambda { .. })),
+        "startswith" | "endswith" => {
+            args.len() == 1
+                && !matches!(
+                    first,
+                    Some(ExprKind::Str(_) | ExprKind::InterpolatedString(_))
+                )
+        }
+        _ => false,
+    }
+}
+
 /// Whether `e` is a call into `std.builtins` that the builtin rewrites emit.
 fn needs_builtins_module(e: &Expr) -> bool {
     let name = match &e.kind {
@@ -1156,6 +1213,16 @@ fn needs_builtins_module(e: &Expr) -> bool {
             | "__sorted_by_key_desc"
             | "__sort_by_key_desc"
     )
+}
+
+/// A tuple literal, which has already become a `TupleN(...)` call.
+fn is_tuple_call(e: &Expr) -> bool {
+    let ExprKind::Call { callee, .. } = &e.kind else {
+        return false;
+    };
+    matches!(&callee.kind, ExprKind::Ident { name, generics }
+        if generics.is_empty()
+            && name.strip_prefix("Tuple").is_some_and(|n| n.parse::<u8>().is_ok()))
 }
 
 /// `set()` and `dict()` are empty collection literals unless the program
