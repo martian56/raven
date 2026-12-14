@@ -226,6 +226,51 @@ fn test_runner_times_out_and_shows_failing_output() {
     );
     assert!(stdout.contains("FAIL test_fails_loudly"), "{}", text(&out));
     assert!(stdout.contains("| marker-from-test"), "{}", text(&out));
+    assert!(
+        stdout.contains("|   at slow_test.rv:14 in test_fails_loudly"),
+        "{}",
+        text(&out)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn panics_report_their_line_and_backtrace() {
+    let dir = workdir();
+    std::fs::write(
+        dir.join("boom.rv"),
+        "fun pick(xs: list[int], i: int) -> int {\n    var total = 0\n    for x in xs {\n        total += x\n    }\n    print(total)\n    return xs[i]\n}\n\nfun outer(i: int) -> int {\n    let xs = [1, 2, 3]\n    let v = pick(xs, i)\n    print(v)\n    return v\n}\n\nfun main() {\n    print(outer(1))\n    let d = {\"a\": 1}\n    print(d[\"b\"])\n}\n",
+    )
+    .unwrap();
+    let out = raven(&dir, &["run", "boom.rv"]);
+    assert_eq!(out.status.code(), Some(101), "{}", text(&out));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("raven panic: key not found in dict\n  at boom.rv:20 in main\n"),
+        "{}",
+        text(&out)
+    );
+
+    std::fs::write(
+        dir.join("deep.rv"),
+        "fun pick(xs: list[int], i: int) -> int {\n    var total = 0\n    for x in xs {\n        total += x\n    }\n    print(total)\n    return xs[i]\n}\n\nfun outer(i: int) -> int {\n    let xs = [1, 2, 3]\n    let v = pick(xs, i)\n    print(v)\n    return v\n}\n\nfun main() {\n    print(outer(7))\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_raven"))
+        .args(["run", "deep.rv"])
+        .current_dir(&dir)
+        .env("RAVEN_BACKTRACE", "1")
+        .output()
+        .expect("run raven");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "raven panic: list index out of bounds\n  at deep.rv:7 in pick\nbacktrace:\n  0: pick at deep.rv:7\n"
+        ),
+        "{}",
+        text(&out)
+    );
+    assert!(stderr.contains("main at deep.rv:18"), "{}", text(&out));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
