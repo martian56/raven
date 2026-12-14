@@ -2,6 +2,64 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.11.0] - 2026-12-14
+
+A large step toward Python: most everyday Python syntax and builtins now work, strings count characters, and dicts iterate their keys. Four changes break existing code; the migration notes come first.
+
+### Breaking changes
+
+- `for k in d` yields the keys of a dict, as in Python. Loop over pairs with `for k, v in d.items()`. The old `for (k, v) in d` is a compile error that points at `.items()`.
+- Strings count characters: `len(s)`, `s[i]`, slices, `find`, `index_of` and `reverse` work on characters instead of bytes. ASCII strings stay O(1). Byte offsets are available through `byte_len`, `byte_slice` and `byte_index_of`.
+- `JsonValue` has an `Int` variant, so integers keep their exact value. Code matching `case Number(n)` for whole numbers should also match `case Int(i)`. A JSON integer too large for `int` is a parse error instead of a rounded float.
+- `str.rsplit(sep, n)` takes Python's maxsplit: `rsplit(".", 2)` becomes `rsplit(".", 1)`.
+
+### Language
+
+- Tuple and chained assignment: `a, b = b, a`, `let first, *rest = xs`, `x = y = 0`. Functions can `return a, b`.
+- Chained comparisons (`a < b < c`), `is` and `is not`, `x == None`, `**=`, and set and dict operators (`|`, `&`, `-`, `^`).
+- `for` and `while` take an `else` block; `pass`; the walrus operator in conditions.
+- Truthiness in conditions for lists, dicts, sets, strings, numbers and `Option`, decided at compile time, and `opt or default`.
+- Stepped slices (`xs[::-1]`, `s[::2]`), slice assignment, and `s[i]` on strings.
+- The full format spec inside `${...}`: grouping (`${n:,}`), bases (`x`, `o`, `b`), `e`, `%`, signs, alignment and fill, `${x=}` and `${x!r}`.
+- Script mode: the entry file may hold top-level statements instead of `fun main`.
+- Or-patterns (`case A | B`), list patterns (`case [first, *rest]`), and a faster exhaustiveness check that names the missing cases.
+- Trait objects print, compare and hash through their class, and support `case Circle(r)`, `isinstance(s, Circle)` and `cast[Circle](s)`.
+- Methods called through a generic trait object (`Source[int]`) return the right type.
+- Compound assignment (`+=` and the rest) calls a class's operator methods; a method named `eq` overloads `==`; negative indexes work on computed lists.
+- Defaults and trait default methods work across modules, `from std.m import f as g` works, and `int` and `float` compare exactly.
+
+### Standard library
+
+- Python's builtins: `any`, `all`, `map`, `filter`, `ord`, `chr`, `divmod`, `pow`, `bool`, `hash`, `repr`, `input`, `dict(...)`, `set(...)`, `round(x, n)`, `min`/`max` with several arguments and `key:`, `sorted(key:, reverse:)`, `enumerate(xs, start)`, `sum(xs, start)`. They load only in files that use them.
+- Python names and signatures for string, list, dict and set methods: `strip(chars)`, `split()`, `splitlines`, `zfill`, `center`, `xs.pop(i)`, `d.get(k, default)`, `issubset` and more. The earlier Raven names still work.
+- New `std.itertools` and `std.functools` modules (product, permutations, combinations, groupby, accumulate, reduce, partial, memoize).
+- `std.sync`: channels can be closed and iterated, tasks return values, worker pools, typed `select`, and cancellation contexts. Locks are an atomic operation when free and no longer leak.
+- `std.http`: shutdown closes idle connections at once, and the client reuses connections.
+- String search, `join`, `replace` and JSON run in the runtime: JSON stringify is about 10 times faster and parse about 5 times.
+- `std.path` understands Windows separators, drive letters and UNC shares.
+
+### Tooling and diagnostics
+
+- A panic reports its source line, and `RAVEN_BACKTRACE=1` prints a Raven backtrace.
+- About 30 Python spellings get a hint naming the Raven form, names get "did you mean" suggestions, and every unknown name in a file is reported at once.
+- A warning when an integer `/` is only printed or interpolated, since `/` returns a float.
+- `raven fmt` keeps `spawn` calls and comments in place; an unclosed brace error points at the opening brace.
+- New guide pages: Raven for Python developers, editor setup, and debugging.
+
+### Performance
+
+- Each local module is parsed once per compile: rook builds in about 6 seconds instead of 20.
+- Generic methods are found by receiver type, and implicit `==`, hash and printing are only checked when used.
+- Floor division and `%` by a power of two compile to a shift or mask.
+- Closures created and called in the same function are called directly, without an allocation.
+
+### Fixes
+
+- Goroutines sharing a list, dict or set can no longer corrupt memory; very large stack frames are probed.
+- `catch_panic` no longer hangs when a deferred call panics, and a deadlock in the release runtime is gone.
+- Matching on a generic enum payload gives the right value.
+- Compiling the same program twice in one process gives identical output.
+
 ## [3.10.0] - 2026-12-06
 
 ### Standard library
