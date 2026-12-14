@@ -15,8 +15,6 @@ use crate::ast::{
 use crate::error::{ParseError, RavenError};
 use crate::span::Span;
 
-use super::desugar::copy_type;
-
 /// The class a shared variable lives in, declared in `std.builtins`.
 pub(super) const CELL: &str = "__Cell";
 
@@ -44,6 +42,10 @@ struct Nested {
     name: String,
     span: Span,
     generic: bool,
+    /// Inside a generic nested function, whose type parameters it may name.
+    in_generic: bool,
+    /// Has no `-> T` and an expression body, so its result type is inferred.
+    inferred_ret: bool,
     default_param: Option<String>,
     depth: usize,
     captures: HashSet<usize>,
@@ -103,6 +105,19 @@ pub(super) fn lower(items: &mut Vec<Decl>) -> Result<bool, RavenError> {
                 for f in &mut s.methods {
                     cells |= lower_fn(f, false, &mut taken, &mut hoisted)?;
                 }
+                for field in &mut s.fields {
+                    if let Some(d) = &mut field.default {
+                        cells |= lower_expr_owner(&s.name, d, &mut taken, &mut hoisted)?;
+                    }
+                }
+            }
+            DeclKind::Let(l) => {
+                if let Some(e) = &mut l.init {
+                    cells |= lower_expr_owner(&l.name, e, &mut taken, &mut hoisted)?;
+                }
+            }
+            DeclKind::Const(c) => {
+                cells |= lower_expr_owner(&c.name, &mut c.value, &mut taken, &mut hoisted)?;
             }
             _ => {}
         }
@@ -114,12 +129,43 @@ pub(super) fn lower(items: &mut Vec<Decl>) -> Result<bool, RavenError> {
     Ok(cells)
 }
 
+/// Lower an expression that lives outside any function body (a global's
+/// initializer or a field default), as the body of a function named after
+/// its owner.
+fn lower_expr_owner(
+    owner: &str,
+    e: &mut Expr,
+    taken: &mut HashSet<String>,
+    out: &mut Vec<Function>,
+) -> Result<bool, RavenError> {
+    let span = e.span.clone();
+    let mut f = Function {
+        name: owner.to_string(),
+        generics: Vec::new(),
+        params: Vec::new(),
+        ret: None,
+        body: FunctionBody::Expr(std::mem::replace(e, ident("", &span))),
+        span,
+    };
+    let cells = lower_fn(&mut f, true, taken, out)?;
+    match f.body {
+        FunctionBody::Expr(x) => *e = x,
+        _ => unreachable!("an expression body stays an expression"),
+    }
+    Ok(cells)
+}
+
 fn lower_fn(
     f: &mut Function,
     can_hoist: bool,
     taken: &mut HashSet<String>,
     out: &mut Vec<Function>,
 ) -> Result<bool, RavenError> {
+    for p in &mut f.params {
+        if let Some(d) = &mut p.default {
+            lower_expr_owner(&f.name, d, taken, out)?;
+        }
+    }
     if !needs_work(f) {
         return Ok(false);
     }
@@ -271,6 +317,7 @@ impl<'a> Walk<'a> {
             .iter()
             .filter(|n| {
                 can_hoist
+                    && !n.in_generic
                     && !n.uses_self
                     && n.captures
                         .iter()
@@ -298,6 +345,15 @@ impl<'a> Walk<'a> {
         }
         let mut plan = Plan::default();
         for n in &self.nested {
+            if self.bindings[n.binding].assigned {
+                return Err(nested_error(
+                    n,
+                    &format!(
+                        "`{}` is a nested function, so it cannot be assigned",
+                        n.name
+                    ),
+                ));
+            }
             if hoist.contains(&n.binding) {
                 let mut name = format!("{}.{}", f.name, n.name);
                 let mut k = 2;
@@ -324,6 +380,15 @@ impl<'a> Walk<'a> {
                 ));
             }
             if self.bindings[n.binding].early {
+                if n.inferred_ret {
+                    return Err(nested_error(
+                        n,
+                        &format!(
+                            "`{}` calls itself, so it needs a return type: `-> T`",
+                            n.name
+                        ),
+                    ));
+                }
                 plan.boxed.insert(n.binding);
             }
         }
@@ -418,11 +483,14 @@ impl<'a> Walk<'a> {
             self.next_nested += 1;
             self.next_nested - 1
         } else {
+            let in_generic = self.frames.iter().any(|&fr| self.nested[fr].generic);
             self.nested.push(Nested {
                 binding: id,
                 name: f.name.clone(),
                 span: f.span.clone(),
                 generic: !f.generics.is_empty(),
+                in_generic,
+                inferred_ret: f.ret.is_none() && matches!(f.body, FunctionBody::Expr(_)),
                 default_param: f
                     .params
                     .iter()
@@ -457,9 +525,12 @@ impl<'a> Walk<'a> {
                 let kind = if *mutable { Kind::Var } else { Kind::Other };
                 let id = self.bind(name, kind);
                 if self.boxed(id) {
-                    let value = match init.take() {
-                        Some(v) => v,
-                        None => unset(ty.as_ref().map(copy_type), &stmt.span),
+                    // `{ let v: T = value; v }` keeps the annotation's check
+                    // and its typing of `[]` and `{}`.
+                    let value = match (init.take(), ty.as_ref()) {
+                        (Some(v), Some(t)) => typed(copy_ty(t), v, &stmt.span),
+                        (Some(v), None) => v,
+                        (None, t) => unset(t.map(copy_ty), &stmt.span),
                     };
                     *init = Some(cell_new(ty.take(), value, &stmt.span));
                     *mutable = false;
@@ -474,7 +545,7 @@ impl<'a> Walk<'a> {
                 self.expr(target);
                 self.expr(value);
             }
-            StmtKind::Spawn(e) if matches!(e.kind, ExprKind::Lambda { .. }) => {
+            StmtKind::Spawn(e) if matches!(unparen(e).kind, ExprKind::Lambda { .. }) => {
                 let mut stmts = self.spawned_closure(e);
                 if !stmts.is_empty() {
                     let span = stmt.span.clone();
@@ -876,6 +947,13 @@ fn nested_error(n: &Nested, msg: &str) -> RavenError {
     ))
 }
 
+fn unparen(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Paren(x) => unparen(x),
+        _ => e,
+    }
+}
+
 /// `{ stmts; tail }` as an expression.
 fn block_expr(stmts: Vec<Stmt>, tail: Option<Expr>, span: &Span) -> Expr {
     let at = span.in_copy(crate::span::next_copy_id());
@@ -949,6 +1027,36 @@ fn unset(ty: Option<Type>, span: &Span) -> Expr {
     }
 }
 
+/// `{ let v: T = value; v }`.
+fn typed(ty: Type, value: Expr, span: &Span) -> Expr {
+    let at = span.in_copy(crate::span::next_copy_id());
+    let name = format!("__typed${}", crate::span::next_copy_id());
+    Expr {
+        kind: ExprKind::Block(Block {
+            stmts: vec![Stmt {
+                kind: StmtKind::Let {
+                    name: name.clone(),
+                    ty: Some(ty),
+                    init: Some(value),
+                    mutable: false,
+                },
+                span: at.clone(),
+            }],
+            trailing: Some(Box::new(ident(&name, &at))),
+            span: at.clone(),
+        }),
+        span: at,
+    }
+}
+
+/// A copy of `t` with fresh spans.
+fn copy_ty(t: &Type) -> Type {
+    let mut t = t.clone();
+    let subst = HashMap::new();
+    crate::ast::respan::Respan::new(crate::span::next_copy_id(), &subst).ty(&mut t);
+    t
+}
+
 /// `let name = __Cell{ value: name }`, which moves a parameter into a cell.
 fn cell_let(name: &str, ty: Option<&Type>, span: &Span) -> Stmt {
     let at = span.in_copy(crate::span::next_copy_id());
@@ -956,7 +1064,7 @@ fn cell_let(name: &str, ty: Option<&Type>, span: &Span) -> Stmt {
         kind: StmtKind::Let {
             name: name.to_string(),
             ty: None,
-            init: Some(cell_new(ty.map(copy_type), ident(name, &at), span)),
+            init: Some(cell_new(ty.map(copy_ty), ident(name, &at), span)),
             mutable: false,
         },
         span: at,
@@ -1000,7 +1108,7 @@ fn fun_lambda(f: &Function) -> Expr {
         .iter()
         .map(|p| LambdaParam {
             name: p.name.clone(),
-            ty: Some(copy_type(&p.ty)),
+            ty: Some(copy_ty(&p.ty)),
             span: p.span.clone(),
         })
         .collect();
@@ -1014,7 +1122,7 @@ fn fun_lambda(f: &Function) -> Expr {
         }),
     };
     let ret = match (&f.ret, &f.body) {
-        (Some(t), _) => Some(copy_type(t)),
+        (Some(t), _) => Some(copy_ty(t)),
         (None, FunctionBody::Expr(_)) => None,
         (None, _) => Some(unit(&f.span)),
     };
@@ -1033,11 +1141,11 @@ fn fun_lambda(f: &Function) -> Expr {
 /// ahead of a nested function that is called before its definition runs.
 fn fun_cell(f: &Function) -> Stmt {
     let span = f.span.in_copy(crate::span::next_copy_id());
-    let ret = f.ret.as_ref().map(copy_type).unwrap_or_else(|| unit(&span));
+    let ret = f.ret.as_ref().map(copy_ty).unwrap_or_else(|| unit(&span));
     let fn_ty = Type {
         kind: TypeKind::Function {
-            params: f.params.iter().map(|p| copy_type(&p.ty)).collect(),
-            ret: Box::new(copy_type(&ret)),
+            params: f.params.iter().map(|p| copy_ty(&p.ty)).collect(),
+            ret: Box::new(copy_ty(&ret)),
         },
         span: span.clone(),
     };
@@ -1059,7 +1167,7 @@ fn fun_cell(f: &Function) -> Stmt {
                 .iter()
                 .map(|p| LambdaParam {
                     name: p.name.clone(),
-                    ty: Some(copy_type(&p.ty)),
+                    ty: Some(copy_ty(&p.ty)),
                     span: span.in_copy(crate::span::next_copy_id()),
                 })
                 .collect(),
