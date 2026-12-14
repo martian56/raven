@@ -293,6 +293,13 @@ fn walk_stmt(
         | StmtKind::Pass => {
             unreachable!("surface syntax is desugared after parsing")
         }
+        StmtKind::Fun(f) => {
+            return Err(RavenError::resolve(
+                ResolveError::Other(format!("`fun {}` cannot be declared here", f.name)),
+                stmt.span.clone(),
+            )
+            .with_hint("declare it inside a function body, or at the top level"))
+        }
         StmtKind::Let {
             name,
             ty,
@@ -327,7 +334,7 @@ fn walk_stmt(
                         target.span.clone(),
                     )
                     .with_hint(format!(
-                        "a lambda copies `{name}` when it is created, so this assignment would be lost; keep shared state in a class field or list, or return the new value"
+                        "declare `{name}` with `var` so a lambda and this function share it; a `spawn` gets its own copy, so send results back over a channel"
                     )));
                 }
             }

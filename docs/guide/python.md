@@ -25,6 +25,8 @@ has the full rules.
 | `a if c else b` | the same | |
 | `lambda x: x + 1` | `x => x + 1` | Block bodies: `(x: int) => { return x + 1 }`. |
 | `f(x, key=1)` | `f(x, key: 1)` | Named arguments use `:`. Defaults work as in Python. |
+| `def f(*args, flag=False, **kw)` | `fun f(*args: int, flag: bool = false, **kw: str)` | Each collector has one element type; `f(*xs)` and `f(**d)` spread. |
+| nested `def`, `nonlocal` | nested `fun`; `var` | A lambda or nested function can assign the `var`s it uses; no `nonlocal` needed. |
 | `xs[1:3]` | `xs[1..3]` | Ranges are `a..b` (exclusive) and `a..=b`; `range(n)` also works. |
 | `xs[::-1]`, `s[::2]`, `xs[1:3] = ys` | `xs[::-1]`, `s[::2]`, `xs[1..3] = ys` | Stepped slices keep Python's colons. |
 | `f"{n:,} {x=} {s!r}"` | `"${n:,} ${x=} ${s!r}"` | The whole format mini-language works. |

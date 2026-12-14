@@ -166,6 +166,7 @@ fn add_copy(items: &mut Vec<Decl>, names: &Names) {
                 name: "self".into(),
                 ty: self_ty(&fresh(&sp)),
                 default: None,
+                kind: Default::default(),
                 span: fresh(&sp),
             }],
             ret: Some(self_ty(&fresh(&sp))),

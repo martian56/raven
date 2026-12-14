@@ -20,6 +20,7 @@ pub(crate) fn lower_stmt(stmt: &Stmt, cx: &LowerCtx<'_>) -> Result<Vec<HirStmt>,
         | StmtKind::LetTuple { .. }
         | StmtKind::Assert { .. }
         | StmtKind::ChainAssign { .. }
+        | StmtKind::Fun(_)
         | StmtKind::Pass => {
             unreachable!("surface syntax is desugared after parsing")
         }

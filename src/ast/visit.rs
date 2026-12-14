@@ -50,6 +50,15 @@ pub fn walk_decl(
     }
 }
 
+/// Like [`walk_decl`] for one function.
+pub fn walk_fn(
+    func: &mut Function,
+    on_expr: &mut dyn FnMut(&mut Expr),
+    on_block: &mut dyn FnMut(&mut Block),
+) {
+    Walker { on_expr, on_block }.function(func);
+}
+
 pub fn exprs_in_fn(func: &mut Function, f: &mut dyn FnMut(&mut Expr)) {
     let mut w = Walker {
         on_expr: f,
@@ -112,6 +121,7 @@ impl Walker<'_> {
                     }
                 }
                 StmtKind::Continue | StmtKind::Pass => {}
+                StmtKind::Fun(f) => self.function(f),
                 StmtKind::ChainAssign { targets, value } => {
                     for t in targets {
                         self.expr(t);

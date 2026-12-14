@@ -14,6 +14,11 @@ extern "C" {
     fun raven_int_pow(x: int, n: int) -> int
 }
 
+// A `var` that a closure captures and assigns lives in one of these.
+class __Cell[T] {
+    value: T
+}
+
 fun __any(xs: list[bool]) -> bool {
     for x in xs {
         if x {

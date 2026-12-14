@@ -1,0 +1,55 @@
+// `*args`, keyword-only parameters, `**kwargs`, and named arguments on
+// methods that share a name.
+
+fun total(*nums: int) -> int = sum(nums)
+
+fun connect(host: str, *, port: int = 80, tls: bool = false) -> str {
+    return "${host}:${port} tls=${tls}"
+}
+
+fun tag(name: str, **attrs: str) -> str {
+    var out = "<" + name
+    for k in sorted(attrs.keys()) {
+        out += " ${k}=${attrs[k]}"
+    }
+    return out + ">"
+}
+
+fun join_all(prefix: str, *parts: str, sep: str = " ") -> str {
+    return prefix + ": " + sep.join(parts)
+}
+
+fun head_tail(head: int, *tail: int) -> int = head + sum(tail)
+
+class Rect {
+    w: int
+    h: int
+
+    fun scale(self, k: int = 2) -> Rect = Rect(self.w * k, self.h * k)
+}
+
+class Circle {
+    r: int
+
+    fun scale(self, factor: int) -> Circle = Circle(self.r * factor)
+}
+
+fun grow(c: Circle) -> Circle = c.scale(factor: 3)
+
+fun main() {
+    print(total(1, 2, 3))
+    print(total())
+    let xs = [4, 5]
+    print(total(*xs))
+    print(connect("db", port: 5432))
+    print(connect("web", tls: true))
+    print(tag("a", href: "x.html", id: "top"))
+    let attrs = {"class": "big"}
+    print(tag("div", **attrs))
+    print(join_all("log", "a", "b", sep: "-"))
+    print(head_tail(head: 1, *xs))
+    print(Rect(1, 2).scale(k: 3))
+    let r = Rect(2, 2)
+    print(r.scale())
+    print(grow(Circle(1)))
+}

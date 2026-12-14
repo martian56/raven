@@ -96,7 +96,21 @@ pub struct Param {
     pub ty: Type,
     /// `name: T = value`
     pub default: Option<Expr>,
+    pub kind: ParamKind,
     pub span: Span,
+}
+
+/// How a call fills a parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParamKind {
+    #[default]
+    Plain,
+    /// After `*` or `*args`: only a named argument fills it.
+    KeywordOnly,
+    /// `*name: T`, the extra positional arguments as a `list[T]`.
+    Rest,
+    /// `**name: T`, the extra named arguments as a `dict[str, T]`.
+    Keywords,
 }
 
 /// A struct declaration.

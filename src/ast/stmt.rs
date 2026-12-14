@@ -53,6 +53,8 @@ pub enum StmtKind {
     /// A bare expression evaluated for its side effects (or returned as
     /// the trailing value of a block).
     Expr(Expr),
+    /// A `fun` declared inside a function body; desugared after parsing.
+    Fun(Box<super::decl::Function>),
     /// `let (a, b) = e`; desugared after parsing.
     LetTuple {
         pattern: super::pattern::Pattern,

@@ -800,13 +800,19 @@ impl Parser {
         if !matches!(self.peek_kind(), TokenKind::RParen) {
             loop {
                 self.skip_newlines();
-                if matches!(self.peek_kind(), TokenKind::DotDot) {
+                let spread = match self.peek_kind() {
+                    TokenKind::DotDot => Some(".."),
+                    TokenKind::Star => Some("*"),
+                    TokenKind::StarStar => Some("**"),
+                    _ => None,
+                };
+                if let Some(marker) = spread {
                     let start = self.advance().span;
                     let value = self.parse_expr()?;
                     let span = merge_spans(&start, &value.span);
                     args.push(Expr {
                         kind: ExprKind::NamedArg {
-                            name: "..".into(),
+                            name: marker.into(),
                             value: Box::new(value),
                         },
                         span,

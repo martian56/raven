@@ -29,11 +29,12 @@ pub fn expand_calls(items: &mut [Decl], strict: bool) -> Result<(), RavenError> 
         // tuple, which desugars to a `TupleN(...)` call) is expanded too.
         let mut init = |e: &mut Expr| {
             let locals = init_locals(e);
+            let types = Receivers::default();
             visit::expr(e, &mut |x: &mut Expr| {
                 if error.is_some() {
                     return;
                 }
-                if let Err(err) = rewrite(x, &scope, &file, &locals, strict) {
+                if let Err(err) = rewrite(x, &scope, &file, &locals, &types, strict) {
                     error = Some(err);
                 }
             });
@@ -47,21 +48,31 @@ pub fn expand_calls(items: &mut [Decl], strict: bool) -> Result<(), RavenError> 
             DeclKind::Const(c) => init(&mut c.value),
             _ => {}
         }
-        let mut each = |func: &mut Function| {
-            let locals = local_names(func);
+        let mut each = |func: &mut Function, self_class: Option<&String>| {
+            let (locals, bindings) = local_bindings(func, strict);
+            let types = if strict {
+                Receivers::of(func, bindings, self_class)
+            } else {
+                Receivers::default()
+            };
             visit::exprs_in_fn(func, &mut |e: &mut Expr| {
                 if error.is_some() {
                     return;
                 }
-                if let Err(err) = rewrite(e, &scope, &file, &locals, strict) {
+                if let Err(err) = rewrite(e, &scope, &file, &locals, &types, strict) {
                     error = Some(err);
                 }
             });
         };
         match &mut decl.kind {
-            DeclKind::Function(f) => each(f),
-            DeclKind::Impl(i) => i.items.iter_mut().for_each(&mut each),
-            DeclKind::Trait(t) => t.members.iter_mut().for_each(&mut each),
+            DeclKind::Function(f) => each(f, None),
+            DeclKind::Impl(i) => {
+                let class = impl_class(i);
+                for f in &mut i.items {
+                    each(f, class.as_ref());
+                }
+            }
+            DeclKind::Trait(t) => t.members.iter_mut().for_each(|f| each(f, None)),
             _ => {}
         }
     }
@@ -90,7 +101,7 @@ struct Visible {
     /// the program. Methods are called on values whose type is not known
     /// here, so defaults and named arguments apply only when every method of
     /// that name agrees.
-    methods: HashMap<String, Vec<Vec<Param>>>,
+    methods: HashMap<String, Vec<MethodSig>>,
     /// Per file, the names bound by whole-module imports (`import std.time`,
     /// `import "./geo" as g`). Only these can qualify a class as `g.Point`.
     module_aliases: HashMap<FileKey, std::collections::HashSet<String>>,
@@ -154,7 +165,7 @@ impl Visible {
                     .entry(s.name.clone())
                     .or_default()
                     .push((d.span.file.clone(), s.fields.clone())),
-                DeclKind::Function(f) if f.params.iter().any(|p| p.default.is_some()) => v
+                DeclKind::Function(f) if f.params.iter().any(fills_specially) => v
                     .funcs
                     .entry(f.name.clone())
                     .or_default()
@@ -189,6 +200,7 @@ impl Visible {
                     }
                 }
                 DeclKind::Impl(im) => {
+                    let owner: Option<std::rc::Rc<str>> = impl_class(im).map(Into::into);
                     for f in &im.items {
                         let params: Vec<Param> = f
                             .params
@@ -196,7 +208,14 @@ impl Visible {
                             .filter(|p| p.name != "self")
                             .cloned()
                             .collect();
-                        v.methods.entry(f.name.clone()).or_default().push(params);
+                        v.methods
+                            .entry(f.name.clone())
+                            .or_default()
+                            .push(MethodSig {
+                                params,
+                                owner: owner.clone(),
+                                inherent: im.for_type.is_none(),
+                            });
                     }
                 }
                 DeclKind::Import(im) => {
@@ -240,6 +259,16 @@ impl Visible {
     /// when the call needs it (named arguments, or fewer arguments than
     /// parameters with defaults) and every method of that name has the same
     /// parameter names and defaults.
+    fn is_class(&self, name: &str) -> bool {
+        let tail = name.rsplit('.').next().unwrap_or(name);
+        tail.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && (self.structs.contains_key(name)
+                || self
+                    .structs
+                    .keys()
+                    .any(|k| k.rsplit('.').next() == Some(name)))
+    }
+
     fn is_module_alias(&self, name: &str, file: &FileKey) -> bool {
         self.module_aliases
             .get(file)
@@ -278,21 +307,52 @@ impl Visible {
         }
     }
 
+    /// The parameters of method `name` on class `class` (or a class whose
+    /// namespaced name ends in `class`).
+    fn class_method<'a>(&'a self, class: &str, name: &str) -> Option<&'a Vec<Param>> {
+        let sigs = self.methods.get(name)?;
+        let own = |s: &&MethodSig| s.owner.as_deref() == Some(class);
+        let pick = |mut found: Vec<&'a MethodSig>| {
+            found.sort_by_key(|s| !s.inherent);
+            match found.as_slice() {
+                [only] => Some(&only.params),
+                [first, second, ..] if first.inherent && !second.inherent => Some(&first.params),
+                _ => None,
+            }
+        };
+        let exact: Vec<&MethodSig> = sigs.iter().filter(own).collect();
+        if !exact.is_empty() {
+            return pick(exact);
+        }
+        let tail = class.rsplit('.').next();
+        pick(
+            sigs.iter()
+                .filter(|s| s.owner.as_deref().and_then(|o| o.rsplit('.').next()) == tail)
+                .collect(),
+        )
+    }
+
     fn method_params(&self, name: &str, args: &[Expr]) -> Option<&Vec<Param>> {
         let sigs = self.methods.get(name)?;
-        let first = sigs.first()?;
+        let first = &sigs.first()?.params;
         let named = args
             .iter()
             .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
         let short = args.len() < first.len() && first.iter().any(|p| p.default.is_some());
-        if !named && !short {
+        let special = first.iter().any(|p| {
+            matches!(
+                p.kind,
+                crate::ast::ParamKind::Rest | crate::ast::ParamKind::Keywords
+            )
+        });
+        if !named && !short && !special {
             return None;
         }
-        let same = sigs.iter().all(|s| {
+        let same = sigs.iter().map(|s| &s.params).all(|s| {
             s.len() == first.len()
                 && s.iter()
                     .zip(first)
-                    .all(|(a, b)| a.name == b.name && a.default == b.default)
+                    .all(|(a, b)| a.name == b.name && a.default == b.default && a.kind == b.kind)
         });
         same.then_some(first)
     }
@@ -370,6 +430,19 @@ fn init_locals(e: &Expr) -> std::collections::HashSet<String> {
 }
 
 pub(crate) fn local_names(func: &Function) -> std::collections::HashSet<String> {
+    local_bindings(func, false).0
+}
+
+/// A local binding: its name, and for a `let`, its annotated class name or
+/// the name of the class its initializer calls.
+type LocalBinding = (String, Option<String>);
+
+/// The names `func` binds, and with `classes`, each binding with the class
+/// it can be read to hold.
+fn local_bindings(
+    func: &Function,
+    classes: bool,
+) -> (std::collections::HashSet<String>, Vec<LocalBinding>) {
     let mut out: std::collections::HashSet<String> =
         func.params.iter().map(|p| p.name.clone()).collect();
     let mut copy = func.clone();
@@ -387,33 +460,71 @@ pub(crate) fn local_names(func: &Function) -> std::collections::HashSet<String> 
             },
         )),
     };
-    let names = std::cell::RefCell::new(Vec::new());
+    let names: std::cell::RefCell<Vec<LocalBinding>> = std::cell::RefCell::new(Vec::new());
+    let plain = |v: Vec<String>| v.into_iter().map(|n| (n, None));
     visit::walk_decl(
         &mut d,
-        &mut |e: &mut Expr| match &e.kind {
-            ExprKind::Lambda { params, .. } => {
-                names
-                    .borrow_mut()
-                    .extend(params.iter().map(|p| p.name.clone()));
-            }
-            ExprKind::For { pattern, .. } => pattern_names(pattern, &mut names.borrow_mut()),
-            ExprKind::Match { arms, .. } => {
-                for a in arms {
-                    pattern_names(&a.pattern, &mut names.borrow_mut());
+        &mut |e: &mut Expr| {
+            let mut found = Vec::new();
+            match &e.kind {
+                ExprKind::Lambda { params, .. } => {
+                    found.extend(params.iter().map(|p| p.name.clone()));
                 }
+                ExprKind::For { pattern, .. } => pattern_names(pattern, &mut found),
+                ExprKind::Match { arms, .. } => {
+                    for a in arms {
+                        pattern_names(&a.pattern, &mut found);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
+            names.borrow_mut().extend(plain(found));
         },
         &mut |b: &mut Block| {
             for st in &b.stmts {
-                if let StmtKind::Let { name, .. } = &st.kind {
-                    names.borrow_mut().push(name.clone());
+                match &st.kind {
+                    StmtKind::Let { name, ty, init, .. } => {
+                        let class = if classes {
+                            ty.as_ref()
+                                .and_then(type_class_name)
+                                .or_else(|| init.as_ref().and_then(constructed_name))
+                        } else {
+                            None
+                        };
+                        names.borrow_mut().push((name.clone(), class));
+                    }
+                    StmtKind::Fun(f) => names.borrow_mut().push((f.name.clone(), None)),
+                    _ => {}
                 }
             }
         },
     );
-    out.extend(names.into_inner());
-    out
+    let names = names.into_inner();
+    if !classes {
+        out.extend(names.into_iter().map(|(n, _)| n));
+        return (out, Vec::new());
+    }
+    out.extend(names.iter().map(|(n, _)| n.clone()));
+    (out, names)
+}
+
+fn type_class_name(t: &crate::ast::Type) -> Option<String> {
+    match &t.kind {
+        crate::ast::TypeKind::Path(p) if p.segments.len() == 1 => Some(p.segments[0].name.clone()),
+        _ => None,
+    }
+}
+
+/// The name called in `Name(...)` or built by `Name { ... }`.
+fn constructed_name(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Call { callee, .. } => match &callee.kind {
+            ExprKind::Ident { name, .. } => Some(name.clone()),
+            _ => None,
+        },
+        ExprKind::StructLit { name, .. } => Some(name.clone()),
+        _ => None,
+    }
 }
 
 fn pattern_names(p: &crate::ast::Pattern, out: &mut Vec<String>) {
@@ -593,6 +704,7 @@ fn rewrite(
     scope: &Visible,
     file: &FileKey,
     locals: &std::collections::HashSet<String>,
+    types: &Receivers,
     strict: bool,
 ) -> Result<(), RavenError> {
     match &mut e.kind {
@@ -618,7 +730,7 @@ fn rewrite(
                 return Ok(());
             }
             if let Some(params) = scope.lookup(&scope.funcs, name, file) {
-                let ordered = order_args(name, args, params, &e.span)?;
+                let ordered = order_args(name, args, params, &e.span, strict)?;
                 *args = ordered;
                 return Ok(());
             }
@@ -628,7 +740,7 @@ fn rewrite(
                     .and_then(|m| m.get(variant));
                 if let Some(fields) = fields {
                     let params = variant_params(fields);
-                    *args = order_args(name, args, &params, &e.span)?;
+                    *args = order_args(name, args, &params, &e.span, strict)?;
                     return Ok(());
                 }
             }
@@ -670,7 +782,7 @@ fn rewrite(
                         .and_then(|m| m.get(name.as_str()));
                     if let Some(fields) = fields {
                         let params = variant_params(fields);
-                        *args = order_args(&key, args, &params, &e.span)?;
+                        *args = order_args(&key, args, &params, &e.span, strict)?;
                         return Ok(());
                     }
                     // `dep.Point(x: 1)` through a whole-module alias: the
@@ -686,14 +798,29 @@ fn rewrite(
                         return Ok(());
                     }
                     if let Some(params) = scope.module_fn_params(owner, name, file) {
-                        *args = order_args(&key, args, params, &e.span)?;
+                        *args = order_args(&key, args, params, &e.span, strict)?;
                         return Ok(());
                     }
                 }
             }
             if strict {
+                // Methods of several classes share this name: when the
+                // receiver's class shows in the source, use its method.
+                let shared = scope.methods.get(name.as_str()).is_some_and(|sigs| {
+                    sigs.len() > 1 && sigs.iter().any(|s| needs_ordering(&s.params, args))
+                });
+                if shared {
+                    let class = types.class_of(receiver, locals, scope);
+                    if let Some(params) = class.and_then(|c| scope.class_method(&c, name)) {
+                        if needs_ordering(params, args) {
+                            let ordered = order_args(name, args, params, &e.span, strict)?;
+                            *args = ordered;
+                        }
+                        return Ok(());
+                    }
+                }
                 if let Some(params) = scope.method_params(name, args) {
-                    let ordered = order_args(name, args, params, &e.span)?;
+                    let ordered = order_args(name, args, params, &e.span, strict)?;
                     *args = ordered;
                     return Ok(());
                 }
@@ -762,9 +889,108 @@ fn variant_params(fields: &[StructField]) -> Vec<Param> {
             name: f.name.clone(),
             ty: f.ty.clone(),
             default: f.default.clone(),
+            kind: Default::default(),
             span: f.span.clone(),
         })
         .collect()
+}
+
+/// Whether a call with `args` must be rewritten to match `params`.
+fn needs_ordering(params: &[Param], args: &[Expr]) -> bool {
+    args.len() != params.len()
+        || params
+            .iter()
+            .any(|p| p.kind != crate::ast::ParamKind::Plain)
+        || args
+            .iter()
+            .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }))
+}
+
+/// The class an impl block adds methods to.
+fn impl_class(im: &crate::ast::Impl) -> Option<String> {
+    let path = im.for_type.as_ref().unwrap_or(&im.trait_or_type);
+    path.segments.last().map(|s| s.name.clone())
+}
+
+/// The classes of the locals in one function whose class can be read off
+/// the source: annotated parameters and `let`s, and `let x = Class(...)`.
+/// Named arguments on a method call through one of them match that class's
+/// method, even when other classes have a method of the same name.
+#[derive(Default)]
+struct Receivers {
+    bindings: Vec<LocalBinding>,
+    /// Built from `bindings` the first time a call needs it.
+    locals: std::cell::OnceCell<HashMap<String, Option<String>>>,
+    self_class: Option<String>,
+}
+
+impl Receivers {
+    fn of(func: &Function, mut bindings: Vec<LocalBinding>, self_class: Option<&String>) -> Self {
+        let generic = |c: &String| func.generics.iter().any(|g| g.name == *c);
+        bindings.extend(func.params.iter().filter(|p| p.name != "self").map(|p| {
+            (
+                p.name.clone(),
+                type_class_name(&p.ty).filter(|c| !generic(c)),
+            )
+        }));
+        Receivers {
+            bindings,
+            locals: Default::default(),
+            self_class: self_class.cloned(),
+        }
+    }
+
+    /// Each local's class. A name bound to two different classes, or to
+    /// something else, has none.
+    fn locals(&self, scope: &Visible) -> &HashMap<String, Option<String>> {
+        self.locals.get_or_init(|| {
+            let mut m: HashMap<String, Option<String>> = HashMap::new();
+            for (n, c) in &self.bindings {
+                let c = c.clone().filter(|c| scope.is_class(c));
+                match m.get(n) {
+                    Some(prev) if *prev != c => {
+                        m.insert(n.clone(), None);
+                    }
+                    Some(_) => {}
+                    None => {
+                        m.insert(n.clone(), c);
+                    }
+                }
+            }
+            m
+        })
+    }
+
+    fn class_of(
+        &self,
+        e: &Expr,
+        locals: &std::collections::HashSet<String>,
+        scope: &Visible,
+    ) -> Option<String> {
+        match &e.kind {
+            ExprKind::SelfLower => self.self_class.clone(),
+            ExprKind::Paren(x) => self.class_of(x, locals, scope),
+            ExprKind::Ident { name, .. } if locals.contains(name) => {
+                self.locals(scope).get(name).cloned().flatten()
+            }
+            ExprKind::Ident { name, .. } if scope.is_class(name) => Some(name.clone()),
+            _ => constructed_name(e).filter(|c| scope.is_class(c)),
+        }
+    }
+}
+
+/// One method's parameters and the class it belongs to.
+struct MethodSig {
+    params: Vec<Param>,
+    owner: Option<std::rc::Rc<str>>,
+    /// Declared in the class itself rather than in a trait impl, so it wins
+    /// over a trait method of the same name.
+    inherent: bool,
+}
+
+/// Whether a call must be rewritten to fill this parameter.
+fn fills_specially(p: &Param) -> bool {
+    p.default.is_some() || p.kind != crate::ast::ParamKind::Plain
 }
 
 fn check_no_named(args: &[Expr]) -> Result<(), RavenError> {
@@ -772,6 +998,8 @@ fn check_no_named(args: &[Expr]) -> Result<(), RavenError> {
         if let ExprKind::NamedArg { name, .. } = &a.kind {
             let msg = if name == ".." {
                 "`..base` only works when constructing a class".to_string()
+            } else if name == "*" || name == "**" {
+                format!("`{name}` only works in a call to a function with a `{name}` parameter")
             } else {
                 format!("named argument `{name}` only works on a function or class constructor")
             };
@@ -902,54 +1130,165 @@ fn order_args(
     args: &mut Vec<Expr>,
     params: &[Param],
     span: &crate::span::Span,
+    strict: bool,
 ) -> Result<Vec<Expr>, RavenError> {
+    use crate::ast::ParamKind;
+    // Before the whole-program pass runs again over the same call, the
+    // arguments that fill non-plain parameters keep their markers, so the
+    // second pass sees the call as written.
+    let mark = |name: &str, value: Expr| -> Expr {
+        if strict {
+            return value;
+        }
+        let span = shifted(&value.span);
+        Expr {
+            kind: ExprKind::NamedArg {
+                name: name.to_string(),
+                value: Box::new(value),
+            },
+            span,
+        }
+    };
+    let rest = params.iter().position(|p| p.kind == ParamKind::Rest);
+    let keywords = params.iter().position(|p| p.kind == ParamKind::Keywords);
+    let plain: Vec<usize> = params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.kind == ParamKind::Plain)
+        .map(|(i, _)| i)
+        .collect();
     let mut slots: Vec<Option<Expr>> = vec![None; params.len()];
     let mut positional = 0usize;
+    let mut extra: Vec<Expr> = Vec::new();
+    let mut spread: Option<Expr> = None;
+    let mut named_extra: Vec<(Expr, Expr)> = Vec::new();
+    let mut named_spread: Option<Expr> = None;
     for a in args.drain(..) {
         match a.into_arg() {
-            Arg::Named(name, value, at) => {
-                let Some(i) = params.iter().position(|p| p.name == name) else {
-                    return Err(bad(format!("`{fname}` has no parameter `{name}`"), &at));
+            Arg::Named(marker, value, at) if marker == "*" => {
+                let Some(r) = rest else {
+                    return Err(bad(
+                        format!("`{fname}` has no `*` parameter for `*` to fill"),
+                        &at,
+                    ));
                 };
-                if slots[i].is_some() {
+                if spread.is_some() || !extra.is_empty() {
+                    return Err(bad(
+                        format!(
+                            "`*` passes a list as all of `*{}`, so it must come after the other positional arguments and be the only extra one",
+                            params[r].name
+                        ),
+                        &at,
+                    ));
+                }
+                spread = Some(value);
+            }
+            Arg::Named(marker, value, at) if marker == "**" => {
+                let Some(k) = keywords else {
+                    return Err(bad(
+                        format!("`{fname}` has no `**` parameter for `**` to fill"),
+                        &at,
+                    ));
+                };
+                if named_spread.is_some() || !named_extra.is_empty() {
+                    return Err(bad(
+                        format!(
+                            "`**` passes a dict as all of `**{}`, so it must be the only extra named argument",
+                            params[k].name
+                        ),
+                        &at,
+                    ));
+                }
+                named_spread = Some(value);
+            }
+            Arg::Named(name, value, at) => {
+                let found = params.iter().position(|p| {
+                    p.name == name && matches!(p.kind, ParamKind::Plain | ParamKind::KeywordOnly)
+                });
+                if let Some(i) = found {
+                    if slots[i].is_some() {
+                        return Err(bad(format!("argument `{name}` is given twice"), &at));
+                    }
+                    slots[i] = Some(value);
+                    continue;
+                }
+                if keywords.is_none() || named_spread.is_some() {
+                    return Err(bad(format!("`{fname}` has no parameter `{name}`"), &at));
+                }
+                if named_extra
+                    .iter()
+                    .any(|(k, _)| matches!(&k.kind, ExprKind::Str(s) if *s == name))
+                {
                     return Err(bad(format!("argument `{name}` is given twice"), &at));
                 }
-                slots[i] = Some(value);
+                let key = Expr {
+                    kind: ExprKind::Str(name),
+                    span: shifted(&at),
+                };
+                named_extra.push((key, value));
             }
             Arg::Positional(a) => {
-                if slots.get(positional).is_some_and(|s| s.is_some()) {
+                if let Some(&i) = plain.get(positional) {
+                    if slots[i].is_some() {
+                        return Err(bad(
+                            format!(
+                                "a positional argument follows a named one in `{fname}`; put positional arguments first"
+                            ),
+                            &a.span,
+                        ));
+                    }
+                    slots[i] = Some(a);
+                    positional += 1;
+                } else if rest.is_some() && spread.is_none() {
+                    extra.push(a);
+                } else {
                     return Err(bad(
                         format!(
-                            "a positional argument follows a named one in `{fname}`; put positional arguments first"
+                            "`{fname}` takes {} positional argument(s), but more were given",
+                            plain.len()
                         ),
                         &a.span,
                     ));
                 }
-                if positional >= params.len() {
-                    return Err(bad(
-                        format!(
-                            "`{fname}` takes {} argument(s), but more were given",
-                            params.len()
-                        ),
-                        &a.span,
-                    ));
-                }
-                slots[positional] = Some(a);
-                positional += 1;
             }
         }
     }
     let mut out = Vec::with_capacity(params.len());
     for (slot, p) in slots.into_iter().zip(params) {
-        match (slot, &p.default) {
-            (Some(v), _) => out.push(v),
-            (None, Some(d)) => out.push(fresh(d)),
-            (None, None) => {
-                return Err(bad(
-                    format!("missing argument `{}` in call to `{fname}`", p.name),
-                    span,
-                ))
+        match p.kind {
+            ParamKind::Rest => {
+                let v = spread.take().unwrap_or_else(|| Expr {
+                    kind: ExprKind::Array(std::mem::take(&mut extra)),
+                    span: shifted(span),
+                });
+                out.push(mark("*", v));
             }
+            ParamKind::Keywords => {
+                let v = named_spread.take().unwrap_or_else(|| Expr {
+                    kind: ExprKind::MapLit(std::mem::take(&mut named_extra)),
+                    span: shifted(span),
+                });
+                out.push(mark("**", v));
+            }
+            _ => match (slot, &p.default) {
+                (Some(v), _) if p.kind == ParamKind::KeywordOnly => out.push(mark(&p.name, v)),
+                (Some(v), _) => out.push(v),
+                (None, Some(d)) if p.kind == ParamKind::KeywordOnly => {
+                    out.push(mark(&p.name, fresh(d)))
+                }
+                (None, Some(d)) => out.push(fresh(d)),
+                (None, None) => {
+                    let what = if p.kind == ParamKind::KeywordOnly {
+                        "keyword argument"
+                    } else {
+                        "argument"
+                    };
+                    return Err(bad(
+                        format!("missing {what} `{}` in call to `{fname}`", p.name),
+                        span,
+                    ));
+                }
+            },
         }
     }
     Ok(out)

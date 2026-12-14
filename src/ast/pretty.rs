@@ -282,6 +282,7 @@ fn pretty_stmt(buf: &mut String, stmt: &Stmt, depth: usize) {
         StmtKind::Assert { .. } => writeln!(buf, "(assert)").unwrap(),
         StmtKind::ChainAssign { .. } => writeln!(buf, "(chain-assign)").unwrap(),
         StmtKind::Pass => writeln!(buf, "(pass)").unwrap(),
+        StmtKind::Fun(f) => writeln!(buf, "(fun {})", f.name).unwrap(),
         StmtKind::LetTuple { .. } => writeln!(buf, "(let-tuple)").unwrap(),
         StmtKind::Let {
             name,
