@@ -47,9 +47,20 @@ fn empty_file_has_no_items() {
 }
 
 #[test]
-fn top_level_bare_expression_is_an_error() {
-    let err = parse_err("42\n");
-    assert!(matches!(err, RavenError::Parse(_, _, _)), "got: {}", err);
+fn top_level_statements_become_main() {
+    let f = parse_ok("42\n");
+    assert!(f.script.is_some());
+    assert!(
+        matches!(&f.items[0].kind, crate::ast::DeclKind::Function(m) if m.name == "main"),
+        "{:?}",
+        f.items
+    );
+}
+
+#[test]
+fn script_with_main_is_an_error() {
+    let err = parse_err("print(1)\nfun main() {}\n");
+    assert!(err.to_string().contains("`fun main`"), "got: {}", err);
 }
 
 #[test]
