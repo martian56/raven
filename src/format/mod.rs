@@ -677,6 +677,11 @@ impl Printer<'_> {
         let mut head = String::from("trait ");
         head.push_str(&t.name);
         head.push_str(&render_generics(&t.generics));
+        if !t.supertraits.is_empty() {
+            let supers: Vec<String> = t.supertraits.iter().map(render_type_path).collect();
+            head.push_str(": ");
+            head.push_str(&supers.join(" + "));
+        }
         if t.members.is_empty() && !self.has_comment_in(&t.span) {
             head.push_str(" {}");
             self.line(&head);

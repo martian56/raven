@@ -177,6 +177,8 @@ pub struct TraitSig {
     /// `dyn Trait` dispatch follows this list, so the slot index of a
     /// method is its position here.
     pub method_order: Vec<String>,
+    /// Every supertrait, direct or not, by name.
+    pub supers: Vec<String>,
     pub span: Span,
 }
 

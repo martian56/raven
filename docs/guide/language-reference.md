@@ -951,6 +951,42 @@ fun main() {
 }
 ```
 
+A trait can build on other traits, listed after a colon and joined with
+`+`. Its methods and defaults can then use theirs, a class that implements
+it implements them too, a bound `[T: Greeter]` also allows `Named`'s
+methods and `Named`-bounded calls, and a `dyn Greeter` passes where its first
+supertrait `dyn Named` is expected.
+
+```rust
+trait Named {
+    fun name(self) -> str
+}
+
+trait Greeter: Named {
+    fun greet(self) -> str = "hi ${self.name()}"
+}
+
+class Person: Greeter {
+    n: str
+
+    fun name(self) -> str = self.n
+}
+
+fun show(x: Named) -> str = "named ${x.name()}"
+
+fun welcome[T: Greeter](x: T) -> str = x.greet() + ", " + x.name()
+
+fun main() {
+    let g: Greeter = Person("ann")
+    print(g.greet()) // hi ann
+    print(show(g)) // named ann
+    print(welcome(Person("bob")))
+}
+```
+
+`trait Shape: ToString` makes every shape printable, so a `dyn Shape` prints
+through its class.
+
 A trait used as a type holds a value of any class implementing it, and its
 methods are dispatched at run time. `dyn Shape` is the same type, spelled out:
 
