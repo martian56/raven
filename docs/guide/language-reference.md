@@ -635,6 +635,61 @@ fun main() {
 }
 ```
 
+A property looks like a field to callers but runs methods: `get name(self)`
+reads it and `set name(self, v: T)` writes it, so a field can become a
+property without changing any `obj.name` or `obj.name = v` site. Python's
+`@property` and `@name.setter` spellings work too.
+
+```rust
+class Temp {
+    _c: float = 0.0
+
+    get celsius(self) -> float = self._c
+
+    set celsius(self, v: float) {
+        self._c = if v < -273.15 { -273.15 } else { v }
+    }
+
+    @property
+    fun fahrenheit(self) -> float = self._c * 9.0 / 5.0 + 32.0
+}
+
+fun main() {
+    let t = Temp()
+    t.celsius = 100.0
+    print(t.celsius, t.fahrenheit) // 100.0 212.0
+}
+```
+
+Methods are values. `obj.method` without a call is a function bound to
+`obj`, and `Type.method` takes the object as its first argument (a static
+method keeps its own parameters). A field that holds a function is called
+with method syntax, `obj.field(args)`, when the class has no method of that
+name.
+
+```rust
+class Button {
+    label: str
+    on_click: fun(str) -> str
+
+    fun press(self) -> str = self.on_click(self.label)
+}
+
+class P {
+    x: int
+
+    fun get(self) -> int = self.x
+}
+
+fun main() {
+    print(Button("ok", s => "clicked ${s}").press())
+    let ps = [P(1), P(2)]
+    print(ps.map(P.get)) // [1, 2]
+    let f = ps[0].get
+    print(f()) // 1
+}
+```
+
 `x.copy()` returns a shallow copy of a class value: a new object whose
 fields are the same values. `Type(..x, field: v)` copies with some fields
 changed, like `dataclasses.replace`. Both build through the constructor, so
@@ -1295,7 +1350,10 @@ import "github.com/martian56/raven-http" as http
 - The core prelude (traits, `Option`/`Result`/`list`/`str` methods, `dict` and
   `set`) is always available.
 
-Names starting with `_` are private to their module by convention.
+A top-level name, field, or method that starts with one `_` is private to
+the module that declares it: importing it or reaching it from another module
+is an error. Every other name is public. `pub` is accepted but has no effect,
+and the compiler warns about it.
 
 ## FFI and C types
 

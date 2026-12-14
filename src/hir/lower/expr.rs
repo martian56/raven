@@ -775,6 +775,30 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                     Some(alt) => alt.to_string(),
                     None => name.clone(),
                 };
+                if let Some(crate::tycheck::Member::FieldCall(fty)) = cx
+                    .typed
+                    .types
+                    .members
+                    .get(&crate::resolve::UseKey::from_span(&span))
+                {
+                    let field = make_expr(
+                        HirExprKind::Field {
+                            receiver: Box::new(r),
+                            name,
+                        },
+                        fty.clone(),
+                        receiver.span.clone(),
+                    );
+                    return Ok(make_expr(
+                        HirExprKind::Call {
+                            callee: Box::new(field),
+                            args: lowered,
+                            type_args: Vec::new(),
+                        },
+                        ty,
+                        span,
+                    ));
+                }
                 HirExprKind::MethodCall {
                     receiver: Box::new(r),
                     name,
@@ -820,10 +844,56 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                     },
                 }
             } else {
-                let r = lower_expr(receiver, &Ty::Error, cx)?;
-                HirExprKind::Field {
-                    receiver: Box::new(r),
-                    name: name.clone(),
+                let member = cx
+                    .typed
+                    .types
+                    .members
+                    .get(&crate::resolve::UseKey::from_span(&span))
+                    .cloned();
+                match member {
+                    Some(crate::tycheck::Member::Get(getter)) => {
+                        let r = lower_expr(receiver, &Ty::Error, cx)?;
+                        HirExprKind::MethodCall {
+                            receiver: Box::new(r),
+                            name: getter,
+                            args: Vec::new(),
+                        }
+                    }
+                    Some(crate::tycheck::Member::Bound(method)) => {
+                        let r = lower_expr(receiver, &Ty::Error, cx)?;
+                        let rty = r.ty.clone();
+                        let tmp = cx.fresh("bound");
+                        let lambda = method_lambda(
+                            cx,
+                            &ty,
+                            &span,
+                            Some(ident_expr(&tmp, rty.clone(), span.clone())),
+                            None,
+                            &method,
+                        );
+                        HirExprKind::Block(HirBlock {
+                            stmts: vec![let_stmt(&tmp, rty, r, span.clone())],
+                            tail: Some(Box::new(lambda)),
+                            ty: ty.clone(),
+                            span: span.clone(),
+                        })
+                    }
+                    Some(crate::tycheck::Member::MethodRef {
+                        method,
+                        self_ty,
+                        has_self,
+                    }) => {
+                        let lambda =
+                            method_lambda(cx, &ty, &span, None, Some((self_ty, has_self)), &method);
+                        return Ok(lambda);
+                    }
+                    _ => {
+                        let r = lower_expr(receiver, &Ty::Error, cx)?;
+                        HirExprKind::Field {
+                            receiver: Box::new(r),
+                            name: name.clone(),
+                        }
+                    }
                 }
             }
         }
@@ -984,6 +1054,63 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
         });
     }
     Ok(inner)
+}
+
+/// A closure of function type `fn_ty` that calls `method`: on `bound`
+/// (`x.method` as a value), or on its first argument or as a static
+/// function of `owner` (`Type.method`).
+fn method_lambda(
+    cx: &LowerCtx<'_>,
+    fn_ty: &Ty,
+    span: &Span,
+    bound: Option<HirExpr>,
+    owner: Option<(Ty, bool)>,
+    method: &str,
+) -> HirExpr {
+    let Ty::Function { params, ret } = fn_ty else {
+        unreachable!("a method value has a function type");
+    };
+    let names: Vec<String> = params.iter().map(|_| cx.fresh("arg")).collect();
+    let mut args: Vec<HirExpr> = names
+        .iter()
+        .zip(params)
+        .map(|(n, t)| ident_expr(n, t.clone(), span.clone()))
+        .collect();
+    let kind = match (bound, owner) {
+        (Some(recv), _) => HirExprKind::MethodCall {
+            receiver: Box::new(recv),
+            name: method.to_string(),
+            args,
+        },
+        (None, Some((_, true))) => {
+            let recv = args.remove(0);
+            HirExprKind::MethodCall {
+                receiver: Box::new(recv),
+                name: method.to_string(),
+                args,
+            }
+        }
+        (None, Some((self_ty, false))) => HirExprKind::AssocCall {
+            self_ty,
+            name: method.to_string(),
+            args,
+        },
+        (None, None) => unreachable!("a method value has a receiver or an owner"),
+    };
+    let call = make_expr(kind, (**ret).clone(), span.clone());
+    make_expr(
+        HirExprKind::Lambda {
+            params: names
+                .into_iter()
+                .zip(params.iter().cloned())
+                .map(|(n, t)| (n, t, span.clone()))
+                .collect(),
+            ret: (**ret).clone(),
+            body: block_of_tail(call),
+        },
+        fn_ty.clone(),
+        span.clone(),
+    )
 }
 
 /// Lower a set literal `{e1, e2, ...}` to a block that builds the set

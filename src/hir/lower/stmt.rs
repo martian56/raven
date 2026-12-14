@@ -113,6 +113,42 @@ pub(crate) fn lower_stmt(stmt: &Stmt, cx: &LowerCtx<'_>) -> Result<Vec<HirStmt>,
                 span: stmt.span.clone(),
             }])
         }
+        StmtKind::Assign { target, value, .. }
+            if matches!(
+                cx.typed
+                    .types
+                    .members
+                    .get(&crate::resolve::UseKey::from_span(&stmt.span)),
+                Some(crate::tycheck::Member::Set(_))
+            ) =>
+        {
+            let Some(crate::tycheck::Member::Set(setter)) = cx
+                .typed
+                .types
+                .members
+                .get(&crate::resolve::UseKey::from_span(&stmt.span))
+            else {
+                unreachable!("matched above");
+            };
+            let crate::ast::ExprKind::Field { receiver, .. } = &target.kind else {
+                unreachable!("a property set targets a field");
+            };
+            let r = lower_expr(receiver, &Ty::Error, cx)?;
+            let v = lower_expr(value, &Ty::Error, cx)?;
+            let call = HirExpr {
+                kind: HirExprKind::MethodCall {
+                    receiver: Box::new(r),
+                    name: setter.clone(),
+                    args: vec![v],
+                },
+                ty: Ty::Unit,
+                span: stmt.span.clone(),
+            };
+            Ok(vec![HirStmt {
+                kind: HirStmtKind::Expr(call),
+                span: stmt.span.clone(),
+            }])
+        }
         StmtKind::Assign { target, op, value } => match op {
             AssignOp::Assign => {
                 let tgt = lower_assign_target(target, cx)?;

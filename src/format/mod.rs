@@ -548,7 +548,20 @@ impl Printer<'_> {
         };
         // The single-line signature, and the marker that would follow it on the
         // same line (a body brace or `=`), to size the wrap decision.
-        let open = format!("{}fun {}{}(", prefix, f.name, render_generics(&f.generics));
+        let (keyword, shown) = match (
+            f.name.strip_prefix("__getter_"),
+            f.name.strip_prefix("__setter_"),
+        ) {
+            (Some(n), _) => ("get", n),
+            (_, Some(n)) => ("set", n),
+            _ => ("fun", f.name.as_str()),
+        };
+        let open = format!(
+            "{}{keyword} {}{}(",
+            prefix,
+            shown,
+            render_generics(&f.generics)
+        );
         let params_text: Vec<String> = f.params.iter().map(|p| self.param_text(p)).collect();
         let single = format!("{}{}){}", open, params_text.join(", "), ret_suffix);
         let body_marker = match &f.body {
