@@ -344,6 +344,15 @@ impl Parser {
         let start = self.advance().span; // trait
         let (name, _) = self.expect_ident("trait name")?;
         let generics = self.parse_generic_params_opt()?;
+        let mut supertraits = Vec::new();
+        if self.eat(&TokenKind::Colon) {
+            loop {
+                supertraits.push(self.parse_type_path()?);
+                if !self.eat(&TokenKind::Plus) && !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
         self.expect(&TokenKind::LBrace, "`{`")?;
         self.skip_separators();
         let mut members = Vec::new();
@@ -362,6 +371,7 @@ impl Parser {
             kind: DeclKind::Trait(Trait {
                 name,
                 generics,
+                supertraits,
                 members,
                 span: span.clone(),
             }),

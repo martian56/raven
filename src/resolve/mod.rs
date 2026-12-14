@@ -13,6 +13,7 @@ pub mod items;
 pub mod scope;
 pub mod stdlib;
 pub(crate) mod sugar;
+pub(crate) mod supertraits;
 pub mod walk;
 
 #[cfg(test)]

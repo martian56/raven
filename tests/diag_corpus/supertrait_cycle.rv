@@ -1,0 +1,9 @@
+trait A: B {
+    fun a(self) -> int
+}
+
+trait B: A {
+    fun b(self) -> int
+}
+
+fun main() {}

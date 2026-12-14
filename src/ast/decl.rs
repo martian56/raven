@@ -145,6 +145,10 @@ pub struct StructField {
 pub struct Trait {
     pub name: String,
     pub generics: Vec<GenericParam>,
+    /// `trait B: A1 + A2`: traits every implementer of this one also
+    /// implements. Their members are folded into this trait's member list
+    /// before type checking.
+    pub supertraits: Vec<TypePath>,
     pub members: Vec<Function>,
     pub span: Span,
 }

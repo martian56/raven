@@ -1,0 +1,5 @@
+error: trait `A` extends itself through its supertraits
+  ┌─ supertrait_cycle.rv:1:1
+  │
+1 │ trait A: B {
+  │ ^^^^^^^^^^^^

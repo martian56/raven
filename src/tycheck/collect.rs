@@ -109,6 +109,11 @@ pub fn collect_declarations(
                         generics,
                         methods: HashMap::new(),
                         method_order: Vec::new(),
+                        supers: t
+                            .supertraits
+                            .iter()
+                            .filter_map(|p| p.segments.last().map(|s| s.name.clone()))
+                            .collect(),
                         span: t.span.clone(),
                     },
                 );

@@ -692,6 +692,18 @@ impl<'a, 'b> Checker<'a, 'b> {
                 );
                 return Ok(());
             }
+            // A `dyn Greeter` passes as a `dyn Named` when `Named` is a
+            // supertrait whose methods open the vtable.
+            if let Ty::Dyn { name: sub, .. } = &concrete {
+                let find = |n: &str| self.env.traits.values().find(|t| t.name == n);
+                if let (Some(want), Some(have)) = (find(name), find(sub)) {
+                    if have.supers.iter().any(|s| s == name)
+                        && have.method_order.starts_with(&want.method_order)
+                    {
+                        return Ok(());
+                    }
+                }
+            }
             // A `dyn Trait` target with a concrete actual that does not
             // implement the trait: fall through to the mismatch report.
         }
@@ -3375,6 +3387,28 @@ impl<'a, 'b> Checker<'a, 'b> {
             let (idx, sig, subst, _) = trait_matches.into_iter().next().unwrap();
             self.env.demand_impl(idx);
             return self.apply_method_call(&sig, &subst, args, name, span, &explicit);
+        }
+        // The impls of a trait and of its supertraits share the method;
+        // take the supertrait's.
+        if inherent_matches.is_empty() && trait_matches.len() > 1 {
+            let supers_of = |n: &str| {
+                self.env
+                    .traits
+                    .values()
+                    .find(|t| t.name == n)
+                    .map(|t| t.supers.clone())
+                    .unwrap_or_default()
+            };
+            let root = trait_matches.iter().position(|(_, _, _, t)| {
+                trait_matches
+                    .iter()
+                    .all(|(_, _, _, o)| o == t || supers_of(o).contains(t))
+            });
+            if let Some(r) = root {
+                let (idx, sig, subst, _) = trait_matches.swap_remove(r);
+                self.env.demand_impl(idx);
+                return self.apply_method_call(&sig, &subst, args, name, span, &explicit);
+            }
         }
         // Otherwise ambiguous.
         let mut names: Vec<String> = inherent_matches
