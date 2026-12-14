@@ -25,6 +25,7 @@ type that implements it, including your own.
 | `Ord` | `compare(self, other: Self) -> int`, plus `lt`, `le`, `gt`, `ge` | Total ordering. Negative when `self` sorts first, zero when equal, positive otherwise. |
 | `Hash` | `hash(self) -> int` | Stable hash for hash maps and sets. A `Hash` type should also be `Eq` so equal values hash equally. |
 | `Iterator[T]` | `next(self) -> Option[T]` | A sequence producing values one at a time. The element type `T` is a parameter on the trait. |
+| `Resource` | `enter(self)`, `exit(self, failed: bool)` | What a `with` block calls on entry and on every way out. `enter` defaults to doing nothing. |
 
 `Self` in a signature means the implementing type, so `Eq for int` reads as
 `equals(self, other: int) -> bool`.
@@ -162,7 +163,8 @@ A sequence that yields values one at a time. `next` returns `Some(value)`
 while elements remain and `None` when the sequence is exhausted. The element
 type `T` is a generic parameter on the trait (Raven has no associated types
 yet). The lazy adapter pipeline that builds on this lives in
-[std.iter](iter.md).
+[std.iter](iter.md). A function with `yield` returns an `Iterator[T]` too;
+see [generators](../language-reference.md#generators).
 
 ## Using traits as generic bounds
 

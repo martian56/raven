@@ -319,6 +319,23 @@ fun main() {
 }
 ```
 
+A `Mutex` is also a `Resource`, so `with m { ... }` holds the lock for the
+block and releases it on every way out of the block (but not on a panic).
+`Semaphore` works the same way with a permit.
+
+```rust
+from std.sync import Mutex
+
+fun main() {
+    let m = Mutex.new()
+    var hits = 0
+    with m {
+        hits += 1
+    }
+    print(hits) // 1
+}
+```
+
 ## Wait group
 
 A wait group counts outstanding work and lets one goroutine block until it

@@ -1822,6 +1822,9 @@ fn rewrite_stmt(stmt: &mut Stmt, rename: &HashMap<String, String>) {
         | StmtKind::ChainAssign { .. }
         | StmtKind::Fun(_)
         | StmtKind::Yield(_)
+        | StmtKind::With { .. }
+        | StmtKind::Try { .. }
+        | StmtKind::Raise(_)
         | StmtKind::Pass => {
             unreachable!("surface syntax is desugared after parsing")
         }

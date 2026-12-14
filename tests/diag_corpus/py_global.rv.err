@@ -4,4 +4,4 @@ error: cannot find `global` in scope
 4 │     global counter
   │     ^^^^^^
   │
-  help: not needed in Raven: a function can assign a module-level `var` directly
+  help: not needed in Raven: a function can assign a module-level `var` directly, and a lambda can assign the `var`s it uses

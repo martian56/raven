@@ -586,6 +586,8 @@ impl<'a> Walk<'a> {
                 let id = self.bind(&f.name, Kind::Fun);
                 self.nested_fun(f, id);
             }
+            // Lowered before this pass runs.
+            StmtKind::With { .. } | StmtKind::Try { .. } | StmtKind::Raise(_) => {}
             StmtKind::Return(None)
             | StmtKind::Break(None)
             | StmtKind::Continue

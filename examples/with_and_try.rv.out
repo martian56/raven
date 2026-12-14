@@ -1,0 +1,18 @@
+Ok(0) Err(parse: bad number: x) Ok(100)
+["begin a", "got 5", "note done", "commit a", "begin a", "note done", "rollback a", "begin a", "note done", "commit a"]
+["begin t0", "body 0", "commit t0", "begin t1", "commit t1", "begin t2", "body 2", "commit t2", "begin t3", "commit t3"]
+ok 5 (done)
+parse failed: bad number: zz (done)
+math: divide by zero (done)
+parse: bad number: q
+negative
+none
+Ok(8) Err(parse: bad number: bad)
+1
+1 ["body", "cleanup"]
+[1, 0, 0, -1, 0, 2, 0, 0]
+3 inner bad number: b outer bad number: a
+first 7 empty: none
+finally ran
+finally ran
+Ok(5) Err(parse: bad number: q)

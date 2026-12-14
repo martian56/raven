@@ -7,7 +7,7 @@
 
 use crate::span::Span;
 
-use super::expr::Expr;
+use super::expr::{Block, Expr};
 use super::ty::Type;
 
 /// A statement with its source span.
@@ -57,6 +57,16 @@ pub enum StmtKind {
     Fun(Box<super::decl::Function>),
     /// `yield value` in a generator function; desugared after parsing.
     Yield(Expr),
+    /// `with a as x, b { ... }`; desugared after parsing.
+    With { items: Vec<WithItem>, body: Block },
+    /// `try { ... } except e { ... } finally { ... }`; desugared after parsing.
+    Try {
+        body: Block,
+        handlers: Vec<ExceptArm>,
+        finally: Option<Block>,
+    },
+    /// `raise error`; desugared after parsing.
+    Raise(Expr),
     /// `let (a, b) = e`; desugared after parsing.
     LetTuple {
         pattern: super::pattern::Pattern,
@@ -86,6 +96,24 @@ pub enum StmtKind {
 
 /// `target[index] = value` on a class, as the call `target.set_index(index,
 /// value)`. A compound `op=` passes `target[index] op value`.
+/// One manager of a `with` statement: `expr` or `expr as name`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WithItem {
+    pub value: Expr,
+    pub name: Option<String>,
+}
+
+/// One `except` clause. `kind` is set for `except "io" as e`, which catches
+/// an `Error` whose kind is `"io"`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExceptArm {
+    pub kind: Option<String>,
+    pub pattern: super::pattern::Pattern,
+    pub guard: Option<Expr>,
+    pub body: Block,
+    pub span: Span,
+}
+
 pub fn set_index_call(
     target: &Expr,
     op: AssignOp,

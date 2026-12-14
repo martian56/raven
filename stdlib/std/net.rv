@@ -184,3 +184,16 @@ fun _split_lines(s: str) -> list[str] {
     }
     return s.split("\n")
 }
+
+// `with` closes the socket when the block ends.
+impl Resource for TcpStream {
+    fun exit(self, failed: bool) {
+        raven_net_close(self.id)
+    }
+}
+
+impl Resource for TcpListener {
+    fun exit(self, failed: bool) {
+        raven_net_close(self.id)
+    }
+}

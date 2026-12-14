@@ -40,6 +40,8 @@ has the full rules.
 | `from .models import User` | `from "./models" import User` | Local files are quoted paths. |
 | `pip install`, `venv` | `rvpm add`, `rv.toml` | Dependencies are git tags; see [rvpm](rvpm.md). |
 | `pytest` | `rvpm test` | `test_*` functions in `*_test.rv` files. |
+| `try:` / `except E as e:` / `finally:` / `raise` | `try { } except e { } finally { }`, `raise e` | Sugar over `Result` and `?`; see Errors below. |
+| `with open(p) as f:` | `with open(p)? as f { }` | The class implements `Resource`. |
 | `threading`, `asyncio` | `spawn`, channels | Goroutines run in parallel on every core. |
 
 ## Types
@@ -128,6 +130,26 @@ fun main() {
     }
 }
 ```
+
+`try`/`except`/`finally` work too, as local sugar over the same `Result`s: a
+failing `?` or a `raise` inside `try` jumps to the matching `except`, and
+`except "io" as e` matches an error's kind. Nothing unwinds, so they cost no
+more than `?`.
+
+```rust
+fun port_or_default(text: str) -> int {
+    var port = 80
+    try {
+        port = text.parse_int().ok_or(error("not a number"))?
+    } except e {
+        print("using 80: " + e.message)
+    }
+    return port
+}
+```
+
+`with` works on any class that implements `Resource` (`enter` and
+`exit(failed)`), and on `Mutex`, `File` and sockets from the standard library.
 
 Bugs that Python reports as `IndexError`, `KeyError` or `ZeroDivisionError`
 are panics in Raven: the program stops and prints the message with the line

@@ -43,10 +43,44 @@ impl Parser {
                 })
             }
             TokenKind::Identifier(w)
-                if w == "try"
-                    && matches!(self.peek_kind_at(1), TokenKind::LBrace | TokenKind::Colon) =>
+                if w == "try" && matches!(self.peek_kind_at(1), TokenKind::Colon) =>
             {
-                Err(self.try_block_error())
+                Err(self.colon_block("try { ... }"))
+            }
+            TokenKind::Identifier(w)
+                if w == "try" && matches!(self.peek_kind_at(1), TokenKind::LBrace) =>
+            {
+                self.parse_try()
+            }
+            TokenKind::Identifier(w)
+                if w == "with"
+                    && !matches!(
+                        self.peek_kind_at(1),
+                        TokenKind::Eq | TokenKind::Dot | TokenKind::Colon | TokenKind::LParen
+                    ) =>
+            {
+                self.parse_with()
+            }
+            TokenKind::Identifier(w)
+                if w == "raise"
+                    && !matches!(
+                        self.peek_kind_at(1),
+                        TokenKind::Eq
+                            | TokenKind::Dot
+                            | TokenKind::Colon
+                            | TokenKind::Newline
+                            | TokenKind::Semi
+                            | TokenKind::RBrace
+                            | TokenKind::Eof
+                    ) =>
+            {
+                self.advance();
+                super::note(|s| s.scoped = true);
+                let value = self.parse_expr()?;
+                Ok(Stmt {
+                    span: merge_spans(&start_span, &value.span),
+                    kind: StmtKind::Raise(value),
+                })
             }
             TokenKind::Identifier(w)
                 if w == "yield"
@@ -398,8 +432,117 @@ impl Parser {
 
     /// `try { } except { }`. Recovery skips the `try` block; an `except`
     /// clause after it parses as a name and a block, so it adds no error.
-    fn try_block_error(&self) -> RavenError {
-        self.custom("Raven has no exceptions: return a `Result` and handle it with `?` or `match`")
+    /// `with a as x, b { ... }`
+    fn parse_with(&mut self) -> ParseResult<Stmt> {
+        let start = self.advance().span;
+        super::note(|s| s.scoped = true);
+        let mut items = Vec::new();
+        loop {
+            self.no_cast = true;
+            let value = self.parse_expr_no_struct();
+            self.no_cast = false;
+            let value = value?;
+            let name = if self.eat(&TokenKind::As) {
+                Some(self.expect_ident("a name after `as`")?.0)
+            } else {
+                None
+            };
+            items.push(crate::ast::WithItem { value, name });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+            self.skip_newlines();
+        }
+        if matches!(self.peek_kind(), TokenKind::Colon) {
+            return Err(self.colon_block("with x as y { ... }"));
+        }
+        let body = self.parse_block()?;
+        Ok(Stmt {
+            span: merge_spans(&start, &body.span),
+            kind: StmtKind::With { items, body },
+        })
+    }
+
+    /// `try { ... } except e { ... } finally { ... }`
+    fn parse_try(&mut self) -> ParseResult<Stmt> {
+        let start = self.advance().span;
+        super::note(|s| s.scoped = true);
+        let body = self.parse_block()?;
+        let mut end = body.span.clone();
+        let mut handlers = Vec::new();
+        let mut finally = None;
+        loop {
+            let save = self.pos;
+            self.skip_newlines();
+            if self.peek_word("except") {
+                let at = self.advance().span;
+                let mut kind = None;
+                let (pattern, guard) = if let TokenKind::StringLit(k) = self.peek_kind().clone() {
+                    let lit = self.advance().span;
+                    kind = Some(k);
+                    let name = if self.eat(&TokenKind::As) {
+                        self.expect_ident("a name after `as`")?.0
+                    } else {
+                        format!("__except${}", crate::span::next_copy_id())
+                    };
+                    let pattern = Pattern {
+                        kind: PatternKind::Ident(name),
+                        span: lit,
+                    };
+                    (pattern, None)
+                } else if matches!(self.peek_kind(), TokenKind::LBrace) {
+                    let pattern = Pattern {
+                        kind: PatternKind::Wildcard,
+                        span: at.clone(),
+                    };
+                    (pattern, None)
+                } else {
+                    self.in_case_pattern = true;
+                    let pattern = self.parse_pattern();
+                    self.in_case_pattern = false;
+                    let pattern = pattern?;
+                    let guard = if self.eat(&TokenKind::If) {
+                        Some(self.parse_expr_no_struct()?)
+                    } else {
+                        None
+                    };
+                    (pattern, guard)
+                };
+                let block = self.parse_block()?;
+                end = block.span.clone();
+                handlers.push(crate::ast::ExceptArm {
+                    kind,
+                    pattern,
+                    guard,
+                    span: merge_spans(&at, &block.span),
+                    body: block,
+                });
+                continue;
+            }
+            if self.peek_word("finally") {
+                self.advance();
+                let block = self.parse_block()?;
+                end = block.span.clone();
+                finally = Some(block);
+            } else {
+                self.pos = save;
+            }
+            break;
+        }
+        if handlers.is_empty() && finally.is_none() {
+            return Err(RavenError::parse(
+                ParseError::Custom("`try` needs an `except` or `finally` block".into()),
+                start,
+            ));
+        }
+        Ok(Stmt {
+            span: merge_spans(&start, &end),
+            kind: StmtKind::Try {
+                body,
+                handlers,
+                finally,
+            },
+        })
     }
 
     fn parse_expr_or_assign_stmt(&mut self) -> ParseResult<Stmt> {

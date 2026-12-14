@@ -707,7 +707,87 @@ A failed `assert x == 5` prints `raven panic: assertion failed: x == 5`.
 
 `defer expr` runs `expr` when the function returns, in reverse order of
 registration. A `defer` inside a nested block still runs at the function's
-return. Defers do not run on `panic`.
+return, so a `defer` in a loop holds every iteration's cleanup until then; use
+`with` for cleanup at the end of a block. Defers do not run on `panic`.
+
+## with
+
+`with value as name { ... }` calls `value.enter()`, runs the block, and then
+calls `value.exit(failed)`. The exit runs however the block ends: at its end,
+or through `return`, `break`, `continue`, or a `?` or `raise` that fails out
+of it, and `failed` is `true` only in the last case. Several managers can be
+listed, `with a as x, b { ... }`; they enter left to right and exit in reverse.
+`as name` is optional.
+
+A manager is any value whose class implements the prelude trait `Resource`:
+
+```rust
+class Transaction: Resource {
+    name: str
+
+    fun enter(self) {
+        print("begin " + self.name)
+    }
+
+    fun exit(self, failed: bool) {
+        print(("rollback " if failed else "commit ") + self.name)
+    }
+}
+
+fun main() {
+    with Transaction("t1") as tx {
+        print("working in " + tx.name)
+    }
+}
+```
+
+`enter` has an empty default. `std.sync`'s `Mutex` and `Semaphore` hold the
+lock or a permit for the block (`with m { ... }`), and `std.fs`'s `File` and
+`std.net`'s sockets close when the block ends. The calls are placed in the
+function at compile time; nothing runs when no exit is taken. Like `defer`,
+`with` does not run its exit on `panic`.
+
+## try, except, finally
+
+Errors are `Result` values, and `try` handles them where they happen. Inside a
+`try` block, a `?` that fails (on an `Err`, or on `None`) and a `raise error`
+jump to the first `except` clause that matches the error, instead of returning
+from the function. Each clause is a pattern with an optional guard, like a
+`case` arm; `except "io" as e` catches an `Error` whose kind is `"io"`, and
+`except e` catches the rest. An error no clause matches leaves the function as
+`?` would. Every `?` and `raise` in one `try` must have the same error type
+(`None` counts as an `Error` with kind `"none"`).
+
+`finally { ... }` runs after the `try` and its handler, and before any
+`return`, `break`, or `continue` that leaves them. Outside a `try`, `raise e`
+is `return Err(e)`.
+
+```rust
+fun parse_port(text: str) -> Result[int, Error] {
+    let n = text.parse_int().ok_or(error_kind("parse", "not a number: ${text}"))?
+    if n < 1 or n > 65535 {
+        raise error_kind("range", "port out of range: ${n}")
+    }
+    return Ok(n)
+}
+
+fun describe(text: str) -> str {
+    var out = ""
+    try {
+        out = "port ${parse_port(text)?}"
+    } except "parse" as e {
+        out = "bad input: " + e.message
+    } except e {
+        out = "rejected: " + e.message
+    } finally {
+        out += "."
+    }
+    return out
+}
+```
+
+All of this is control flow inside one function: there is no unwinding, and
+the success path costs the same branch a plain `?` does.
 
 ## Classes
 
