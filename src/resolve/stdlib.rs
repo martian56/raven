@@ -639,8 +639,10 @@ pub fn expand_with_stdlib_ctx(
     }
 
     let t_sugar = std::time::Instant::now();
+    super::classbody::expand(&mut combined_items);
     super::supertraits::fold(&mut combined_items)?;
     super::sugar::expand(&mut combined_items)?;
+    super::classbody::wrap_init(&mut combined_items);
     super::supertraits::sync_impls(&mut combined_items)?;
     inject_default_methods(&mut combined_items);
     super::inherit::dispatch(&mut combined_items, &hierarchy)?;

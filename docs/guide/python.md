@@ -98,7 +98,8 @@ for `x[i]`, `equals` for `==`, `lt` for `<`. Shared behavior across types
 goes through traits (`trait Shape { fun area(self) -> float }`) or a base
 class: `class Dog: Animal { ... }` inherits `Animal`'s fields and methods,
 and an override calls the base version with `super().name(...)`. There is
-no `__init__` to chain, since `Dog("rex", "lab")` sets the base fields too.
+no `__init__` to chain, since `Dog("rex", "lab")` sets the base fields too;
+setup code that `__post_init__` would hold goes in `fun init(self)`.
 
 ## Errors: Result instead of exceptions
 

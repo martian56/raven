@@ -1,0 +1,62 @@
+// Class bodies: constants, the init hook, Self(...), enum methods, copy().
+
+class Circle {
+    MAX_R = 100.0
+    let UNIT: float = 1.0
+
+    r: float
+    area: float = 0.0
+
+    fun init(self) {
+        if self.r > MAX_R {
+            self.r = Self.MAX_R
+        }
+        self.area = 3.0 * self.r * self.r
+    }
+
+    fun unit() -> Self = Self(Circle.UNIT)
+
+    fun twice(self) -> Circle = Self(self.r * 2.0)
+}
+
+enum Color {
+    Red,
+    Green,
+
+    fun hex(self) -> str {
+        match self {
+            case Red {
+                return "#f00"
+            }
+            case Green {
+                return "#0f0"
+            }
+        }
+    }
+}
+
+class Item {
+    name: str
+    tags: list[str] = []
+}
+
+class Base {
+    n: int
+
+    fun make(self) -> Self = Base(self.n + 1)
+}
+class Sub: Base {}
+
+fun main() {
+    let c = Circle(2.0)
+    print(c.area, Circle.MAX_R, Circle(500.0).r)
+    print(Circle.unit().area, c.twice().area)
+    print(Color.Red.hex(), Color.Green.hex())
+    let a = Item("a")
+    let b = a.copy()
+    b.name = "b"
+    print(a.name, b.name, a.tags is b.tags)
+    let c2 = Circle(..c, r: 3.0)
+    print(c2.area)
+    print(Sub(1).make().n)
+}

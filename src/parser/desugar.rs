@@ -32,10 +32,13 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
                 }
             }
         }
-        let extra = split_class(&mut decl);
+        let mut extra = class_consts(&mut decl);
+        extra.extend(enum_methods(&mut decl));
+        extra.extend(split_class(&mut decl));
         items.push(decl);
         items.extend(extra);
     }
+    qualify_class_consts(&mut items);
     for decl in &mut items {
         visit::walk_decl(decl, &mut lower_spawn_expr, &mut lower_spawn_calls);
     }
@@ -159,6 +162,164 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     }
     file.items = items;
     Ok(())
+}
+
+/// Class constants become module globals named `Class.NAME`. Inside the
+/// class's methods a bare `NAME` and `Self.NAME` name them, and `Self(...)`
+/// and `Self.f(...)` name the class.
+fn class_consts(decl: &mut Decl) -> Vec<Decl> {
+    let DeclKind::Struct(s) = &mut decl.kind else {
+        return Vec::new();
+    };
+    let class = s.name.clone();
+    let consts = std::mem::take(&mut s.consts);
+    let names: Vec<String> = consts.iter().map(|c| c.name.clone()).collect();
+    for f in &mut s.methods {
+        let locals = crate::resolve::sugar::local_names(f);
+        visit::exprs_in_fn(f, &mut |e: &mut Expr| {
+            let span = e.span.clone();
+            match &mut e.kind {
+                ExprKind::Ident { name, .. } if names.contains(name) && !locals.contains(name) => {
+                    *name = format!("{class}.{name}");
+                }
+                ExprKind::Field { receiver, name }
+                    if matches!(receiver.kind, ExprKind::SelfUpper) && names.contains(name) =>
+                {
+                    e.kind = ExprKind::Ident {
+                        name: format!("{class}.{name}"),
+                        generics: Vec::new(),
+                    };
+                    e.span = span;
+                }
+                ExprKind::Call { callee, .. } if matches!(callee.kind, ExprKind::SelfUpper) => {
+                    callee.kind = ExprKind::Ident {
+                        name: class.clone(),
+                        generics: Vec::new(),
+                    };
+                }
+                ExprKind::MethodCall { receiver, .. }
+                    if matches!(receiver.kind, ExprKind::SelfUpper) =>
+                {
+                    receiver.kind = ExprKind::Ident {
+                        name: class.clone(),
+                        generics: Vec::new(),
+                    };
+                }
+                _ => {}
+            }
+        });
+    }
+    consts
+        .into_iter()
+        .map(|c| {
+            let name = format!("{class}.{}", c.name);
+            let kind = if super::decl::is_constant_expr(&c.value) {
+                DeclKind::Const(crate::ast::Const {
+                    name,
+                    ty: c.ty,
+                    value: c.value,
+                    span: c.span.clone(),
+                })
+            } else {
+                DeclKind::Let(crate::ast::LetDecl {
+                    name,
+                    ty: c.ty,
+                    init: Some(c.value),
+                    mutable: false,
+                    span: c.span.clone(),
+                })
+            };
+            Decl { kind, span: c.span }
+        })
+        .collect()
+}
+
+/// `Class.NAME` where `Class` is declared in this file and has a constant
+/// `NAME` names the module global.
+fn qualify_class_consts(items: &mut [Decl]) {
+    let globals: std::collections::HashSet<String> = items
+        .iter()
+        .filter_map(|d| match &d.kind {
+            DeclKind::Const(c) if c.name.contains('.') => Some(c.name.clone()),
+            DeclKind::Let(l) if l.name.contains('.') => Some(l.name.clone()),
+            _ => None,
+        })
+        .collect();
+    if globals.is_empty() {
+        return;
+    }
+    for d in items.iter_mut() {
+        visit::exprs_in_decl(d, &mut |e: &mut Expr| {
+            if let ExprKind::Field { receiver, name } = &e.kind {
+                if let ExprKind::Ident { name: owner, .. } = &receiver.kind {
+                    let full = format!("{owner}.{name}");
+                    if globals.contains(&full) {
+                        e.kind = ExprKind::Ident {
+                            name: full,
+                            generics: Vec::new(),
+                        };
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Methods written in an `enum` body move to an inherent impl.
+fn enum_methods(decl: &mut Decl) -> Vec<Decl> {
+    let DeclKind::Enum(e) = &mut decl.kind else {
+        return Vec::new();
+    };
+    if e.methods.is_empty() {
+        return Vec::new();
+    }
+    let id = crate::span::next_copy_id();
+    let sp = decl.span.in_copy(id);
+    let path = TypePath {
+        segments: vec![TypePathSegment {
+            name: e.name.clone(),
+            generics: e
+                .generics
+                .iter()
+                .map(|g| Type {
+                    kind: TypeKind::Path(TypePath {
+                        segments: vec![TypePathSegment {
+                            name: g.name.clone(),
+                            generics: Vec::new(),
+                            span: g.span.in_copy(id),
+                        }],
+                        span: g.span.in_copy(id),
+                    }),
+                    span: g.span.in_copy(id),
+                })
+                .collect(),
+            span: sp.clone(),
+        }],
+        span: sp.clone(),
+    };
+    let generics = e
+        .generics
+        .iter()
+        .map(|g| {
+            let mut g = g.clone();
+            g.span = g.span.in_copy(id);
+            for b in &mut g.bounds {
+                shift_path(b, id);
+            }
+            g
+        })
+        .collect();
+    vec![Decl {
+        kind: DeclKind::Impl(Impl {
+            generics,
+            trait_or_type: path,
+            for_type: None,
+            items: std::mem::take(&mut e.methods),
+            from_class: false,
+            span: sp.clone(),
+        }),
+        span: sp,
+    }]
 }
 
 /// A `class` (or a `struct` with methods) becomes the struct, one inherent

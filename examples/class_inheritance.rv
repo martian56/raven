@@ -27,7 +27,6 @@ class Dog: Animal {
 }
 
 class Puppy: Dog {
-
     fun speak(self) -> str = "yip"
 
     // `shout` is a default of the `Named` trait; super() reaches it too.
@@ -35,7 +34,6 @@ class Puppy: Dog {
 }
 
 class Bird: Animal {
-
     fun speak(self) -> str = "tweet"
 
     fun label(self) -> str = "bird " + super().label()
@@ -50,7 +48,6 @@ class Counter {
 }
 
 class Twice: Counter {
-
     fun bump(self) {
         super().bump()
         super().bump()

@@ -58,8 +58,8 @@ fn own_name(method: &str) -> String {
 
 /// Struct and trait names, and each file's selector imports, to tell a
 /// class after `:` from a trait.
-struct Names {
-    structs: HashMap<String, usize>,
+pub(crate) struct Names {
+    pub(crate) structs: HashMap<String, usize>,
     traits: HashSet<String>,
     trait_decls: HashMap<String, usize>,
     imports: HashMap<FileKey, HashMap<String, String>>,
@@ -83,7 +83,7 @@ fn local_key(file: &std::path::Path, path: &str) -> Option<String> {
 }
 
 impl Names {
-    fn build(items: &[Decl]) -> Names {
+    pub(crate) fn build(items: &[Decl]) -> Names {
         let mut n = Names {
             structs: HashMap::new(),
             traits: HashSet::new(),
@@ -139,7 +139,7 @@ impl Names {
 
     /// The class `path` names from `file`, or `None` for a trait or an
     /// unknown name.
-    fn class(&self, path: &TypePath, file: &FileKey) -> Option<String> {
+    pub(crate) fn class(&self, path: &TypePath, file: &FileKey) -> Option<String> {
         let full = path
             .segments
             .iter()
@@ -290,6 +290,29 @@ fn render(t: &Type, self_name: &str) -> String {
             format!("fun({}) -> {}", ps.join(", "), render(ret, self_name))
         }
     }
+}
+
+/// A copy of the base class method `f` for a subclass's inherent impl.
+/// `Self` in its types still means the base class, as where it was written;
+/// the receiver is the subclass.
+fn copy_from(base: &str, f: &Function) -> Function {
+    let sp = f.span.clone();
+    let subst = HashMap::from([(
+        "Self".to_string(),
+        Type {
+            kind: TypeKind::Path(class_path(base, &sp)),
+            span: sp,
+        },
+    )]);
+    let mut g = f.clone();
+    Respan::new(crate::span::next_copy_id(), &subst).function(&mut g);
+    if let Some(p) = g.params.first_mut().filter(|p| p.name == "self") {
+        if let Some(orig) = f.params.first() {
+            p.ty = orig.ty.clone();
+            Respan::new(crate::span::next_copy_id(), &HashMap::new()).ty(&mut p.ty);
+        }
+    }
+    g
 }
 
 fn copy_fn(f: &Function) -> Function {
@@ -538,12 +561,12 @@ fn inherit_one(
                     && !f.name.starts_with("__")
                     && !matches!(f.body, FunctionBody::None)
                 {
-                    let mut g = copy_fn(&f);
+                    let mut g = copy_from(base, &f);
                     g.name = super_name(base_depth, &f.name);
                     add_inherent.push(g);
                 }
             } else {
-                add_inherent.push(copy_fn(&f));
+                add_inherent.push(copy_from(base, &f));
             }
         }
     }
@@ -590,7 +613,7 @@ fn inherit_one(
             };
             if (in_trait || moved.is_some()) && has_self(f) && !matches!(f.body, FunctionBody::None)
             {
-                let mut g = copy_fn(f);
+                let mut g = copy_from(base, f);
                 g.name = super_name(base_depth, &f.name);
                 add_inherent.push(g);
             }
@@ -611,7 +634,7 @@ fn inherit_one(
             continue;
         }
         if let Some((i, p, _)) = find_method(items, ix, base, &m) {
-            let mut g = copy_fn(&impl_of(&items[i]).items[p]);
+            let mut g = copy_from(base, &impl_of(&items[i]).items[p]);
             g.name = sup;
             extra.push(g);
         }

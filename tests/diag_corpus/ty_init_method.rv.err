@@ -4,4 +4,4 @@ error: `__init__` is not a constructor in Raven: `P(...)` sets the fields direct
 4 │     fun __init__(self, x: int) {
   │     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   │
-  help: give the fields defaults, or write a function that builds the object
+  help: give the fields defaults, and put setup code in `fun init(self)`, which runs after the fields are set

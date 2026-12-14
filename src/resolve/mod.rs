@@ -6,6 +6,7 @@
 //! original AST with a [`ResolutionMap`] and the resolved import list.
 
 pub mod bindings;
+pub(crate) mod classbody;
 pub mod derive;
 pub mod imports;
 pub(crate) mod inherit;
