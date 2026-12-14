@@ -947,13 +947,36 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
             args: c.args.clone(),
         };
         let coerce_span = inner.span.clone();
-        let has = |t: &str| crate::tycheck::expr::implements_trait_in(cx.env, &c.concrete_ty, t, 0);
+        let flags = |ty: &Ty| {
+            let has = |t: &str| crate::tycheck::expr::implements_trait_in(cx.env, ty, t, 0);
+            [has("ToString"), has("Eq"), has("Hash")]
+        };
+        let mut subclasses = Vec::new();
+        if let Ty::Struct { id, args, .. } = c.concrete_ty.strip_self() {
+            if args.is_empty() {
+                for d in cx.env.class_and_subclasses(*id) {
+                    if d == *id {
+                        continue;
+                    }
+                    let dt = Ty::Struct {
+                        id: d,
+                        name: cx.env.structs[&d].name.clone(),
+                        args: Vec::new(),
+                    };
+                    if crate::tycheck::expr::implements_trait_in(cx.env, &dt, &c.trait_name, 0) {
+                        let f = flags(&dt);
+                        subclasses.push((dt, f));
+                    }
+                }
+            }
+        }
         return Ok(HirExpr {
             kind: HirExprKind::DynCoerce {
                 trait_name: c.trait_name.clone(),
                 methods: c.methods.clone(),
                 concrete_ty: c.concrete_ty.clone(),
-                header: [has("ToString"), has("Eq"), has("Hash")],
+                header: flags(&c.concrete_ty),
+                subclasses,
                 value: Box::new(inner),
             },
             ty: dyn_ty,

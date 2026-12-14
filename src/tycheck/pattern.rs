@@ -458,7 +458,13 @@ fn bind_positional(
 /// object narrows to the class.
 pub(crate) fn narrowed_type(pat: &Pattern, scrut: &Ty, env: &TypeEnv) -> Option<Ty> {
     if !matches!(scrut.strip_self(), Ty::Dyn { .. }) {
-        return None;
+        return match &pat.kind {
+            PatternKind::Tuple { name: Some(n), .. } | PatternKind::Struct { name: n, .. } => {
+                subclass_named(n, scrut, env)
+            }
+            PatternKind::As { pattern, .. } => narrowed_type(pattern, scrut, env),
+            _ => None,
+        };
     }
     match &pat.kind {
         PatternKind::Tuple { name: Some(n), .. } | PatternKind::Struct { name: n, .. } => {

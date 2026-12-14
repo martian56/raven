@@ -847,13 +847,14 @@ fn test_pattern(
             let (ty, value) = match &inner.kind {
                 HirPatternKind::Class { ty, .. } => {
                     let data = cx.builder.fresh_temp("as", MirType::from_ty(ty));
-                    cx.builder.assign(
-                        cx.current,
-                        data,
+                    let value = if matches!(scrut_ty.strip_self(), Ty::Struct { .. }) {
+                        MirRvalue::Use(scrut.clone())
+                    } else {
                         MirRvalue::DynData {
                             value: scrut.clone(),
-                        },
-                    );
+                        }
+                    };
+                    cx.builder.assign(cx.current, data, value);
                     (ty.clone(), MirOperand::Copy(data))
                 }
                 _ => (scrut_ty.clone(), scrut.clone()),

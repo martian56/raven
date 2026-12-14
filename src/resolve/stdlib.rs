@@ -600,12 +600,14 @@ pub fn expand_with_stdlib_ctx(
     let mut split = combined_items.len();
     combined_items.extend(user.items.iter().cloned());
     let hierarchy = super::inherit::expand(&mut combined_items, &mut split)?;
-    let (held, held_names) =
-        super::inherit::deferred_derives(&mut combined_items, &deferred, &known);
-    if !held.is_empty() {
+    for (d, full) in super::inherit::deferred_derives(&mut combined_items, &deferred, &known) {
+        let DeclKind::Struct(s) = &d.kind else {
+            continue;
+        };
+        let rename = HashMap::from([(s.name.clone(), full)]);
         let mut out = Vec::new();
-        needs_json_helpers |= super::derive::expand_derives(&held, &mut out, "<derive:inherit>")?;
-        merge_module_items(out, &held_names, &mut combined_items);
+        needs_json_helpers |= super::derive::expand_derives(&[d], &mut out, "<derive:inherit>")?;
+        merge_module_items(out, &rename, &mut combined_items);
     }
     let mut user_items = combined_items.split_off(split);
     super::derive::add_implicit_derives(&mut user_items, &known);
@@ -756,6 +758,13 @@ fn expand_module_derives(
     let (held, mut items): (Vec<Decl>, Vec<Decl>) = items
         .into_iter()
         .partition(|d| matches!(&d.kind, DeclKind::Struct(s) if held_names.contains(&s.name)));
+    // A class holding a held-back one derives as if that one will too.
+    for t in super::derive::IMPLICIT {
+        known
+            .entry(t.to_string())
+            .or_default()
+            .extend(held_names.iter().cloned());
+    }
     super::derive::add_implicit_derives(&mut items, known);
     super::derive::extend_trait_table(known, &items);
     super::sugar::expand_calls(&mut items, false)?;

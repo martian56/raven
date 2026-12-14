@@ -400,5 +400,9 @@ pub enum HirExprKind {
         /// Which of `crate::mir::DYN_HEADER` the concrete type implements
         /// through its trait (`ToString`, `Eq`, `Hash`).
         header: [bool; 3],
+        /// Subclasses of a class `concrete_ty` that implement the trait,
+        /// with their header flags: a value whose class is one of them gets
+        /// that class's vtable.
+        subclasses: Vec<(HirTy, [bool; 3])>,
     },
 }

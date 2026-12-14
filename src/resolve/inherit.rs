@@ -63,6 +63,23 @@ struct Names {
     traits: HashSet<String>,
     trait_decls: HashMap<String, usize>,
     imports: HashMap<FileKey, HashMap<String, String>>,
+    /// Per file, names imported from a local module, by their namespaced
+    /// name, and whole-module aliases by module key.
+    local_names: HashMap<FileKey, HashMap<String, String>>,
+    local_modules: HashMap<FileKey, HashMap<String, String>>,
+}
+
+/// The namespace key of the local module `path` imported from `file`.
+fn local_key(file: &std::path::Path, path: &str) -> Option<String> {
+    if !path.starts_with('.') {
+        return None;
+    }
+    let mut p = file.parent()?.join(path);
+    if p.extension().is_none() {
+        p.set_extension("rv");
+    }
+    let canonical = p.canonicalize().unwrap_or(p);
+    Some(crate::resolve::stdlib::local_module_key(&canonical))
 }
 
 impl Names {
@@ -72,6 +89,8 @@ impl Names {
             traits: HashSet::new(),
             trait_decls: HashMap::new(),
             imports: HashMap::new(),
+            local_names: HashMap::new(),
+            local_modules: HashMap::new(),
         };
         for (i, d) in items.iter().enumerate() {
             match &d.kind {
@@ -86,6 +105,30 @@ impl Names {
                     let m = n.imports.entry(d.span.file.clone()).or_default();
                     for sel in &im.selectors {
                         m.insert(sel.local().to_string(), sel.name.clone());
+                    }
+                    if let crate::ast::ImportSource::Quoted(path) = &im.source {
+                        if let Some(key) = local_key(&d.span.file, path) {
+                            let file = d.span.file.clone();
+                            if im.selectors.is_empty() {
+                                let alias = im.alias.clone().or_else(|| {
+                                    path.trim_end_matches(".rv")
+                                        .rsplit(['/', '\\'])
+                                        .next()
+                                        .map(str::to_string)
+                                });
+                                if let Some(a) = alias {
+                                    n.local_modules.entry(file).or_default().insert(a, key);
+                                }
+                            } else {
+                                let names = n.local_names.entry(file).or_default();
+                                for sel in &im.selectors {
+                                    names.insert(
+                                        sel.local().to_string(),
+                                        crate::resolve::stdlib::mangle_local_fn(&key, &sel.name),
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -108,6 +151,27 @@ impl Names {
         }
         if self.structs.contains_key(&full) {
             return Some(full);
+        }
+        let exact = match path.segments.as_slice() {
+            [one] => self
+                .local_names
+                .get(file)
+                .and_then(|m| m.get(&one.name))
+                .cloned(),
+            [module, name] => self
+                .local_modules
+                .get(file)
+                .and_then(|m| m.get(&module.name))
+                .map(|key| crate::resolve::stdlib::mangle_local_fn(key, &name.name)),
+            _ => None,
+        };
+        if let Some(e) = exact {
+            if self.traits.contains(&e) {
+                return None;
+            }
+            if self.structs.contains_key(&e) {
+                return Some(e);
+            }
         }
         let last = &path.segments.last()?.name;
         let want = if path.segments.len() == 1 {
@@ -381,12 +445,15 @@ pub fn expand(items: &mut Vec<Decl>, split: &mut usize) -> Result<Hierarchy, Rav
 }
 
 /// The span of a `super()` call in `f`, if any.
+/// The span of a `super().m(...)` call in `f`, if any.
 fn find_super(f: &Function) -> Option<Span> {
     let mut f = f.clone();
     let mut found = None;
     crate::ast::visit::exprs_in_fn(&mut f, &mut |e: &mut Expr| {
-        if found.is_none() && is_super(e) {
-            found = Some(e.span.clone());
+        if let ExprKind::MethodCall { receiver, .. } = &e.kind {
+            if found.is_none() && is_super(receiver) {
+                found = Some(receiver.span.clone());
+            }
         }
     });
     found
@@ -398,7 +465,6 @@ fn is_super(e: &Expr) -> bool {
             args.is_empty()
                 && matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "super")
         }
-        ExprKind::Ident { name, .. } => name == "super",
         _ => false,
     }
 }
@@ -453,6 +519,20 @@ fn inherit_one(
     let base_inherent = ix.inherent.get(base).cloned().unwrap_or_default();
     for i in base_inherent {
         for f in impl_of(&items[i]).items.clone() {
+            if own.contains(&f.name) && has_self(&f) {
+                if let Some((ci, cp, _)) = find_method(items, ix, class, &f.name) {
+                    let g = &impl_of(&items[ci]).items[cp];
+                    if !has_self(g) {
+                        return Err(err(
+                            format!(
+                                "`{cname}.{}` takes no `self`, so it cannot override the method `{bname}.{}`",
+                                f.name, f.name
+                            ),
+                            &g.span,
+                        ));
+                    }
+                }
+            }
             if own.contains(&f.name) {
                 if has_self(&f)
                     && !f.name.starts_with("__")
@@ -486,7 +566,14 @@ fn inherit_one(
             target = ix.traits.get(class).and_then(|v| {
                 v.iter().copied().find(|&j| {
                     let t = &impl_of(&items[j]).trait_or_type;
-                    t.segments.last().map(|s| s.name.clone()) == last && !is_derived(&items[j])
+                    t.segments.last().map(|s| s.name.clone()) == last
+                        && t.segments.iter().all(|s| s.generics.is_empty())
+                        && bimpl
+                            .trait_or_type
+                            .segments
+                            .iter()
+                            .all(|s| s.generics.is_empty())
+                        && !is_derived(&items[j])
                 })
             });
         }
@@ -619,16 +706,6 @@ fn rewrite_super(
     }
     if let Some(e) = error {
         return Err(e);
-    }
-    for i in ix.all(class) {
-        for f in &impl_of(&items[i]).items {
-            if let Some(span) = find_super(f) {
-                return Err(err(
-                    "`super()` is only used to call a method: `super().name(...)`".into(),
-                    &span,
-                ));
-            }
-        }
     }
     let mut out: Vec<Function> = Vec::new();
     for (m, span) in wanted {
@@ -1150,17 +1227,16 @@ pub fn maybe_subclasses(items: &[Decl], std_traits: &HashSet<String>) -> HashSet
 
 /// The module classes held back by [`maybe_subclasses`], now that
 /// inheritance has filled in their fields: each as a copy under its short
-/// name with its derives (explicit and implicit), for derive expansion, and
-/// the rename from short to namespaced name. The originals lose their
+/// name with its derives (explicit and implicit), for derive expansion, with
+/// its namespaced name. The originals lose their
 /// derives so the program-wide pass does not expand them again.
 pub fn deferred_derives(
     items: &mut [Decl],
     deferred: &[Span],
     known: &crate::resolve::derive::TraitTable,
-) -> (Vec<Decl>, HashMap<String, String>) {
-    let mut renames = HashMap::new();
+) -> Vec<(Decl, String)> {
     if deferred.is_empty() {
-        return (Vec::new(), renames);
+        return Vec::new();
     }
     let idxs: Vec<usize> = items
         .iter()
@@ -1190,13 +1266,14 @@ pub fn deferred_derives(
     }
     crate::resolve::derive::add_implicit_derives(&mut tmp, known);
     tmp.truncate(idxs.len());
-    for (d, &i) in tmp.iter_mut().zip(&idxs) {
+    let mut out = Vec::new();
+    for (mut d, &i) in tmp.into_iter().zip(&idxs) {
         if let (DeclKind::Struct(copy), DeclKind::Struct(orig)) = (&mut d.kind, &mut items[i].kind)
         {
             orig.derives.clear();
             let full = std::mem::replace(&mut copy.name, short(&orig.name).to_string());
-            renames.insert(copy.name.clone(), full);
+            out.push((d, full));
         }
     }
-    (tmp, renames)
+    out
 }

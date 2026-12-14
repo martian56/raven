@@ -100,7 +100,25 @@ fun kind(a: Animal) -> str {
     }
 }
 
+fun pick(dog: bool) -> Animal {
+    return Dog("d") if dog else Bird("b")
+}
+
+fun extras() {
+    let a: Animal = Dog("max", breed: "collie")
+    match a {
+        case Dog() as dog { print("matched ${dog.name} the ${dog.breed}") }
+        case _ { print("no match") }
+    }
+    // A trait object made from a base-typed value keeps the real class.
+    let n: Named = a
+    print(isinstance(n, Dog), n.label())
+    print(loudest([Dog("a"), Dog("b")]))
+    print(pick(true).speak(), pick(false).speak())
+}
+
 fun main() {
+    extras()
     let d = Dog("rex", breed: "lab")
     print(d.describe())
     print(d.name, d.legs, d.breed)

@@ -481,7 +481,9 @@ impl<'a, 'b> Checker<'a, 'b> {
         let prev_hint = self.array_hint.take();
         if let ExprKind::Array(_) = &arg.kind {
             if let Ty::List(elem) = self.infer.resolve(expected) {
-                if matches!(*elem, Ty::Dyn { .. }) {
+                let base_class = matches!(&*elem, Ty::Struct { id, .. }
+                    if self.env.structs.values().any(|s| s.base == Some(*id)));
+                if matches!(*elem, Ty::Dyn { .. }) || base_class {
                     self.array_hint = Some(*elem);
                 }
             }
@@ -2165,20 +2167,9 @@ impl<'a, 'b> Checker<'a, 'b> {
         for it in &items[1..] {
             let t = self.check_expr(it)?;
             // Classes with a common base make a list of that base.
-            if let (Ty::Struct { id: a, .. }, Ty::Struct { id: b, .. }) = (
-                self.infer.resolve(&first).strip_self(),
-                self.infer.resolve(&t).strip_self(),
-            ) {
-                if a != b {
-                    if let Some(c) = self.env.common_base(*a, *b) {
-                        first = Ty::Struct {
-                            id: c,
-                            name: self.env.structs[&c].name.clone(),
-                            args: Vec::new(),
-                        };
-                        continue;
-                    }
-                }
+            if let Some(c) = self.class_join(&first, &t) {
+                first = c;
+                continue;
             }
             self.unify(&first, &t, &it.span)?;
         }
@@ -2886,6 +2877,12 @@ impl<'a, 'b> Checker<'a, 'b> {
                 Ok(Ty::Option(Box::new(target)))
             }
             "__downcast" => {
+                if generics.len() != 1 {
+                    return Err(wrong_generics(generics.len(), 1));
+                }
+                if args.len() != 1 {
+                    return Err(wrong_arity(args.len(), 1));
+                }
                 let target = self.resolve_ast_ty(&generics[0])?;
                 self.check_expr(&args[0])?;
                 self.record(callee_span, target.clone());
@@ -4230,8 +4227,30 @@ impl<'a, 'b> Checker<'a, 'b> {
             self.link_branches(&[t, e], span);
             return Ok(Ty::Unit);
         }
+        if let Some(c) = self.class_join(&t, &e) {
+            return Ok(c);
+        }
         self.unify(&t, &e, span)?;
         Ok(self.infer.resolve(&t))
+    }
+
+    /// The nearest common base class of two different class types.
+    fn class_join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        let (Ty::Struct { id: x, .. }, Ty::Struct { id: y, .. }) = (
+            self.infer.resolve(a).strip_self().clone(),
+            self.infer.resolve(b).strip_self().clone(),
+        ) else {
+            return None;
+        };
+        if x == y {
+            return None;
+        }
+        let c = self.env.common_base(x, y)?;
+        Some(Ty::Struct {
+            id: c,
+            name: self.env.structs[&c].name.clone(),
+            args: Vec::new(),
+        })
     }
 
     /// Connect the types of branches whose value is not used where they are
@@ -4323,8 +4342,12 @@ impl<'a, 'b> Checker<'a, 'b> {
             result = Some(match result.take() {
                 None => t.clone(),
                 Some(prev) => {
-                    self.unify(&prev, t, at)?;
-                    self.infer.resolve(&prev)
+                    if let Some(c) = self.class_join(&prev, t) {
+                        c
+                    } else {
+                        self.unify(&prev, t, at)?;
+                        self.infer.resolve(&prev)
+                    }
                 }
             });
         }

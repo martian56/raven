@@ -204,6 +204,7 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             methods,
             concrete_ty,
             header,
+            subclasses,
         } => {
             let v = lower_expr(cx, value);
             // `to_any` of the trait object boxes this class, so reflection
@@ -215,6 +216,46 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             }
             let concrete = MirType::from_ty(&concrete_t);
             let dst = cx.builder.fresh_temp("dyn", ty);
+            // A base-class value may hold a subclass; the trait object takes
+            // the vtable of the class the object really is.
+            let done = (!subclasses.is_empty()).then(|| cx.builder.new_block());
+            for (sub, sub_header) in subclasses {
+                record_reflect_type(cx, sub);
+                let sub_ty = MirType::from_ty(sub);
+                let is = cx.builder.fresh_temp("is_sub", MirType::Bool);
+                cx.builder.assign(
+                    cx.current,
+                    is,
+                    MirRvalue::StructIs {
+                        value: v.clone(),
+                        targets: vec![sub_ty.clone()],
+                    },
+                );
+                let hit = cx.builder.new_block();
+                let next = cx.builder.new_block();
+                cx.builder.close_block(
+                    cx.current,
+                    MirTerminator::SwitchInt {
+                        discriminant: MirOperand::Copy(is),
+                        targets: vec![(1, hit)],
+                        otherwise: next,
+                    },
+                );
+                cx.builder.assign(
+                    hit,
+                    dst,
+                    MirRvalue::DynCoerce {
+                        value: v.clone(),
+                        concrete_ty: sub_ty,
+                        trait_name: trait_name.clone(),
+                        methods: methods.clone(),
+                        header: *sub_header,
+                    },
+                );
+                cx.builder
+                    .close_block(hit, MirTerminator::Goto(done.expect("set when subclasses")));
+                cx.current = next;
+            }
             cx.builder.assign(
                 cx.current,
                 dst,
@@ -226,6 +267,11 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
                     header: *header,
                 },
             );
+            if let Some(done) = done {
+                cx.builder
+                    .close_block(cx.current, MirTerminator::Goto(done));
+                cx.current = done;
+            }
             MirOperand::Copy(dst)
         }
         HirExprKind::Field { receiver, name } => {
