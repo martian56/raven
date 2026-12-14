@@ -118,16 +118,18 @@ methods as free functions for older code; call the methods.
 
 | Module | What it is for |
 |--------|----------------|
-| [std.string](stdlib/string.md) | methods on `str`: slicing, case, search, replace |
+| [std.string](stdlib/string.md) | methods on `str`: slicing, case, search, replace; character sets |
 | [std.fmt](stdlib/fmt.md) | padding, joining, number bases, the `Debug` trait |
 | [std.regex](stdlib/regex.md) | regular expressions |
+| [std.textwrap](stdlib/textwrap.md) | wrapping, filling, dedenting, and indenting text |
+| [std.html](stdlib/html.md) | HTML escaping and unescaping |
 | [std.encoding](stdlib/encoding.md) | hex and base64 |
 
 ### Data structures and iteration
 
 | Module | What it is for |
 |--------|----------------|
-| [std.collections](stdlib/collections.md) | hash-backed `dict` and `set` |
+| [std.collections](stdlib/collections.md) | hash-backed `dict` and `set`, `Deque`, `PriorityQueue`, `Counter`, `DefaultDict` |
 | [std.list](stdlib/list.md) | utility functions over the built-in `list` |
 | [std.option](stdlib/option.md) | combinators over the built-in `Option` |
 | [std.iter](stdlib/iter.md) | lazy iterator adapters and consumers |

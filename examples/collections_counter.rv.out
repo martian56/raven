@@ -1,0 +1,10 @@
+[("the", 3)] 3 0 5 3
+Counter({"the": 3, "cat": 1, "hat": 1})
+[("the", 2), ("cat", 2), ("dog", 2), ("hat", 1)] true ["the", "the", "cat", "cat", "hat", "dog", "dog"]
+Counter({"b": 3, "a": 1, "c": 1}) Counter({"a": 1, "b": 1}) Counter({"b": 2, "a": 1, "c": 1}) Counter({"b": 1}) true
+2 [1, 2]
+DefaultDict({"a": ["apple", "avocado"], "b": ["banana"], "c": ["cherry", "cranberry"]}) 3 None true
+a ["apple", "avocado"]
+b ["banana"]
+c ["cherry", "cranberry"]
+2 0 {"x": 2, "y": 0}

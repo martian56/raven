@@ -1,0 +1,225 @@
+// The parts of std.collections that only programs importing it pay for:
+// Counter and DefaultDict, after Python's collections module. See
+// docs/guide/stdlib/collections.md.
+
+// Counts of hashable items. A missing item counts 0.
+class Counter[T: Eq + Hash] {
+    _counts: dict[T, int] = {}
+
+    // Count every item of `xs`, like `Counter(iterable)`.
+    fun from_list(xs: list[T]) -> Counter[T] {
+        let c: Counter[T] = Counter()
+        c.update(xs)
+        return c
+    }
+
+    // The counts of a dict, like `Counter(mapping)`.
+    fun from_dict(d: dict[T, int]) -> Counter[T] {
+        let c: Counter[T] = Counter()
+        for (k, n) in d.items() {
+            c._counts[k] = n
+        }
+        return c
+    }
+
+    fun index(self, x: T) -> int = self._counts.get(x) or 0
+
+    fun set_index(self, x: T, n: int) {
+        self._counts[x] = n
+    }
+
+    // Add one for each item of `xs`.
+    fun update(self, xs: list[T]) {
+        for x in xs {
+            self._counts[x] = (self._counts.get(x) or 0) + 1
+        }
+    }
+
+    // Add `other`'s counts to these.
+    fun update_counts(self, other: Counter[T]) {
+        for (x, n) in other._counts.items() {
+            self._counts[x] = (self._counts.get(x) or 0) + n
+        }
+    }
+
+    // Take one away for each item of `xs`. Counts may go to zero or below.
+    fun subtract(self, xs: list[T]) {
+        for x in xs {
+            self._counts[x] = (self._counts.get(x) or 0) - 1
+        }
+    }
+
+    // The `n` most common items with their counts, most common first;
+    // items with equal counts keep the order they were first counted in.
+    // All of them when `n` is negative.
+    fun most_common(self, n: int = -1) -> list[(T, int)] {
+        let all = self._counts.items().sorted_by_key(p => -p.1)
+        if n < 0 or n >= len(all) {
+            return all
+        }
+        return all[0..n]
+    }
+
+    // Each item repeated as many times as its count.
+    fun elements(self) -> list[T] {
+        var out: list[T] = []
+        for (x, n) in self._counts.items() {
+            for _ in range(n) {
+                out.push(x)
+            }
+        }
+        return out
+    }
+
+    fun total(self) -> int = sum(self._counts.values())
+
+    fun len(self) -> int = len(self._counts)
+
+    fun contains(self, x: T) -> bool = x in self._counts
+
+    fun get(self, x: T) -> Option[int] = self._counts.get(x)
+
+    fun keys(self) -> list[T] = self._counts.keys()
+
+    fun values(self) -> list[int] = self._counts.values()
+
+    fun items(self) -> list[(T, int)] = self._counts.items()
+
+    fun iter(self) -> list[T] = self._counts.keys()
+
+    fun pop(self, x: T) -> Option[int] = self._counts.pop(x)
+
+    fun clear(self) {
+        self._counts.clear()
+    }
+
+    fun to_dict(self) -> dict[T, int] {
+        let out: dict[T, int] = {}
+        for (x, n) in self._counts.items() {
+            out[x] = n
+        }
+        return out
+    }
+
+    // `a + b` adds counts and keeps the positive ones.
+    fun add(self, other: Counter[T]) -> Counter[T] {
+        let out: Counter[T] = Counter()
+        for (x, n) in self._counts.items() {
+            out._counts[x] = n
+        }
+        for (x, n) in other._counts.items() {
+            out._counts[x] = (out._counts.get(x) or 0) + n
+        }
+        return out._positive()
+    }
+
+    // `a - b` subtracts counts and keeps the positive ones.
+    fun sub(self, other: Counter[T]) -> Counter[T] {
+        let out: Counter[T] = Counter()
+        for (x, n) in self._counts.items() {
+            out._counts[x] = n - (other._counts.get(x) or 0)
+        }
+        return out._positive()
+    }
+
+    // `a | b` keeps the larger count of each item.
+    fun bitor(self, other: Counter[T]) -> Counter[T] {
+        let out: Counter[T] = Counter()
+        for (x, n) in self._counts.items() {
+            out._counts[x] = n
+        }
+        for (x, n) in other._counts.items() {
+            out._counts[x] = max(out._counts.get(x) or 0, n)
+        }
+        return out._positive()
+    }
+
+    // `a & b` keeps the smaller count of each item in both.
+    fun bitand(self, other: Counter[T]) -> Counter[T] {
+        let out: Counter[T] = Counter()
+        for (x, n) in self._counts.items() {
+            if let Some(m) = other._counts.get(x) {
+                out._counts[x] = min(n, m)
+            }
+        }
+        return out._positive()
+    }
+
+    fun _positive(self) -> Counter[T] {
+        let out: Counter[T] = Counter()
+        for (x, n) in self._counts.items() {
+            if n > 0 {
+                out._counts[x] = n
+            }
+        }
+        return out
+    }
+}
+
+impl[T: Eq + Hash + ToString] ToString for Counter[T] {
+    fun to_string(self) -> str {
+        let ordered: dict[T, int] = {}
+        for (x, n) in self.most_common() {
+            ordered[x] = n
+        }
+        return "Counter(" + ordered.to_string() + ")"
+    }
+}
+
+impl[T: Eq + Hash] Eq for Counter[T] {
+    fun equals(self, other: Counter[T]) -> bool = self._positive()._counts == other._positive()._counts
+}
+
+// A dict that fills a missing key with `factory()` when it is read, like
+// Python's defaultdict.
+class DefaultDict[K: Eq + Hash, V] {
+    factory: fun() -> V
+    _data: dict[K, V] = {}
+
+    fun index(self, k: K) -> V {
+        if let Some(v) = self._data.get(k) {
+            return v
+        }
+        let f = self.factory
+        let v = f()
+        self._data[k] = v
+        return v
+    }
+
+    fun set_index(self, k: K, v: V) {
+        self._data[k] = v
+    }
+
+    // The value at `k` without inserting a default.
+    fun get(self, k: K) -> Option[V] = self._data.get(k)
+
+    fun contains(self, k: K) -> bool = k in self._data
+
+    fun len(self) -> int = len(self._data)
+
+    fun keys(self) -> list[K] = self._data.keys()
+
+    fun values(self) -> list[V] = self._data.values()
+
+    fun items(self) -> list[(K, V)] = self._data.items()
+
+    fun iter(self) -> list[K] = self._data.keys()
+
+    fun pop(self, k: K) -> Option[V] = self._data.pop(k)
+
+    fun clear(self) {
+        self._data.clear()
+    }
+
+    fun to_dict(self) -> dict[K, V] {
+        let out: dict[K, V] = {}
+        for (k, v) in self._data.items() {
+            out[k] = v
+        }
+        return out
+    }
+}
+
+impl[K: Eq + Hash + ToString, V: ToString] ToString for DefaultDict[K, V] {
+    fun to_string(self) -> str = "DefaultDict(" + self._data.to_string() + ")"
+}

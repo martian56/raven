@@ -1526,9 +1526,11 @@ fn python_method(e: &Expr) -> bool {
     let first = args.first().map(|a| &a.kind);
     match name.as_str() {
         "lstrip" | "rstrip" | "splitlines" | "rindex" | "isalpha" | "isdigit" | "isalnum"
-        | "isspace" | "isupper" | "islower" | "swapcase" | "removeprefix" | "removesuffix"
-        | "zfill" | "center" | "ljust" | "rjust" | "expandtabs" | "format" | "count_by"
-        | "update" | "copy" | "issubset" | "issuperset" | "isdisjoint" | "discard" => true,
+        | "isspace" | "isupper" | "islower" | "swapcase" | "casefold" | "removeprefix"
+        | "removesuffix" | "zfill" | "center" | "ljust" | "rjust" | "expandtabs" | "format"
+        | "count_by" | "update" | "copy" | "issubset" | "issuperset" | "isdisjoint" | "discard" => {
+            true
+        }
         "strip" | "index" => args.len() == 1,
         "split" => args.len() != 1,
         "rsplit" => args.len() < 2,

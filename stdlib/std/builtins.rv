@@ -394,6 +394,9 @@ impl str {
         return "".join(out)
     }
 
+    // Lowercase for caseless comparison; also folds `ß` to `ss`.
+    fun casefold(self) -> str = self.to_lower().replace("\u{df}", "ss")
+
     fun removeprefix(self, prefix: str) -> str = self.remove_prefix(prefix)
 
     fun removesuffix(self, suffix: str) -> str = self.remove_suffix(suffix)

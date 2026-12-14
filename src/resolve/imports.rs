@@ -139,6 +139,8 @@ pub const STDLIB_MODULES: &[&str] = &[
     "csv",
     "toml",
     "ini",
+    "textwrap",
+    "html",
     "cli",
 ];
 

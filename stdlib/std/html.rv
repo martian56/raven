@@ -1,0 +1,201 @@
+// std.html: escaping text for HTML and reading entities back, after
+// Python's html module. See docs/guide/stdlib/html.md.
+
+extern "C" {
+    fun raven_str_from_code_point(n: int) -> str
+}
+
+// `s` with `&`, `<`, and `>` replaced by entities, and with `quote` also
+// `"` and `'`, so it is safe in element text and attribute values.
+fun escape(s: str, quote: bool = true) -> str {
+    var out = ""
+    var seg = 0
+    let n = __str_len(s)
+    for k in range(n) {
+        let c = __str_byte_at(s, k)
+        let rep = if c == 38 {
+            "&amp;"
+        } else if c == 60 {
+            "&lt;"
+        } else if c == 62 {
+            "&gt;"
+        } else if quote and c == 34 {
+            "&quot;"
+        } else if quote and c == 39 {
+            "&#x27;"
+        } else {
+            ""
+        }
+        if rep != "" {
+            out += __str_substring(s, seg, k) + rep
+            seg = k + 1
+        }
+    }
+    if seg == 0 {
+        return s
+    }
+    return out + __str_substring(s, seg, n)
+}
+
+fun _named(name: str) -> Option[str] {
+    match name {
+        case "amp" {
+            return Some("&")
+        }
+        case "lt" {
+            return Some("<")
+        }
+        case "gt" {
+            return Some(">")
+        }
+        case "quot" {
+            return Some("\"")
+        }
+        case "apos" {
+            return Some("'")
+        }
+        case "nbsp" {
+            return Some("\u{a0}")
+        }
+        case "copy" {
+            return Some("\u{a9}")
+        }
+        case "reg" {
+            return Some("\u{ae}")
+        }
+        case "trade" {
+            return Some("\u{2122}")
+        }
+        case "hellip" {
+            return Some("\u{2026}")
+        }
+        case "mdash" {
+            return Some("\u{2014}")
+        }
+        case "ndash" {
+            return Some("\u{2013}")
+        }
+        case "lsquo" {
+            return Some("\u{2018}")
+        }
+        case "rsquo" {
+            return Some("\u{2019}")
+        }
+        case "ldquo" {
+            return Some("\u{201c}")
+        }
+        case "rdquo" {
+            return Some("\u{201d}")
+        }
+        case "laquo" {
+            return Some("\u{ab}")
+        }
+        case "raquo" {
+            return Some("\u{bb}")
+        }
+        case "middot" {
+            return Some("\u{b7}")
+        }
+        case "bull" {
+            return Some("\u{2022}")
+        }
+        case "deg" {
+            return Some("\u{b0}")
+        }
+        case "times" {
+            return Some("\u{d7}")
+        }
+        case "divide" {
+            return Some("\u{f7}")
+        }
+        case "euro" {
+            return Some("\u{20ac}")
+        }
+        case "pound" {
+            return Some("\u{a3}")
+        }
+        case "yen" {
+            return Some("\u{a5}")
+        }
+        case "cent" {
+            return Some("\u{a2}")
+        }
+        case "sect" {
+            return Some("\u{a7}")
+        }
+        case "para" {
+            return Some("\u{b6}")
+        }
+        case _ {
+            return None
+        }
+    }
+}
+
+fun _code_point(digits: str, base: int) -> Option[int] {
+    if digits == "" or __str_len(digits) > 8 {
+        return None
+    }
+    var v = 0
+    for k in range(__str_len(digits)) {
+        let c = __str_byte_at(digits, k)
+        let d = if c >= 48 and c <= 57 {
+            c - 48
+        } else if base == 16 and c >= 97 and c <= 102 {
+            c - 87
+        } else if base == 16 and c >= 65 and c <= 70 {
+            c - 55
+        } else {
+            return None
+        }
+        v = v * base + d
+    }
+    if v == 0 or v > 1114111 or (v >= 55296 and v <= 57343) {
+        return Some(65533)
+    }
+    return Some(v)
+}
+
+// `s` with character references (`&amp;`, `&#39;`, `&#x27;`) turned back
+// into the characters. Numeric references and the common named ones are
+// read; any other `&` text is left as it is.
+fun unescape(s: str) -> str {
+    if not s.contains("&") {
+        return s
+    }
+    var out = ""
+    var seg = 0
+    var k = 0
+    let n = __str_len(s)
+    while k < n {
+        if __str_byte_at(s, k) != 38 {
+            k += 1
+            continue
+        }
+        var end = k + 1
+        while end < n and end - k <= 32 and __str_byte_at(s, end) != 59 and __str_byte_at(s, end) != 38 {
+            end += 1
+        }
+        if end >= n or __str_byte_at(s, end) != 59 {
+            k += 1
+            continue
+        }
+        let body = __str_substring(s, k + 1, end)
+        var rep: Option[str] = None
+        if body.starts_with("#x") or body.starts_with("#X") {
+            rep = _code_point(body[2..len(body)], 16).map(c => raven_str_from_code_point(c))
+        } else if body.starts_with("#") {
+            rep = _code_point(body[1..len(body)], 10).map(c => raven_str_from_code_point(c))
+        } else {
+            rep = _named(body)
+        }
+        if let Some(r) = rep {
+            out += __str_substring(s, seg, k) + r
+            seg = end + 1
+            k = end + 1
+        } else {
+            k += 1
+        }
+    }
+    return out + __str_substring(s, seg, n)
+}

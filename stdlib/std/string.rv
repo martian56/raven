@@ -653,3 +653,14 @@ fun _is_space_byte(b: int) -> bool {
     }
     return false
 }
+
+// Character sets, as in Python's string module.
+let ascii_lowercase = "abcdefghijklmnopqrstuvwxyz"
+let ascii_uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+let ascii_letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+let digits = "0123456789"
+let hexdigits = "0123456789abcdefABCDEF"
+let octdigits = "01234567"
+let punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+let whitespace = " \t\n\r\u{b}\u{c}"
+let printable = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ \t\n\r\u{b}\u{c}"
