@@ -592,9 +592,21 @@ fn bind_pattern_names(pat: &crate::hir::pattern::HirPattern, bound: &mut HashSet
         HirPatternKind::Binding(name) => {
             bound.insert(name.clone());
         }
-        HirPatternKind::Constructor { elements, .. } => {
+        HirPatternKind::Constructor { elements, .. } | HirPatternKind::Or(elements) => {
             for e in elements {
                 bind_pattern_names(e, bound);
+            }
+        }
+        HirPatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            for e in prefix.iter().chain(suffix.iter()) {
+                bind_pattern_names(e, bound);
+            }
+            if let Some(Some(name)) = rest {
+                bound.insert(name.clone());
             }
         }
         HirPatternKind::Struct { fields, .. } => {

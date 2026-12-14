@@ -179,6 +179,23 @@ impl<'a> Respan<'a> {
                     }
                 }
             }
+            PatternKind::Or(alts) => {
+                for a in alts {
+                    self.pattern(a);
+                }
+            }
+            PatternKind::List {
+                prefix,
+                rest,
+                suffix,
+            } => {
+                for e in prefix.iter_mut().chain(suffix.iter_mut()) {
+                    self.pattern(e);
+                }
+                if let Some(r) = rest {
+                    self.pattern(r);
+                }
+            }
             PatternKind::Wildcard
             | PatternKind::Literal(_)
             | PatternKind::Ident(_)

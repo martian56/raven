@@ -31,10 +31,80 @@ impl Parser {
         }
     }
 
-    /// Parse one pattern.
+    /// Parse one pattern, including `a | b` alternatives.
     pub(crate) fn parse_pattern(&mut self) -> ParseResult<Pattern> {
+        let first = self.parse_single_pattern()?;
+        if !matches!(self.peek_kind(), TokenKind::Pipe) {
+            return Ok(first);
+        }
+        let mut alts = vec![first];
+        while self.eat(&TokenKind::Pipe) {
+            self.skip_newlines();
+            alts.push(self.parse_single_pattern()?);
+        }
+        let span = merge_spans(&alts[0].span, &alts[alts.len() - 1].span);
+        Ok(Pattern {
+            kind: PatternKind::Or(alts),
+            span,
+        })
+    }
+
+    /// Parse `[p1, *rest, p2]` after the cursor reached `[`.
+    fn parse_list_pattern(&mut self) -> ParseResult<Pattern> {
+        let open = self.advance();
+        let mut prefix = Vec::new();
+        let mut rest: Option<Box<Pattern>> = None;
+        let mut suffix = Vec::new();
+        self.skip_newlines();
+        while !matches!(self.peek_kind(), TokenKind::RBracket) {
+            if matches!(self.peek_kind(), TokenKind::Star) {
+                let star = self.advance();
+                if rest.is_some() {
+                    return Err(crate::error::RavenError::parse(
+                        ParseError::UnexpectedToken {
+                            expected: "at most one `*rest` in a list pattern".into(),
+                            found: "a second `*`".into(),
+                        },
+                        star.span,
+                    ));
+                }
+                let (name, span) = self.expect_ident("a name or `_` after `*`")?;
+                let span = merge_spans(&star.span, &span);
+                let kind = if name == "_" {
+                    PatternKind::Wildcard
+                } else {
+                    PatternKind::Ident(name)
+                };
+                rest = Some(Box::new(Pattern { kind, span }));
+            } else {
+                let p = self.parse_pattern()?;
+                if rest.is_some() {
+                    suffix.push(p);
+                } else {
+                    prefix.push(p);
+                }
+            }
+            self.skip_newlines();
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+            self.skip_newlines();
+        }
+        let close = self.expect(&TokenKind::RBracket, "`]`")?;
+        Ok(Pattern {
+            kind: PatternKind::List {
+                prefix,
+                rest,
+                suffix,
+            },
+            span: merge_spans(&open.span, &close.span),
+        })
+    }
+
+    fn parse_single_pattern(&mut self) -> ParseResult<Pattern> {
         let start = self.peek().span.clone();
         match self.peek_kind().clone() {
+            TokenKind::LBracket => self.parse_list_pattern(),
             TokenKind::Identifier(ref name) if name == "_" => {
                 let tok = self.advance();
                 Ok(Pattern {

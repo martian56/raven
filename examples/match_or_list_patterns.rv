@@ -1,0 +1,100 @@
+// Or-patterns, list patterns, and nested patterns over a recursive enum.
+
+enum Expr {
+    Num(int),
+    Add(Expr, Expr),
+    Mul(Expr, Expr),
+    Pair(Expr, Expr),
+}
+
+fun eval(e: Expr) -> int {
+    return match e {
+        case Num(n) { n }
+        case Add(Num(0), r) | Add(r, Num(0)) { eval(r) }
+        case Mul(_, Num(0)) | Mul(Num(0), _) { 0 }
+        case Mul(Num(1), x) { eval(x) }
+        case Add(l, r) { eval(l) + eval(r) }
+        case Mul(l, r) { eval(l) * eval(r) }
+        case Pair(Num(0), r) { 1 }
+        case Pair(l, r) { 2 }
+    }
+}
+
+fun size(n: int) -> str {
+    match n {
+        case 0 {
+            return "none"
+        }
+        case 1 | 2 | 3 {
+            return "small"
+        }
+        case _ {
+            return "big"
+        }
+    }
+}
+
+fun command(words: list[str]) -> str {
+    match words {
+        case ["go", dir] {
+            return "going ${dir}"
+        }
+        case ["take" | "grab", item] {
+            return "taking ${item}"
+        }
+        case [] {
+            return "nothing to do"
+        }
+        case [verb, *rest] {
+            return "${verb} with ${rest}"
+        }
+    }
+}
+
+fun ends(xs: list[int]) -> str {
+    match xs {
+        case [] {
+            return "empty"
+        }
+        case [only] {
+            return "just ${only}"
+        }
+        case [first, *_, last] {
+            return "${first} to ${last}"
+        }
+    }
+}
+
+fun main() {
+    print(eval(Expr.Add(Expr.Num(0), Expr.Num(5))))
+    print(eval(Expr.Add(Expr.Num(5), Expr.Num(0))))
+    print(eval(Expr.Mul(Expr.Num(9), Expr.Num(0))))
+    print(eval(Expr.Mul(Expr.Num(3), Expr.Add(Expr.Num(2), Expr.Num(4)))))
+    print(eval(Expr.Pair(Expr.Num(0), Expr.Num(5))))
+    print(eval(Expr.Pair(Expr.Num(1), Expr.Num(5))))
+    for n in [0, 2, 10] {
+        print(size(n))
+    }
+    print(command("go north".split(" ")))
+    print(command("grab lamp".split(" ")))
+    print(command("look around here".split(" ")))
+    print(command([]))
+    print(ends([]))
+    print(ends([7]))
+    print(ends([1, 2, 3, 4]))
+    let xs = [1, 2, 3, 4]
+    match xs {
+        case [*init, last] { print(init, last) }
+        case [] { print("none") }
+    }
+    let o: Option[int] = Some(2)
+    match o {
+        case Some(1 | 2) { print("one or two") }
+        case Some(x) { print(x) }
+        case None { print("none") }
+    }
+    let r: Result[int, int] = Err(4)
+    match r {
+        case Ok(v) | Err(v) { print("either", v) }
+    }
+}

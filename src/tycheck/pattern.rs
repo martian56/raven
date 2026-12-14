@@ -162,6 +162,81 @@ pub fn bind(
                 Ok(())
             }
         },
+        PatternKind::Or(alts) => {
+            let mut first: Option<Vec<(String, Ty)>> = None;
+            for alt in alts {
+                let mut alt_locals = rustc_hash::FxHashMap::default();
+                bind(alt, scrut_ty, env, &mut alt_locals)?;
+                let mut names: Vec<(String, Ty)> = Vec::new();
+                pattern_idents(alt, &mut |name, span| {
+                    if let Some(t) = alt_locals.get(&BindingKey::pattern(span)) {
+                        names.push((name.to_string(), t.clone()));
+                    }
+                });
+                names.sort_by(|a, b| a.0.cmp(&b.0));
+                match &first {
+                    None => first = Some(names),
+                    Some(want) => {
+                        let same = want.len() == names.len()
+                            && want.iter().zip(names.iter()).all(|(a, b)| {
+                                a.0 == b.0
+                                    && super::unify::assignable(&a.1, &b.1)
+                                    && super::unify::assignable(&b.1, &a.1)
+                            });
+                        if !same {
+                            let list = |v: &[(String, Ty)]| {
+                                if v.is_empty() {
+                                    "nothing".to_string()
+                                } else {
+                                    v.iter()
+                                        .map(|(n, t)| format!("`{n}: {t}`"))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                }
+                            };
+                            return Err(RavenError::ty(
+                                TypeError::Custom(format!(
+                                    "every alternative of an or-pattern must bind the same names with the same types: the first binds {}, this one binds {}",
+                                    list(want),
+                                    list(&names)
+                                )),
+                                alt.span.clone(),
+                            ));
+                        }
+                    }
+                }
+                locals.extend(alt_locals);
+            }
+            Ok(())
+        }
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            let elem = match scrut_ty.strip_self() {
+                Ty::List(t) => (**t).clone(),
+                Ty::Error => Ty::Error,
+                other => {
+                    return Err(RavenError::ty(
+                        TypeError::TypeMismatch {
+                            expected: format!("{}", other),
+                            actual: "a list pattern".into(),
+                        },
+                        pat.span.clone(),
+                    ))
+                }
+            };
+            for p in prefix.iter().chain(suffix.iter()) {
+                bind(p, &elem, env, locals)?;
+            }
+            if let Some(r) = rest {
+                if let PatternKind::Ident(_) = r.kind {
+                    locals.insert(BindingKey::pattern(&r.span), Ty::List(Box::new(elem)));
+                }
+            }
+            Ok(())
+        }
         PatternKind::Struct { name, fields } => {
             if let Ty::Struct { id, args, .. } = scrut_ty.strip_self() {
                 if let Some(sig) = env.structs.get(id) {
@@ -228,6 +303,41 @@ pub fn bind(
             }
             Ok(())
         }
+    }
+}
+
+/// Visit every identifier a pattern could bind, with its span.
+fn pattern_idents(pat: &Pattern, f: &mut dyn FnMut(&str, &crate::span::Span)) {
+    match &pat.kind {
+        PatternKind::Ident(n) => f(n, &pat.span),
+        PatternKind::Tuple { elements, .. } => {
+            for e in elements {
+                pattern_idents(e, f);
+            }
+        }
+        PatternKind::Or(alts) => {
+            if let Some(a) = alts.first() {
+                pattern_idents(a, f);
+            }
+        }
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            for e in prefix.iter().chain(rest.as_deref()).chain(suffix.iter()) {
+                pattern_idents(e, f);
+            }
+        }
+        PatternKind::Struct { fields, .. } => {
+            for fp in fields {
+                match &fp.pattern {
+                    Some(p) => pattern_idents(p, f),
+                    None => f(&fp.name, &fp.span),
+                }
+            }
+        }
+        PatternKind::Wildcard | PatternKind::Literal(_) | PatternKind::Range { .. } => {}
     }
 }
 

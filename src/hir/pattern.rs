@@ -2,8 +2,7 @@
 //!
 //! Patterns are a flat subset of the AST patterns: wildcard, literal,
 //! identifier binding, named constructor with positional or named
-//! fields, and integer range. Or-patterns are not supported yet; the
-//! parser does not produce them.
+//! fields, integer range, alternatives, and list patterns.
 
 use crate::span::Span;
 
@@ -57,4 +56,13 @@ pub enum HirPatternKind {
     },
     /// `lo..hi` or `lo..=hi` integer range.
     Range { lo: i64, hi: i64, inclusive: bool },
+    /// `p1 | p2`: every alternative binds the same names.
+    Or(Vec<HirPattern>),
+    /// `[a, *rest, b]`. `rest` is `None` without a `*` element,
+    /// `Some(None)` for `*_`, and `Some(Some(name))` for `*name`.
+    List {
+        prefix: Vec<HirPattern>,
+        rest: Option<Option<String>>,
+        suffix: Vec<HirPattern>,
+    },
 }

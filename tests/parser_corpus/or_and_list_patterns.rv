@@ -1,0 +1,11 @@
+fun f(xs: list[int], n: int) {
+    match n {
+        case 1 | 2 | 3 { print(1) }
+        case _ { print(0) }
+    }
+    match xs {
+        case [] { print(0) }
+        case [a, *rest] { print(a) }
+        case [*_, last] { print(last) }
+    }
+}

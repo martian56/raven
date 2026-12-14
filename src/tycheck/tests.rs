@@ -1614,3 +1614,50 @@ fn panic_on_the_right_of_or_does_not_end_the_function() {
         .unwrap_err();
     assert!(matches!(err, RavenError::Type(..)), "got: {}", err);
 }
+
+fn missing_of(src: &str) -> Vec<String> {
+    match check(src).unwrap_err() {
+        RavenError::Type(b, _, _) => match *b {
+            TypeError::NonExhaustiveMatch { missing } => missing,
+            other => panic!("expected NonExhaustiveMatch, got {:?}", other),
+        },
+        other => panic!("expected a type error, got {:?}", other),
+    }
+}
+
+#[test]
+fn nested_patterns_over_a_recursive_enum_finish() {
+    // #1062: a wildcard column of a recursive type used to be split on every
+    // constructor, roughly 2^64 steps for a two-field recursive variant.
+    check("enum E {\n    Num(int),\n    Add(E, E),\n    Mul(E, E),\n}\nfun f(e: E) -> int {\n    return match e {\n        case Num(n) { n }\n        case Add(Num(0), r) { 1 }\n        case Mul(_, Num(0)) { 0 }\n        case Mul(Num(1), Mul(Num(1), x)) { 3 }\n        case Add(l, r) { 2 }\n        case Mul(l, r) { 4 }\n    }\n}\nfun main() {}\n")
+        .unwrap();
+    let missing = missing_of("enum E {\n    Num(int),\n    Pair(E, E),\n}\nfun f(e: E) -> int {\n    return match e {\n        case Num(n) { n }\n        case Pair(Num(0), r) { 1 }\n    }\n}\nfun main() {}\n");
+    assert_eq!(missing, vec!["Pair(Pair(_, _), _)".to_string()]);
+}
+
+#[test]
+fn or_patterns_cover_and_must_bind_alike() {
+    check("fun f(r: Result[int, int]) -> int {\n    return match r {\n        case Ok(v) | Err(v) { v }\n    }\n}\nfun main() {}\n")
+        .unwrap();
+    check("fun f(n: int) -> int {\n    return match n {\n        case 1 | 2 { 0 }\n        case _ { 1 }\n    }\n}\nfun main() {}\n")
+        .unwrap();
+    let err = check("fun f(o: Option[int]) -> int {\n    return match o {\n        case Some(v) | None { 0 }\n    }\n}\nfun main() {}\n")
+        .unwrap_err();
+    assert!(err.to_string().contains("same names"), "got {}", err);
+}
+
+#[test]
+fn list_patterns_count_lengths() {
+    check("fun f(xs: list[int]) -> int {\n    return match xs {\n        case [] { 0 }\n        case [a] { a }\n        case [a, *rest, b] { a + b }\n    }\n}\nfun main() {}\n")
+        .unwrap();
+    let missing = missing_of("fun f(xs: list[int]) -> int {\n    return match xs {\n        case [] { 0 }\n        case [a] { a }\n    }\n}\nfun main() {}\n");
+    assert_eq!(missing, vec!["[_, _, *_]".to_string()]);
+    let err = check("fun f(xs: list[int]) -> int {\n    return match xs {\n        case [a, *rest] { a }\n        case [x] { x }\n        case _ { 0 }\n    }\n}\nfun main() {}\n")
+        .unwrap_err();
+    match err {
+        RavenError::Type(b, _, _) => {
+            assert!(matches!(*b, TypeError::RedundantPattern), "got {:?}", b)
+        }
+        other => panic!("expected TypeError, got {:?}", other),
+    }
+}

@@ -635,6 +635,37 @@ fn pretty_pattern(buf: &mut String, pat: &HirPattern, _depth: usize) {
             let dots = if *inclusive { "..=" } else { ".." };
             write!(buf, "{}{}{}", lo, dots, hi).unwrap();
         }
+        HirPatternKind::Or(alts) => {
+            for (i, a) in alts.iter().enumerate() {
+                if i > 0 {
+                    buf.push_str(" | ");
+                }
+                pretty_pattern(buf, a, _depth);
+            }
+        }
+        HirPatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            buf.push('[');
+            let mut parts: Vec<String> = Vec::new();
+            for p in prefix {
+                let mut s = String::new();
+                pretty_pattern(&mut s, p, _depth);
+                parts.push(s);
+            }
+            if let Some(r) = rest {
+                parts.push(format!("*{}", r.as_deref().unwrap_or("_")));
+            }
+            for p in suffix {
+                let mut s = String::new();
+                pretty_pattern(&mut s, p, _depth);
+                parts.push(s);
+            }
+            buf.push_str(&parts.join(", "));
+            buf.push(']');
+        }
     }
 }
 

@@ -720,6 +720,42 @@ fn pretty_pattern(buf: &mut String, pat: &Pattern) {
             let sep = if *inclusive { "..=" } else { ".." };
             write!(buf, "{}{}{}", lo, sep, hi).unwrap();
         }
+        PatternKind::Or(alts) => {
+            buf.push_str("(or");
+            for a in alts {
+                buf.push(' ');
+                pretty_pattern(buf, a);
+            }
+            buf.push(')');
+        }
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            buf.push('[');
+            let mut first = true;
+            let mut sep = |buf: &mut String| {
+                if !first {
+                    buf.push(' ');
+                }
+                first = false;
+            };
+            for p in prefix {
+                sep(buf);
+                pretty_pattern(buf, p);
+            }
+            if let Some(r) = rest {
+                sep(buf);
+                buf.push('*');
+                pretty_pattern(buf, r);
+            }
+            for p in suffix {
+                sep(buf);
+                pretty_pattern(buf, p);
+            }
+            buf.push(']');
+        }
     }
 }
 

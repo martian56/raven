@@ -372,6 +372,20 @@ fn pattern_names(p: &crate::ast::Pattern, out: &mut Vec<String>) {
                 pattern_names(e, out);
             }
         }
+        PatternKind::Or(alts) => {
+            if let Some(a) = alts.first() {
+                pattern_names(a, out);
+            }
+        }
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            for e in prefix.iter().chain(rest.as_deref()).chain(suffix.iter()) {
+                pattern_names(e, out);
+            }
+        }
         PatternKind::Struct { fields, .. } => {
             for f in fields {
                 match &f.pattern {

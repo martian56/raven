@@ -2345,6 +2345,23 @@ fn render_pattern(pat: &Pattern) -> String {
             let sep = if *inclusive { "..=" } else { ".." };
             format!("{}{}{}", lo, sep, hi)
         }
+        PatternKind::Or(alts) => alts
+            .iter()
+            .map(render_pattern)
+            .collect::<Vec<_>>()
+            .join(" | "),
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            let mut parts: Vec<String> = prefix.iter().map(render_pattern).collect();
+            if let Some(r) = rest {
+                parts.push(format!("*{}", render_pattern(r)));
+            }
+            parts.extend(suffix.iter().map(render_pattern));
+            format!("[{}]", parts.join(", "))
+        }
     }
 }
 
