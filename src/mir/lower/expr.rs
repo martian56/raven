@@ -605,7 +605,8 @@ fn lower_reflect_builtin(
             MirOperand::Copy(dst)
         }
         ReflectBuiltinOp::Cast if arg_is_dyn => {
-            let target_t = super::substitute(type_arg.expect("cast carries a type argument"), cx.subst);
+            let target_t =
+                super::substitute(type_arg.expect("cast carries a type argument"), cx.subst);
             lower_dyn_cast(cx, ops[0].clone(), MirType::from_ty(&target_t), ty)
         }
         ReflectBuiltinOp::ToAny => {

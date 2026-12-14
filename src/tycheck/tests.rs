@@ -1730,3 +1730,21 @@ fn lazy_check_skips_implicit_impls_nothing_uses() {
     assert!(skipped("Unused", "Eq"));
     assert!(skipped("Unused", "ToString"));
 }
+
+const SHAPES: &str = "trait Shape {\n    fun area(self) -> float\n}\nclass Circle: Shape {\n    r: float\n    fun area(self) -> float = self.r\n}\nclass Point {\n    x: int\n}\n";
+
+#[test]
+fn class_pattern_on_a_trait_object_needs_a_wildcard() {
+    // #1071: a lone class arm used to pass the checker and crash codegen.
+    let missing = missing_of(&format!("{SHAPES}fun f(s: Shape) -> float {{\n    return match s {{\n        case Circle {{ r }} {{ r }}\n    }}\n}}\nfun main() {{}}\n"));
+    assert_eq!(missing, vec!["_".to_string()]);
+    check(&format!("{SHAPES}fun f(s: Shape) -> float {{\n    return match s {{\n        case Circle(r) {{ r }}\n        case _ {{ 0.0 }}\n    }}\n}}\nfun main() {{}}\n"))
+        .unwrap();
+}
+
+#[test]
+fn class_pattern_must_implement_the_trait() {
+    let err = check(&format!("{SHAPES}fun f(s: Shape) -> int {{\n    return match s {{\n        case Point(x) {{ x }}\n        case _ {{ 0 }}\n    }}\n}}\nfun main() {{}}\n"))
+        .unwrap_err();
+    assert!(err.to_string().contains("never a `Point`"), "got {}", err);
+}

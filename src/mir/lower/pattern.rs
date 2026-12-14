@@ -842,8 +842,7 @@ fn test_pattern(
                 _ => (scrut_ty.clone(), scrut.clone()),
             };
             let local = cx.builder.named_local(name.clone(), MirType::from_ty(&ty));
-            cx.builder
-                .assign(cx.current, local, MirRvalue::Use(value));
+            cx.builder.assign(cx.current, local, MirRvalue::Use(value));
             cx.bind(name.clone(), local);
         }
         HirPatternKind::List {

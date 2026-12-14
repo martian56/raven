@@ -723,6 +723,52 @@ fun main() {
 }
 ```
 
+A trait object prints, compares, and hashes through the class behind it.
+Two trait objects are equal when they hold the same class and that class
+says they are equal; a class without `to_string` prints as `<Name object>`.
+
+To ask which class a trait object holds, match it with a class pattern,
+call `isinstance`, or `cast` it. A class pattern lists fields by name
+(`Circle { r }`) or by position (`Circle(r)`), and `as name` binds the
+value with the class type. A match over a trait object needs a `case _`.
+
+```rust
+trait Shape {
+    fun area(self) -> float
+}
+
+class Circle: Shape {
+    r: float
+
+    fun area(self) -> float = 3.0 * self.r * self.r
+}
+
+class Rect: Shape {
+    w: float
+    h: float
+
+    fun area(self) -> float = self.w * self.h
+}
+
+fun describe(s: Shape) -> str {
+    match s {
+        case Circle(r) { return "circle of radius ${r}" }
+        case Rect() as rect { return "rect ${rect.w} wide" }
+        case _ { return "another shape" }
+    }
+}
+
+fun main() {
+    let shapes: list[Shape] = [Circle(1.0), Rect(2.0, 3.0)]
+    print(shapes)
+    for s in shapes {
+        print(describe(s), isinstance(s, Circle))
+        let r: Option[Rect] = cast[Rect](s)
+        print(r.is_some())
+    }
+}
+```
+
 ## Generics
 
 Type parameters go in square brackets, with bounds after `:`:

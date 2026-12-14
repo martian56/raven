@@ -2748,7 +2748,9 @@ impl<'a, 'b> Checker<'a, 'b> {
                 let a = self.infer.resolve(&a);
                 let ExprKind::Ident { name: class, .. } = &args[1].kind else {
                     return Err(RavenError::ty(
-                        TypeError::Custom("the second argument of `isinstance` must name a class".into()),
+                        TypeError::Custom(
+                            "the second argument of `isinstance` must name a class".into(),
+                        ),
                         args[1].span.clone(),
                     ));
                 };

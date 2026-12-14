@@ -2244,17 +2244,17 @@ fn reclassify_unit_variant(pat: &mut HirPattern, scrut_ty: &Ty, cx: &LowerCtx<'_
     let scrut_ty = scrut_ty.strip_self();
     if matches!(scrut_ty, Ty::Dyn { .. }) {
         let class = match &pat.kind {
-            HirPatternKind::Constructor { name: Some(n), .. } | HirPatternKind::Struct { name: n, .. } => {
-                cx.env
-                    .structs
-                    .iter()
-                    .find(|(_, s)| s.name == *n && s.generics.is_empty())
-                    .map(|(id, s)| Ty::Struct {
-                        id: *id,
-                        name: s.name.clone(),
-                        args: Vec::new(),
-                    })
-            }
+            HirPatternKind::Constructor { name: Some(n), .. }
+            | HirPatternKind::Struct { name: n, .. } => cx
+                .env
+                .structs
+                .iter()
+                .find(|(_, s)| s.name == *n && s.generics.is_empty())
+                .map(|(id, s)| Ty::Struct {
+                    id: *id,
+                    name: s.name.clone(),
+                    args: Vec::new(),
+                }),
             _ => None,
         };
         if let Some(ty) = class {

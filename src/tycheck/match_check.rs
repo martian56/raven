@@ -284,7 +284,9 @@ impl<'e> Cx<'e> {
             (Shape::Struct(fs), Ctor::Struct) => fs.iter().map(|(_, t)| t.clone()).collect(),
             (Shape::List(t), Ctor::Len(n)) => vec![t.clone(); *n],
             (Shape::List(t), Ctor::AtLeast { len, .. }) => vec![t.clone(); *len],
-            (Shape::Dyn, Ctor::Class(n)) => self.class_fields(n).into_iter().map(|(_, t)| t).collect(),
+            (Shape::Dyn, Ctor::Class(n)) => {
+                self.class_fields(n).into_iter().map(|(_, t)| t).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -295,7 +297,12 @@ impl<'e> Cx<'e> {
             .structs
             .values()
             .find(|s| s.name == name && s.generics.is_empty())
-            .map(|s| s.fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect())
+            .map(|s| {
+                s.fields
+                    .iter()
+                    .map(|f| (f.name.clone(), f.ty.clone()))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -339,10 +346,9 @@ impl<'e> Cx<'e> {
                         };
                         let mut parts = wilds();
                         for f in fields {
-                            if let (Some(i), Some(sub)) = (
-                                names.iter().position(|n| *n == f.name),
-                                f.pattern.as_ref(),
-                            ) {
+                            if let (Some(i), Some(sub)) =
+                                (names.iter().position(|n| *n == f.name), f.pattern.as_ref())
+                            {
                                 parts[i] = Pat::Ast(sub);
                             }
                         }

@@ -886,6 +886,25 @@ fn lower_any_box(
     slots: &[LocalSlot],
 ) -> Result<RValue, CodegenError> {
     let ptr = cx.pointer_type();
+    if let MirType::Dyn { .. } = value_ty {
+        // Box the value inside a trait object under its concrete type, so
+        // `cast[Circle]` on the `Any` sees a `Circle`.
+        let tid = dyn_type_id(cx, builder, value, slots)?;
+        let tid = builder.ins().ireduce(types::I32, tid);
+        let data = lower_dyn_data(cx, builder, value, slots)?.expect("dyn data");
+        let payload = if ptr == types::I64 {
+            data
+        } else {
+            builder.ins().uextend(types::I64, data)
+        };
+        let gc = builder.ins().iconst(types::I32, 1);
+        let func_id = cx
+            .runtime_id(intrinsics::RUNTIME_ANY_NEW)
+            .expect("any new declared at module init");
+        let fref = cx.module().declare_func_in_func(func_id, builder.func);
+        let inst = builder.ins().call(fref, &[payload, tid, gc]);
+        return Ok(builder.inst_results(inst).first().copied());
+    }
     let v = lower_operand(cx, builder, value, slots)?;
     let payload = widen_to_slot(builder, v, ptr);
     // The payload word is passed as u64; widen the pointer-width slot to
@@ -2705,8 +2724,8 @@ fn lower_virtual_call(
             call_args.push(v);
         }
     }
-    let header = (0..crate::mir::DYN_HEADER.len())
-        .find(|i| crate::mir::dyn_header_slot(*i) == slot);
+    let header =
+        (0..crate::mir::DYN_HEADER.len()).find(|i| crate::mir::dyn_header_slot(*i) == slot);
     let (Some(header), Some(ret_cty)) = (header, cranelift_ty(ret_ty, ptr)) else {
         let inst = builder.ins().call_indirect(sig_ref, method_ptr, &call_args);
         return Ok(builder.inst_results(inst).first().copied());
@@ -2730,12 +2749,9 @@ fn lower_virtual_call(
 
     builder.switch_to_block(fallback);
     let value = match crate::mir::DYN_HEADER[header] {
-        "to_string" => builder.ins().load(
-            ptr,
-            MemFlagsData::new(),
-            vtable,
-            ptr.bytes() as i32,
-        ),
+        "to_string" => builder
+            .ins()
+            .load(ptr, MemFlagsData::new(), vtable, ptr.bytes() as i32),
         "equals" => {
             let other = call_args.get(1).copied().unwrap_or(data);
             let same = builder.ins().icmp(IntCC::Equal, data, other);
