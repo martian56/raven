@@ -52,6 +52,10 @@ pub const BUNDLED_MODULES: &[(&str, &str)] = &[
         "collections",
         include_str!("../../stdlib/std/collections.rv"),
     ),
+    (
+        "_collections",
+        include_str!("../../stdlib/std/_collections.rv"),
+    ),
     ("cmp", include_str!("../../stdlib/std/cmp.rv")),
     ("hash", include_str!("../../stdlib/std/hash.rv")),
     ("encoding", include_str!("../../stdlib/std/encoding.rv")),
@@ -82,6 +86,8 @@ pub const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("csv", include_str!("../../stdlib/std/csv.rv")),
     ("toml", include_str!("../../stdlib/std/toml.rv")),
     ("ini", include_str!("../../stdlib/std/ini.rv")),
+    ("textwrap", include_str!("../../stdlib/std/textwrap.rv")),
+    ("html", include_str!("../../stdlib/std/html.rv")),
 ];
 
 /// The prelude module that is implicitly imported into every program.
@@ -702,6 +708,7 @@ fn script_in_module(file: &File) -> Result<(), RavenError> {
 /// imports that name a known bundled module are added; an unknown module
 /// is left for the import pass to report.
 fn collect_std_module_imports(file: &File, wanted: &mut BTreeSet<String>) {
+    let bundled = file.span.file.to_string_lossy().starts_with('<');
     for decl in &file.items {
         if let DeclKind::Import(import) = &decl.kind {
             if let ImportSource::Std(segments) = &import.source {
@@ -709,9 +716,24 @@ fn collect_std_module_imports(file: &File, wanted: &mut BTreeSet<String>) {
                     if bundled_source(head).is_some() {
                         wanted.insert(head.clone());
                     }
+                    // A program's own import also brings the module's
+                    // companion; another stdlib module's import does not.
+                    if let Some(extra) = companion_module(head).filter(|_| !bundled) {
+                        wanted.insert(extra.to_string());
+                    }
                 }
             }
         }
+    }
+}
+
+/// The bundled module holding the parts of `module` that are merged only
+/// when a program imports `module` itself. `std.collections` is always
+/// merged, so `Counter` and `DefaultDict` live apart to keep that cheap.
+pub(crate) fn companion_module(module: &str) -> Option<&'static str> {
+    match module {
+        "collections" => Some("_collections"),
+        _ => None,
     }
 }
 
@@ -1773,6 +1795,9 @@ pub(crate) fn module_exports(module: &str) -> Option<BTreeSet<String>> {
     names.extend(top_level_type_names(&file));
     names.extend(top_level_global_names(&file));
     names.extend(module_extern_names(module));
+    if let Some(extra) = companion_module(module) {
+        names.extend(module_exports(extra).unwrap_or_default());
+    }
     Some(names)
 }
 

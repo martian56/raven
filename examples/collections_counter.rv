@@ -1,0 +1,30 @@
+from std.collections import Counter, DefaultDict
+import std.collections
+
+fun main() {
+    let c = Counter.from_list("the cat the hat the".split(" "))
+    print(c.most_common(1), c["the"], c["dog"], c.total(), len(c))
+    print(c)
+    c["dog"] += 2
+    c.update(["cat"])
+    c.subtract(["the"])
+    print(c.most_common(), "cat" in c, c.elements())
+    let d = Counter.from_list(["a", "b", "b"])
+    let e = Counter.from_list(["b", "c"])
+    print(d + e, d - e, d | e, d & e, d == Counter.from_list(["b", "a", "b"]))
+    let c2 = collections.Counter.from_list([1, 1, 2])
+    print(c2[1], c2.keys())
+
+    let groups = DefaultDict[str, list[str]](() => [])
+    for w in ["apple", "avocado", "banana", "cherry", "cranberry"] {
+        groups[w[0..1]].append(w)
+    }
+    print(groups, len(groups), groups.get("z"), "a" in groups)
+    for k in groups {
+        print(k, groups[k])
+    }
+    let counts = collections.DefaultDict[str, int](() => 0)
+    counts["x"] += 1
+    counts["x"] += 1
+    print(counts["x"], counts["y"], counts.to_dict())
+}

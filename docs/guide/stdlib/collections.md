@@ -454,6 +454,68 @@ fun main() {
 }
 ```
 
+## Counter[T: Eq + Hash]
+
+Python's `Counter`: counts of hashable items, where a missing item counts 0.
+`c[x]` reads a count and `c[x] = n` or `c[x] += 1` sets one.
+
+```rust
+from std.collections import Counter
+
+fun main() {
+    let c = Counter.from_list("the cat the hat".split(" "))
+    print(c.most_common(1), c["the"], c["dog"]) // [("the", 2)] 2 0
+    c.update(["cat", "cat"])
+    c["dog"] += 1
+    print(c) // Counter({"cat": 3, "the": 2, "hat": 1, "dog": 1})
+    print(c.total(), len(c), "hat" in c) // 7 4 true
+    let a = Counter.from_list(["x", "y", "y"])
+    let b = Counter.from_list(["y", "z"])
+    print(a + b, a - b, a | b, a & b)
+}
+```
+
+| Method | Does |
+|---|---|
+| `Counter()`, `Counter.from_list(xs)`, `Counter.from_dict(d)` | make one, empty or counting `xs` or copying `d` |
+| `update(xs)`, `subtract(xs)` | add or take away one per item (counts may go to zero or below) |
+| `update_counts(other)` | add another counter's counts |
+| `most_common(n)` | the `n` largest counts, ties in first-counted order; all with no argument |
+| `elements()` | each item repeated by its count |
+| `total()`, `len(c)`, `x in c` | the sum of the counts, the number of items, membership |
+| `get(x)`, `keys()`, `values()`, `items()`, `pop(x)`, `clear()`, `to_dict()` | as on a dict |
+| `a + b`, `a - b` | add or subtract counts, keeping the positive ones |
+| `a \| b`, `a & b` | the larger or smaller count of each item |
+
+A counter prints most common first, and two counters are `==` when their
+positive counts match.
+
+## DefaultDict[K: Eq + Hash, V]
+
+Python's `defaultdict`: reading a missing key stores `factory()` there first
+and returns it, so a list or count can be filled in place.
+
+```rust
+from std.collections import DefaultDict
+
+fun main() {
+    let groups = DefaultDict[str, list[str]](() => [])
+    for w in ["apple", "avocado", "banana"] {
+        groups[w[0..1]].append(w)
+    }
+    print(groups["a"], len(groups)) // ["apple", "avocado"] 2
+    let counts = DefaultDict[str, int](() => 0)
+    counts["x"] += 1
+    print(counts["x"], counts.get("y")) // 1 None
+}
+```
+
+`get(k)` reads without inserting. `keys`, `values`, `items`, `pop`, `clear`,
+`len`, `in`, `for k in d`, and `to_dict()` work as on a dict.
+
+`Counter` and `DefaultDict` are merged only into programs that import
+`std.collections` themselves, so other programs do not pay to compile them.
+
 ## See also
 
 - The [core traits spec](../../specs/core-traits.md) for the `Eq` and `Hash`

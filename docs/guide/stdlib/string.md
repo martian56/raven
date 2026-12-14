@@ -403,6 +403,7 @@ first, both work; the Python one is the one to reach for.
 | `startswith(p)`, `endswith(p)` | `p` may be a tuple or list of strings: true when any matches |
 | `isalpha()`, `isdigit()`, `isalnum()`, `isspace()`, `isupper()`, `islower()` | `isalpha`, `isdigit`, and `isalnum` look at ASCII |
 | `upper()`, `lower()`, `swapcase()`, `capitalize()`, `title()` | |
+| `casefold()` | lowercase for caseless comparison, with `ß` folded to `ss` |
 | `zfill(width)` | zeros after any sign |
 | `center(width)`, `ljust(width)`, `rjust(width)` | each also takes a fill character |
 | `removeprefix(p)`, `removesuffix(s)` | also `remove_prefix`, `remove_suffix` |
@@ -420,6 +421,21 @@ fun main() {
     print("file.rv".endswith((".rv", ".py")), "  ".isspace()) // true true
     let template = "{} scored {:.1f}"
     print(template.format("ann", 9.25)) // ann scored 9.2
+}
+```
+
+## Character sets
+
+As in Python's `string` module, `std.string` has `ascii_lowercase`,
+`ascii_uppercase`, `ascii_letters`, `digits`, `hexdigits`, `octdigits`,
+`punctuation`, `whitespace`, and `printable`.
+
+```rust
+import std.string
+
+fun main() {
+    print(string.digits, string.ascii_uppercase) // 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    print("x" in string.ascii_letters, "Straße".casefold() == "STRASSE".casefold()) // true true
 }
 ```
 

@@ -107,6 +107,8 @@ nav:
       - std.string: guide/stdlib/string.md
       - std.fmt: guide/stdlib/fmt.md
       - std.regex: guide/stdlib/regex.md
+      - std.textwrap: guide/stdlib/textwrap.md
+      - std.html: guide/stdlib/html.md
       - std.bytes: guide/stdlib/bytes.md
       - std.compress: guide/stdlib/compress.md
       - std.crypto: guide/stdlib/crypto.md

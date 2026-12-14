@@ -139,6 +139,8 @@ pub const STDLIB_MODULES: &[&str] = &[
     "csv",
     "toml",
     "ini",
+    "textwrap",
+    "html",
 ];
 
 /// Resolve every import declaration in `file`, inserting alias /

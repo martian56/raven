@@ -934,20 +934,26 @@ fn qualified_member(
     file: &FileKey,
     want_type: bool,
 ) -> Option<String> {
-    let target = match scope.module_sources.get(file).and_then(|m| m.get(owner))? {
+    let mut targets: Vec<std::path::PathBuf> = Vec::new();
+    match scope.module_sources.get(file).and_then(|m| m.get(owner))? {
         ImportSource::Std(segs) => {
-            std::path::PathBuf::from(format!("<bundled>/std/{}.rv", segs.first()?))
+            let m = segs.first()?;
+            targets.push(format!("<bundled>/std/{m}.rv").into());
+            if let Some(c) = super::stdlib::companion_module(m) {
+                targets.push(format!("<bundled>/std/{c}.rv").into());
+            }
         }
         ImportSource::Quoted(path) => {
             let mut target = file.parent()?.join(path);
             if target.extension().is_none() {
                 target.set_extension("rv");
             }
-            std::fs::canonicalize(&target).ok()?
+            targets.push(std::fs::canonicalize(&target).ok()?);
         }
-    };
+    }
     let from_source = |f: &FileKey| {
-        f.as_path() == target || std::fs::canonicalize(f.as_path()).is_ok_and(|p| p == target)
+        targets.iter().any(|t| f.as_path() == t)
+            || std::fs::canonicalize(f.as_path()).is_ok_and(|p| targets.contains(&p))
     };
     let suffix = format!(".{name}");
     let mut found = scope
