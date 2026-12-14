@@ -81,8 +81,9 @@ struct Visible {
     funcs: HashMap<String, Vec<(FileKey, Vec<Param>)>>,
     /// Per enum, its named-field variants and their fields.
     variants: HashMap<String, Vec<(FileKey, VariantFields)>>,
-    /// Per file, local name to imported name from its selector imports.
-    imports: HashMap<FileKey, HashMap<String, String>>,
+    /// Per file, local name to imported name from its selector imports, with
+    /// the namespace prefix of the module it comes from when known.
+    imports: HashMap<FileKey, HashMap<String, (String, Option<String>)>>,
     /// Every top-level name each file declares.
     declared: HashMap<FileKey, std::collections::HashSet<String>>,
     /// Method parameters (without `self`) by method name, over every impl in
@@ -219,10 +220,14 @@ impl Visible {
                                 .insert(b);
                         }
                     }
+                    if im.selectors.is_empty() {
+                        continue;
+                    }
+                    let prefix = import_prefix(&im.source, &d.span.file);
                     let m = v.imports.entry(d.span.file.clone()).or_default();
                     for sel in &im.selectors {
                         let local = sel.alias.clone().unwrap_or_else(|| sel.name.clone());
-                        m.insert(local, sel.name.clone());
+                        m.insert(local, (sel.name.clone(), prefix.clone()));
                     }
                 }
                 _ => {}
@@ -306,7 +311,7 @@ impl Visible {
                 return Some(t);
             }
         }
-        let Some(imported) = self.imports.get(file).and_then(|m| m.get(name)) else {
+        let Some((imported, prefix)) = self.imports.get(file).and_then(|m| m.get(name)) else {
             let shadowed = self.declared.get(file).is_some_and(|d| d.contains(name));
             return match table.get(name).map(|v| v.as_slice()) {
                 Some([(_, t)]) if !shadowed => Some(t),
@@ -315,13 +320,37 @@ impl Visible {
         };
         let mut found = table
             .iter()
-            .filter(|(k, _)| *k == imported || k.rsplit('.').next() == Some(imported.as_str()))
+            .filter(|(k, _)| match prefix {
+                Some(p) => {
+                    k.strip_prefix(p.as_str()) == Some(imported.as_str())
+                        || (p.starts_with("std.") && *k == imported)
+                }
+                None => *k == imported || k.rsplit('.').next() == Some(imported.as_str()),
+            })
             .flat_map(|(_, v)| v.iter());
         match (found.next(), found.next()) {
             (Some((_, t)), None) => Some(t),
             _ => None,
         }
     }
+}
+
+/// The namespace (with its trailing `.`) a selector import's names are merged
+/// under, when it can be worked out here.
+fn import_prefix(source: &ImportSource, file: &FileKey) -> Option<String> {
+    let key = match source {
+        ImportSource::Std(segs) => super::stdlib::mangle_stdlib_fn(segs.first()?, ""),
+        ImportSource::Quoted(path) if path.starts_with("./") || path.starts_with("../") => {
+            let mut target = file.parent()?.join(path);
+            if target.extension().is_none() {
+                target.set_extension("rv");
+            }
+            let canonical = target.canonicalize().ok()?;
+            super::stdlib::mangle_local_fn(&super::stdlib::local_module_key(&canonical), "")
+        }
+        ImportSource::Quoted(_) => return None,
+    };
+    Some(key)
 }
 
 /// Every name a function binds as a value: parameters, `let`/`var`, lambda
