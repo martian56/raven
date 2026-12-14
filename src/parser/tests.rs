@@ -154,13 +154,10 @@ fn parses_unary_negation_and_not() {
 }
 
 #[test]
-fn chained_comparison_is_rejected() {
-    let err = parse_err("let x = a < b < c\n");
-    assert!(
-        matches!(err, RavenError::Parse(ParseError::ChainedComparison, _, _)),
-        "got: {}",
-        err
-    );
+fn chained_comparison_parses_as_a_chain() {
+    let f = crate::parser::parse_syntax(&tokens("let x = a < b <= c\n")).unwrap();
+    let dump = format!("{:?}", f);
+    assert!(dump.contains("CompareChain"), "{dump}");
 }
 
 #[test]

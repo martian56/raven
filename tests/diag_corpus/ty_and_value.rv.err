@@ -1,0 +1,7 @@
+error: `and` is not defined for `int`
+  ┌─ ty_and_value.rv:2:13
+  │
+2 │     let c = 1 and 2
+  │             ^^^^^^^ both operands are `int`
+  │
+  note: `and` works on bool

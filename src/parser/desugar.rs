@@ -40,6 +40,17 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
         visit::walk_decl(decl, &mut lower_spawn_expr, &mut lower_spawn_calls);
     }
     super::flow::lower_loops_and_walrus(&mut items)?;
+    let mut pow_error = None;
+    for decl in &mut items {
+        visit::walk_decl(decl, &mut |_| {}, &mut |b: &mut Block| {
+            if let Err(e) = lower_pow_assign(b) {
+                pow_error.get_or_insert(e);
+            }
+        });
+    }
+    if let Some(e) = pow_error {
+        return Err(e);
+    }
     let mut error = None;
     let mut uses_builtins = false;
     // The stdlib's own and generated sources never use the Python method
@@ -383,6 +394,27 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
             )
             .into_kind(),
         },
+        ExprKind::CompareChain { first, rest } => compare_chain(*first, rest),
+        // `x == None` is `x.is_none()`, so `None` needs no type of its own.
+        ExprKind::Binary {
+            op: op @ (BinaryOp::Eq | BinaryOp::Ne),
+            lhs,
+            rhs,
+        } if is_none_lit(&lhs) || is_none_lit(&rhs) => {
+            let value = if is_none_lit(&rhs) { *lhs } else { *rhs };
+            let m = if op == BinaryOp::Eq {
+                "is_none"
+            } else {
+                "is_some"
+            };
+            method(
+                value,
+                m,
+                Vec::new(),
+                &span.in_copy(crate::span::next_copy_id()),
+            )
+            .into_kind()
+        }
         // `x is None` tests an option; `a is b` compares addresses.
         ExprKind::Binary {
             op: op @ (BinaryOp::Is | BinaryOp::IsNot),
@@ -1356,6 +1388,150 @@ const BUILTINS: &[&str] = &[
 
 fn is_builtin_name(n: &str) -> bool {
     BUILTINS.contains(&n)
+}
+
+/// `x **= y` as `x = x ** y`.
+fn lower_pow_assign(b: &mut Block) -> Result<(), RavenError> {
+    // Indexing a class runs its `index` method, so an index may only be the
+    // place itself, where the store calls `set_index` instead.
+    fn name_path(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident { .. } | ExprKind::SelfLower => true,
+            ExprKind::Field { receiver, .. } => name_path(receiver),
+            ExprKind::Paren(x) => name_path(x),
+            _ => false,
+        }
+    }
+    fn pure_place(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Index { receiver, index } => {
+                name_path(receiver) && !super::stmt::has_effects(index)
+            }
+            ExprKind::Paren(x) => pure_place(x),
+            _ => name_path(e),
+        }
+    }
+    for s in &mut b.stmts {
+        let StmtKind::Assign {
+            target,
+            op: op @ crate::ast::AssignOp::Pow,
+            value,
+        } = &mut s.kind
+        else {
+            continue;
+        };
+        if !pure_place(target) {
+            return Err(RavenError::parse(
+                ParseError::Custom(
+                    "`**=` needs a plain name, field, or index; write `x = x ** y`".into(),
+                ),
+                target.span.clone(),
+            ));
+        }
+        let rhs = std::mem::replace(
+            value,
+            Expr {
+                kind: ExprKind::Bool(false),
+                span: s.span.clone(),
+            },
+        );
+        let mut read = target.clone();
+        visit::expr(&mut read, &mut |e: &mut Expr| {
+            e.span = e.span.in_copy(crate::span::next_copy_id())
+        });
+        *value = Expr {
+            kind: ExprKind::Binary {
+                op: BinaryOp::Pow,
+                lhs: Box::new(read),
+                rhs: Box::new(rhs),
+            },
+            span: s.span.in_copy(crate::span::next_copy_id()),
+        };
+        *op = crate::ast::AssignOp::Assign;
+    }
+    Ok(())
+}
+
+fn is_none_lit(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Paren(x) => is_none_lit(x),
+        ExprKind::Ident { name, .. } => name == "None",
+        _ => false,
+    }
+}
+
+/// `a < b < c` as `a < b and b < c`, evaluating each operand once and in
+/// order, and stopping at the first false comparison. Every operand but the
+/// last that is not a literal is read once into a local first.
+fn compare_chain(first: Expr, rest: Vec<(BinaryOp, Expr)>) -> ExprKind {
+    fn fresh(s: &Span) -> Span {
+        s.in_copy(crate::span::next_copy_id())
+    }
+    fn literal(e: &Expr) -> bool {
+        matches!(
+            e.kind,
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+        )
+    }
+    fn bin(op: BinaryOp, lhs: Expr, rhs: Expr) -> Expr {
+        let span = fresh(&lhs.span);
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && (is_none_lit(&lhs) || is_none_lit(&rhs)) {
+            let value = if is_none_lit(&rhs) { lhs } else { rhs };
+            let m = if op == BinaryOp::Eq {
+                "is_none"
+            } else {
+                "is_some"
+            };
+            return method(value, m, Vec::new(), &span);
+        }
+        Expr {
+            kind: ExprKind::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            span,
+        }
+    }
+    /// `{ let t = value; then(t, t') }`, or `then(value, copy)` for a literal.
+    fn snapshot(value: Expr, then: impl FnOnce(Expr, Expr) -> Expr) -> Expr {
+        if literal(&value) || is_none_lit(&value) {
+            let mut again = value.clone();
+            again.span = fresh(&again.span);
+            return then(value, again);
+        }
+        let name = format!("__cmp${}", crate::span::next_copy_id());
+        let at = fresh(&value.span);
+        let body = then(ident(&name, &fresh(&at)), ident(&name, &fresh(&at)));
+        Expr {
+            kind: ExprKind::Block(Block {
+                stmts: vec![Stmt {
+                    kind: StmtKind::Let {
+                        name,
+                        ty: None,
+                        init: Some(value),
+                        mutable: false,
+                    },
+                    span: at.clone(),
+                }],
+                trailing: Some(Box::new(body)),
+                span: fresh(&at),
+            }),
+            span: at,
+        }
+    }
+    fn build(prev: Expr, mut rest: Vec<(BinaryOp, Expr)>) -> Expr {
+        crate::stack::guard(move || {
+            let (op, x) = rest.remove(0);
+            if rest.is_empty() {
+                return bin(op, prev, x);
+            }
+            snapshot(x, |x, again| {
+                bin(BinaryOp::And, bin(op, prev, x), build(again, rest))
+            })
+        })
+    }
+    snapshot(first, |first, _| build(first, rest)).into_kind()
 }
 
 fn method(receiver: Expr, name: &str, args: Vec<Expr>, span: &Span) -> Expr {

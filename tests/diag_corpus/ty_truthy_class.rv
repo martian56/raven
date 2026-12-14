@@ -1,0 +1,10 @@
+class User {
+    name: str
+}
+
+fun main() {
+    let u = User(name: "ada")
+    if u {
+        print(u.name)
+    }
+}

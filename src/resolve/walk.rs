@@ -577,6 +577,7 @@ fn walk_expr_inner(
             walk_block(body, scope, map)?;
         }
         ExprKind::LoopElse { .. } | ExprKind::Walrus { .. } => {}
+        ExprKind::CompareChain { .. } => {}
         ExprKind::For {
             pattern,
             iter,

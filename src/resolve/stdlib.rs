@@ -1966,6 +1966,12 @@ fn rewrite_expr_inner(expr: &mut Expr, rename: &HashMap<String, String>) {
             rewrite_block(else_block, rename);
         }
         ExprKind::Walrus { value, .. } => rewrite_expr(value, rename),
+        ExprKind::CompareChain { first, rest } => {
+            rewrite_expr(first, rename);
+            for (_, x) in rest {
+                rewrite_expr(x, rename);
+            }
+        }
         ExprKind::For {
             pattern,
             iter,

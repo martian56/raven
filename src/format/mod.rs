@@ -1586,6 +1586,17 @@ impl Printer<'_> {
                 let v = self.expr_at(value, base, col + name.len() + 5);
                 format!("({name} := {v})")
             }
+            ExprKind::CompareChain { first, rest } => {
+                let mut s = self.expr_at(first, base, col);
+                for (op, x) in rest {
+                    s.push(' ');
+                    s.push_str(op.symbol());
+                    s.push(' ');
+                    let c = col + s.chars().count();
+                    s.push_str(&self.expr_at(x, base, c));
+                }
+                s
+            }
             ExprKind::For {
                 pattern,
                 iter,
@@ -2492,6 +2503,7 @@ fn assign_op(op: AssignOp) -> &'static str {
         AssignOp::BitXor => "^=",
         AssignOp::Shl => "<<=",
         AssignOp::Shr => ">>=",
+        AssignOp::Pow => "**=",
     }
 }
 

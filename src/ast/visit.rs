@@ -261,6 +261,12 @@ impl Walker<'_> {
                 self.block(else_block);
             }
             ExprKind::Walrus { value, .. } => self.expr(value),
+            ExprKind::CompareChain { first, rest } => {
+                self.expr(first);
+                for (_, x) in rest {
+                    self.expr(x);
+                }
+            }
             ExprKind::For { iter, body, .. } => {
                 self.expr(iter);
                 self.block(body);

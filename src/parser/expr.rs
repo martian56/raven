@@ -326,22 +326,33 @@ impl Parser {
         self.advance();
         self.skip_newlines();
         let rhs = self.parse_bit_or()?;
-        // Chain rejection: another comparison directly after rhs is a
-        // parse error per the spec.
+        // `a < b < c` chains as in Python.
         self.skip_newlines_at_continuation();
-        if matches!(
-            self.peek_kind(),
-            TokenKind::EqEq
-                | TokenKind::NotEq
-                | TokenKind::Lt
-                | TokenKind::Gt
-                | TokenKind::LtEq
-                | TokenKind::GtEq
-        ) {
-            return Err(RavenError::parse(
-                ParseError::ChainedComparison,
-                self.peek().span.clone(),
-            ));
+        let next = |k: &TokenKind| match k {
+            TokenKind::EqEq => Some(BinaryOp::Eq),
+            TokenKind::NotEq => Some(BinaryOp::Ne),
+            TokenKind::Lt => Some(BinaryOp::Lt),
+            TokenKind::Gt => Some(BinaryOp::Gt),
+            TokenKind::LtEq => Some(BinaryOp::Le),
+            TokenKind::GtEq => Some(BinaryOp::Ge),
+            _ => None,
+        };
+        if next(self.peek_kind()).is_some() {
+            let mut rest = vec![(op, rhs)];
+            while let Some(op) = next(self.peek_kind()) {
+                self.advance();
+                self.skip_newlines();
+                rest.push((op, self.parse_bit_or()?));
+                self.skip_newlines_at_continuation();
+            }
+            let span = merge_spans(&lhs.span, &rest[rest.len() - 1].1.span);
+            return Ok(Expr {
+                kind: ExprKind::CompareChain {
+                    first: Box::new(lhs),
+                    rest,
+                },
+                span,
+            });
         }
         let span = merge_spans(&lhs.span, &rhs.span);
         Ok(Expr {

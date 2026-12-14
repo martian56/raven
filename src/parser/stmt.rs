@@ -372,6 +372,7 @@ impl Parser {
             TokenKind::CaretEq => Some(AssignOp::BitXor),
             TokenKind::ShlEq => Some(AssignOp::Shl),
             TokenKind::ShrEq => Some(AssignOp::Shr),
+            TokenKind::StarStarEq => Some(AssignOp::Pow),
             _ => None,
         };
         let Some(op) = op else {

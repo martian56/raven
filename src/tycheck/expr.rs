@@ -381,6 +381,9 @@ struct Checker<'a, 'b> {
     /// The `if` or `match` about to be checked is a statement, so its value is
     /// discarded and its branches need not agree on a type.
     discard_value: bool,
+    /// The expression about to be checked is a condition, so a non-`bool`
+    /// value is tested for truthiness.
+    in_cond: bool,
     /// Per enclosing loop: whether it is broken out of, and the break value type.
     loop_breaks: Vec<(bool, Option<Ty>)>,
     /// Types of diverging expressions; unsolved ones default to `Unit`.
@@ -457,6 +460,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             loop_kinds: Vec::new(),
             diverges: false,
             discard_value: false,
+            in_cond: false,
             loop_breaks: Vec::new(),
             never_vars: Vec::new(),
             deferred_ops: Vec::new(),
@@ -1434,12 +1438,88 @@ impl<'a, 'b> Checker<'a, 'b> {
         Ok(ty)
     }
 
+    /// Check a condition: a `bool`, or a value tested for truthiness.
+    fn check_cond(&mut self, cond: &Expr) -> Result<(), RavenError> {
+        self.in_cond = true;
+        let t = self.check_expr(cond)?;
+        self.in_cond = false;
+        let r = self.infer.resolve(&t);
+        let truthy = match r.strip_self() {
+            Ty::List(_) | Ty::Str | Ty::Option(_) | Ty::Int | Ty::Float => true,
+            Ty::Struct { name, .. } if name == "Map" || name == "Set" => true,
+            Ty::Struct { id, .. } => self.env.impls.iter().any(|i| {
+                matches!(i.self_ty.strip_self(), Ty::Struct { id: j, .. } if j == id)
+                    && i.methods.get("__bool__").is_some_and(|m| {
+                        m.params.len() == 1 && m.generics.is_empty() && m.ret == Ty::Bool
+                    })
+            }),
+            _ => false,
+        };
+        if truthy {
+            self.types.record_truthy(&cond.span);
+            return Ok(());
+        }
+        self.unify(&Ty::Bool, &t, &cond.span)
+    }
+
     fn check_expr_inner(&mut self, expr: &Expr) -> Result<Ty, RavenError> {
+        let in_cond = std::mem::take(&mut self.in_cond);
+        match &expr.kind {
+            ExprKind::Paren(inner) if in_cond => {
+                self.check_cond(inner)?;
+                return Ok(Ty::Bool);
+            }
+            ExprKind::Binary {
+                op: BinaryOp::And | BinaryOp::Or,
+                lhs,
+                rhs,
+            } if in_cond => {
+                self.check_cond(lhs)?;
+                let before_rhs = self.diverges;
+                self.check_cond(rhs)?;
+                self.diverges = before_rhs;
+                return Ok(Ty::Bool);
+            }
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                operand,
+            } => {
+                self.check_cond(operand)?;
+                return Ok(Ty::Bool);
+            }
+            ExprKind::Binary {
+                op: BinaryOp::Or,
+                lhs,
+                rhs,
+            } => {
+                let l = self.check_expr(lhs)?;
+                if let Ty::Option(inner) = self.infer.resolve(&l).strip_self().clone() {
+                    let before_rhs = self.diverges;
+                    let r = self.check_expr(rhs)?;
+                    self.diverges = before_rhs;
+                    let rr = self.infer.resolve(&r);
+                    if matches!(rr.strip_self(), Ty::Option(_)) {
+                        self.unify(&l, &r, &rhs.span)?;
+                        self.types.record_or_default(&expr.span, false);
+                        return Ok(l);
+                    }
+                    self.unify(&inner, &r, &rhs.span)?;
+                    self.types.record_or_default(&expr.span, true);
+                    return Ok(*inner);
+                }
+                let before_rhs = self.diverges;
+                let r = self.check_expr(rhs)?;
+                self.diverges = before_rhs;
+                return self.binary(&l, &r, BinaryOp::Or, &expr.span);
+            }
+            _ => {}
+        }
         match &expr.kind {
             ExprKind::IfLet { .. }
             | ExprKind::WhileLet { .. }
             | ExprKind::LoopElse { .. }
-            | ExprKind::Walrus { .. } => {
+            | ExprKind::Walrus { .. }
+            | ExprKind::CompareChain { .. } => {
                 unreachable!("surface syntax is desugared after parsing")
             }
             // Macros are expanded before type checking, so a call left here
@@ -1657,8 +1737,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
             ExprKind::While { cond, body } => {
                 let outer = self.diverges;
-                let c = self.check_expr(cond)?;
-                self.unify(&Ty::Bool, &c, &cond.span)?;
+                self.check_cond(cond)?;
                 self.loop_kinds.push(false);
                 self.loop_breaks.push((false, None));
                 let r = self.check_block(body);
@@ -4068,8 +4147,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         span: &Span,
     ) -> Result<Ty, RavenError> {
         let discard = std::mem::take(&mut self.discard_value);
-        let c = self.check_expr(cond)?;
-        self.unify(&Ty::Bool, &c, &cond.span)?;
+        self.check_cond(cond)?;
         let outer = std::mem::take(&mut self.diverges);
         let t = self.check_block(then_branch)?;
         let then_div = std::mem::take(&mut self.diverges);
@@ -4754,6 +4832,7 @@ fn compound_binary_op(op: AssignOp) -> BinaryOp {
         AssignOp::BitXor => BinaryOp::BitXor,
         AssignOp::Shl => BinaryOp::Shl,
         AssignOp::Shr => BinaryOp::Shr,
+        AssignOp::Pow => BinaryOp::Pow,
         AssignOp::Assign => BinaryOp::Add, // unreachable in callers
     }
 }

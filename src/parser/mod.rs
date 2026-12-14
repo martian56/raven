@@ -561,6 +561,7 @@ pub fn describe_token(kind: &TokenKind) -> String {
         TokenKind::Minus => "`-`".to_string(),
         TokenKind::Star => "`*`".to_string(),
         TokenKind::StarStar => "`**`".to_string(),
+        TokenKind::StarStarEq => "`**=`".to_string(),
         TokenKind::Slash => "`/`".to_string(),
         TokenKind::Percent => "`%`".to_string(),
         TokenKind::PlusEq => "`+=`".to_string(),

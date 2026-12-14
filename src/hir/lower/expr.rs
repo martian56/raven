@@ -70,7 +70,134 @@ pub(crate) fn lower_expr_as_block(
 /// Lower one expression. `hint` is currently unused but reserved for
 /// future hints (e.g. `if`-as-expression target type).
 pub(crate) fn lower_expr(expr: &Expr, hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExpr, RavenError> {
-    crate::stack::guard(|| lower_expr_inner(expr, hint, cx))
+    let e = crate::stack::guard(|| lower_expr_inner(expr, hint, cx))?;
+    // An operator call lowers through here again under the same span, so
+    // a value already tested is left alone.
+    if cx.typed.types.is_truthy(&expr.span) && e.ty != Ty::Bool {
+        return Ok(truthy(e));
+    }
+    Ok(e)
+}
+
+/// A value used as a condition, as the `bool` Python would test.
+fn truthy(e: HirExpr) -> HirExpr {
+    let span = e.span.clone();
+    let call = |e: HirExpr, name: &str, ty: Ty| {
+        make_expr(
+            HirExprKind::MethodCall {
+                receiver: Box::new(e),
+                name: name.into(),
+                args: Vec::new(),
+            },
+            ty,
+            span.clone(),
+        )
+    };
+    let bin = |op: HirBinaryOp, lhs: HirExpr, rhs: HirExpr| {
+        make_expr(
+            HirExprKind::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            Ty::Bool,
+            span.clone(),
+        )
+    };
+    match e.ty.strip_self().clone() {
+        Ty::Int => bin(
+            HirBinaryOp::Ne,
+            e,
+            make_expr(HirExprKind::Int(0), Ty::Int, span.clone()),
+        ),
+        Ty::Float => bin(
+            HirBinaryOp::Ne,
+            e,
+            make_expr(HirExprKind::Float(0.0), Ty::Float, span.clone()),
+        ),
+        Ty::Option(_) => call(e, "is_some", Ty::Bool),
+        Ty::Str => make_expr(
+            HirExprKind::Unary {
+                op: HirUnaryOp::Not,
+                operand: Box::new(call(e, "is_empty", Ty::Bool)),
+            },
+            Ty::Bool,
+            span.clone(),
+        ),
+        Ty::Struct { ref name, .. } if name != "Map" && name != "Set" => {
+            call(e, "__bool__", Ty::Bool)
+        }
+        _ => bin(
+            HirBinaryOp::Gt,
+            call(e, "len", Ty::Int),
+            make_expr(HirExprKind::Int(0), Ty::Int, span.clone()),
+        ),
+    }
+}
+
+/// `opt or default`: the `Option`'s value when it is `Some`, otherwise the
+/// default, which is evaluated only then.
+fn lower_or_default(
+    lhs: &Expr,
+    rhs: &Expr,
+    unwraps: bool,
+    ty: Ty,
+    span: &Span,
+    cx: &LowerCtx<'_>,
+) -> Result<HirExpr, RavenError> {
+    let opt = lower_expr(lhs, &Ty::Error, cx)?;
+    let opt_ty = opt.ty.clone();
+    let name = cx.fresh("or");
+    let bind = let_stmt(&name, opt_ty.clone(), opt, span.clone());
+    let read = || ident_expr(&name, opt_ty.clone(), span.clone());
+    let test = make_expr(
+        HirExprKind::MethodCall {
+            receiver: Box::new(read()),
+            name: "is_some".into(),
+            args: Vec::new(),
+        },
+        Ty::Bool,
+        span.clone(),
+    );
+    let value = if unwraps {
+        make_expr(
+            HirExprKind::MethodCall {
+                receiver: Box::new(read()),
+                name: "unwrap".into(),
+                args: Vec::new(),
+            },
+            ty.clone(),
+            span.clone(),
+        )
+    } else {
+        read()
+    };
+    let default = lower_expr(rhs, &ty, cx)?;
+    let tail = |e: HirExpr| HirBlock {
+        span: e.span.clone(),
+        ty: e.ty.clone(),
+        stmts: Vec::new(),
+        tail: Some(Box::new(e)),
+    };
+    let choose = make_expr(
+        HirExprKind::If {
+            cond: Box::new(test),
+            then_block: tail(value),
+            else_block: Some(tail(default)),
+        },
+        ty.clone(),
+        span.clone(),
+    );
+    Ok(make_expr(
+        HirExprKind::Block(HirBlock {
+            stmts: vec![bind],
+            tail: Some(Box::new(choose)),
+            ty: ty.clone(),
+            span: span.clone(),
+        }),
+        ty,
+        span.clone(),
+    ))
 }
 
 fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExpr, RavenError> {
@@ -82,11 +209,22 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
     if cx.is_closure_callback(&span) {
         return Ok(make_expr(HirExprKind::FnTrampoline, ty, span));
     }
+    if let ExprKind::Binary {
+        op: BinaryOp::Or,
+        lhs,
+        rhs,
+    } = &expr.kind
+    {
+        if let Some(unwraps) = cx.typed.types.or_default(&span) {
+            return lower_or_default(lhs, rhs, unwraps, ty, &span, cx);
+        }
+    }
     let kind = match &expr.kind {
         ExprKind::IfLet { .. }
         | ExprKind::WhileLet { .. }
         | ExprKind::LoopElse { .. }
-        | ExprKind::Walrus { .. } => {
+        | ExprKind::Walrus { .. }
+        | ExprKind::CompareChain { .. } => {
             unreachable!("surface syntax is desugared after parsing")
         }
         // A macro call should have been expanded before HIR lowering; reaching

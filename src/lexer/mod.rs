@@ -81,6 +81,8 @@ pub enum TokenKind {
     StarEq,
     /// `**`, the power operator.
     StarStar,
+    /// `**=`
+    StarStarEq,
     SlashEq,
     PercentEq,
 
@@ -992,6 +994,10 @@ impl Lexer {
                 self.bump();
                 if self.peek() == Some('*') {
                     self.bump();
+                    if self.peek() == Some('=') {
+                        self.bump();
+                        return make(self, TokenKind::StarStarEq);
+                    }
                     return make(self, TokenKind::StarStar);
                 }
                 if self.peek() == Some('=') {
