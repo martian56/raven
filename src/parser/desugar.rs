@@ -40,9 +40,9 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     }
     let mut error = None;
     let mut uses_builtins = false;
-    // The stdlib's own sources never use the Python method forms, and the
-    // prelude modules must not pull `std.builtins` into every program.
-    let bundled = file.span.file.starts_with("<bundled>");
+    // The stdlib's own and generated sources never use the Python method
+    // forms, and the prelude must not pull `std.builtins` into every program.
+    let bundled = file.span.file.to_string_lossy().starts_with('<');
     // `xs.sort(reverse: true)` is rewritten for lists only when no type in the
     // file declares its own `sort`, which would take the named argument.
     let own_sort = items.iter().any(|d| match &d.kind {
@@ -1159,47 +1159,30 @@ fn sort_keywords(args: &[Expr]) -> bool {
 
 /// Whether `e` calls a Python method whose forms live in `std.builtins`.
 fn python_method(e: &Expr) -> bool {
-    let ExprKind::MethodCall { name, .. } = &e.kind else {
+    let ExprKind::MethodCall { name, args, .. } = &e.kind else {
         return false;
     };
-    matches!(
-        name.as_str(),
-        "lstrip"
-            | "rstrip"
-            | "strip"
-            | "split"
-            | "rsplit"
-            | "splitlines"
-            | "index"
-            | "rindex"
-            | "startswith"
-            | "endswith"
-            | "isalpha"
-            | "isdigit"
-            | "isalnum"
-            | "isspace"
-            | "isupper"
-            | "islower"
-            | "swapcase"
-            | "removeprefix"
-            | "removesuffix"
-            | "zfill"
-            | "center"
-            | "ljust"
-            | "rjust"
-            | "expandtabs"
-            | "format"
-            | "pop"
-            | "get"
-            | "count"
-            | "count_by"
-            | "update"
-            | "copy"
-            | "issubset"
-            | "issuperset"
-            | "isdisjoint"
-            | "discard"
-    )
+    let first = args.first().map(|a| &a.kind);
+    match name.as_str() {
+        "lstrip" | "rstrip" | "splitlines" | "rindex" | "isalpha" | "isdigit" | "isalnum"
+        | "isspace" | "isupper" | "islower" | "swapcase" | "removeprefix" | "removesuffix"
+        | "zfill" | "center" | "ljust" | "rjust" | "expandtabs" | "format" | "count_by"
+        | "update" | "copy" | "issubset" | "issuperset" | "isdisjoint" | "discard" => true,
+        "strip" | "index" => args.len() == 1,
+        "split" => args.len() != 1,
+        "rsplit" => args.len() < 2,
+        "get" => args.len() == 2,
+        "pop" => !args.is_empty(),
+        "count" => args.len() == 1 && !matches!(first, Some(ExprKind::Lambda { .. })),
+        "startswith" | "endswith" => {
+            args.len() == 1
+                && !matches!(
+                    first,
+                    Some(ExprKind::Str(_) | ExprKind::InterpolatedString(_))
+                )
+        }
+        _ => false,
+    }
 }
 
 /// Whether `e` is a call into `std.builtins` that the builtin rewrites emit.
