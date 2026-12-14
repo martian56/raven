@@ -485,6 +485,7 @@ pub fn expand_with_stdlib_ctx(
     // Merge the local modules loaded above through the same merge core,
     // with a path derived namespace instead of the `std.<module>.` one.
     for module_file in local_modules {
+        super::classbody::check_private_imports(&module_file.items)?;
         let importing = (*module_file.span.file).clone();
         let key = local_module_key(&importing);
         let t0 = std::time::Instant::now();
@@ -571,6 +572,7 @@ pub fn expand_with_stdlib_ctx(
     // from sibling external sources (resolved through the same context).
     if let Some(ctx) = ctx {
         for ext in external_modules {
+            super::classbody::check_private_imports(&ext.file.items)?;
             let key = external_module_key(&ext.host, &ext.user, &ext.repo, &ext.source_path);
             let mut rename = shadowed.clone();
             rename.extend(external_import_rename_map(

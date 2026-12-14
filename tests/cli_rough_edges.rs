@@ -308,3 +308,96 @@ fn an_unjoined_task_panic_fails_the_program() {
     assert!(stderr.contains("never joined"), "{}", text(&out));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn private_imports_are_rejected_in_every_module() {
+    let dir = workdir();
+    let cache = dir.join("cache");
+    std::fs::write(
+        dir.join("a.rv"),
+        "fun _secret() -> int {\n    return 7\n}\n\nfun shown() -> int {\n    return _secret()\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b.rv"),
+        "from \"./a\" import _secret\n\nfun get() -> int {\n    return _secret()\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.rv"),
+        "from \"./b\" import get\n\nfun main() {\n    print(get())\n}\n",
+    )
+    .unwrap();
+    let out = raven(&dir, &["check", "main.rv"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("`_secret` is private to its module"),
+        "{}",
+        text(&out)
+    );
+
+    // A module may still call its own `_` names.
+    std::fs::write(
+        dir.join("main.rv"),
+        "from \"./a\" import shown\n\nfun main() {\n    print(shown())\n}\n",
+    )
+    .unwrap();
+    let out = raven(&dir, &["check", "main.rv"]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    let pkg = dir.join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(pkg.join("rv.toml"), APP.replace("app", "pkg")).unwrap();
+    std::fs::write(
+        pkg.join("lib.rv"),
+        "fun _helper() -> int {\n    return 1\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("lib_test.rv"),
+        "from std.test import assert_eq\nfrom \"./lib\" import _helper\n\nfun test_helper() {\n    assert_eq(_helper(), 1)\n}\n",
+    )
+    .unwrap();
+    let out = rvpm(&pkg, &cache, &["test"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .contains("`_helper` is private to its module"),
+        "{}",
+        text(&out)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn copy_works_for_a_class_from_a_git_dependency() {
+    let dir = workdir();
+    let cache = dir.join("cache");
+    seed(
+        &cache,
+        "github.com/acme/shapes",
+        "v1.0.0",
+        &[("lib.rv", "class B {\n    y: int\n}\n")],
+    );
+    std::fs::write(dir.join("rv.toml"), APP).unwrap();
+    let out = rvpm(&dir, &cache, &["add", "github.com/acme/shapes@v1.0.0"]);
+    assert!(out.status.success(), "{}", text(&out));
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/main.rv"),
+        "from \"github.com/acme/shapes\" import B\n\nfun main() {\n    let l = [1, 2]\n    let m = l.copy()\n    let b = B(3).copy()\n    print(len(m) + b.y)\n}\n",
+    )
+    .unwrap();
+    let out = rvpm(&dir, &cache, &["run"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains('5'),
+        "{}",
+        text(&out)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
