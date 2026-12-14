@@ -1197,7 +1197,7 @@ impl Parser {
         value: Expr,
     ) -> ParseResult<Expr> {
         self.expect(&TokenKind::For, "`for`")?;
-        let pattern = self.parse_pattern()?;
+        let pattern = self.parse_for_pattern()?;
         self.expect(&TokenKind::In, "`in`")?;
         let iter = self.parse_logical_or()?;
         self.skip_newlines();
@@ -1796,22 +1796,7 @@ impl Parser {
             );
         }
         let f = self.advance();
-        let mut pattern = self.parse_pattern()?;
-        // `for i, x in ...` without parentheses, as in Python.
-        if matches!(self.peek_kind(), TokenKind::Comma) {
-            let mut elements = vec![pattern];
-            while self.eat(&TokenKind::Comma) {
-                elements.push(self.parse_pattern()?);
-            }
-            let span = merge_spans(&elements[0].span, &elements[elements.len() - 1].span);
-            pattern = crate::ast::Pattern {
-                kind: crate::ast::PatternKind::Tuple {
-                    name: None,
-                    elements,
-                },
-                span,
-            };
-        }
+        let pattern = self.parse_for_pattern()?;
         self.expect(&TokenKind::In, "`in`")?;
         let iter = self.parse_expr_no_struct()?;
         let body = self.parse_block()?;
@@ -1821,6 +1806,26 @@ impl Parser {
                 pattern,
                 iter: Box::new(iter),
                 body,
+            },
+            span,
+        })
+    }
+
+    /// A `for` pattern, where `i, x` means `(i, x)` as in Python.
+    fn parse_for_pattern(&mut self) -> ParseResult<crate::ast::Pattern> {
+        let pattern = self.parse_pattern()?;
+        if !matches!(self.peek_kind(), TokenKind::Comma) {
+            return Ok(pattern);
+        }
+        let mut elements = vec![pattern];
+        while self.eat(&TokenKind::Comma) {
+            elements.push(self.parse_pattern()?);
+        }
+        let span = merge_spans(&elements[0].span, &elements[elements.len() - 1].span);
+        Ok(crate::ast::Pattern {
+            kind: crate::ast::PatternKind::Tuple {
+                name: None,
+                elements,
             },
             span,
         })

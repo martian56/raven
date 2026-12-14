@@ -1,0 +1,6 @@
+fun main() {
+    let ages = {"ann": 31, "bob": 27}
+    for name, age in ages {
+        print(name, age)
+    }
+}

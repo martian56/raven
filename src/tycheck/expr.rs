@@ -1680,6 +1680,17 @@ impl<'a, 'b> Checker<'a, 'b> {
                     } if name == "__for_iter" && args.is_empty() => {
                         let rt = self.check_expr(receiver)?;
                         let r = self.infer.resolve(&rt);
+                        if matches!(r.strip_self(), Ty::Struct { name, .. } if name == "Map")
+                            && matches!(&pat.kind, crate::ast::PatternKind::Ident(n) if n.starts_with("__item$"))
+                        {
+                            return Err(RavenError::ty(
+                                TypeError::Custom(
+                                    "iterating a dict yields its keys; write `for k, v in d.items()` for the pairs"
+                                        .into(),
+                                ),
+                                pat.span.clone(),
+                            ));
+                        }
                         let direct =
                             matches!(r.strip_self(), Ty::List(_) | Ty::Param(_) | Ty::Error)
                                 || self.iterator_elem_ty(r.strip_self(), &iter.span).is_some();

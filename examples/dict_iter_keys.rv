@@ -1,0 +1,21 @@
+// `for k in d` visits the keys, as in Python; `d.items()` gives the pairs.
+fun main() {
+    let ages = {"ann": 31, "bob": 27, "cy": 40}
+    for name in ages {
+        print(name, ages[name])
+    }
+    for name, age in ages.items() {
+        print("${name}=${age}")
+    }
+    for (name, age) in ages.items() {
+        print(name.upper(), age)
+    }
+    print([k for k in ages])
+    print({v: k for k, v in ages.items()})
+    print(ages.values())
+    var total = 0
+    for v in ages.values() {
+        total += v
+    }
+    print(total)
+}

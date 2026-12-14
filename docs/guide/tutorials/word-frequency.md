@@ -89,7 +89,7 @@ fun tally(text: str) -> dict[str, int] {
 
 fun main() {
     let counts = tally("the cat sat on the mat the cat ran")
-    for (word, n) in counts {
+    for (word, n) in counts.items() {
         print("${word}: ${n}")
     }
 }
@@ -136,7 +136,7 @@ fun tally(text: str) -> dict[str, int] {
 
 fun ranked(counts: dict[str, int]) -> list[WordCount] {
     let pairs: list[WordCount] = []
-    for (word, n) in counts {
+    for (word, n) in counts.items() {
         pairs.push(WordCount(word, n))
     }
     // A comparator returns a negative number when `a` should come first. Using
@@ -204,7 +204,7 @@ fun tally(text: str) -> dict[str, int] {
 
 fun ranked(counts: dict[str, int]) -> list[WordCount] {
     let pairs: list[WordCount] = []
-    for (word, n) in counts {
+    for (word, n) in counts.items() {
         pairs.push(WordCount(word, n))
     }
     return sorted_by(pairs, (a: WordCount, b: WordCount) -> int => b.count - a.count)

@@ -557,7 +557,7 @@ fun option_from_json[T: FromJson](j: JsonValue) -> Result[Option[T], Error] {
 impl[T: ToJson] ToJson for dict[str, T] {
     fun to_json(self) -> JsonValue {
         let out: dict[str, JsonValue] = {}
-        for (k, v) in self {
+        for (k, v) in self.items() {
             out[k] = v.to_json()
         }
         return JsonValue.Object(out)
@@ -574,7 +574,7 @@ fun dict_from_json[T: FromJson](j: JsonValue) -> Result[dict[str, T], Error] {
     return match j {
         case Object(fields) {
             var out: dict[str, T] = {}
-            for (k, v) in fields {
+            for (k, v) in fields.items() {
                 let elem: T = from_json_value(v)?
                 out[k] = elem
             }
@@ -673,7 +673,7 @@ fun _tagged(tag: str, value: JsonValue) -> JsonValue {
 impl[T: ToJson] ToJson for dict[int, T] {
     fun to_json(self) -> JsonValue {
         let out: dict[str, JsonValue] = {}
-        for (k, v) in self {
+        for (k, v) in self.items() {
             out["${k}"] = v.to_json()
         }
         return JsonValue.Object(out)
@@ -684,7 +684,7 @@ impl[T: FromJson] FromJson for dict[int, T] {
     fun from_json(j: JsonValue) -> Result[dict[int, T], Error] {
         let fields: dict[str, T] = dict_from_json(j)?
         var out: dict[int, T] = {}
-        for (k, v) in fields {
+        for (k, v) in fields.items() {
             match k.parse_int() {
                 case Some(n) {
                     out[n] = v

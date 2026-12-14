@@ -571,8 +571,11 @@ let empty_set: set[str] = set()
 `xs[-k]` and `xs[i][-1] = v` work too) and `xs[1..3]` a slice; `xs + ys` joins two lists
 and `[0] * n` repeats one. `d[k]` reads a dict (and panics on a missing key;
 `d.get(k)` returns an `Option`), and `d[k] = v` and `d[k] += 1` write it.
-`for (k, v) in d` visits a dict's pairs and `for x in s` a set's items, both
-in insertion order, which removals do not disturb.
+`for k in d` visits a dict's keys, as in Python; `for k, v in d.items()`
+visits its pairs and `d.values()` its values. `for x in s` visits a set's
+items. All of these follow insertion order, which removals do not disturb.
+Unpacking a dict directly (`for k, v in d`) is a compile error that points at
+`.items()`.
 
 Comprehensions build a collection from a loop:
 

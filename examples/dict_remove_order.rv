@@ -5,7 +5,7 @@ fun main() {
     let d: dict[str, int] = {"a": 1, "b": 2, "c": 3}
     d.remove("a")
     print(d)
-    for (k, v) in d {
+    for (k, v) in d.items() {
         print("${k}=${v}")
     }
 
@@ -56,13 +56,13 @@ fun main() {
     print(ks[ks.len() - 1])
     print(big[997])
     var total = 0
-    for (k, v) in big {
+    for (k, v) in big.items() {
         total += v - k * k
     }
     print(total)
 
     let copy: dict[int, int] = {}
-    for (k, v) in big {
+    for (k, v) in big.items() {
         copy[k] = v
     }
     print(copy == big)
