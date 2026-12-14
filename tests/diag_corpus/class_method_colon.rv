@@ -1,0 +1,5 @@
+class A {
+    fun f(self) -> int:
+        return 1
+}
+fun main() {}

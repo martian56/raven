@@ -359,6 +359,8 @@ impl BinaryOp {
             BinaryOp::BitOr => "bitor",
             BinaryOp::BitAnd => "bitand",
             BinaryOp::BitXor => "bitxor",
+            BinaryOp::Shl => "shl",
+            BinaryOp::Shr => "shr",
             _ => return None,
         })
     }

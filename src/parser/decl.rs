@@ -234,11 +234,11 @@ impl Parser {
                 let s = expr.span.clone();
                 (FunctionBody::Expr(expr), s)
             }
+            TokenKind::Colon => return Err(self.colon_block(&format!("fun {name}() {{ ... }}"))),
             _ if allow_signature_only => {
                 let s = self.peek().span.clone();
                 (FunctionBody::None, s)
             }
-            TokenKind::Colon => return Err(self.colon_block(&format!("fun {name}() {{ ... }}"))),
             _ => return Err(self.unexpected("function body")),
         };
 

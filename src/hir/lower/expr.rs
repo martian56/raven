@@ -373,6 +373,54 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
             };
             return lower_expr(&call, _hint, cx);
         }
+        ExprKind::Binary { lhs, rhs, .. }
+            if matches!(
+                cx.typed
+                    .types
+                    .members
+                    .get(&crate::resolve::UseKey::from_span(&span)),
+                Some(crate::tycheck::Member::Reflected(_))
+            ) =>
+        {
+            let Some(crate::tycheck::Member::Reflected(m)) = cx
+                .typed
+                .types
+                .members
+                .get(&crate::resolve::UseKey::from_span(&span))
+            else {
+                unreachable!("matched above");
+            };
+            let call = Expr {
+                kind: ExprKind::MethodCall {
+                    receiver: rhs.clone(),
+                    name: m.clone(),
+                    generics: Vec::new(),
+                    args: vec![(**lhs).clone()],
+                },
+                span: span.clone(),
+            };
+            return lower_expr(&call, _hint, cx);
+        }
+        ExprKind::Call { callee, args }
+            if matches!(
+                cx.typed
+                    .types
+                    .members
+                    .get(&crate::resolve::UseKey::from_span(&span)),
+                Some(crate::tycheck::Member::CallOp)
+            ) =>
+        {
+            let call = Expr {
+                kind: ExprKind::MethodCall {
+                    receiver: callee.clone(),
+                    name: "call".into(),
+                    generics: Vec::new(),
+                    args: args.clone(),
+                },
+                span: span.clone(),
+            };
+            return lower_expr(&call, _hint, cx);
+        }
         ExprKind::Binary { op, lhs, rhs } if cx.typed.types.is_operator(&span) => {
             let call = Expr {
                 kind: ExprKind::MethodCall {

@@ -1,0 +1,46 @@
+// Operator protocols: reflected and bitwise operators, the call operator,
+// and sum over classes.
+
+class Money {
+    c: int
+
+    fun add(self, o: Money) -> Money = Money(self.c + o.c)
+
+    fun mul(self, k: int) -> Money = Money(self.c * k)
+
+    fun rmul(self, k: int) -> Money = self.mul(k)
+
+    fun radd(self, k: int) -> Money = Money(self.c + k)
+
+    fun to_string(self) -> str = "${self.c} cents"
+}
+
+class Flags {
+    b: int
+
+    fun bitor(self, o: Flags) -> Flags = Flags(self.b | o.b)
+
+    fun bitand(self, o: Flags) -> Flags = Flags(self.b & o.b)
+
+    fun bitxor(self, o: Flags) -> Flags = Flags(self.b ^ o.b)
+
+    fun shl(self, n: int) -> Flags = Flags(self.b << n)
+
+    fun shr(self, n: int) -> Flags = Flags(self.b >> n)
+}
+
+class Adder {
+    n: int
+
+    fun call(self, x: int) -> int = x + self.n
+}
+
+fun main() {
+    print(3 * Money(2), Money(2) * 3, 5 + Money(1))
+    let f = Flags(1) | Flags(2)
+    print(f.b, (f & Flags(2)).b, (f ^ Flags(1)).b, (f << 2).b, (f >> 1).b)
+    let add5 = Adder(5)
+    print(add5(10))
+    print(sum([Money(1), Money(2)], Money(0)))
+    print([1, 2, 3].map(add5.call))
+}
