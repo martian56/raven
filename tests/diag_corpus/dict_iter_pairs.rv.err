@@ -1,0 +1,5 @@
+error: iterating a dict yields its keys; write `for k, v in d.items()` for the pairs
+  ┌─ dict_iter_pairs.rv:3:9
+  │
+3 │     for name, age in ages {
+  │         ^^^^^^^^^

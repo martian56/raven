@@ -32,7 +32,7 @@ fun builtins() {
     }
     print(total)
     let ages = {"ada": 36, "alan": 41}
-    for (name, age) in ages {
+    for (name, age) in ages.items() {
         print("${name} ${age}")
     }
     print("${"ada" in ages} ${"bob" in ages}")

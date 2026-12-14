@@ -54,7 +54,7 @@ fun main() {
             case Err(e) { errors.push(e) }
         }
     }
-    for (name, s) in students {
+    for (name, s) in students.items() {
         let avg = s.average()
         print("${name:6} ${avg:6.1} ${letter(avg)}")
     }

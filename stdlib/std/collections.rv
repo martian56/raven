@@ -407,8 +407,11 @@ impl[K: Eq + Hash, V] dict[K, V] {
         return slot >= 0 and self.slots[slot] == i
     }
 
-    // `(key, value)` pairs in insertion order, for `for (k, v) in d`.
-    fun iter(self) -> list[(K, V)] {
+    // The keys in insertion order, for `for k in d`.
+    fun iter(self) -> list[K] = self.keys()
+
+    // `(key, value)` pairs in insertion order, for `for (k, v) in d.items()`.
+    fun items(self) -> list[(K, V)] {
         let out: list[(K, V)] = []
         var i = 0
         while i < self.keys_.len() {
@@ -434,9 +437,6 @@ impl[K: Eq + Hash, V] dict[K, V] {
     fun set_index(self, k: K, v: V) {
         self.set(k, v)
     }
-
-    // The same pairs as iterating `d`, for `for (k, v) in d.items()`.
-    fun items(self) -> list[(K, V)] = self.iter()
 
     // Whether `k` is a key, for `k in d`.
     fun contains(self, k: K) -> bool = self.has(k)

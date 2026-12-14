@@ -1680,6 +1680,17 @@ impl<'a, 'b> Checker<'a, 'b> {
                     } if name == "__for_iter" && args.is_empty() => {
                         let rt = self.check_expr(receiver)?;
                         let r = self.infer.resolve(&rt);
+                        if matches!(r.strip_self(), Ty::Struct { name, .. } if name == "Map")
+                            && unpacks_pair(pat)
+                        {
+                            return Err(RavenError::ty(
+                                TypeError::Custom(
+                                    "iterating a dict yields its keys; write `for k, v in d.items()` for the pairs"
+                                        .into(),
+                                ),
+                                pat.span.clone(),
+                            ));
+                        }
                         let direct =
                             matches!(r.strip_self(), Ty::List(_) | Ty::Param(_) | Ty::Error)
                                 || self.iterator_elem_ty(r.strip_self(), &iter.span).is_some();
@@ -4695,6 +4706,18 @@ fn user_type_operator_hint(op: BinaryOp, ty: &Ty) -> String {
 }
 
 /// Whether `op` on a value of type `t` may call an operator method.
+/// A `for` pattern that unpacks each item, as `for k, v in d` would.
+fn unpacks_pair(p: &crate::ast::Pattern) -> bool {
+    use crate::ast::PatternKind;
+    match &p.kind {
+        PatternKind::Ident(n) => n.starts_with("__item$"),
+        PatternKind::Tuple { name: None, .. } => true,
+        PatternKind::Struct { name, .. } => name.starts_with("Tuple"),
+        PatternKind::As { pattern, .. } => unpacks_pair(pattern),
+        _ => false,
+    }
+}
+
 fn operator_overloadable(t: &Ty, op: BinaryOp) -> bool {
     match t {
         Ty::Struct { .. } | Ty::Enum { .. } => true,

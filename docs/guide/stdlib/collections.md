@@ -14,7 +14,7 @@ fun main() {
     let counts = {"x": 1}
     counts["y"] = 2
     print(counts["x"], len(counts)) // 1 2
-    for (name, n) in counts {
+    for (name, n) in counts.items() {
         print(name, n)
     }
 }
@@ -210,7 +210,8 @@ fun main() {
 
 A map from keys to values. Construct with a dict literal `{"a": 1}`, or `{}`
 for an empty one. `d[k]` reads a value (panicking when `k` is missing),
-`d[k] = v` sets one, and `k in d` tests for a key.
+`d[k] = v` sets one, and `k in d` tests for a key. `for k in d` visits the
+keys, as in Python; iterate `d.items()` for `(key, value)` pairs.
 
 ### `new() -> dict[K, V]`
 
@@ -269,6 +270,22 @@ already present. `m[k] = v` is the same call.
 ### `keys(self) -> list[K]`
 
 Every key in the map, in insertion order.
+
+### `items(self) -> list[(K, V)]`
+
+Every `(key, value)` pair, in insertion order.
+
+```rust
+fun main() {
+    let m = {"a": 1, "b": 2}
+    for k in m {
+        print(k) // a, then b
+    }
+    for k, v in m.items() {
+        print("${k}=${v}") // a=1, then b=2
+    }
+}
+```
 
 ### `values(self) -> list[V]`
 
@@ -345,7 +362,7 @@ fun main() {
 
 Both types keep their items in dense lists in insertion order and find them
 through an open-addressed index table, which is rebuilt once it is three
-quarters full. `keys()`, `values()`, `entries()`, and `to_list()` follow
+quarters full. `keys()`, `values()`, `items()`, `entries()`, and `to_list()` follow
 insertion order, as Python's dict does. Removing an item keeps the order of
 the rest: it leaves a hole that iteration skips, and the lists are compacted
 once holes outnumber live items. A removed key that is added again goes to
@@ -372,7 +389,7 @@ fun main() {
         counts[w] = counts.get_or(w, 0) + 1
     }
 
-    for (word, n) in counts {
+    for (word, n) in counts.items() {
         print("${word}: ${n}") // red: 3, blue: 2, green: 1
     }
 }
