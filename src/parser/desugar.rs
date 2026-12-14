@@ -113,6 +113,7 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
             }
         }))
         .collect();
+    let comprehensions = super::seen().comprehensions;
     for decl in &mut items {
         let mut each = |f: &mut crate::ast::Function| {
             let mut values = crate::resolve::sugar::local_names(f);
@@ -120,7 +121,7 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
             visit::exprs_in_fn(f, &mut |e: &mut Expr| {
                 index_not_type_args(e, &values);
                 empty_collection_call(e, &values);
-                if super::comprehension::fuse(e, &values) {
+                if comprehensions && super::comprehension::fuse(e, &values) {
                     return;
                 }
                 if let Some(err) = builtin_call(e, &values) {

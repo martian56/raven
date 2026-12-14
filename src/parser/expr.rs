@@ -1301,6 +1301,7 @@ impl Parser {
         key: Option<Expr>,
         value: Expr,
     ) -> ParseResult<Expr> {
+        super::note(|s| s.comprehensions = true);
         let mut clauses = Vec::new();
         loop {
             if self.eat(&TokenKind::For) {

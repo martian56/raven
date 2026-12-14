@@ -16,6 +16,9 @@ use super::desugar::{destructure, ident, lower_expr, method};
 
 /// Lower every comprehension left in `items`.
 pub(super) fn lower_all(items: &mut [Decl]) {
+    if !super::seen().comprehensions {
+        return;
+    }
     for d in items {
         crate::ast::visit::walk_decl(d, &mut lower_one, &mut |_| {});
     }

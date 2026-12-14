@@ -56,6 +56,7 @@ impl Parser {
                     ) =>
             {
                 self.advance();
+                super::note(|s| s.yields = true);
                 if matches!(
                     self.peek_kind(),
                     TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
