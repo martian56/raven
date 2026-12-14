@@ -57,11 +57,17 @@ pub fn expand(items: &mut Vec<Decl>) -> Result<(), crate::error::RavenError> {
         }
     }
     let names = Names::build(items);
+    // Class constants are globals named `Class.NAME`. A module's own globals
+    // have dotted namespaced names too, but no class owns them.
+    let is_constant = |n: &str| {
+        n.rsplit_once('.')
+            .is_some_and(|(owner, _)| names.structs.contains_key(owner))
+    };
     let globals: HashSet<String> = items
         .iter()
         .filter_map(|d| match &d.kind {
-            DeclKind::Const(c) if c.name.contains('.') => Some(c.name.clone()),
-            DeclKind::Let(l) if l.name.contains('.') => Some(l.name.clone()),
+            DeclKind::Const(c) if is_constant(&c.name) => Some(c.name.clone()),
+            DeclKind::Let(l) if is_constant(&l.name) => Some(l.name.clone()),
             _ => None,
         })
         .collect();
