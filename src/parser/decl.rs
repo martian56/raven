@@ -66,19 +66,6 @@ impl Parser {
             return Err(self
                 .custom("Raven has no `async`; run work concurrently with `spawn` and channels"));
         }
-        if matches!(self.peek_kind(), TokenKind::Identifier(_))
-            && matches!(
-                self.peek_kind_at(1),
-                TokenKind::LParen | TokenKind::Dot | TokenKind::Eq
-            )
-        {
-            let hint = if matches!(self.peek_kind_at(1), TokenKind::Eq) {
-                "declare a module variable with `let name = ...` or `var name = ...`"
-            } else {
-                "statements run inside a function: put this in `fun main() { ... }`"
-            };
-            return Err(self.unexpected("top level item").with_hint(hint));
-        }
         if self.peek_word("class") && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) {
             return self.parse_class_decl(derives, repr_c);
         }
@@ -106,7 +93,17 @@ impl Parser {
             TokenKind::Extern => self.parse_extern_decl(),
             TokenKind::Import => self.parse_import_decl(),
             TokenKind::Let => self.parse_let_decl(),
-            _ => Err(self.unexpected("top level item")),
+            TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
+                Err(self.unexpected("top level item"))
+            }
+            _ => {
+                // A script: statements at the top level of the entry file.
+                let stmt = self.parse_stmt()?;
+                Ok(Decl {
+                    span: stmt.span.clone(),
+                    kind: DeclKind::Stmt(stmt),
+                })
+            }
         }
     }
 

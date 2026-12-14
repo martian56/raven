@@ -620,9 +620,23 @@ pub fn expand_with_stdlib_ctx(
         File {
             items: combined_items,
             span: user.span.clone(),
+            script: user.script.clone(),
         },
         def_sites,
     ))
+}
+
+/// Top-level statements run only in the entry file.
+fn script_in_module(file: &File) -> Result<(), RavenError> {
+    match &file.script {
+        Some(span) => Err(RavenError::parse(
+            crate::error::ParseError::Custom(
+                "top-level statements run only in the file you run or build; move these into a function in this module".into(),
+            ),
+            span.clone(),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Add every bundled `std/<module>` imported by `file` to `wanted`. Only
@@ -804,7 +818,8 @@ fn merge_module_items(
             DeclKind::Extern(_)
             | DeclKind::Import(_)
             | DeclKind::Macro(_)
-            | DeclKind::MacroCall(_) => {}
+            | DeclKind::MacroCall(_)
+            | DeclKind::Stmt(_) => {}
         }
         combined.push(decl);
     }
@@ -878,6 +893,7 @@ fn load_local_module(
     let (tokens, module_def_sites) = expand_tokens_hygienic(&tokens)?;
     def_sites.extend(module_def_sites);
     let (module_file, interp_def_sites) = parse_with_macros(&tokens, table)?;
+    script_in_module(&module_file)?;
     // Fold in the def-sites a macro expanded inside one of the module's
     // `"${...}"` interpolation fragments introduced.
     def_sites.extend(interp_def_sites);
@@ -1197,6 +1213,7 @@ fn load_external_modules(
             .map_err(|e| external_error(&path, format!("lex: {e}")))?;
         let module_file =
             parse(&tokens).map_err(|e| external_error(&path, format!("parse: {e}")))?;
+        script_in_module(&module_file)?;
 
         // Follow this file's own external imports (to sibling files in the
         // same package or to other packages).
@@ -1720,7 +1737,11 @@ fn rewrite_block(block: &mut Block, rename: &HashMap<String, String>) {
 
 fn rewrite_stmt(stmt: &mut Stmt, rename: &HashMap<String, String>) {
     match &mut stmt.kind {
-        StmtKind::LetElse { .. } | StmtKind::LetTuple { .. } | StmtKind::Assert { .. } => {
+        StmtKind::LetElse { .. }
+        | StmtKind::LetTuple { .. }
+        | StmtKind::Assert { .. }
+        | StmtKind::ChainAssign { .. }
+        | StmtKind::Pass => {
             unreachable!("surface syntax is desugared after parsing")
         }
         StmtKind::Let { ty, init, .. } => {
@@ -1940,6 +1961,11 @@ fn rewrite_expr_inner(expr: &mut Expr, rename: &HashMap<String, String>) {
             rewrite_expr(cond, rename);
             rewrite_block(body, rename);
         }
+        ExprKind::LoopElse { looped, else_block } => {
+            rewrite_expr(looped, rename);
+            rewrite_block(else_block, rename);
+        }
+        ExprKind::Walrus { value, .. } => rewrite_expr(value, rename),
         ExprKind::For {
             pattern,
             iter,

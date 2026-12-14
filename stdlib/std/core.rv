@@ -692,6 +692,18 @@ impl[T] list[T] {
         return out
     }
 
+    // The length check behind `let a, *rest = xs` and `let [a, b] = xs`.
+    fun __unpack(self, n: int, star: bool) {
+        let got = self.len()
+        if got < n {
+            let at_least = "at least " if star else ""
+            panic("not enough values to unpack (expected ${at_least}${n}, got ${got})")
+        }
+        if not star and got > n {
+            panic("too many values to unpack (expected ${n}, got ${got})")
+        }
+    }
+
     // `xs[a..b]`. Negative bounds count from the end, and out of range
     // bounds clamp, as in Python.
     fun slice(self, start: int, end: int) -> list[T] {

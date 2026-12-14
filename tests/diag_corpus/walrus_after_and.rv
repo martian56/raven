@@ -1,0 +1,4 @@
+fun main() {
+    let xs = [1]
+    let ok = true and (n := len(xs)) > 0
+}

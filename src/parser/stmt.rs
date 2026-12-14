@@ -23,6 +23,19 @@ impl Parser {
             }
             TokenKind::Const => Err(self.legacy("`const`", "declare it with `let`")),
             TokenKind::Identifier(w)
+                if w == "pass"
+                    && matches!(
+                        self.peek_kind_at(1),
+                        TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
+                    ) =>
+            {
+                let tok = self.advance();
+                Ok(Stmt {
+                    kind: StmtKind::Pass,
+                    span: tok.span,
+                })
+            }
+            TokenKind::Identifier(w)
                 if w == "try"
                     && matches!(self.peek_kind_at(1), TokenKind::LBrace | TokenKind::Colon) =>
             {
@@ -73,7 +86,7 @@ impl Parser {
                         span: start_span,
                     });
                 }
-                let value = self.parse_expr()?;
+                let value = self.parse_expr_list()?;
                 let span = merge_spans(&start_span, &value.span);
                 Ok(Stmt {
                     kind: StmtKind::Return(Some(value)),
@@ -152,10 +165,13 @@ impl Parser {
     /// Parse a `let` (`mutable = true`) or `const` (`mutable = false`) local
     /// binding statement. Both require an initializer inside a function body.
     fn parse_let_stmt(&mut self, mutable: bool) -> ParseResult<Stmt> {
-        if matches!(self.peek_kind_at(1), TokenKind::Identifier(_))
-            && matches!(self.peek_kind_at(2), TokenKind::Comma)
+        if matches!(self.peek_kind_at(1), TokenKind::Star)
+            || (matches!(
+                self.peek_kind_at(1),
+                TokenKind::Identifier(_) | TokenKind::LParen
+            ) && self.comma_before_eq())
         {
-            return Err(self.python_form("`let a, b = ...`", "write `let (a, b) = (x, y)`"));
+            return self.parse_let_unpack(mutable);
         }
         if !matches!(self.peek_kind_at(2), TokenKind::Colon | TokenKind::Eq) {
             return self.parse_let_else(mutable);
@@ -198,8 +214,11 @@ impl Parser {
         let pattern = self.parse_pattern()?;
         self.expect(&TokenKind::Eq, "`=`")?;
         self.skip_newlines();
-        if matches!(pattern.kind, PatternKind::Tuple { name: None, .. }) {
-            let init = self.parse_expr()?;
+        if matches!(
+            pattern.kind,
+            PatternKind::Tuple { name: None, .. } | PatternKind::List { .. }
+        ) {
+            let init = self.parse_expr_list()?;
             if !matches!(self.peek_kind(), TokenKind::Else) {
                 let span = merge_spans(&start, &init.span);
                 return Ok(Stmt {
@@ -211,12 +230,25 @@ impl Parser {
                     span,
                 });
             }
+            if matches!(pattern.kind, PatternKind::List { .. }) {
+                return self.finish_let_else(start, pattern, init, mutable);
+            }
             return Err(RavenError::parse(
                 ParseError::Custom("a tuple pattern always matches; drop the `else`".into()),
                 self.peek().span.clone(),
             ));
         }
         let init = self.parse_expr_no_struct()?;
+        self.finish_let_else(start, pattern, init, mutable)
+    }
+
+    fn finish_let_else(
+        &mut self,
+        start: crate::span::Span,
+        pattern: Pattern,
+        init: Expr,
+        mutable: bool,
+    ) -> ParseResult<Stmt> {
         if !self.eat(&TokenKind::Else) {
             return Err(RavenError::parse(
                 ParseError::UnexpectedToken {
@@ -323,12 +355,11 @@ impl Parser {
     }
 
     fn parse_expr_or_assign_stmt(&mut self) -> ParseResult<Stmt> {
-        let expr = self.parse_expr()?;
-        if matches!(self.peek_kind(), TokenKind::Comma) && self.eq_later_on_line() {
-            return Err(self.custom(
-                "Raven unpacks with a tuple: `let (a, b) = ...` for new names, or `(a, b) = ...` to assign",
-            ));
-        }
+        let expr = if self.comma_before_eq() {
+            self.parse_expr_list()?
+        } else {
+            self.parse_expr()?
+        };
         let op = match self.peek_kind() {
             TokenKind::Eq => Some(AssignOp::Assign),
             TokenKind::PlusEq => Some(AssignOp::Add),
@@ -359,11 +390,39 @@ impl Parser {
         }
         self.advance();
         self.skip_newlines();
-        let value = self.parse_expr()?;
+        if !matches!(op, AssignOp::Assign) {
+            let value = self.parse_expr()?;
+            let span = merge_spans(&expr.span, &value.span);
+            return Ok(Stmt {
+                kind: StmtKind::Assign {
+                    target: expr,
+                    op,
+                    value,
+                },
+                span,
+            });
+        }
+        let mut value = self.parse_expr_list()?;
         if matches!(self.peek_kind(), TokenKind::Eq) {
-            return Err(
-                self.custom("assignments do not chain in Raven; assign each name on its own line")
-            );
+            // `a = b = value`
+            let mut targets = vec![expr];
+            while matches!(self.peek_kind(), TokenKind::Eq) {
+                if !is_valid_lvalue(&value) {
+                    return Err(RavenError::parse(
+                        ParseError::InvalidAssignmentTarget,
+                        value.span.clone(),
+                    ));
+                }
+                self.advance();
+                self.skip_newlines();
+                let next = self.parse_expr_list()?;
+                targets.push(std::mem::replace(&mut value, next));
+            }
+            let span = merge_spans(&targets[0].span, &value.span);
+            return Ok(Stmt {
+                kind: StmtKind::ChainAssign { targets, value },
+                span,
+            });
         }
         let span = merge_spans(&expr.span, &value.span);
         Ok(Stmt {
@@ -378,21 +437,126 @@ impl Parser {
 }
 
 impl Parser {
-    /// An `=` ahead on this line outside any brackets.
-    fn eq_later_on_line(&self) -> bool {
+    /// `let a, b = ...`, `let first, *rest = ...`, or `let (a, b), c = ...`.
+    fn parse_let_unpack(&mut self, mutable: bool) -> ParseResult<Stmt> {
+        let start = self.advance().span;
+        let mut prefix = Vec::new();
+        let mut rest: Option<Box<Pattern>> = None;
+        let mut suffix = Vec::new();
+        loop {
+            if matches!(self.peek_kind(), TokenKind::Star) {
+                let star = self.advance();
+                if rest.is_some() {
+                    return Err(self.custom("only one `*name` may appear in an unpacking"));
+                }
+                let (name, span) = self.expect_ident("a name or `_` after `*`")?;
+                let span = merge_spans(&star.span, &span);
+                let kind = if name == "_" {
+                    PatternKind::Wildcard
+                } else {
+                    PatternKind::Ident(name)
+                };
+                rest = Some(Box::new(Pattern { kind, span }));
+            } else {
+                let p = self.parse_pattern()?;
+                if rest.is_some() {
+                    suffix.push(p);
+                } else {
+                    prefix.push(p);
+                }
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        let first = prefix
+            .first()
+            .map(|p| p.span.clone())
+            .or_else(|| rest.as_ref().map(|r| r.span.clone()))
+            .unwrap_or_else(|| start.clone());
+        let last = suffix
+            .last()
+            .map(|p| p.span.clone())
+            .or_else(|| rest.as_ref().map(|r| r.span.clone()))
+            .or_else(|| prefix.last().map(|p| p.span.clone()))
+            .unwrap_or_else(|| start.clone());
+        let span = merge_spans(&first, &last);
+        let pattern = if rest.is_some() {
+            Pattern {
+                kind: PatternKind::List {
+                    prefix,
+                    rest,
+                    suffix,
+                },
+                span,
+            }
+        } else {
+            Pattern {
+                kind: PatternKind::Tuple {
+                    name: None,
+                    elements: prefix,
+                },
+                span,
+            }
+        };
+        self.expect(&TokenKind::Eq, "`=`")?;
+        self.skip_newlines();
+        let init = self.parse_expr_list()?;
+        let span = merge_spans(&start, &init.span);
+        Ok(Stmt {
+            kind: StmtKind::LetTuple {
+                pattern,
+                init,
+                mutable,
+            },
+            span,
+        })
+    }
+
+    /// `a, b` as the tuple `(a, b)`, or a single expression.
+    pub(crate) fn parse_expr_list(&mut self) -> ParseResult<Expr> {
+        let first = self.parse_expr()?;
+        if !matches!(self.peek_kind(), TokenKind::Comma) {
+            return Ok(first);
+        }
+        let mut items = vec![first];
+        while self.eat(&TokenKind::Comma) {
+            if matches!(
+                self.peek_kind(),
+                TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
+            ) {
+                break;
+            }
+            items.push(self.parse_expr()?);
+        }
+        let span = merge_spans(&items[0].span, &items[items.len() - 1].span);
+        Ok(Expr {
+            kind: ExprKind::Tuple(items),
+            span,
+        })
+    }
+
+    /// A `,` at bracket depth zero before an `=` on this line.
+    fn comma_before_eq(&self) -> bool {
         let mut depth = 0i32;
+        let mut comma = false;
         let mut i = 0;
         loop {
             match self.peek_kind_at(i) {
-                TokenKind::Newline | TokenKind::Semi | TokenKind::Eof => return false,
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                TokenKind::Newline
+                | TokenKind::Semi
+                | TokenKind::Eof
+                | TokenKind::LBrace
+                | TokenKind::RBrace => return false,
+                TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => {
                     depth -= 1;
                     if depth < 0 {
                         return false;
                     }
                 }
-                TokenKind::Eq if depth == 0 => return true,
+                TokenKind::Comma if depth == 0 => comma = true,
+                TokenKind::Eq if depth == 0 => return comma,
                 _ => {}
             }
             i += 1;
@@ -548,7 +712,7 @@ pub(super) fn spawn_parts(mut call: Expr, value: bool) -> (Vec<Stmt>, Expr) {
 
 /// Whether evaluating `e` runs code (a call, a block, an assignment), as
 /// opposed to reading names, fields, indexes, and literals.
-fn has_effects(e: &Expr) -> bool {
+pub(super) fn has_effects(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Ident { .. }
         | ExprKind::SelfLower

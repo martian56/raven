@@ -1,0 +1,10 @@
+fun f(xs: list[int]) -> int {
+    if g() + (n := len(xs)) > 1 {
+        return n
+    }
+    return 0
+}
+fun g() -> int = 1
+fun main() {
+    print(f([1]))
+}

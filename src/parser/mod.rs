@@ -26,6 +26,7 @@ use crate::span::Span;
 mod decl;
 mod desugar;
 mod expr;
+mod flow;
 mod pattern;
 mod stmt;
 mod tailrec;
@@ -136,6 +137,7 @@ impl Parser {
         Ok(File {
             items,
             span: merge_spans(&start_span, &end_span),
+            script: None,
         })
     }
 
@@ -183,6 +185,7 @@ impl Parser {
             Ok(File {
                 items,
                 span: merge_spans(&start_span, &end_span),
+                script: None,
             })
         } else {
             Err(errors)

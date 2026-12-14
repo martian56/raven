@@ -1,0 +1,93 @@
+// Python statement forms: tuple and chained assignment, star unpacking,
+// `for`/`while` ... `else`, `pass`, and the walrus `:=`.
+
+fun divmod_pair(a: int, b: int) -> (int, int) {
+    return (a div b, a % b)
+}
+
+fun find(xs: list[int], target: int) -> str {
+    for x in xs {
+        if x == target {
+            break
+        }
+    } else {
+        return "${target} not found"
+    }
+    return "found ${target}"
+}
+
+fun todo() {
+    pass
+}
+
+fun main() {
+    var a = 1
+    var b = 2
+    (a, b) = (b, a)
+    print(a, b)
+
+    let (q, r) = divmod_pair(7, 2)
+    print(q, r)
+    var (x, y) = (10, 20)
+    (x, y) = (y, x + y)
+    print(x, y)
+
+    let [first, *rest] = [1, 2, 3, 4]
+    print(first, rest)
+    let [*init, last] = [1, 2, 3, 4]
+    print(init, last)
+    let [head, *mid, tail] = ["a", "b", "c", "d", "e"]
+    print(head, mid, tail)
+    let [one, *none] = [9]
+    print(one, none)
+
+    var m = 0
+    var n = 0
+    m = n = 5
+    print(m, n)
+    let xs = [0, 0, 0]
+    var i = 0
+    i = xs[1] = 7
+    print(i, xs)
+
+    print(find([1, 2, 3], 2))
+    print(find([1, 2, 3], 9))
+    var k = 0
+    while k < 3 {
+        k += 1
+    } else {
+        print("while ended without break at", k)
+    }
+    while true {
+        break
+    } else {
+        print("not printed")
+    }
+    for v in [1, 2, 3] {
+        for w in [1, 2] {
+            if w == 2 {
+                break
+            }
+        } else {
+            print("inner else not printed")
+        }
+    } else {
+        print("outer else after", v_count([1, 2, 3]))
+    }
+
+    todo()
+    if (size := len(xs)) > 2 {
+        print("size", size)
+    } else if (half := size div 2) > 0 {
+        print("half", half)
+    }
+    let words = ["a", "bb", ""]
+    var pos = 0
+    while (w := words[pos]) != "" {
+        print("word", w)
+        pos += 1
+    }
+    print((total := 3 + 4) * 2, total)
+}
+
+fun v_count(xs: list[int]) -> int = len(xs)

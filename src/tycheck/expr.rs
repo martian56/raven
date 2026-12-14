@@ -223,7 +223,7 @@ fn check_decl_body(
         | DeclKind::Import(_)
         // Macros are expanded before the compiler parses; only the formatter
         // produces this node, so there is no body to check.
-        | DeclKind::Macro(_) | DeclKind::MacroCall(_) => Vec::new(),
+        | DeclKind::Macro(_) | DeclKind::MacroCall(_) | DeclKind::Stmt(_) => Vec::new(),
     }
 }
 
@@ -1148,7 +1148,11 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// later references do not cascade into spurious "undefined" errors.
     fn check_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::LetElse { .. } | StmtKind::LetTuple { .. } | StmtKind::Assert { .. } => {
+            StmtKind::LetElse { .. }
+            | StmtKind::LetTuple { .. }
+            | StmtKind::Assert { .. }
+            | StmtKind::ChainAssign { .. }
+            | StmtKind::Pass => {
                 unreachable!("surface syntax is desugared after parsing")
             }
             StmtKind::Let {
@@ -1432,7 +1436,10 @@ impl<'a, 'b> Checker<'a, 'b> {
 
     fn check_expr_inner(&mut self, expr: &Expr) -> Result<Ty, RavenError> {
         match &expr.kind {
-            ExprKind::IfLet { .. } | ExprKind::WhileLet { .. } => {
+            ExprKind::IfLet { .. }
+            | ExprKind::WhileLet { .. }
+            | ExprKind::LoopElse { .. }
+            | ExprKind::Walrus { .. } => {
                 unreachable!("surface syntax is desugared after parsing")
             }
             // Macros are expanded before type checking, so a call left here

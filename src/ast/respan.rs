@@ -134,7 +134,13 @@ impl<'a> Respan<'a> {
                     self.expr(e);
                 }
             }
-            StmtKind::Continue => {}
+            StmtKind::Continue | StmtKind::Pass => {}
+            StmtKind::ChainAssign { targets, value } => {
+                for t in targets {
+                    self.expr(t);
+                }
+                self.expr(value);
+            }
             StmtKind::LetElse {
                 pattern,
                 init,
@@ -374,6 +380,11 @@ impl<'a> Respan<'a> {
                 self.expr(cond);
                 self.block(body);
             }
+            ExprKind::LoopElse { looped, else_block } => {
+                self.expr(looped);
+                self.block(else_block);
+            }
+            ExprKind::Walrus { value, .. } => self.expr(value),
             ExprKind::For {
                 pattern,
                 iter,

@@ -59,6 +59,11 @@ pub enum StmtKind {
         init: Expr,
         mutable: bool,
     },
+    /// `a = b = value`: every target gets the one value; desugared after
+    /// parsing.
+    ChainAssign { targets: Vec<Expr>, value: Expr },
+    /// `pass`; dropped after parsing.
+    Pass,
     /// `assert cond` or `assert cond, message`; desugared after parsing.
     /// `text` is the condition as written, for the failure message.
     Assert {

@@ -38,4 +38,6 @@ use crate::span::Span;
 pub struct File {
     pub items: Vec<Decl>,
     pub span: Span,
+    /// Where the first top-level statement sits, when the file is a script.
+    pub script: Option<Span>,
 }
