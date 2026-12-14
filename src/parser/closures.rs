@@ -140,6 +140,19 @@ fn lower_fn(
 /// function assigns somewhere. Anything else needs no rewrite.
 fn needs_work(f: &mut Function) -> bool {
     use std::cell::RefCell;
+    let mut lambdas = false;
+    let mut funs = false;
+    crate::ast::visit::walk_fn(
+        f,
+        &mut |e: &mut Expr| lambdas |= matches!(e.kind, ExprKind::Lambda { .. }),
+        &mut |b: &mut Block| funs |= b.stmts.iter().any(|s| matches!(s.kind, StmtKind::Fun(_))),
+    );
+    if funs {
+        return true;
+    }
+    if !lambdas {
+        return false;
+    }
     let nested = RefCell::new(false);
     let assigned: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     let in_lambdas: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
