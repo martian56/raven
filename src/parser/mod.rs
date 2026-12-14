@@ -451,8 +451,42 @@ impl Parser {
     }
 }
 
+/// Syntax the file being parsed uses, so desugaring can skip the passes for
+/// what it does not.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Seen {
+    pub yields: bool,
+    pub comprehensions: bool,
+}
+
+thread_local! {
+    static SEEN: std::cell::Cell<Seen> = const {
+        std::cell::Cell::new(Seen {
+            yields: false,
+            comprehensions: false,
+        })
+    };
+}
+
+pub(crate) fn note(f: impl FnOnce(&mut Seen)) {
+    SEEN.with(|c| {
+        let mut s = c.get();
+        f(&mut s);
+        c.set(s);
+    });
+}
+
+pub(crate) fn seen() -> Seen {
+    SEEN.with(|c| c.get())
+}
+
+fn reset_seen() {
+    SEEN.with(|c| c.set(Seen::default()));
+}
+
 /// Parse a complete source file from its token slice.
 pub fn parse(tokens: &[Token]) -> ParseResult<File> {
+    reset_seen();
     let mut file = parse_syntax(tokens)?;
     desugar::desugar(&mut file)?;
     Ok(file)
@@ -470,6 +504,7 @@ pub fn parse_with_macros(
     tokens: &[Token],
     macros: crate::macros::MacroTable,
 ) -> ParseResult<(File, crate::macros::DefSites)> {
+    reset_seen();
     let mut p = Parser::new_with_macros(tokens, macros);
     let mut file = p.parse_file()?;
     desugar::desugar(&mut file)?;
@@ -483,6 +518,7 @@ pub fn parse_with_macros_all(
     tokens: &[Token],
     macros: crate::macros::MacroTable,
 ) -> Result<(File, crate::macros::DefSites), Vec<RavenError>> {
+    reset_seen();
     let mut p = Parser::new_with_macros(tokens, macros);
     let mut file = p.parse_file_recover()?;
     desugar::desugar(&mut file).map_err(|e| vec![e])?;

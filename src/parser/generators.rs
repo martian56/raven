@@ -21,6 +21,9 @@ use crate::span::Span;
 
 /// Lower every generator function in `items`. Returns whether there was one.
 pub(super) fn lower(items: &mut [Decl]) -> Result<bool, RavenError> {
+    if !super::seen().yields {
+        return Ok(false);
+    }
     let mut any = false;
     for decl in items.iter_mut() {
         let mut yields = false;
