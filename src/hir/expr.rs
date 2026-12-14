@@ -107,6 +107,9 @@ pub enum ReflectBuiltinOp {
     GetField,
     /// `set_field(a, name, value)`: write `value` into the named field.
     SetField,
+    /// `isinstance(x, C)`: whether the value behind the trait object `x` is
+    /// a `C` (a compile-time answer for any other `x`).
+    IsInstance,
 }
 
 /// Binary infix operators. Compound assignment is gone (it is desugared

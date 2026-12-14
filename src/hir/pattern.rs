@@ -56,6 +56,17 @@ pub enum HirPatternKind {
     },
     /// `lo..hi` or `lo..=hi` integer range.
     Range { lo: i64, hi: i64, inclusive: bool },
+    /// A class pattern over a trait object: test that the value behind it is
+    /// a `ty`, then match `pattern` against that value.
+    Class {
+        ty: crate::tycheck::Ty,
+        pattern: Box<HirPattern>,
+    },
+    /// `pattern as name`.
+    As {
+        pattern: Box<HirPattern>,
+        name: String,
+    },
     /// `p1 | p2`: every alternative binds the same names.
     Or(Vec<HirPattern>),
     /// `[a, *rest, b]`. `rest` is `None` without a `*` element,

@@ -673,6 +673,52 @@ impl<'a, 'b> Checker<'a, 'b> {
         Ty::Error
     }
 
+    /// The non-generic class named `name`.
+    fn class_named(&self, name: &str, span: &Span) -> Result<Ty, RavenError> {
+        self.env
+            .structs
+            .iter()
+            .find(|(_, s)| s.name == name && s.generics.is_empty())
+            .map(|(id, s)| Ty::Struct {
+                id: *id,
+                name: s.name.clone(),
+                args: Vec::new(),
+            })
+            .ok_or_else(|| {
+                RavenError::ty(
+                    TypeError::Custom(format!("`{name}` is not a class without type parameters")),
+                    span.clone(),
+                )
+            })
+    }
+
+    /// A trait object can only hold a class that implements its trait.
+    fn check_class_of(&self, class: &Ty, object: &Ty, span: &Span) -> Result<(), RavenError> {
+        let Ty::Dyn {
+            name: trait_name, ..
+        } = object
+        else {
+            return Ok(());
+        };
+        if !matches!(class, Ty::Struct { .. }) {
+            return Err(RavenError::ty(
+                TypeError::Custom(format!(
+                    "a `{object}` value holds a class; `{class}` is not one"
+                )),
+                span.clone(),
+            ));
+        }
+        if !self.implements_trait(class, trait_name) {
+            return Err(RavenError::ty(
+                TypeError::Custom(format!(
+                    "`{class}` does not implement `{trait_name}`, so a `{object}` value is never a `{class}`"
+                )),
+                span.clone(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether `concrete` has a trait impl for the trait named `trait_name`.
     /// Used to validate a `dyn Trait` unsizing coercion. The match is by
     /// the implementing type's identity (ignoring `Self` wrappers) and the
@@ -2247,7 +2293,8 @@ impl<'a, 'b> Checker<'a, 'b> {
             | "__ptr_is_null" | "__ptr_null" => {
                 self.check_ptr_builtin(name, generics, callee_span, args, span)
             }
-            "to_any" | "cast" | "type_name_of" | "field_names_of" | "get_field" | "set_field" => {
+            "to_any" | "cast" | "type_name_of" | "field_names_of" | "get_field" | "set_field"
+            | "isinstance" => {
                 self.check_runtime_reflection_builtin(name, generics, callee_span, args, span)
             }
             "Some" => {
@@ -2552,9 +2599,37 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
                 let target = self.resolve_ast_ty(&generics[0])?;
                 let a = self.check_expr(&args[0])?;
-                self.unify(&Ty::Any, &a, &args[0].span)?;
+                // `cast[Circle](shape)` downcasts a trait object directly.
+                let a = self.infer.resolve(&a);
+                if let Ty::Dyn { .. } = a.strip_self() {
+                    self.check_class_of(&target, a.strip_self(), &generics[0].span)?;
+                } else {
+                    self.unify(&Ty::Any, &a, &args[0].span)?;
+                }
                 self.record(callee_span, target.clone());
                 Ok(Ty::Option(Box::new(target)))
+            }
+            "isinstance" => {
+                if !generics.is_empty() {
+                    return Err(wrong_generics(generics.len(), 0));
+                }
+                if args.len() != 2 {
+                    return Err(wrong_arity(args.len(), 2));
+                }
+                let a = self.check_expr(&args[0])?;
+                let a = self.infer.resolve(&a);
+                let ExprKind::Ident { name: class, .. } = &args[1].kind else {
+                    return Err(RavenError::ty(
+                        TypeError::Custom("the second argument of `isinstance` must name a class".into()),
+                        args[1].span.clone(),
+                    ));
+                };
+                let target = self.class_named(class, &args[1].span)?;
+                if let Ty::Dyn { .. } = a.strip_self() {
+                    self.check_class_of(&target, a.strip_self(), &args[1].span)?;
+                }
+                self.record(callee_span, target);
+                Ok(Ty::Bool)
             }
             "type_name_of" => {
                 if !generics.is_empty() {
@@ -2831,7 +2906,8 @@ impl<'a, 'b> Checker<'a, 'b> {
             name: trait_name, ..
         } = &recv_stripped
         {
-            return self.check_dyn_method_call(trait_name, name, args, span);
+            let recv = recv_stripped.clone();
+            return self.check_dyn_method_call(&recv, trait_name, name, args, span);
         }
 
         // A receiver of generic-parameter type `T` dispatches through one
@@ -3346,6 +3422,7 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// the value stays usable.
     fn check_dyn_method_call(
         &mut self,
+        recv: &Ty,
         trait_name: &str,
         method: &str,
         args: &[Expr],
@@ -3357,6 +3434,25 @@ impl<'a, 'b> Checker<'a, 'b> {
             .values()
             .find(|t| t.name == trait_name)
             .and_then(|t| t.methods.get(method).cloned());
+        // Every trait object prints, compares, and hashes through its
+        // concrete type, whatever the trait declares.
+        let sig = sig.or_else(|| {
+            let (params, ret) = match method {
+                "to_string" | "repr" => (vec![recv.clone()], Ty::Str),
+                "equals" => (vec![recv.clone(), recv.clone()], Ty::Bool),
+                "hash" => (vec![recv.clone()], Ty::Int),
+                _ => return None,
+            };
+            Some(FnSig {
+                name: method.to_string(),
+                generics: Vec::new(),
+                params,
+                ret,
+                span: span.clone(),
+                has_self: true,
+                variadic: false,
+            })
+        });
         let Some(sig) = sig else {
             return Err(RavenError::ty(
                 TypeError::UndefinedMethod {
@@ -4520,6 +4616,9 @@ pub(crate) fn implements_trait_in(
 ) -> bool {
     let concrete = concrete.strip_self();
     if concrete.is_error() || depth > 16 {
+        return true;
+    }
+    if matches!(concrete, Ty::Dyn { .. }) && matches!(trait_name, "ToString" | "Eq" | "Hash") {
         return true;
     }
     env.impls.iter().any(|imp| {

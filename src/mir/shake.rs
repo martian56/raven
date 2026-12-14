@@ -63,7 +63,7 @@ pub(crate) fn collect_refs(f: &MirFunction, out: &mut Vec<String>) {
                     methods,
                     ..
                 } => {
-                    for m in methods {
+                    for m in methods.iter().map(String::as_str).chain(super::DYN_HEADER) {
                         out.push(concrete_ty.method_symbol(m));
                     }
                 }

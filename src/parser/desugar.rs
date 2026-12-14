@@ -648,6 +648,7 @@ fn tuple_patterns(p: &mut Pattern) {
                 tuple_patterns(a);
             }
         }
+        PatternKind::As { pattern, .. } => tuple_patterns(pattern),
         PatternKind::List { prefix, suffix, .. } => {
             for e in prefix.iter_mut().chain(suffix.iter_mut()) {
                 tuple_patterns(e);
@@ -990,6 +991,10 @@ fn pattern_bindings(p: &Pattern, out: &mut Vec<String>) {
             if let Some(a) = alts.first() {
                 pattern_bindings(a, out);
             }
+        }
+        PatternKind::As { pattern, name, .. } => {
+            pattern_bindings(pattern, out);
+            out.push(name.clone());
         }
         PatternKind::List {
             prefix,

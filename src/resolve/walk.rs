@@ -628,6 +628,18 @@ fn bind_pattern(pattern: &Pattern, scope: &mut ScopeStack) -> Result<(), RavenEr
                 bind_pattern(e, scope)?;
             }
         }
+        PatternKind::As {
+            pattern,
+            name,
+            name_span,
+        } => {
+            bind_pattern(pattern, scope)?;
+            scope.insert_shadowing(
+                name,
+                Binding::PatternBinding(name_span.clone()),
+                name_span.clone(),
+            );
+        }
         PatternKind::List {
             prefix,
             rest,
@@ -905,6 +917,7 @@ fn is_builtin_ctor_name(name: &str) -> bool {
             | "field_names_of"
             | "get_field"
             | "set_field"
+            | "isinstance"
             | "__ptr_alloc"
             | "__ptr_free"
             | "__ptr_load"

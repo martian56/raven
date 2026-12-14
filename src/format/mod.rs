@@ -2345,6 +2345,7 @@ fn render_pattern(pat: &Pattern) -> String {
             let sep = if *inclusive { "..=" } else { ".." };
             format!("{}{}{}", lo, sep, hi)
         }
+        PatternKind::As { pattern, name, .. } => format!("{} as {}", render_pattern(pattern), name),
         PatternKind::Or(alts) => alts
             .iter()
             .map(render_pattern)

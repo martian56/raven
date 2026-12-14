@@ -63,6 +63,10 @@ pub(crate) fn lower_pattern(pat: &Pattern, cx: &LowerCtx<'_>) -> Result<HirPatte
             hi: *hi,
             inclusive: *inclusive,
         },
+        PatternKind::As { pattern, name, .. } => HirPatternKind::As {
+            pattern: Box::new(lower_pattern(pattern, cx)?),
+            name: name.clone(),
+        },
         PatternKind::Or(alts) => HirPatternKind::Or(
             alts.iter()
                 .map(|a| lower_pattern(a, cx))

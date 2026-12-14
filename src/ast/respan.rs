@@ -184,6 +184,12 @@ impl<'a> Respan<'a> {
                     self.pattern(a);
                 }
             }
+            PatternKind::As {
+                pattern, name_span, ..
+            } => {
+                self.span(name_span);
+                self.pattern(pattern);
+            }
             PatternKind::List {
                 prefix,
                 rest,

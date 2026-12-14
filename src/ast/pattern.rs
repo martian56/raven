@@ -31,6 +31,14 @@ pub enum PatternKind {
     },
     /// `lo..hi` or `lo..=hi` integer range pattern.
     Range { lo: i64, hi: i64, inclusive: bool },
+    /// `p as name`: matches `p` and binds the whole value to `name`. On a
+    /// trait object a class pattern narrows the value, so `name` has the
+    /// class type.
+    As {
+        pattern: Box<Pattern>,
+        name: String,
+        name_span: Span,
+    },
     /// `p1 | p2 | ...`: matches when any alternative does. Every
     /// alternative binds the same names.
     Or(Vec<Pattern>),

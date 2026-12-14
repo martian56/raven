@@ -720,6 +720,11 @@ fn pretty_pattern(buf: &mut String, pat: &Pattern) {
             let sep = if *inclusive { "..=" } else { ".." };
             write!(buf, "{}{}{}", lo, sep, hi).unwrap();
         }
+        PatternKind::As { pattern, name, .. } => {
+            buf.push_str("(as ");
+            pretty_pattern(buf, pattern);
+            write!(buf, " {})", quote(name)).unwrap();
+        }
         PatternKind::Or(alts) => {
             buf.push_str("(or");
             for a in alts {

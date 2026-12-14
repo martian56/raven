@@ -584,7 +584,30 @@ fn lower_reflect_builtin(
     ty: MirType,
 ) -> MirOperand {
     let ops: Vec<MirOperand> = args.iter().map(|a| lower_expr(cx, a)).collect();
+    let arg_is_dyn = args
+        .first()
+        .is_some_and(|a| matches!(mir_ty(&a.ty, cx.subst), MirType::Dyn { .. }));
     match op {
+        ReflectBuiltinOp::IsInstance => {
+            let target_t = super::substitute(type_arg.expect("isinstance names a class"), cx.subst);
+            let target = MirType::from_ty(&target_t);
+            let dst = cx.builder.fresh_temp("isinstance", MirType::Bool);
+            let rvalue = if arg_is_dyn {
+                MirRvalue::DynIs {
+                    value: ops[0].clone(),
+                    targets: vec![target],
+                }
+            } else {
+                let same = mir_ty(&args[0].ty, cx.subst) == target;
+                MirRvalue::Use(MirOperand::Const(MirConstant::Bool(same)))
+            };
+            cx.builder.assign(cx.current, dst, rvalue);
+            MirOperand::Copy(dst)
+        }
+        ReflectBuiltinOp::Cast if arg_is_dyn => {
+            let target_t = super::substitute(type_arg.expect("cast carries a type argument"), cx.subst);
+            lower_dyn_cast(cx, ops[0].clone(), MirType::from_ty(&target_t), ty)
+        }
         ReflectBuiltinOp::ToAny => {
             let value_t =
                 super::substitute(type_arg.expect("to_any carries a type argument"), cx.subst);
@@ -1926,9 +1949,22 @@ fn lower_method_call(
     }
 
     if let MirType::Dyn { methods, .. } = &recv_ty {
-        // Virtual dispatch: the slot index is the method's position in the
-        // trait's declaration order, which the dyn type carries.
-        let slot = methods.iter().position(|m| m == name).unwrap_or(0);
+        // Virtual dispatch: a trait method's slot follows the vtable header
+        // in the trait's declaration order; `to_string`, `equals`, and
+        // `hash` come from the header when the trait does not declare them.
+        // `repr` defaults to `to_string`, which is what a trait object shows.
+        let header_name = if name == "repr" { "to_string" } else { name };
+        let header = super::super::DYN_HEADER
+            .iter()
+            .position(|m| *m == header_name);
+        let slot = match (methods.iter().position(|m| m == name), header) {
+            (Some(i), _) => super::super::DYN_METHODS_START + i,
+            (None, Some(h)) => super::super::dyn_header_slot(h),
+            (None, None) => super::super::DYN_METHODS_START,
+        };
+        if name == "equals" && !methods.iter().any(|m| m == "equals") && args.len() == 1 {
+            return lower_dyn_equals(cx, receiver, &args[0]);
+        }
         let recv = lower_expr(cx, receiver);
         let mut arg_ops = Vec::with_capacity(args.len());
         let mut param_tys = Vec::with_capacity(args.len());
@@ -2077,6 +2113,115 @@ fn lower_method_call(
         },
     );
     MirOperand::Copy(dst)
+}
+
+/// `cast[C](x)` on a trait object: `Some` of the value inside when it is a
+/// `C`, otherwise `None`.
+fn lower_dyn_cast(
+    cx: &mut LowerCx<'_>,
+    value: MirOperand,
+    target: MirType,
+    option_ty: MirType,
+) -> MirOperand {
+    let result = cx.builder.fresh_temp("dyncast", option_ty.clone());
+    let is = cx.builder.fresh_temp("dynis", MirType::Bool);
+    cx.builder.assign(
+        cx.current,
+        is,
+        MirRvalue::DynIs {
+            value: value.clone(),
+            targets: vec![target.clone()],
+        },
+    );
+    let some = cx.builder.new_block();
+    let none = cx.builder.new_block();
+    let done = cx.builder.new_block();
+    cx.builder.close_block(
+        cx.current,
+        MirTerminator::SwitchInt {
+            discriminant: MirOperand::Copy(is),
+            targets: vec![(1, some)],
+            otherwise: none,
+        },
+    );
+    let data = cx.builder.fresh_temp("dyndata", target.clone());
+    cx.builder.assign(some, data, MirRvalue::DynData { value });
+    cx.builder.assign(
+        some,
+        result,
+        MirRvalue::EnumCreate {
+            ty: option_ty.clone(),
+            variant: 0,
+            payload: vec![MirOperand::Copy(data)],
+            payload_tys: vec![target],
+        },
+    );
+    cx.builder.close_block(some, MirTerminator::Goto(done));
+    cx.builder.assign(
+        none,
+        result,
+        MirRvalue::EnumCreate {
+            ty: option_ty,
+            variant: 1,
+            payload: Vec::new(),
+            payload_tys: Vec::new(),
+        },
+    );
+    cx.builder.close_block(none, MirTerminator::Goto(done));
+    cx.current = done;
+    MirOperand::Copy(result)
+}
+
+/// `a == b` on trait objects: false when the concrete types differ,
+/// otherwise the concrete type's `equals` on the two inner values.
+fn lower_dyn_equals(cx: &mut LowerCx<'_>, a: &HirExpr, b: &HirExpr) -> MirOperand {
+    let a_ty = mir_ty(&a.ty, cx.subst);
+    let a = lower_expr(cx, a);
+    let b = lower_expr(cx, b);
+    let result = cx.builder.fresh_temp("dyneq", MirType::Bool);
+    let same = cx.builder.fresh_temp("dynsame", MirType::Bool);
+    cx.builder.assign(
+        cx.current,
+        same,
+        MirRvalue::DynSameType {
+            a: a.clone(),
+            b: b.clone(),
+        },
+    );
+    let compare = cx.builder.new_block();
+    let differ = cx.builder.new_block();
+    let done = cx.builder.new_block();
+    cx.builder.close_block(
+        cx.current,
+        MirTerminator::SwitchInt {
+            discriminant: MirOperand::Copy(same),
+            targets: vec![(1, compare)],
+            otherwise: differ,
+        },
+    );
+    cx.builder.assign(
+        differ,
+        result,
+        MirRvalue::Use(MirOperand::Const(MirConstant::Bool(false))),
+    );
+    cx.builder.close_block(differ, MirTerminator::Goto(done));
+    let other = cx.builder.fresh_temp("dyndata", a_ty.clone());
+    cx.builder
+        .assign(compare, other, MirRvalue::DynData { value: b });
+    cx.builder.assign(
+        compare,
+        result,
+        MirRvalue::VirtualCall {
+            receiver: a,
+            slot: super::super::dyn_header_slot(1),
+            args: vec![MirOperand::Copy(other)],
+            param_tys: vec![a_ty],
+            ret_ty: MirType::Bool,
+        },
+    );
+    cx.builder.close_block(compare, MirTerminator::Goto(done));
+    cx.current = done;
+    MirOperand::Copy(result)
 }
 
 /// Lower an associated function call `Type.func(args)`. Like a static

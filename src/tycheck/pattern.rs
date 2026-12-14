@@ -64,6 +64,27 @@ pub fn bind(
             locals.insert(BindingKey::pattern(&pat.span), scrut_ty.clone());
             Ok(())
         }
+        PatternKind::As {
+            pattern,
+            name_span,
+            ..
+        } => {
+            bind(pattern, scrut_ty, env, locals)?;
+            let narrowed = narrowed_type(pattern, scrut_ty, env).unwrap_or_else(|| scrut_ty.clone());
+            locals.insert(BindingKey::pattern(name_span), narrowed);
+            Ok(())
+        }
+        PatternKind::Tuple {
+            name: Some(n),
+            elements,
+        } if is_class_pattern(n, scrut_ty, env) => {
+            let class = class_type(n, scrut_ty, env, &pat.span)?;
+            bind_positional(n, elements, &class, env, locals, &pat.span)
+        }
+        PatternKind::Struct { name, .. } if matches!(scrut_ty.strip_self(), Ty::Dyn { .. }) => {
+            let class = class_type(name, scrut_ty, env, &pat.span)?;
+            bind(pat, &class, env, locals)
+        }
         PatternKind::Tuple { name, elements } => match (name.as_deref(), scrut_ty.strip_self()) {
             (Some("Some"), Ty::Option(t)) => {
                 ensure_arity(name.as_deref().unwrap(), 1, elements.len(), &pat.span)?;
@@ -306,6 +327,118 @@ pub fn bind(
     }
 }
 
+/// Whether `Name(...)` over `scrut` is a class pattern: the scrutinee is a
+/// trait object, or the struct named `Name` itself.
+fn is_class_pattern(name: &str, scrut: &Ty, env: &TypeEnv) -> bool {
+    match scrut.strip_self() {
+        Ty::Dyn { .. } => true,
+        Ty::Struct { id, .. } => env.structs.get(id).is_some_and(|s| s.name == name),
+        _ => false,
+    }
+}
+
+/// The class a class pattern names. Over a trait object the class must
+/// implement the trait, or the pattern could never match.
+fn class_type(
+    name: &str,
+    scrut: &Ty,
+    env: &TypeEnv,
+    span: &crate::span::Span,
+) -> Result<Ty, RavenError> {
+    let scrut = scrut.strip_self();
+    let Ty::Dyn {
+        name: trait_name, ..
+    } = scrut
+    else {
+        return Ok(scrut.clone());
+    };
+    let found = env
+        .structs
+        .iter()
+        .filter(|(_, s)| s.name == name)
+        .min_by_key(|(_, s)| s.generics.len());
+    let Some((id, sig)) = found else {
+        return Err(RavenError::ty(
+            TypeError::Custom(format!("`{name}` is not a class")),
+            span.clone(),
+        ));
+    };
+    if !sig.generics.is_empty() {
+        return Err(RavenError::ty(
+            TypeError::Custom(format!(
+                "`{name}` is generic; a class pattern on a trait object needs a class without type parameters"
+            )),
+            span.clone(),
+        ));
+    }
+    let ty = Ty::Struct {
+        id: *id,
+        name: sig.name.clone(),
+        args: Vec::new(),
+    };
+    if !super::expr::implements_trait_in(env, &ty, trait_name, 0) {
+        return Err(RavenError::ty(
+            TypeError::Custom(format!(
+                "`{name}` does not implement `{trait_name}`, so a `{scrut}` value is never a `{name}`"
+            )),
+            span.clone(),
+        ));
+    }
+    Ok(ty)
+}
+
+/// Bind `Name(p1, p2)` against the fields of `class` in declaration order.
+fn bind_positional(
+    name: &str,
+    elements: &[Pattern],
+    class: &Ty,
+    env: &TypeEnv,
+    locals: &mut rustc_hash::FxHashMap<BindingKey, Ty>,
+    span: &crate::span::Span,
+) -> Result<(), RavenError> {
+    let Ty::Struct { id, args, .. } = class else {
+        return Ok(());
+    };
+    let Some(sig) = env.structs.get(id) else {
+        return Ok(());
+    };
+    if elements.len() > sig.fields.len() {
+        return Err(RavenError::ty(
+            TypeError::Custom(format!(
+                "`{name}` has {} field(s), but the pattern lists {}",
+                sig.fields.len(),
+                elements.len()
+            )),
+            span.clone(),
+        ));
+    }
+    let subst: HashMap<ParamId, Ty> = sig
+        .generics
+        .iter()
+        .zip(args.iter())
+        .map(|(p, a)| (p.id.clone(), a.clone()))
+        .collect();
+    for (sub, field) in elements.iter().zip(sig.fields.iter()) {
+        bind(sub, &substitute(&field.ty, &subst), env, locals)?;
+    }
+    Ok(())
+}
+
+/// The type a pattern proves its value has: a class pattern over a trait
+/// object narrows to the class.
+pub(crate) fn narrowed_type(pat: &Pattern, scrut: &Ty, env: &TypeEnv) -> Option<Ty> {
+    if !matches!(scrut.strip_self(), Ty::Dyn { .. }) {
+        return None;
+    }
+    match &pat.kind {
+        PatternKind::Tuple { name: Some(n), .. } | PatternKind::Struct { name: n, .. } => {
+            class_type(n, scrut, env, &pat.span).ok()
+        }
+        PatternKind::As { pattern, .. } => narrowed_type(pattern, scrut, env),
+        _ => None,
+    }
+}
+
 /// Visit every identifier a pattern could bind, with its span.
 fn pattern_idents(pat: &Pattern, f: &mut dyn FnMut(&str, &crate::span::Span)) {
     match &pat.kind {
@@ -319,6 +452,14 @@ fn pattern_idents(pat: &Pattern, f: &mut dyn FnMut(&str, &crate::span::Span)) {
             if let Some(a) = alts.first() {
                 pattern_idents(a, f);
             }
+        }
+        PatternKind::As {
+            pattern,
+            name,
+            name_span,
+        } => {
+            pattern_idents(pattern, f);
+            f(name, name_span);
         }
         PatternKind::List {
             prefix,

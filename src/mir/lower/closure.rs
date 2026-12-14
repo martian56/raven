@@ -597,6 +597,11 @@ fn bind_pattern_names(pat: &crate::hir::pattern::HirPattern, bound: &mut HashSet
                 bind_pattern_names(e, bound);
             }
         }
+        HirPatternKind::Class { pattern, .. } => bind_pattern_names(pattern, bound),
+        HirPatternKind::As { pattern, name } => {
+            bind_pattern_names(pattern, bound);
+            bound.insert(name.clone());
+        }
         HirPatternKind::List {
             prefix,
             rest,
