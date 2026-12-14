@@ -427,9 +427,12 @@ pub fn expand_with_stdlib_ctx(
             rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
         }
         // Globals are namespaced too, so a module's public constant cannot
-        // clash with a user's name.
+        // clash with a user's name. Class constants (`Level.INFO`) keep their
+        // class's name, as the class does.
         for name in top_level_global_names(&module_file) {
-            rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
+            if !name.contains('.') {
+                rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
+            }
         }
         rename.extend(shadowed.iter().map(|(k, v)| (k.clone(), v.clone())));
         renames.push(rename);
