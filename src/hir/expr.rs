@@ -391,5 +391,8 @@ pub enum HirExprKind {
         methods: Vec<String>,
         /// The concrete source type being coerced.
         concrete_ty: HirTy,
+        /// Which of `crate::mir::DYN_HEADER` the concrete type implements
+        /// through its trait (`ToString`, `Eq`, `Hash`).
+        header: [bool; 3],
     },
 }

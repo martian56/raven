@@ -697,7 +697,17 @@ fn lower_rvalue(
             concrete_ty,
             trait_name,
             methods,
-        } => lower_dyn_coerce(cx, builder, value, concrete_ty, trait_name, methods, slots),
+            header,
+        } => lower_dyn_coerce(
+            cx,
+            builder,
+            value,
+            concrete_ty,
+            trait_name,
+            methods,
+            header,
+            slots,
+        ),
         MirRvalue::VirtualCall {
             receiver,
             slot,
@@ -2613,6 +2623,7 @@ fn lower_dyn_coerce(
     concrete_ty: &MirType,
     trait_name: &str,
     methods: &[String],
+    header: &[bool; 3],
     slots: &[LocalSlot],
 ) -> Result<RValue, CodegenError> {
     let ptr = cx.pointer_type();
@@ -2632,9 +2643,17 @@ fn lower_dyn_coerce(
         .iter()
         .map(|m| concrete_ty.method_symbol(m))
         .collect();
+    // An empty symbol leaves the header slot to its default.
     let header_symbols: Vec<String> = crate::mir::DYN_HEADER
         .iter()
-        .map(|m| concrete_ty.method_symbol(m))
+        .zip(header)
+        .map(|(m, has)| {
+            if *has {
+                concrete_ty.method_symbol(m)
+            } else {
+                String::new()
+            }
+        })
         .collect();
     let type_id = cx.intern_descriptor(&concrete_ty.mangle(), 0);
     let vtable_id = cx.intern_vtable(

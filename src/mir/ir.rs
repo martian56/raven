@@ -219,6 +219,8 @@ pub enum MirRvalue {
         trait_name: String,
         /// The trait's method names in declaration order (vtable slots).
         methods: Vec<String>,
+        /// Which `DYN_HEADER` methods the concrete type implements.
+        header: [bool; 3],
     },
     /// Raw FFI pointer load: read the pointee of type `pointee` from the
     /// address `addr` (a pointer-width value). The back end emits a single

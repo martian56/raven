@@ -2769,9 +2769,17 @@ impl<'a, 'b> Checker<'a, 'b> {
                         }),
                     _ => None,
                 };
-                let target = match bound {
-                    Some(t) => t,
-                    None => self.class_named(class, &args[1].span)?,
+                let target = match (bound, self.resolved.map.lookup(&args[1].span)) {
+                    (Some(t), _) => t,
+                    (None, None) => self.class_named(class, &args[1].span)?,
+                    (None, Some(_)) => {
+                        return Err(RavenError::ty(
+                            TypeError::Custom(format!(
+                                "`{class}` here is not a class without type parameters"
+                            )),
+                            args[1].span.clone(),
+                        ))
+                    }
                 };
                 if let Ty::Dyn { .. } = a.strip_self() {
                     self.check_class_of(&target, a.strip_self(), &args[1].span)?;

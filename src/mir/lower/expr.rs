@@ -203,12 +203,16 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             trait_name,
             methods,
             concrete_ty,
+            header,
         } => {
             let v = lower_expr(cx, value);
             // `to_any` of the trait object boxes this class, so reflection
-            // needs its record.
+            // needs its record. A generic class is left out: its field types
+            // can grow without bound.
             let concrete_t = super::substitute(concrete_ty, cx.subst);
-            record_reflect_type(cx, &concrete_t);
+            if matches!(&concrete_t, crate::tycheck::Ty::Struct { args, .. } if args.is_empty()) {
+                record_reflect_type(cx, &concrete_t);
+            }
             let concrete = MirType::from_ty(&concrete_t);
             let dst = cx.builder.fresh_temp("dyn", ty);
             cx.builder.assign(
@@ -219,6 +223,7 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
                     concrete_ty: concrete,
                     trait_name: trait_name.clone(),
                     methods: methods.clone(),
+                    header: *header,
                 },
             );
             MirOperand::Copy(dst)

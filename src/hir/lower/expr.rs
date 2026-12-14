@@ -784,11 +784,13 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
             args: c.args.clone(),
         };
         let coerce_span = inner.span.clone();
+        let has = |t: &str| crate::tycheck::expr::implements_trait_in(cx.env, &c.concrete_ty, t, 0);
         return Ok(HirExpr {
             kind: HirExprKind::DynCoerce {
                 trait_name: c.trait_name.clone(),
                 methods: c.methods.clone(),
                 concrete_ty: c.concrete_ty.clone(),
+                header: [has("ToString"), has("Eq"), has("Hash")],
                 value: Box::new(inner),
             },
             ty: dyn_ty,
