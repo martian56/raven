@@ -8,6 +8,7 @@
 pub mod bindings;
 pub mod derive;
 pub mod imports;
+pub(crate) mod inherit;
 pub mod items;
 pub mod scope;
 pub mod stdlib;

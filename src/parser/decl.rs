@@ -717,7 +717,7 @@ impl Parser {
                 return Err(self.python_form("`def`", "write `fun`"));
             }
             if matches!(self.peek_kind(), TokenKind::Fun) {
-                let method = self.parse_function(false)?;
+                let method = self.parse_function(true)?;
                 if method.name == "__init__" {
                     return Err(RavenError::parse(
                         ParseError::Custom(format!(
@@ -764,6 +764,8 @@ impl Parser {
                 is_class,
                 methods,
                 implements: traits,
+                base: None,
+                abstract_methods: Vec::new(),
                 name_span,
                 span: span.clone(),
             }),

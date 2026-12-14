@@ -1,0 +1,5 @@
+error: `A` is a class, so it must come first after `:`, before the traits
+  ┌─ inherit_base_not_first.rv:7:13
+  │
+7 │ class B: T, A {
+  │             ^

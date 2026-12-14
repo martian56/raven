@@ -25,7 +25,7 @@ new form.
 | Strings | `"hello ${name}"`, format specs `"${price:.2}"`. |
 | Comments | `//` and `/* */`. |
 | Types | `class Point { x: float = 0.0  fun len(self) -> float { ... } }`. Fields and methods together. Every value of a class is a reference. |
-| Traits | `trait Shape { fun area(self) -> float }`; `class Circle: Shape { ... }` implements it. No inheritance. Default methods allowed. |
+| Traits | `trait Shape { fun area(self) -> float }`; `class Circle: Shape { ... }` implements it. Default methods allowed. A class named first after `:` is a base class: `class Dog: Animal, Pet { ... }` (single inheritance, `super().m()`). |
 | Foreign impls | `impl Trait for int { ... }` and `impl int { ... }` for types you did not declare. |
 | Construction | Call syntax: `Point(1.0, 2.0)`, `Point(x: 1.0, y: 2.0)`, update `Point(..p, y: 5.0)`. Field defaults fill omitted fields. |
 | Arguments | Defaults and named arguments: `connect("db", retries: 5)`. |

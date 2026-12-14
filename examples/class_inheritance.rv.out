@@ -1,0 +1,24 @@
+rex (4 legs) says woof, a lab
+rex 4 lab
+generic (4 legs) says ...
+rex (4 legs) says woof, a lab
+bit (4 legs) says yip, a mutt
+tweety (2 legs) says tweet
+... woof yip tweet
+animal
+dog of breed lab
+puppy bit
+animal
+true false true
+cast to dog: pug
+true
+BIRD POLLY!
+bird kiwi
+BIT!!!
+REX!
+PIP!!!
+4
+square: 4.0
+rect: 7.0
+11.0
+Dog { name: "ace", legs: 4, breed: "mutt" }

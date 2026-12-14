@@ -627,6 +627,107 @@ fun main() {
 }
 ```
 
+### Inheritance
+
+A class extends one base class by naming it first after the colon; traits
+follow it. The subclass has the base class's fields first, then its own, and
+every base method it does not redefine. A method with the same name
+overrides the base one, and `super().name(...)` calls the base version.
+
+```rust
+class Animal {
+    name: str
+
+    fun speak(self) -> str = "..."
+    fun describe(self) -> str = "${self.name} says ${self.speak()}"
+}
+
+class Dog: Animal {
+    breed: str
+
+    fun speak(self) -> str = "woof"
+    fun describe(self) -> str = super().describe() + " (${self.breed})"
+}
+
+fun main() {
+    let d = Dog("rex", "lab") // base fields first: name, then breed
+    print(d.describe()) // rex says woof (lab)
+}
+```
+
+A subclass value goes wherever the base class is expected, and a call
+through the base type runs the override, as in Python. A list of classes with
+a common base is a list of that base.
+
+```rust
+class Animal {
+    name: str
+    fun speak(self) -> str = "..."
+}
+
+class Dog: Animal {
+    fun speak(self) -> str = "woof"
+}
+
+class Cat: Animal {
+    fun speak(self) -> str = "meow"
+}
+
+fun main() {
+    let pets = [Dog("rex"), Cat("tom")] // list[Animal]
+    for p in pets {
+        print("${p.name}: ${p.speak()}")
+    }
+    let a: Animal = Dog("fido")
+    print(isinstance(a, Dog), isinstance(a, Cat)) // true false
+    match a {
+        case Dog(name) { print("a dog called ${name}") }
+        case _ { print("another animal") }
+    }
+    if let Some(d) = cast[Dog](a) {
+        print(d.speak())
+    }
+}
+```
+
+`isinstance(x, C)` is true for `C` and its subclasses, `cast[C](x)` returns
+`Some` for them, and a class pattern `case C(...)` matches them. A match over
+a class that has subclasses needs a `case _`, like a match over a trait
+object.
+
+Only methods that some subclass overrides are looked up at run time, with a
+check of the object's class; every other call stays a direct call. Fields
+cannot be redeclared in a subclass, and an override keeps the base method's
+parameter types (its return type may be a subclass of the base's).
+
+There is no `__init__` to chain: `Dog("rex", "lab")` sets every field, the
+base class's included. Give a field a default to make it optional.
+
+A method declared without a body is abstract. A class with an abstract
+method, declared or inherited, cannot be built; a subclass that implements
+every one of them can.
+
+```rust
+class Shape {
+    name: str
+
+    fun area(self) -> float
+    fun describe(self) -> str = "${self.name}: ${self.area()}"
+}
+
+class Square: Shape {
+    side: float
+    fun area(self) -> float = self.side * self.side
+}
+
+fun main() {
+    let shapes: list[Shape] = [Square("a", 2.0), Square("b", 3.0)]
+    for s in shapes {
+        print(s.describe())
+    }
+}
+```
+
 `impl Name { ... }` adds methods to any type, including built-in ones:
 
 ```rust
@@ -829,6 +930,26 @@ An implementation must provide every method without a default, may not add
 methods the trait does not declare, and must match each signature. To
 implement a trait for a type declared elsewhere, write
 `impl Trait for Type { ... }`.
+
+A class that replaces a default can still call it with `super()`:
+
+```rust
+trait Shape {
+    fun area(self) -> float
+    fun describe(self) -> str = "area ${self.area()}"
+}
+
+class Square: Shape {
+    s: float
+
+    fun area(self) -> float = self.s * self.s
+    fun describe(self) -> str = "square, " + super().describe()
+}
+
+fun main() {
+    print(Square(2.0).describe()) // square, area 4.0
+}
+```
 
 A trait used as a type holds a value of any class implementing it, and its
 methods are dispatched at run time. `dyn Shape` is the same type, spelled out:

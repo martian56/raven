@@ -96,6 +96,10 @@ struct Visible {
     /// Per file, what each whole-module import alias names, so `m.f(...)`
     /// can fill `f`'s defaults.
     module_sources: HashMap<FileKey, HashMap<String, ImportSource>>,
+    /// Classes that list a name after `:` that is not a trait declared here.
+    /// It may be a base class, whose fields are added once modules merge, so
+    /// a single-module pass leaves their constructor calls alone.
+    pending: std::collections::HashSet<String>,
 }
 
 impl Visible {
@@ -109,7 +113,27 @@ impl Visible {
             methods: HashMap::new(),
             module_aliases: HashMap::new(),
             module_sources: HashMap::new(),
+            pending: Default::default(),
         };
+        let traits: std::collections::HashSet<&str> = items
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DeclKind::Trait(t) => Some(t.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        for d in items {
+            if let DeclKind::Impl(im) = &d.kind {
+                let listed = im.trait_or_type.segments.last().map(|s| s.name.as_str());
+                if let (true, Some(t), Some(l)) = (im.from_class, &im.for_type, listed) {
+                    if !traits.contains(l) {
+                        if let Some(c) = t.segments.last() {
+                            v.pending.insert(c.name.clone());
+                        }
+                    }
+                }
+            }
+        }
         for d in items {
             let name = match &d.kind {
                 DeclKind::Struct(s) => Some(&s.name),
@@ -556,6 +580,9 @@ fn rewrite(
                     .and_then(|n| n.trim_start_matches('_').chars().next())
                     .is_some_and(|c| c.is_ascii_uppercase())
             });
+            if !strict && scope.pending.contains(name.as_str()) {
+                return Ok(());
+            }
             if let Some(fields) = fields {
                 let lit = construct(name.clone(), generics.clone(), args, fields, &e.span)?;
                 *e = lit;

@@ -1,0 +1,7 @@
+error: `Shape` is abstract (no body for `area`), so it cannot be built
+  ┌─ inherit_abstract_build.rv:6:13
+  │
+6 │     let s = Shape()
+  │             ^^^^^^^
+  │
+  help: build a subclass that implements every abstract method

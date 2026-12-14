@@ -81,7 +81,10 @@ pub fn bind(
             let class = class_type(n, scrut_ty, env, &pat.span)?;
             bind_positional(n, elements, &class, env, locals, &pat.span)
         }
-        PatternKind::Struct { name, .. } if matches!(scrut_ty.strip_self(), Ty::Dyn { .. }) => {
+        PatternKind::Struct { name, .. }
+            if matches!(scrut_ty.strip_self(), Ty::Dyn { .. })
+                || subclass_named(name, scrut_ty, env).is_some() =>
+        {
             let class = class_type(name, scrut_ty, env, &pat.span)?;
             bind(pat, &class, env, locals)
         }
@@ -332,8 +335,32 @@ pub fn bind(
 fn is_class_pattern(name: &str, scrut: &Ty, env: &TypeEnv) -> bool {
     match scrut.strip_self() {
         Ty::Dyn { .. } => true,
-        Ty::Struct { id, .. } => env.structs.get(id).is_some_and(|s| s.name == name),
+        Ty::Struct { id, .. } => {
+            env.structs.get(id).is_some_and(|s| s.name == name)
+                || subclass_named(name, scrut, env).is_some()
+        }
         _ => false,
+    }
+}
+
+/// The class named `name` when it extends the class `scrut` (a class
+/// pattern over a base class value).
+pub(crate) fn subclass_named(name: &str, scrut: &Ty, env: &TypeEnv) -> Option<Ty> {
+    let Ty::Struct { id: base, .. } = scrut.strip_self() else {
+        return None;
+    };
+    let mut found = env.structs.iter().filter(|(id, s)| {
+        *id != base
+            && (s.name == name || s.name.rsplit('.').next() == Some(name))
+            && env.is_subclass(**id, *base)
+    });
+    match (found.next(), found.next()) {
+        (Some((id, s)), None) => Some(Ty::Struct {
+            id: *id,
+            name: s.name.clone(),
+            args: Vec::new(),
+        }),
+        _ => None,
     }
 }
 
@@ -346,6 +373,9 @@ fn class_type(
     span: &crate::span::Span,
 ) -> Result<Ty, RavenError> {
     let scrut = scrut.strip_self();
+    if let Some(sub) = subclass_named(name, scrut, env) {
+        return Ok(sub);
+    }
     let Ty::Dyn {
         name: trait_name, ..
     } = scrut

@@ -517,9 +517,12 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
         HirExprKind::PtrBuiltin { op, pointee, args } => {
             lower_ptr_builtin(cx, *op, pointee, args, ty)
         }
-        HirExprKind::ReflectBuiltin { op, type_arg, args } => {
-            lower_reflect_builtin(cx, *op, type_arg.as_ref(), args, ty)
-        }
+        HirExprKind::ReflectBuiltin {
+            op,
+            type_arg,
+            args,
+            targets,
+        } => lower_reflect_builtin(cx, *op, type_arg.as_ref(), args, targets, ty),
     }
 }
 
@@ -590,13 +593,23 @@ fn lower_reflect_builtin(
     op: ReflectBuiltinOp,
     type_arg: Option<&crate::tycheck::Ty>,
     args: &[HirExpr],
+    targets: &[crate::tycheck::Ty],
     ty: MirType,
 ) -> MirOperand {
     let ops: Vec<MirOperand> = args.iter().map(|a| lower_expr(cx, a)).collect();
     let arg_is_dyn = args
         .first()
         .is_some_and(|a| matches!(mir_ty(&a.ty, cx.subst), MirType::Dyn { .. }));
+    let arg_ty = args.first().map(|a| mir_ty(&a.ty, cx.subst));
+    let class_targets: Vec<MirType> = targets.iter().map(MirType::from_ty).collect();
+    let arg_is_class = !class_targets.is_empty() && matches!(arg_ty, Some(MirType::Struct { .. }));
     match op {
+        ReflectBuiltinOp::Downcast => {
+            let dst = cx.builder.fresh_temp("downcast", ty);
+            cx.builder
+                .assign(cx.current, dst, MirRvalue::Use(ops[0].clone()));
+            MirOperand::Copy(dst)
+        }
         ReflectBuiltinOp::IsInstance => {
             let target_t = super::substitute(type_arg.expect("isinstance names a class"), cx.subst);
             let target = MirType::from_ty(&target_t);
@@ -604,7 +617,21 @@ fn lower_reflect_builtin(
             let rvalue = if arg_is_dyn {
                 MirRvalue::DynIs {
                     value: ops[0].clone(),
-                    targets: vec![target],
+                    targets: if class_targets.is_empty() {
+                        vec![target]
+                    } else {
+                        class_targets
+                    },
+                }
+            } else if arg_is_class {
+                // A value whose static class is a target is always one.
+                if class_targets.contains(arg_ty.as_ref().expect("checked")) {
+                    MirRvalue::Use(MirOperand::Const(MirConstant::Bool(true)))
+                } else {
+                    MirRvalue::StructIs {
+                        value: ops[0].clone(),
+                        targets: class_targets,
+                    }
                 }
             } else {
                 let same = mir_ty(&args[0].ty, cx.subst) == target;
@@ -613,10 +640,16 @@ fn lower_reflect_builtin(
             cx.builder.assign(cx.current, dst, rvalue);
             MirOperand::Copy(dst)
         }
-        ReflectBuiltinOp::Cast if arg_is_dyn => {
+        ReflectBuiltinOp::Cast if arg_is_dyn || arg_is_class => {
             let target_t =
                 super::substitute(type_arg.expect("cast carries a type argument"), cx.subst);
-            lower_dyn_cast(cx, ops[0].clone(), MirType::from_ty(&target_t), ty)
+            let target = MirType::from_ty(&target_t);
+            let targets = if class_targets.is_empty() {
+                vec![target.clone()]
+            } else {
+                class_targets
+            };
+            lower_dyn_cast(cx, ops[0].clone(), target, targets, !arg_is_dyn, ty)
         }
         ReflectBuiltinOp::ToAny => {
             let value_t =
@@ -2146,18 +2179,24 @@ fn lower_dyn_cast(
     cx: &mut LowerCx<'_>,
     value: MirOperand,
     target: MirType,
+    targets: Vec<MirType>,
+    class_value: bool,
     option_ty: MirType,
 ) -> MirOperand {
     let result = cx.builder.fresh_temp("dyncast", option_ty.clone());
     let is = cx.builder.fresh_temp("dynis", MirType::Bool);
-    cx.builder.assign(
-        cx.current,
-        is,
+    let test = if class_value {
+        MirRvalue::StructIs {
+            value: value.clone(),
+            targets,
+        }
+    } else {
         MirRvalue::DynIs {
             value: value.clone(),
-            targets: vec![target.clone()],
-        },
-    );
+            targets,
+        }
+    };
+    cx.builder.assign(cx.current, is, test);
     let some = cx.builder.new_block();
     let none = cx.builder.new_block();
     let done = cx.builder.new_block();
@@ -2170,7 +2209,12 @@ fn lower_dyn_cast(
         },
     );
     let data = cx.builder.fresh_temp("dyndata", target.clone());
-    cx.builder.assign(some, data, MirRvalue::DynData { value });
+    let data_rv = if class_value {
+        MirRvalue::Use(value)
+    } else {
+        MirRvalue::DynData { value }
+    };
+    cx.builder.assign(some, data, data_rv);
     cx.builder.assign(
         some,
         result,

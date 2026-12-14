@@ -61,6 +61,8 @@ pub enum HirPatternKind {
     Class {
         ty: crate::tycheck::Ty,
         pattern: Box<HirPattern>,
+        /// `ty` and its subclasses; the value matches when it is any of them.
+        targets: Vec<crate::tycheck::Ty>,
     },
     /// `pattern as name`.
     As {

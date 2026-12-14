@@ -556,11 +556,28 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                         for a in args {
                             lowered.push(lower_expr(a, &Ty::Error, cx)?);
                         }
+                        let targets = match (op, type_arg.as_ref().map(|t| t.strip_self())) {
+                            (
+                                ReflectBuiltinOp::IsInstance | ReflectBuiltinOp::Cast,
+                                Some(Ty::Struct { id, args, .. }),
+                            ) if args.is_empty() => cx
+                                .env
+                                .class_and_subclasses(*id)
+                                .into_iter()
+                                .map(|c| Ty::Struct {
+                                    id: c,
+                                    name: cx.env.structs[&c].name.clone(),
+                                    args: Vec::new(),
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        };
                         return Ok(make_expr(
                             HirExprKind::ReflectBuiltin {
                                 op,
                                 type_arg,
                                 args: lowered,
+                                targets,
                             },
                             ty,
                             span,
@@ -1107,6 +1124,7 @@ fn reflect_builtin_op(name: &str) -> Option<(ReflectBuiltinOp, bool)> {
         "get_field" => (ReflectBuiltinOp::GetField, false),
         "set_field" => (ReflectBuiltinOp::SetField, false),
         "isinstance" => (ReflectBuiltinOp::IsInstance, true),
+        "__downcast" => (ReflectBuiltinOp::Downcast, true),
         _ => return None,
     })
 }
@@ -2390,11 +2408,18 @@ fn reclassify_unit_variant(pat: &mut HirPattern, scrut_ty: &Ty, cx: &LowerCtx<'_
     use std::collections::HashMap;
 
     let scrut_ty = scrut_ty.strip_self();
-    if matches!(scrut_ty, Ty::Dyn { .. }) {
-        let class = match &pat.kind {
-            HirPatternKind::Constructor { name: Some(n), .. }
-            | HirPatternKind::Struct { name: n, .. } => cx
-                .env
+    let pat_name = match &pat.kind {
+        HirPatternKind::Constructor { name: Some(n), .. }
+        | HirPatternKind::Struct { name: n, .. } => Some(n.clone()),
+        _ => None,
+    };
+    let sub = pat_name
+        .as_deref()
+        .and_then(|n| crate::tycheck::pattern::subclass_named(n, scrut_ty, cx.env));
+    if matches!(scrut_ty, Ty::Dyn { .. }) || sub.is_some() {
+        let class = sub.or_else(|| {
+            let n = pat_name.as_deref()?;
+            cx.env
                 .structs
                 .iter()
                 .find(|(_, s)| s.name == *n && s.generics.is_empty())
@@ -2402,10 +2427,22 @@ fn reclassify_unit_variant(pat: &mut HirPattern, scrut_ty: &Ty, cx: &LowerCtx<'_
                     id: *id,
                     name: s.name.clone(),
                     args: Vec::new(),
-                }),
-            _ => None,
-        };
+                })
+        });
         if let Some(ty) = class {
+            let targets = match &ty {
+                Ty::Struct { id, .. } => cx
+                    .env
+                    .class_and_subclasses(*id)
+                    .into_iter()
+                    .map(|c| Ty::Struct {
+                        id: c,
+                        name: cx.env.structs[&c].name.clone(),
+                        args: Vec::new(),
+                    })
+                    .collect(),
+                _ => vec![ty.clone()],
+            };
             let mut inner = HirPattern {
                 kind: std::mem::replace(&mut pat.kind, HirPatternKind::Wildcard),
                 span: pat.span.clone(),
@@ -2414,6 +2451,7 @@ fn reclassify_unit_variant(pat: &mut HirPattern, scrut_ty: &Ty, cx: &LowerCtx<'_
             pat.kind = HirPatternKind::Class {
                 ty,
                 pattern: Box::new(inner),
+                targets,
             };
             return;
         }

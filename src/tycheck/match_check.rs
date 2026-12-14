@@ -169,6 +169,10 @@ impl<'e> Cx<'e> {
                 let Some(sig) = self.env.structs.get(id) else {
                     return Shape::Open;
                 };
+                // A class with subclasses is open, like a trait object.
+                if self.env.structs.values().any(|s| s.base == Some(*id)) {
+                    return Shape::Dyn;
+                }
                 let subst: HashMap<_, _> = sig
                     .generics
                     .iter()

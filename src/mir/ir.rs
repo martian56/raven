@@ -282,6 +282,12 @@ pub enum MirRvalue {
         value: MirOperand,
         targets: Vec<MirType>,
     },
+    /// Whether the class value `value` is one of `targets`, by the type id in
+    /// its object header.
+    StructIs {
+        value: MirOperand,
+        targets: Vec<MirType>,
+    },
     /// The concrete value stored in the `dyn Trait` value `value`. Only
     /// valid after a `DynIs` test proved its type.
     DynData {

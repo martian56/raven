@@ -95,8 +95,10 @@ fun main() {
 Classes print and compare with `==` automatically when their fields
 can. Operators come from methods with plain names: `add` for `+`, `index`
 for `x[i]`, `equals` for `==`, `lt` for `<`. Shared behavior across types
-goes through traits (`trait Shape { fun area(self) -> float }`). Check the
-language reference for the current state of class inheritance.
+goes through traits (`trait Shape { fun area(self) -> float }`) or a base
+class: `class Dog: Animal { ... }` inherits `Animal`'s fields and methods,
+and an override calls the base version with `super().name(...)`. There is
+no `__init__` to chain, since `Dog("rex", "lab")` sets the base fields too.
 
 ## Errors: Result instead of exceptions
 

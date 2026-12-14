@@ -693,6 +693,15 @@ impl<'a, 'b> Checker<'a, 'b> {
             // A `dyn Trait` target with a concrete actual that does not
             // implement the trait: fall through to the mismatch report.
         }
+        // A subclass value where its base class is expected: the layouts
+        // share a prefix, so the value passes as is.
+        if let Ty::Struct { id: base, .. } = exp_resolved.strip_self() {
+            if let Ty::Struct { id: sub, .. } = self.infer.resolve(actual).strip_self() {
+                if sub != base && self.env.is_subclass(*sub, *base) {
+                    return Ok(());
+                }
+            }
+        }
         match self.infer.unify(expected, actual, span) {
             Ok(()) => Ok(()),
             Err(e) => {
@@ -2141,9 +2150,36 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
             return Ok(Ty::List(Box::new(hint)));
         }
-        let first = self.check_expr(&items[0])?;
+        if let Some(hint @ Ty::Struct { .. }) = &hint {
+            if let Ty::Struct { id, .. } = hint {
+                if self.env.structs.values().any(|s| s.base == Some(*id)) {
+                    for it in items {
+                        let t = self.check_expr(it)?;
+                        self.unify(hint, &t, &it.span)?;
+                    }
+                    return Ok(Ty::List(Box::new(hint.clone())));
+                }
+            }
+        }
+        let mut first = self.check_expr(&items[0])?;
         for it in &items[1..] {
             let t = self.check_expr(it)?;
+            // Classes with a common base make a list of that base.
+            if let (Ty::Struct { id: a, .. }, Ty::Struct { id: b, .. }) = (
+                self.infer.resolve(&first).strip_self(),
+                self.infer.resolve(&t).strip_self(),
+            ) {
+                if a != b {
+                    if let Some(c) = self.env.common_base(*a, *b) {
+                        first = Ty::Struct {
+                            id: c,
+                            name: self.env.structs[&c].name.clone(),
+                            args: Vec::new(),
+                        };
+                        continue;
+                    }
+                }
+            }
             self.unify(&first, &t, &it.span)?;
         }
         Ok(Ty::List(Box::new(first)))
@@ -2522,7 +2558,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 self.check_ptr_builtin(name, generics, callee_span, args, span)
             }
             "to_any" | "cast" | "type_name_of" | "field_names_of" | "get_field" | "set_field"
-            | "isinstance" => {
+            | "isinstance" | "__downcast" => {
                 self.check_runtime_reflection_builtin(name, generics, callee_span, args, span)
             }
             "Some" => {
@@ -2830,13 +2866,30 @@ impl<'a, 'b> Checker<'a, 'b> {
                 let a = self.check_expr(&args[0])?;
                 // `cast[Circle](shape)` downcasts a trait object directly.
                 let a = self.infer.resolve(&a);
-                if let Ty::Dyn { .. } = a.strip_self() {
+                if let (Ty::Struct { id: from, .. }, Ty::Struct { id: to, .. }) =
+                    (a.strip_self(), target.strip_self())
+                {
+                    if !self.env.is_subclass(*to, *from) {
+                        return Err(RavenError::ty(
+                            TypeError::Custom(format!(
+                                "`{target}` does not extend `{a}`, so a `{a}` value is never a `{target}`"
+                            )),
+                            generics[0].span.clone(),
+                        ));
+                    }
+                } else if let Ty::Dyn { .. } = a.strip_self() {
                     self.check_class_of(&target, a.strip_self(), &generics[0].span)?;
                 } else {
                     self.unify(&Ty::Any, &a, &args[0].span)?;
                 }
                 self.record(callee_span, target.clone());
                 Ok(Ty::Option(Box::new(target)))
+            }
+            "__downcast" => {
+                let target = self.resolve_ast_ty(&generics[0])?;
+                self.check_expr(&args[0])?;
+                self.record(callee_span, target.clone());
+                Ok(target)
             }
             "isinstance" => {
                 if !generics.is_empty() {
@@ -4386,6 +4439,22 @@ impl<'a, 'b> Checker<'a, 'b> {
             .get(&id)
             .cloned()
             .ok_or_else(|| ty_custom("struct signature missing", span))?;
+        if !sig.abstract_methods.is_empty() {
+            let list: Vec<String> = sig
+                .abstract_methods
+                .iter()
+                .map(|m| format!("`{m}`"))
+                .collect();
+            return Err(RavenError::ty(
+                TypeError::Custom(format!(
+                    "`{}` is abstract (no body for {}), so it cannot be built",
+                    sig.name.rsplit('.').next().unwrap_or(&sig.name),
+                    list.join(", ")
+                )),
+                span.clone(),
+            )
+            .with_hint("build a subclass that implements every abstract method"));
+        }
 
         // Instantiate the struct's generic parameters with fresh
         // inference variables, so each field type can be substituted.

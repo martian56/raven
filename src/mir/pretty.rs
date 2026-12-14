@@ -360,6 +360,14 @@ fn pretty_rvalue(buf: &mut String, r: &MirRvalue) {
             }
             buf.push(')');
         }
+        MirRvalue::StructIs { value, targets } => {
+            buf.push_str("(struct-is ");
+            pretty_operand(buf, value);
+            for t in targets {
+                write!(buf, " {}", t).unwrap();
+            }
+            buf.push(')');
+        }
         MirRvalue::DynData { value } => {
             buf.push_str("(dyn-data ");
             pretty_operand(buf, value);

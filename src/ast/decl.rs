@@ -119,6 +119,12 @@ pub struct Struct {
     pub methods: Vec<Function>,
     /// Traits listed after `:`; desugared into impls after parsing.
     pub implements: Vec<TypePath>,
+    /// The base class, filled in by the inheritance pass from the first
+    /// name after `:` when it names a class.
+    pub base: Option<String>,
+    /// Methods declared without a body (here or in a base class) and not
+    /// implemented. A class with any cannot be constructed.
+    pub abstract_methods: Vec<String>,
     pub name_span: Span,
     pub span: Span,
 }
