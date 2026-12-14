@@ -141,6 +141,7 @@ pub const STDLIB_MODULES: &[&str] = &[
     "ini",
     "textwrap",
     "html",
+    "cli",
 ];
 
 /// Resolve every import declaration in `file`, inserting alias /

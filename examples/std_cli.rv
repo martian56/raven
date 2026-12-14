@@ -1,0 +1,55 @@
+import std.cli
+from std.cli import ArgumentParser
+
+fun show(p: ArgumentParser, argv: list[str]) {
+    match p.parse(argv) {
+        case Ok(ns) {
+            for n in ns.names() {
+                print("  ${n} = ${ns.get_list(n)}")
+            }
+        }
+        case Err(e) { print("[${e.kind}] ${e.message}") }
+    }
+}
+
+fun main() {
+    let p = cli.ArgumentParser(prog: "resize", description: "Resize images in a folder")
+    p.add_argument("dir", help: "folder to scan")
+    p.add_argument(
+        "-w",
+        "--width",
+        default: "800",
+        type: "int",
+        help: "target width (default: %(default)s)",
+    )
+    p.add_argument("-v", "--verbose", action: "store_true", help: "print each file")
+    p.add_argument("-q", action: "count")
+    p.add_argument("-f", "--format", choices: ["png", "jpg"], help: "output format")
+    p.add_argument("--tag", action: "append", metavar: "T")
+    p.add_argument("--version", action: "version", version: "%(prog)s 1.2")
+    p.add_argument("files", nargs: "*")
+    show(p, ["imgs", "-w", "640", "-vqq", "--tag=a", "--tag", "b", "x.png", "y.png"])
+    show(p, ["imgs", "--wid", "10", "--", "-z"])
+    show(p, ["-w", "abc", "imgs"])
+    show(p, ["imgs", "-f", "gif"])
+    show(p, [])
+    show(p, ["imgs", "--nope"])
+    show(p, ["--version"])
+    show(p, ["--help"])
+    let args = p.parse(["d", "-w", "5"]).unwrap()
+    print(args["dir"], args.get_int("width") * 2, args.flag("verbose"), args.get("format"))
+
+    let g = cli.ArgumentParser(prog: "tool")
+    g.add_argument("-v", "--verbose", action: "store_true")
+    let sub = g.add_subparsers(dest: "cmd")
+    let b = sub.add_parser("build", help: "compile the project")
+    b.add_argument("--release", action: "store_true")
+    b.add_argument("target", nargs: "?", default: "all")
+    sub.add_parser("test", help: "run the tests")
+    show(g, ["-v", "build", "--release"])
+    show(g, ["test"])
+    show(g, ["deploy"])
+    show(g, [])
+    show(g, ["--help"])
+    show(b, ["--help"])
+}

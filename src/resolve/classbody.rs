@@ -196,7 +196,16 @@ fn add_copy(items: &mut Vec<Decl>, names: &Names) {
                 items.push(Decl {
                     kind: DeclKind::Impl(Impl {
                         generics: Vec::new(),
-                        trait_or_type: path(&class, &sp),
+                        // A class from a local module has a namespaced
+                        // name with dots; it is still one path segment.
+                        trait_or_type: TypePath {
+                            segments: vec![TypePathSegment {
+                                name: class.clone(),
+                                generics: Vec::new(),
+                                span: sp.clone(),
+                            }],
+                            span: sp.clone(),
+                        },
                         for_type: None,
                         items: vec![f],
                         from_class: true,

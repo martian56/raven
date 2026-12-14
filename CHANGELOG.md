@@ -2,6 +2,41 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.12.0] - 2026-12-15
+
+Classes get inheritance, and functions catch up with Python: nested functions, closures that share variables, `*args` and `**kwargs`, generators, `with`, and `try`/`except`. Two changes can break existing code; the migration notes come first.
+
+### Breaking changes
+
+- Names starting with one `_` are private to their module. Importing `_helper` or reading `obj._field` from another module is now an error; give it a public name. `pub` has no effect any more and produces a warning, so remove it.
+- A lambda shares a `var` it captures when that variable is reassigned, as in Python. `var k = 2; let f = () => k; k = 100; f()` now returns 100 instead of 2. Copy the value into a `let` first to keep the old behavior. Goroutines started with `spawn` still get a copy.
+
+### Classes
+
+- Single inheritance: `class Dog: Animal { ... }` gets the base fields and methods, can override them, and calls the base version with `super().name(...)`. Calls through the base type run the override; classes that are never extended keep static calls.
+- A method without a body is abstract, and a class with abstract methods cannot be built.
+- `isinstance`, `cast` and class patterns accept subclasses.
+- Supertraits: `trait Greeter: Named` folds in `Named`'s methods, and implementing `Greeter` implements `Named`.
+- `fun init(self)` runs after every construction, for validation and derived fields.
+- Class constants (`MAX_R = 100.0` in the class body, read as `Circle.MAX_R`), `Self(...)`, methods inside enum bodies, and `x.copy()`.
+- Properties with `get name(self)` and `set name(self, v)`, also spelled `@property` and `@name.setter`.
+- `obj.method` without a call is a bound method, `Type.method` takes the object as its first argument, and a field holding a function can be called as `obj.f(...)`.
+- Reflected operators (`3 * m` calls `m.rmul(3)`), `<<` and `>>` through `shl` and `shr`, and `obj(args)` through a `call` method.
+
+### Functions and control flow
+
+- Nested `fun` declarations. Those that capture nothing compile to plain functions.
+- `*args: T`, keyword-only parameters after `*`, `**kwargs: T`, and spreading with `f(*xs)` and `f(**d)`.
+- Comprehensions take any number of `for` and `if` clauses. Generator expressions passed to `sum`, `any` and `all` or looped over run without building a list.
+- `yield` and `yield from` make a function a generator. It compiles to a state machine, with no goroutine behind it.
+- `with x as name { }` calls `exit` on every way out of the block. `Mutex`, `Semaphore`, `File`, `TcpStream` and `TcpListener` implement the new `Resource` trait, so `with lock { }` holds the lock.
+- `try { } except pattern as e { } finally { }` catches a failing `?` or `raise`. `raise e` outside a `try` returns `Err(e)`. All of it lowers to plain control flow with no unwinding.
+
+### Fixes
+
+- A class imported from a local module wins over a standard library type of the same name (#1209).
+- Importing a name a std module does not have fails on the import line with a suggestion (#1212).
+
 ## [3.11.0] - 2026-12-14
 
 A large step toward Python: most everyday Python syntax and builtins now work, strings count characters, and dicts iterate their keys. Four changes break existing code; the migration notes come first.

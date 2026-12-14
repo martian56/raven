@@ -1,0 +1,13 @@
+INFO app: hello
+WARN app: careful k="a b"
+ERROR app: save failed error="disk full" kind=io
+CRITICAL app: boom
+ERROR app: built once
+1
+20 30 50 ERROR Some(50) None
+20 50 10
+[DEBUG] root from root
+[WARN] db slow query pool=main
+[ERROR] root lost peer error=reset kind=net
+["> [WARN] db slow query pool=main", "> [ERROR] root lost peer error=reset kind=net"]
+true 1

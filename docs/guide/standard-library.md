@@ -153,6 +153,7 @@ methods as free functions for older code; call the methods.
 | [std.fs](stdlib/fs.md) | files and directories |
 | [std.path](stdlib/path.md) | path string manipulation (no IO) |
 | [std.env](stdlib/env.md) | environment, arguments, platform, `.env` files |
+| [std.cli](stdlib/cli.md) | command line parsing, like Python's `argparse` |
 | [std.process](stdlib/process.md) | run external programs |
 | [std.time](stdlib/time.md) | timestamps and calendar conversions |
 

@@ -136,6 +136,7 @@ nav:
       - std.path: guide/stdlib/path.md
       - std.log: guide/stdlib/log.md
       - std.env: guide/stdlib/env.md
+      - std.cli: guide/stdlib/cli.md
       - std.process: guide/stdlib/process.md
       - std.time: guide/stdlib/time.md
     - Networking:
