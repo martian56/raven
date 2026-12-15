@@ -62,6 +62,10 @@ struct State {
     write: Side,
     closed: bool,
     next_gen: u64,
+    /// The peer hung up or the socket broke.
+    hung: bool,
+    /// A channel to close when that happens (a request's context).
+    hangup: Option<Arc<crate::chan::ChanCore>>,
 }
 
 impl State {
@@ -184,15 +188,18 @@ pub(crate) fn deregister(source: &mut impl mio::event::Source, entry: &IoEntry) 
 /// operations fail with "socket closed".
 pub(crate) fn close(entry: &IoEntry) {
     lock(&running().entries).remove(&entry.token);
-    let waiters = {
+    let (waiters, hangup) = {
         let mut st = lock(&entry.state);
         st.closed = true;
         st.read.seq += 1;
         st.write.seq += 1;
         let mut all = std::mem::take(&mut st.read.waiters);
         all.append(&mut st.write.waiters);
-        all
+        (all, st.hangup.take())
     };
+    if let Some(core) = hangup {
+        crate::chan::close_core(&core, crate::chan::REASON_CANCELLED);
+    }
     entry.cv.notify_all();
     let ids: Vec<usize> = waiters
         .iter()
@@ -202,6 +209,27 @@ pub(crate) fn close(entry: &IoEntry) {
         })
         .collect();
     crate::sched::wake_io_batch(&ids);
+}
+
+/// Close `core` once the peer hangs up or the socket is closed, at once if
+/// that already happened. Replaces an earlier watch.
+pub(crate) fn watch_hangup(entry: &IoEntry, core: Arc<crate::chan::ChanCore>) {
+    let fire = {
+        let mut st = lock(&entry.state);
+        if st.hung || st.closed {
+            true
+        } else {
+            st.hangup = Some(core.clone());
+            false
+        }
+    };
+    if fire {
+        crate::chan::close_core(&core, crate::chan::REASON_CANCELLED);
+    }
+}
+
+pub(crate) fn unwatch_hangup(entry: &IoEntry) {
+    lock(&entry.state).hangup = None;
 }
 
 /// Run `op` until it stops returning `WouldBlock`, waiting for `dir`
@@ -355,8 +383,13 @@ fn run(mut poll: Poll, p: &Poller) {
             };
             let broken = ev.is_error() || ev.is_read_closed() || ev.is_write_closed();
             let mut woken = Vec::new();
+            let mut hangup = None;
             {
                 let mut st = lock(&entry.state);
+                if ev.is_error() || ev.is_read_closed() {
+                    st.hung = true;
+                    hangup = st.hangup.take();
+                }
                 if ev.is_readable() || broken {
                     st.read.seq += 1;
                     woken.append(&mut st.read.waiters);
@@ -367,6 +400,9 @@ fn run(mut poll: Poll, p: &Poller) {
                 }
             }
             notify(&entry, &woken, &mut wake);
+            if let Some(core) = hangup {
+                crate::chan::close_core(&core, crate::chan::REASON_CANCELLED);
+            }
         }
         expire_timers(p, &mut wake);
         crate::sched::wake_io_batch(&wake);

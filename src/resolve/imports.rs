@@ -146,6 +146,7 @@ pub const STDLIB_MODULES: &[&str] = &[
     "shutil",
     "tempfile",
     "secrets",
+    "websocket",
 ];
 
 /// Resolve every import declaration in `file`, inserting alias /

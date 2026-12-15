@@ -1,0 +1,119 @@
+// A WebSocket echo server on a loopback port and a client talking to it:
+// text, binary, a large fragmented-size message, ping, the close handshake,
+// and a refused upgrade.
+from std.http import Server, Request, Response, get
+from std.websocket import WebSocket, Message, connect, connect_with
+from std.sync import channel, Channel
+from std.net import connect as tcp_connect
+from std.bytes import ByteWriter
+
+fun echo(ws: WebSocket) {
+    while true {
+        match ws.recv() {
+            case Ok(Text(t)) {
+                let _ = ws.send_text("echo: ${t}")
+            }
+            case Ok(Binary(b)) {
+                let _ = ws.send_binary(b + b)
+            }
+            case Ok(Close(code, reason)) {
+                return
+            }
+            case Err(e) {
+                return
+            }
+        }
+    }
+}
+
+fun greet(req: Request, ws: WebSocket) {
+    let _ = ws.send_text("hi ${req.param("name")} (${req.header("x-who")})")
+    let _ = ws.close(1000, "bye")
+    let _ = ws.recv()
+}
+
+fun main() {
+    let app = Server.new().with_logging(false)
+    app.websocket("/ws", echo)
+    app.websocket_with("/hello/:name", greet)
+    let done: Channel[int] = channel()
+    spawn {
+        let _ = app.listen(0)
+        done.send(1)
+    }
+    let port = app.wait_listening().unwrap().port
+    let url = "ws://127.0.0.1:${port}"
+
+    let ws = connect(url + "/ws").unwrap()
+    let _ = ws.send_text("hello")
+    print(ws.recv_text().unwrap())
+    let _ = ws.send_binary("\x01\x02")
+    match ws.recv() {
+        case Ok(Binary(b)) { print("binary", b.byte_len()) }
+        case _ { print("unexpected") }
+    }
+    let big = "x".repeat(200000)
+    let _ = ws.send_text(big)
+    print(ws.recv_text().unwrap().byte_len())
+    let _ = ws.ping("p")
+    let _ = ws.send_text("after ping")
+    print(ws.recv_text().unwrap())
+    let _ = ws.close(1000, "done")
+    match ws.recv() {
+        case Ok(Close(code, reason)) { print("closed", code) }
+        case _ { print("no close reply") }
+    }
+    ws.close_now()
+
+    let g = connect_with(url + "/hello/ada", {"X-Who": "test"}).unwrap()
+    print(g.recv_text().unwrap())
+    match g.recv() {
+        case Ok(Close(code, reason)) { print("server closed", code, reason) }
+        case _ { print("no close") }
+    }
+    g.close_now()
+
+    // A plain GET on a WebSocket route is refused.
+    let plain = get("http://127.0.0.1:${port}/ws").unwrap()
+    print(plain.status_code)
+    match connect("http://127.0.0.1:${port}/ws") {
+        case Ok(_) { print("bad scheme accepted") }
+        case Err(e) { print(e.kind) }
+    }
+    match connect(url + "/nowhere") {
+        case Ok(_) { print("missing route accepted") }
+        case Err(e) { print(e.message) }
+    }
+
+    match connect(url + "/bad path") {
+        case Ok(_) { print("space in path accepted") }
+        case Err(e) { print(e.message) }
+    }
+
+    // A frame length near 2^63 must be refused with 1009, not wrap around the
+    // message size check.
+    let raw = tcp_connect("127.0.0.1:${port}").unwrap()
+    raw.set_read_timeout_ms(5000)
+    let hello = "GET /ws HTTP/1.1\r\nHost: t\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    let _ = raw.write(
+        hello + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+    )
+    var head = ""
+    while not head.contains("\r\n\r\n") {
+        head += raw.read(4096).unwrap()
+    }
+    print(head.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="))
+    let w = ByteWriter.new().u8(2).u8(129).u32_be(0).bytes("a")
+    let _ = w.u8(128).u8(255).i64_be(9223372036854775807).u32_be(0)
+    let _ = raw.write(w.finish())
+    let reply = raw.read_all().unwrap_or("")
+    let codes: list[int] = []
+    for i in range(reply.byte_len()) {
+        codes.push(__str_byte_at(reply, i))
+    }
+    print("refused with", codes)
+    raw.close()
+
+    app.shutdown()
+    let _ = done.recv()
+}

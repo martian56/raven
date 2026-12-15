@@ -32,6 +32,7 @@ pub mod sys;
 pub mod text;
 pub mod tls;
 pub mod tz;
+pub mod ws;
 
 pub use gc::{
     raven_defer_enter_frame, raven_defer_push, raven_defer_run_frame, raven_gc_alloc,
@@ -2018,6 +2019,26 @@ pub extern "C" fn raven_net_close(stream_id: i64) {
         }
         Some(Socket::Listener(listener)) => netpoll::close(&listener.entry),
         None => {}
+    }
+}
+
+/// Close the channel `chan` with reason "cancelled" when the peer of stream
+/// `stream_id` hangs up or the stream is closed. An unknown id fires at once.
+#[no_mangle]
+pub extern "C" fn raven_net_watch_hangup(stream_id: i64, chan: *const object::resource::Resource) {
+    let core = chan::core_arc(chan);
+    match net_get_stream(stream_id) {
+        Ok(s) => netpoll::watch_hangup(&s.entry, core),
+        Err(_) => {
+            chan::close_core(&core, chan::REASON_CANCELLED);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn raven_net_unwatch_hangup(stream_id: i64) {
+    if let Ok(s) = net_get_stream(stream_id) {
+        netpoll::unwatch_hangup(&s.entry);
     }
 }
 

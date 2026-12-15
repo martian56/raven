@@ -14,11 +14,13 @@ import std.string
 from std.fmt import from_radix
 import std.collections
 from std.json import JsonValue, ToJson, FromJson, stringify, parse, decode
-from std.fs import is_symlink, is_dir, read, modified
+from std.fs import is_symlink, is_dir, read, modified, size, open
 from std.time import format_timestamp, parse_timestamp
 from std.sync import wait_group, AtomicInt, sleep_millis, catch_panic, mutex, Mutex
-from std.encoding import url_decode
+from std.sync import Context, background, join_ctx
+from std.encoding import url_decode, url_encode, base64_decode
 from std.io import eprintln
+from std.websocket import WebSocket, server_socket, accept_key
 
 class HttpResponse {
     status_code: int
@@ -91,6 +93,186 @@ fun _collect(id: int, ctx: str) -> Result[HttpResponse, Error] {
     )
     raven_http_free(id)
     return Ok(resp)
+}
+
+impl HttpResponse {
+    // Whether the status is 2xx.
+    fun is_success(self) -> bool = self.status_code >= 200 and self.status_code < 300
+
+    // Whether the status is 3xx.
+    fun is_redirect(self) -> bool = self.status_code >= 300 and self.status_code < 400
+
+    // Whether the status is 4xx.
+    fun is_client_error(self) -> bool = self.status_code >= 400 and self.status_code < 500
+
+    // Whether the status is 5xx.
+    fun is_server_error(self) -> bool = self.status_code >= 500 and self.status_code < 600
+
+    // A response header by name (case-insensitive), or None. Repeated headers
+    // are joined with ", ".
+    fun header(self, name: str) -> Option[str] {
+        let values = self.header_all(name)
+        if values.len() == 0 {
+            return None
+        }
+        return Some(", ".join(values))
+    }
+
+    // Every value of a response header, in order (`Set-Cookie`, say).
+    fun header_all(self, name: str) -> list[str] {
+        let want = name.to_lower()
+        let out: list[str] = []
+        for line in self.headers.split("\n") {
+            let colon = line.byte_index_of(":")
+            if colon > 0 and line.byte_slice(0, colon).trim().to_lower() == want {
+                out.push(line.byte_slice(colon + 1, line.byte_len()).trim())
+            }
+        }
+        return out
+    }
+
+    // All headers, keyed by lowercase name, each with its values in order.
+    fun header_map(self) -> dict[str, list[str]] {
+        let out: dict[str, list[str]] = Map.new()
+        for line in self.headers.split("\n") {
+            let colon = line.byte_index_of(":")
+            if colon > 0 {
+                let key = line.byte_slice(0, colon).trim().to_lower()
+                let value = line.byte_slice(colon + 1, line.byte_len()).trim()
+                match out.get(key) {
+                    case Some(values) { values.push(value) }
+                    case None { out.set(key, [value]) }
+                }
+            }
+        }
+        return out
+    }
+
+    // The body as text.
+    fun text(self) -> str = self.body
+
+    // Decode the body into a `T` via its `FromJson` impl:
+    // `let users: list[User] = resp.json()?`.
+    fun json[T: FromJson](self) -> Result[T, Error] {
+        return decode(self.body)
+    }
+
+    // Parse the body as JSON to a `JsonValue`.
+    fun json_value(self) -> Result[JsonValue, Error] {
+        return parse(self.body)
+    }
+
+    // Ok(self) for a status below 400, otherwise an Err of kind "http_status"
+    // naming the status, like requests' `raise_for_status`.
+    fun error_for_status(self) -> Result[HttpResponse, Error] {
+        if self.status_code < 400 {
+            return Ok(self)
+        }
+        return Err(error_kind("http_status", "HTTP ${self.status_code} ${self.status_text}"))
+    }
+}
+
+// `headers` in the runtime's `Key: Value` line format, or an Err when a name
+// is not a valid field token or a value holds a line break, which would
+// otherwise inject extra headers.
+fun _header_lines(headers: dict[str, str]) -> Result[str, Error] {
+    let lines: list[str] = []
+    for k in headers.keys() {
+        let v = headers.get_or(k, "")
+        if not _is_valid_field_name(k) {
+            return Err(error_kind("http", "invalid header name: ${k}"))
+        }
+        if v.contains("\r") or v.contains("\n") {
+            return Err(error_kind("http", "header ${k} contains a line break"))
+        }
+        lines.push("${k}: ${v}")
+    }
+    return Ok("\n".join(lines))
+}
+
+// `url` with `params` appended as a percent-encoded query string.
+fun with_query(url: str, params: dict[str, str]) -> str {
+    if params.len() == 0 {
+        return url
+    }
+    let pairs: list[str] = []
+    for k in params.keys() {
+        pairs.push("${url_encode(k)}=${url_encode(params.get_or(k, ""))}")
+    }
+    var base = url
+    var fragment = ""
+    let hash = url.byte_index_of("#")
+    if hash >= 0 {
+        base = url.byte_slice(0, hash)
+        fragment = url.byte_slice(hash, url.byte_len())
+    }
+    let sep = "&" if base.contains("?") else "?"
+    return base + sep + "&".join(pairs) + fragment
+}
+
+// Like `request`, with headers as a dict, so values are never spliced into
+// the wire format by hand. A positive `timeout_ms` bounds the whole request.
+fun request_with(
+    method: str,
+    url: str,
+    body: str,
+    headers: dict[str, str],
+    timeout_ms: int = 0,
+) -> Result[HttpResponse, Error] {
+    let lines = _header_lines(headers)?
+    return request_with_timeout(method, url, body, lines, timeout_ms)
+}
+
+// GET `url` with `params` as the query string and extra `headers`.
+fun get_with(
+    url: str,
+    params: dict[str, str],
+    headers: dict[str, str],
+) -> Result[HttpResponse, Error] {
+    return request_with("GET", with_query(url, params), "", headers)
+}
+
+// Like `request`, but gives up when `ctx` ends: the context's deadline bounds
+// the request, and a cancel returns an Err of kind "cancelled" at once (the
+// abandoned request finishes in the background).
+fun request_ctx(
+    ctx: Context,
+    method: str,
+    url: str,
+    body: str,
+    headers: str,
+) -> Result[HttpResponse, Error] {
+    match ctx.err() {
+        case Some(e) {
+            return Err(e)
+        }
+        case None {}
+    }
+    var timeout = 0
+    match ctx.remaining_ms() {
+        case Some(ms) {
+            if ms <= 0 {
+                return Err(error_kind("deadline", "context deadline exceeded"))
+            }
+            // A little past the deadline, so the context reports it first.
+            timeout = ms + 1000
+        }
+        case None {}
+    }
+    let task = spawn request_with_timeout(method, url, body, headers, timeout)
+    let r = match join_ctx(ctx, task) {
+        case Ok(r) { r }
+        case Err(e) { Err(e) }
+    }
+    if r.is_err() {
+        match ctx.err() {
+            case Some(e) {
+                return Err(e)
+            }
+            case None {}
+        }
+    }
+    return r
 }
 
 // GET `url`.
@@ -264,9 +446,54 @@ class Request {
     target: str
     // The client's IP address (see `Server.with_trust_proxy`).
     ip: str
+    _stream_id: int = 0
+    _deadline: int = 0
+    _ctx: Option[Context] = None
+}
+
+extern "C" {
+    fun raven_net_watch_hangup(stream_id: int, chan: str)
+    fun raven_net_unwatch_hangup(stream_id: int)
 }
 
 impl Request {
+    // A context for this request, cancelled when the client disconnects, when
+    // the handler timeout passes (see `Server.with_handler_timeout`), when a
+    // shutdown reaches its deadline, or once the response is sent. Pass it to
+    // `request_ctx`, `recv_ctx`, `ctx.sleep`, or a `Select` to stop work
+    // nobody waits for. A client that half-closes its side after sending the
+    // request counts as disconnected.
+    fun ctx(self) -> Context {
+        match self._ctx {
+            case Some(c) {
+                return c
+            }
+            case None {}
+        }
+        let root = background()
+        if self._stream_id != 0 {
+            raven_net_watch_hangup(self._stream_id, root.done_ch.core)
+        }
+        var c = root
+        if self._deadline > 0 {
+            c = root.with_timeout(max(self._deadline - _now_ms(), 0))
+        }
+        self._ctx = Some(c)
+        return c
+    }
+
+    fun _finish(self) {
+        match self._ctx {
+            case Some(c) {
+                if self._stream_id != 0 {
+                    raven_net_unwatch_hangup(self._stream_id)
+                }
+                c.cancel()
+            }
+            case None {}
+        }
+    }
+
     // A request header by name (case-insensitive), or "" if absent.
     fun header(self, name: str) -> str {
         return self.headers.get_or(name.to_lower(), "")
@@ -352,6 +579,117 @@ class Response {
     status: int
     headers: dict[str, str]
     body: str
+    _stream: Option[fun(BodyWriter) -> Unit] = None
+    _length: int = -1
+    _upgrade: Option[fun(TcpStream, str) -> Unit] = None
+}
+
+// Writes a streamed response body (see `Response.stream`). Each `write` goes
+// to the client at once.
+class BodyWriter {
+    _stream: TcpStream
+    _chunked: bool
+    _open: bool
+    _written: int
+    _limit: int
+}
+
+impl BodyWriter {
+    // Send `data` to the client. Returns false once the client is gone (or
+    // the declared length would be exceeded); stop producing output then.
+    fun write(self, data: str) -> bool {
+        if not self._open {
+            return false
+        }
+        let n = data.byte_len()
+        if n == 0 {
+            return true
+        }
+        if self._limit >= 0 and self._written + n > self._limit {
+            self._open = false
+            return false
+        }
+        var out = data
+        if self._chunked {
+            out = "${_hex(n)}\r\n" + data + "\r\n"
+        }
+        match self._stream.write(out) {
+            case Ok(_) {
+                self._written += n
+            }
+            case Err(_) {
+                self._open = false
+            }
+        }
+        return self._open
+    }
+
+    // Send one server-sent event carrying `data` (split over `data:` lines
+    // when it has several).
+    fun write_event(self, data: str) -> bool = self.write(_sse_event("", data))
+
+    // Send one server-sent event with an `event:` name.
+    fun write_named_event(self, event: str, data: str) -> bool = self.write(_sse_event(event, data))
+
+    // Whether the client is still there, as far as the last write knows.
+    fun is_open(self) -> bool = self._open
+
+    // End the body. Later writes return false, so a writer kept past its
+    // callback cannot corrupt the next response on the connection.
+    fun _finish(self) -> bool {
+        if not self._open {
+            return false
+        }
+        self._open = false
+        if self._chunked {
+            return self._stream.write("0\r\n\r\n").is_ok()
+        }
+        return self._limit < 0 or self._written == self._limit
+    }
+}
+
+fun _send_file(path: str, w: BodyWriter) {
+    match open(path) {
+        case Ok(f) {
+            var going = true
+            while going {
+                match f.read(65536) {
+                    case Ok(chunk) {
+                        going = chunk.byte_len() > 0 and w.write(chunk)
+                    }
+                    case Err(_) {
+                        going = false
+                    }
+                }
+            }
+            let _ = f.close()
+        }
+        case Err(_) {}
+    }
+}
+
+fun _sse_event(event: str, data: str) -> str {
+    var out = ""
+    if event != "" {
+        out = "event: ${_sanitize_field_value(event)}\n"
+    }
+    for line in data.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+        out += "data: ${line}\n"
+    }
+    return out + "\n"
+}
+
+fun _hex(n: int) -> str {
+    if n == 0 {
+        return "0"
+    }
+    var out = ""
+    var v = n
+    while v > 0 {
+        out = _hex_digit(v & 15) + out
+        v = v >> 4
+    }
+    return out
 }
 
 impl Response {
@@ -369,12 +707,79 @@ impl Response {
     }
 
     // 200 serving the file at `path` from disk, with a `Content-Type` chosen
-    // from its extension. A missing or unreadable file is a 404.
+    // from its extension. A missing or unreadable file is a 404. A file over
+    // 1 MiB is streamed in 64 KiB pieces instead of being read whole.
     fun file(path: str) -> Response {
+        let n = size(path).unwrap_or(-1)
+        if n > 1048576 {
+            return match open(path) {
+                case Ok(probe) {
+                    let _ = probe.close()
+                    Response.stream_sized(content_type_for(path), n, (w: BodyWriter) => _send_file(path, w))
+                }
+                case Err(_) { Response.not_found() }
+            }
+        }
         return match read(path) {
             case Ok(body) { Response.with_body(200, body).content_type(content_type_for(path)) }
             case Err(_) { Response.not_found() }
         }
+    }
+
+    // 200 with a body produced over time by `f`, sent with chunked transfer
+    // encoding as `f` writes it: progress output, a generated export, or a
+    // long-lived feed. The connection stays with `f` until it returns.
+    fun stream(content_type: str, f: fun(BodyWriter) -> Unit) -> Response {
+        let r = Response.with_body(200, "").content_type(content_type)
+        r._stream = Some(f)
+        return r
+    }
+
+    // Like `stream`, for a body whose total `length` in bytes is known, sent
+    // with a Content-Length instead of chunked encoding.
+    fun stream_sized(content_type: str, length: int, f: fun(BodyWriter) -> Unit) -> Response {
+        let r = Response.stream(content_type, f)
+        r._length = max(length, 0)
+        return r
+    }
+
+    // Accept a WebSocket upgrade and run `f` on the connection once the
+    // handshake is answered. A request that is not a valid upgrade gets 426
+    // (or 400 for a bad key). Use it in a handler that checks the request
+    // first; `Server.websocket` covers the plain case.
+    fun websocket(req: Request, f: fun(WebSocket) -> Unit) -> Response {
+        let is_get = match req.method {
+            case Get { true }
+            case _ { false }
+        }
+        if not is_get or not _connection_has_token(req.header("upgrade").to_lower(), "websocket") or not _connection_has_token(
+            req.header("connection").to_lower(),
+            "upgrade",
+        ) {
+            return Response.status(426).header("Upgrade", "websocket").text_body("Upgrade Required")
+        }
+        if req.header("sec-websocket-version").trim() != "13" {
+            return Response.status(426).header("Sec-WebSocket-Version", "13").text_body(
+                "Unsupported WebSocket version",
+            )
+        }
+        let key = req.header("sec-websocket-key").trim()
+        let decoded = base64_decode(key).unwrap_or("")
+        if decoded.byte_len() != 16 {
+            return Response.bad_request("Bad Sec-WebSocket-Key")
+        }
+        let r = Response.with_body(101, "").header("Upgrade", "websocket").header(
+            "Sec-WebSocket-Accept",
+            accept_key(key),
+        )
+        r._upgrade = Some((stream: TcpStream, pending: str) => f(server_socket(stream, pending)))
+        return r
+    }
+
+    // A server-sent events stream (`text/event-stream`): `f` sends events with
+    // `w.write_event(data)` until it returns or the client leaves.
+    fun sse(f: fun(BodyWriter) -> Unit) -> Response {
+        return Response.stream("text/event-stream", f).header("Cache-Control", "no-cache")
     }
 
     // 200 with a `text/plain` body.
@@ -722,6 +1127,7 @@ class Server {
     trust_proxy: bool
     fallback: fun(Request) -> Response
     error_handler: fun(Request, Error) -> Response
+    handler_timeout_ms: int = 0
 }
 
 impl Server {
@@ -752,6 +1158,34 @@ impl Server {
             trust_proxy: false,
             fallback: _default_not_found,
             error_handler: _default_error,
+        )
+    }
+
+    // Give each request's context (`req.ctx()`) a deadline `seconds` after its
+    // handler starts. The handler keeps running; the context tells it to stop.
+    // `0` (the default) sets no deadline.
+    fun with_handler_timeout(self, seconds: int) -> Server {
+        self.handler_timeout_ms = _timeout_ms(seconds)
+        return self
+    }
+
+    // Accept WebSocket connections on `pattern` and run `handler` on each,
+    // on the connection's goroutine. The connection closes when `handler`
+    // returns. A shutdown waits for open sockets unless a shutdown timeout is
+    // set, which closes them at the deadline.
+    fun websocket(self, pattern: str, handler: fun(WebSocket) -> Unit) {
+        self.get(pattern, (req: Request) -> Response => Response.websocket(req, handler))
+    }
+
+    // Like `websocket`, with the upgrade request passed along for its path
+    // captures, query, and headers.
+    fun websocket_with(self, pattern: str, handler: fun(Request, WebSocket) -> Unit) {
+        self.get(
+            pattern,
+            (req: Request) -> Response => Response.websocket(
+                req,
+                (ws: WebSocket) => handler(req, ws),
+            ),
         )
     }
 
@@ -1194,6 +1628,10 @@ fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
                             }
                         }
                         let started = _now_ms()
+                        req._stream_id = stream.id
+                        if server.handler_timeout_ms > 0 {
+                            req._deadline = started + server.handler_timeout_ms
+                        }
                         state.request = "${_method_name(req.method)} ${req.path}"
                         state.in_handler = true
                         var resp = _run_chain(server, 0, req)
@@ -1209,7 +1647,30 @@ fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
                             case Head { true }
                             case _ { false }
                         }
-                        _write_response(stream, resp, keep, is_head)
+                        var upgraded = false
+                        match resp._upgrade {
+                            case Some(up) {
+                                if resp.status == 101 {
+                                    upgraded = true
+                                    _write_response(stream, resp, false, false)
+                                    stream.set_read_timeout_ms(0)
+                                    stream.set_write_timeout_ms(0)
+                                    up(stream, carry)
+                                    carry = ""
+                                    keep = false
+                                }
+                            }
+                            case None {}
+                        }
+                        if not upgraded {
+                            match resp._stream {
+                                case Some(f) {
+                                    keep = _write_streamed(stream, resp, f, keep, is_head, req.version == "HTTP/1.0")
+                                }
+                                case None { _write_response(stream, resp, keep, is_head) }
+                            }
+                        }
+                        req._finish()
                         if server.access_log {
                             // Log the status that went on the wire, not the raw
                             // handler value.
@@ -2065,8 +2526,8 @@ fun _write_response(stream: TcpStream, resp: Response, keep_alive: bool, is_head
     // Frame the wire status from a sanitized code, so a handler's out-of-range
     // status cannot produce a malformed status line.
     let code = _sanitize_status(resp.status)
-    // The server frames every response with Content-Length and never uses chunked
-    // transfer, so a handler-set framing header must not override that. Clear both
+    // A buffered response is framed with Content-Length, so a handler-set
+    // framing header must not override that. Clear both
     // (case-insensitively), then set the authoritative Content-Length unless the
     // status forbids it (1xx, 204).
     _remove_header_ci(resp.headers, "content-length")
@@ -2076,11 +2537,24 @@ fun _write_response(stream: TcpStream, resp: Response, keep_alive: bool, is_head
         resp.headers.set("Content-Length", resp.body.byte_len().to_string())
     }
     _remove_header_ci(resp.headers, "connection")
-    if keep_alive {
+    if code == 101 and resp._upgrade.is_some() {
+        resp.headers.set("Connection", "Upgrade")
+    } else if keep_alive {
         resp.headers.set("Connection", "keep-alive")
     } else {
         resp.headers.set("Connection", "close")
     }
+    // A response to a HEAD request, or one whose status forbids a body, carries
+    // the headers but no body.
+    var out = _response_head(code, resp)
+    if not is_head and not _status_forbids_body(code) {
+        out = out.concat(resp.body)
+    }
+    let _ = stream.write(out)
+}
+
+// The status line and header block of `resp`, ending in the blank line.
+fun _response_head(code: int, resp: Response) -> str {
     let status_line = "HTTP/1.1 ".concat(code.to_string()).concat(" ")
     let line = status_line.concat(reason_phrase(code)).concat("\r\n")
     var block = ""
@@ -2100,13 +2574,58 @@ fun _write_response(stream: TcpStream, resp: Response, keep_alive: bool, is_head
         }
         i += 1
     }
-    // A response to a HEAD request, or one whose status forbids a body, carries
-    // the headers but no body.
-    var out = line.concat(block).concat("\r\n")
-    if not is_head and not _status_forbids_body(code) {
-        out = out.concat(resp.body)
+    return line.concat(block).concat("\r\n")
+}
+
+// Write a streamed response: the head, then whatever `f` writes, framed with
+// the declared Content-Length or with chunked encoding (an HTTP/1.0 client
+// gets a body that ends when the connection closes). A HEAD request, or a
+// status that forbids a body, skips `f`. Returns whether the connection can
+// serve another request.
+fun _write_streamed(
+    stream: TcpStream,
+    resp: Response,
+    f: fun(BodyWriter) -> Unit,
+    keep_alive: bool,
+    is_head: bool,
+    http10: bool,
+) -> bool {
+    let code = _sanitize_status(resp.status)
+    _remove_header_ci(resp.headers, "content-length")
+    _remove_header_ci(resp.headers, "transfer-encoding")
+    _remove_header_ci(resp.headers, "connection")
+    let bodyless = _status_forbids_body(code)
+    var keep = keep_alive
+    var chunked = false
+    if resp._length >= 0 {
+        if not status_forbids_content_length(code) {
+            resp.headers.set("Content-Length", resp._length.to_string())
+        }
+    } else if not bodyless {
+        if http10 {
+            keep = false
+        } else {
+            chunked = true
+            resp.headers.set("Transfer-Encoding", "chunked")
+        }
     }
-    let _ = stream.write(out)
+    resp.headers.set("Connection", "keep-alive" if keep else "close")
+    let head = stream.write(_response_head(code, resp))
+    if head.is_err() {
+        return false
+    }
+    if is_head or bodyless {
+        return keep
+    }
+    let w = BodyWriter(
+        _stream: stream,
+        _chunked: chunked,
+        _open: true,
+        _written: 0,
+        _limit: resp._length,
+    )
+    f(w)
+    return w._finish() and keep
 }
 
 // Convert a timeout in seconds to milliseconds without overflowing. A value so
@@ -2722,20 +3241,21 @@ impl Client {
         return self.base_url + path if path.starts_with("/") else self.base_url + "/" + path
     }
 
-    fun _headers(self, extra: dict[str, str]) -> str {
-        let lines: list[str] = []
+    fun _headers(self, extra: dict[str, str]) -> Result[str, Error] {
+        let merged: dict[str, str] = Map.new()
         for k in self.headers.keys() {
-            if not extra.has(k) {
-                lines.push("${k}: ${self.headers.get_or(k, "")}")
+            if _header_ci(extra, k.to_lower()) == "" {
+                merged.set(k, self.headers.get_or(k, ""))
             }
         }
         for k in extra.keys() {
-            lines.push("${k}: ${extra.get_or(k, "")}")
+            merged.set(k, extra.get_or(k, ""))
         }
-        return "\n".join(lines)
+        return _header_lines(merged)
     }
 
-    // Send a request with extra headers for this call only.
+    // Send a request with extra headers for this call only. A header name
+    // that is not a valid token, or a value with a line break, is an Err.
     fun send(
         self,
         method: str,
@@ -2747,14 +3267,51 @@ impl Client {
             method,
             self._url(path),
             body,
-            self._headers(extra),
+            self._headers(extra)?,
             self.timeout_ms,
         )
+    }
+
+    // Like `send`, but gives up when `ctx` ends (see `request_ctx`). The
+    // client's own timeout still applies when it is shorter.
+    fun send_ctx(
+        self,
+        ctx: Context,
+        method: str,
+        path: str,
+        body: str,
+        extra: dict[str, str],
+    ) -> Result[HttpResponse, Error] {
+        var bounded = ctx
+        if self.timeout_ms > 0 {
+            bounded = ctx.with_timeout(self.timeout_ms)
+        }
+        let r = request_ctx(bounded, method, self._url(path), body, self._headers(extra)?)
+        if self.timeout_ms > 0 {
+            bounded.cancel()
+        }
+        return r
     }
 
     fun get(self, path: str) -> Result[HttpResponse, Error] {
         let none: dict[str, str] = Map.new()
         return self.send("GET", path, "", none)
+    }
+
+    // GET `path` with `params` as the query string and extra `headers`.
+    fun get_with(
+        self,
+        path: str,
+        params: dict[str, str],
+        headers: dict[str, str],
+    ) -> Result[HttpResponse, Error] {
+        return self.send("GET", with_query(path, params), "", headers)
+    }
+
+    // GET `path` unless `ctx` ends first.
+    fun get_ctx(self, ctx: Context, path: str) -> Result[HttpResponse, Error] {
+        let none: dict[str, str] = Map.new()
+        return self.send_ctx(ctx, "GET", path, "", none)
     }
 
     fun delete(self, path: str) -> Result[HttpResponse, Error] {

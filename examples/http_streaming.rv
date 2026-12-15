@@ -1,0 +1,115 @@
+// Streamed server responses: chunked bodies, server-sent events, a sized
+// stream, HEAD and HTTP/1.0 framing, and a large file sent in pieces.
+from std.http import Server, Request, Response, BodyWriter, stream, get
+from std.net import connect, TcpStream
+from std.fs import write, remove_file, temp_dir
+from std.sync import channel, Channel
+
+fun count(w: BodyWriter) {
+    for i in range(3) {
+        if not w.write("part ${i}\n") {
+            return
+        }
+    }
+}
+
+fun events(w: BodyWriter) {
+    let _ = w.write_event("hello")
+    let _ = w.write_named_event("update", "line one\nline two")
+    let _ = w.write_event("cr\rdata: not a second field")
+}
+
+fun raw(port: int, request: str) -> str {
+    let s = connect("127.0.0.1:${port}").unwrap()
+    s.set_read_timeout_ms(5000)
+    let _ = s.write(request)
+    let out = s.read_all().unwrap_or("")
+    s.close()
+    return out
+}
+
+fun main() {
+    let big_path = temp_dir() + "/raven_http_streaming_big.txt"
+    let _ = write(big_path, "0123456789abcdef".repeat(98304))
+
+    let app = Server.new().with_logging(false)
+    app.get("/count", (req: Request) -> Response => Response.stream("text/plain", count))
+    app.get("/events", (req: Request) -> Response => Response.sse(events))
+    app.get(
+        "/sized",
+        (req: Request) -> Response => Response.stream_sized(
+            "text/plain",
+            5,
+            (w: BodyWriter) => {
+                let _ = w.write("hello")
+            },
+        ),
+    )
+    app.get(
+        "/short",
+        (req: Request) -> Response => Response.stream_sized(
+            "text/plain",
+            10,
+            (w: BodyWriter) => {
+                let _ = w.write("abc")
+            },
+        ),
+    )
+    app.get("/big", (req: Request) -> Response => Response.file(big_path))
+    let done: Channel[int] = channel()
+    spawn {
+        let _ = app.listen(0)
+        done.send(1)
+    }
+    let port = app.wait_listening().unwrap().port
+
+    let chunked = raw(port, "GET /count HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+    print(chunked.contains("Transfer-Encoding: chunked"))
+    print(chunked.split("\r\n\r\n")[1].replace("\r\n", "|").replace("\n", "/"))
+
+    let plain = raw(port, "GET /count HTTP/1.0\r\nHost: t\r\n\r\n")
+    print(plain.contains("Transfer-Encoding"), plain.contains("Connection: close"))
+    print(plain.split("\r\n\r\n")[1].replace("\n", "|"))
+
+    let head = raw(port, "HEAD /count HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+    print(head.ends_with("\r\n\r\n"), head.contains("part"))
+
+    let sized = raw(port, "GET /sized HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+    print(sized.contains("Content-Length: 5"), sized.ends_with("\r\n\r\nhello"))
+
+    // A body shorter than declared ends the connection rather than leaving
+    // the client waiting for bytes that never come.
+    let short = raw(
+        port,
+        "GET /short HTTP/1.1\r\nHost: t\r\n\r\nGET /sized HTTP/1.1\r\nHost: t\r\n\r\n",
+    )
+    print(short.ends_with("abc"))
+
+    match stream("GET", "http://127.0.0.1:${port}/events", "", "", 5000) {
+        case Ok(s) {
+            print(s.status_code, s.headers.to_lower().contains("text/event-stream"))
+            var body = ""
+            var reading = true
+            while reading {
+                let chunk = s.read_chunk().unwrap_or("")
+                body = body + chunk
+                reading = chunk.byte_len() > 0
+            }
+            s.close()
+            print(body.replace("\n", "|"))
+        }
+        case Err(e) { print("stream failed: ${e.message}") }
+    }
+
+    let big = get("http://127.0.0.1:${port}/big").unwrap()
+    print(
+        big.status_code,
+        big.body.byte_len(),
+        big.header("content-length"),
+        big.body.ends_with("cdef"),
+    )
+
+    app.shutdown()
+    let _ = done.recv()
+    let _ = remove_file(big_path)
+}

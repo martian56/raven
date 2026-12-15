@@ -93,6 +93,7 @@ pub const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("shutil", include_str!("../../stdlib/std/shutil.rv")),
     ("tempfile", include_str!("../../stdlib/std/tempfile.rv")),
     ("secrets", include_str!("../../stdlib/std/secrets.rv")),
+    ("websocket", include_str!("../../stdlib/std/websocket.rv")),
 ];
 
 /// The prelude module that is implicitly imported into every program.
