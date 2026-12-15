@@ -9,14 +9,14 @@ Networking (WebSockets, streaming responses, UDP, a TLS server), another round o
 ### Breaking changes
 
 - `std.test.skip()` prints its reason and exits the test with code 77, so `rvpm test` reports it as skipped. A program run with `raven run` that calls `skip()` exits with 77 too.
-- `str.is_alpha`, `is_digit`, `is_alnum`, `isspace` and `strip` follow Unicode, as in Python. Use `is_ascii_alpha` and `is_ascii_digit` for the old ASCII-only checks.
+- `str.is_alpha`, `is_digit`, `is_alnum`, `isspace` and `strip` follow Unicode. The classes are close to Python's but not identical: `is_digit` also accepts numeric characters such as `½`. Use `is_ascii_alpha` and `is_ascii_digit` for the old ASCII-only checks.
 
 ### Networking
 
 - `std.http` responses have `is_success`, `header`, `header_map`, `text`, `json` and `error_for_status`; requests take headers as a dict and `with_query` builds query strings.
 - Streaming server responses: `Response.stream`, `sse` for server-sent events, and `Response.file` streams large files.
 - New `std.websocket`: a `ws://` and `wss://` client, and `Server.websocket` on the server side.
-- Request contexts: `req.ctx()` is cancelled when the client hangs up, and `with_handler_timeout` limits a handler.
+- Request contexts: `req.ctx()` is cancelled when the client hangs up, and `with_handler_timeout` sets a deadline on that context. Cancellation is cooperative: a handler stops early only if it checks its context.
 - `std.net` gains `UdpSocket`, Unix domain sockets (Linux), `IpAddr` with CIDR checks, and `TcpStream` options. `std.tls` can accept TLS connections as a server.
 
 ### Standard library
