@@ -295,12 +295,20 @@ fn unix_connect(path: &str) -> io::Result<Socket> {
 
 #[cfg(unix)]
 fn unix_listen(path: &str) -> io::Result<Socket> {
-    let mut io = mio::net::UnixListener::bind(path)?;
-    let entry = netpoll::register(&mut io)?;
+    // Absolute, so a later change of directory cannot redirect the cleanup.
+    let path = std::path::absolute(path)?;
+    let mut io = mio::net::UnixListener::bind(&path)?;
+    let entry = match netpoll::register(&mut io) {
+        Ok(e) => e,
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+    };
     Ok(Socket::UnixListener(Arc::new(NetUnixListener {
         io,
         entry,
-        path: Some(path.into()),
+        path: Some(path),
     })))
 }
 
@@ -435,18 +443,20 @@ pub extern "C" fn raven_ip_in_network(
     let Some(spec) = env_name(cidr).map(str::trim) else {
         return -1;
     };
-    let (net_text, bits_text) = spec.split_once('/').unwrap_or((spec, ""));
+    let (net_text, bits_text) = match spec.split_once('/') {
+        Some((n, b)) => (n, Some(b)),
+        None => (spec, None),
+    };
     let Ok(net) = net_text.parse::<IpAddr>() else {
         return -1;
     };
     let width = if net.is_ipv4() { 32 } else { 128 };
-    let bits = if bits_text.is_empty() {
-        width
-    } else {
-        match bits_text.parse::<u32>() {
+    let bits = match bits_text {
+        None => width,
+        Some(b) => match b.parse::<u32>() {
             Ok(b) if b <= width => b,
             _ => return -1,
-        }
+        },
     };
     let inside = match (ip, net) {
         (IpAddr::V4(a), IpAddr::V4(n)) => prefix_matches(&a.octets(), &n.octets(), bits),
@@ -480,6 +490,7 @@ mod tests {
         assert_eq!(raven_ip_in_network(rs("::1"), rs("10.0.0.0/8")), 0);
         assert_eq!(raven_ip_in_network(rs("1.2.3.4"), rs("1.2.3.4")), 1);
         assert_eq!(raven_ip_in_network(rs("1.2.3.4"), rs("1.2.3.0/33")), -1);
+        assert_eq!(raven_ip_in_network(rs("1.2.3.4"), rs("1.2.3.4/")), -1);
         assert_eq!(raven_ip_in_network(rs("nope"), rs("1.2.3.0/24")), -1);
     }
 

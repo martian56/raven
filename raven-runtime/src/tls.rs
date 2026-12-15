@@ -478,7 +478,7 @@ pub extern "C" fn raven_tls_server_config(
         set_error("certificate or key path is not valid UTF-8".to_string());
         return 0;
     };
-    match build_server_config(&cert, &key) {
+    match crate::gc::blocking(|| build_server_config(&cert, &key)) {
         Ok(config) => {
             let id = next_id();
             lock(server_cfg_registry()).insert(id, Arc::new(config));

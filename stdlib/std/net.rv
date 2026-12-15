@@ -125,7 +125,8 @@ impl TcpListener {
 }
 
 fun _addr_result(addr: str, ctx: str) -> Result[str, Error] {
-    if addr.length() == 0 {
+    // An unnamed Unix socket has an empty address without an error.
+    if addr.length() == 0 and raven_net_last_error().length() > 0 {
         return Err(_net_error(ctx))
     }
     return Ok(addr)
