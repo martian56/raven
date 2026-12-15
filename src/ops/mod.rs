@@ -1171,9 +1171,7 @@ pub fn test_in(
             for name in &found.tests {
                 let outcome = run_one_test(&binary, name, opts.timeout)?;
                 let ok = !outcome.timed_out && outcome.status.is_some_and(|s| s.success());
-                let skip = (!ok && !outcome.timed_out)
-                    .then(|| skip_reason(&outcome.stderr))
-                    .flatten();
+                let skip = skip_reason(outcome.status.as_ref(), &outcome.stdout);
                 if let Some(reason) = skip {
                     skipped += 1;
                     lines.push(format!("  skip {} ({})", name, reason));
@@ -1230,16 +1228,24 @@ pub fn test_in(
     })
 }
 
-/// How the runtime reports the uncaught panic `std.test.skip(reason)` raises.
-const SKIP_MARKER: &str = "raven panic: raven-test-skip: ";
+/// The panic message `std.test.skip(reason)` raises, before the reason.
+const SKIP_PANIC: &str = "raven-test-skip: ";
+/// The line the dispatcher prints, followed by the reason, when the test
+/// itself ended on that panic.
+const SKIP_LINE: &str = "rvpm-skip: ";
+/// The dispatcher's exit code for a skipped test.
+const SKIP_EXIT: i32 = 77;
 
-/// The reason a test called `std.test.skip`: the test process ended on that
-/// panic itself, not on another message that merely quotes the marker.
-fn skip_reason(stderr: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(stderr);
-    text.lines()
-        .find_map(|l| l.strip_prefix(SKIP_MARKER))
-        .map(|r| r.trim().to_string())
+/// The reason a test was skipped: the dispatcher exited with SKIP_EXIT after
+/// catching the test's skip panic. A test that only prints or quotes the
+/// marker text still fails.
+fn skip_reason(status: Option<&std::process::ExitStatus>, stdout: &[u8]) -> Option<String> {
+    if status.and_then(|s| s.code()) != Some(SKIP_EXIT) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(stdout);
+    let line = text.lines().rev().find_map(|l| l.strip_prefix(SKIP_LINE))?;
+    Some(line.trim().to_string())
 }
 
 struct TestOutcome {
@@ -1451,10 +1457,8 @@ fn generate_test_dispatcher(import: &str, found: &TestFile) -> String {
     if found.teardown {
         imported.push("teardown_each".to_string());
     }
-    let mut src = String::from("from std.env import arg_at\n");
-    if found.teardown {
-        src.push_str("from std.sync import catch_panic\n");
-    }
+    let mut src =
+        String::from("from std.env import arg_at, exit\nfrom std.sync import catch_panic\n");
     src.push_str(&format!(
         "from \"{}\" import {}\n\n",
         import,
@@ -1472,14 +1476,26 @@ fn generate_test_dispatcher(import: &str, found: &TestFile) -> String {
     if found.setup {
         src.push_str("    setup_each()\n");
     }
+    // The test's own uncaught panic decides the outcome: a skip panic exits
+    // with SKIP_EXIT and its reason on stdout; any other panic fails the test.
+    src.push_str("    let failure = catch_panic(() => __rvpm_run(name))\n");
     if found.teardown {
-        src.push_str("    let failure = catch_panic(() => __rvpm_run(name))\n");
         src.push_str("    let cleanup = catch_panic(() => teardown_each())\n");
-        src.push_str("    if let Some(msg) = failure {\n        panic(msg)\n    }\n");
-        src.push_str("    if let Some(msg) = cleanup {\n        panic(\"teardown_each failed: \" + msg)\n    }\n");
-    } else {
-        src.push_str("    __rvpm_run(name)\n");
     }
+    src.push_str("    var skipped = \"\"\n");
+    src.push_str("    if let Some(msg) = failure {\n");
+    src.push_str(&format!(
+        "        if not msg.starts_with(\"{SKIP_PANIC}\") {{\n            panic(msg)\n        }}\n"
+    ));
+    src.push_str(&format!(
+        "        skipped = msg.remove_prefix(\"{SKIP_PANIC}\")\n    }}\n"
+    ));
+    if found.teardown {
+        src.push_str("    if let Some(msg) = cleanup {\n        panic(\"teardown_each failed: \" + msg)\n    }\n");
+    }
+    src.push_str(&format!(
+        "    if skipped != \"\" {{\n        print(\"{SKIP_LINE}\" + skipped)\n        exit({SKIP_EXIT})\n    }}\n"
+    ));
     src.push_str("}\n");
     src
 }
@@ -2381,7 +2397,8 @@ mod tests {
         assert!(src.contains("} else if name.equals(\"test_b\") {"));
         assert!(src.contains("test_a()"));
         assert!(src.contains("test_b()"));
-        assert!(!src.contains("catch_panic"));
+        assert!(src.contains("catch_panic(() => __rvpm_run(name))"));
+        assert!(!src.contains("teardown_each"));
 
         found.setup = true;
         found.teardown = true;
@@ -2392,12 +2409,30 @@ mod tests {
     }
 
     #[test]
-    fn skip_reason_reads_the_marker() {
-        let err = b"raven panic: raven-test-skip: windows only\nmore\n";
-        assert_eq!(skip_reason(err).as_deref(), Some("windows only"));
-        assert_eq!(skip_reason(b"raven panic: boom"), None);
-        let quoted = b"raven panic: assertion failed: panic message \"raven-test-skip: x\" does not contain \"y\"";
-        assert_eq!(skip_reason(quoted), None);
+    fn skip_reason_needs_the_skip_exit() {
+        let out = b"hello\nrvpm-skip: windows only\n";
+        let skipped = exit_with(SKIP_EXIT);
+        assert_eq!(
+            skip_reason(Some(&skipped), out).as_deref(),
+            Some("windows only")
+        );
+        // A failing test whose output quotes the marker is still a failure.
+        let failed = exit_with(101);
+        assert_eq!(skip_reason(Some(&failed), out), None);
+        assert_eq!(skip_reason(None, out), None);
+    }
+
+    fn exit_with(code: i32) -> std::process::ExitStatus {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code << 8)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code as u32)
+        }
     }
 
     #[test]

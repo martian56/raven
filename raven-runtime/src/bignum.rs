@@ -157,6 +157,69 @@ pub extern "C" fn raven_bigint_to_float(a: *const String) -> f64 {
     get(a).to_f64().unwrap_or(f64::NAN)
 }
 
+/// `a / b` rounded once to the nearest float (ties to even), subnormals
+/// included. The caller rules out a zero `b`.
+#[no_mangle]
+pub extern "C" fn raven_bigint_div_float(a: *const String, b: *const String) -> f64 {
+    ratio_to_f64(&get(a), &get(b))
+}
+
+fn ratio_to_f64(a: &BigInt, b: &BigInt) -> f64 {
+    if b.is_zero() {
+        return f64::NAN;
+    }
+    if a.is_zero() {
+        return 0.0;
+    }
+    let negative = a.is_negative() != b.is_negative();
+    let (n, d) = (a.abs(), b.abs());
+    // Scale so the integer quotient carries at least 55 significant bits.
+    let shift = 55 - (n.bits() as i64 - d.bits() as i64);
+    let (n, d) = if shift >= 0 {
+        (n << (shift as usize), d)
+    } else {
+        (n, d << (shift.unsigned_abs() as usize))
+    };
+    let (q, r) = n.div_rem(&d);
+    let qbits = q.bits() as i64;
+    // value = q * 2^-shift; its binary exponent:
+    let exp = qbits - 1 - shift;
+    if exp > 1023 {
+        return if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    // Bits kept: 53 for a normal result, fewer below the normal range.
+    let keep = if exp >= -1022 { 53 } else { 53 - (-1022 - exp) };
+    if keep <= 0 && exp < -1075 {
+        return if negative { -0.0 } else { 0.0 };
+    }
+    let drop = (qbits - keep.max(0)) as usize;
+    let mut mant = &q >> drop;
+    let rest = &q - (&mant << drop);
+    let half = if drop > 0 {
+        BigInt::from(1) << (drop - 1)
+    } else {
+        BigInt::zero()
+    };
+    let sticky = !r.is_zero();
+    let round_up = drop > 0 && (rest > half || (rest == half && (sticky || mant.is_odd())));
+    if round_up {
+        mant += 1;
+    }
+    let m = mant.to_f64().unwrap_or(0.0);
+    let k = drop as i64 - shift;
+    let half_k = k / 2;
+    let out = m * 2f64.powi(half_k as i32) * 2f64.powi((k - half_k) as i32);
+    if negative {
+        -out
+    } else {
+        out
+    }
+}
+
 /// The integer part of a finite `x`; empty for NaN or an infinity.
 #[no_mangle]
 pub extern "C" fn raven_bigint_from_float(x: f64) -> *mut String {
@@ -194,5 +257,21 @@ mod tests {
             "2"
         );
         assert!(string_slice(raven_bigint_parse(text(b"12x"), 10)).is_empty());
+        let big = BigInt::from(1) << 2000usize;
+        let mid = BigInt::from(1) << 1000usize;
+        assert_eq!(ratio_to_f64(&big, &mid), 2f64.powi(1000));
+        assert_eq!(ratio_to_f64(&mid, &big), 2f64.powi(-1000));
+        assert_eq!(
+            ratio_to_f64(&BigInt::from(1), &(BigInt::from(1) << 1074usize)),
+            5e-324
+        );
+        let a = BigInt::from(9007199254740993i64);
+        let b = BigInt::from(9007199254740994i64);
+        assert_eq!(ratio_to_f64(&a, &b), 0.9999999999999999);
+        assert_eq!(
+            ratio_to_f64(&BigInt::from(-1), &BigInt::from(3)),
+            -1.0 / 3.0
+        );
+        assert_eq!(ratio_to_f64(&BigInt::from(7), &BigInt::from(2)), 3.5);
     }
 }

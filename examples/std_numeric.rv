@@ -36,6 +36,10 @@ fun main() {
     print(counts[big(4).pow(40)], big(3).modpow(big(200), big(1000)), big(-12).gcd(big(18)), big(2).pow(64).to_int())
     print(Decimal.of("1.10") == Decimal.of("1.1"), Decimal.of("1.10"), Decimal.of("1.10").normalize(), Decimal.of("-0.125").round(2, Decimal.HALF_EVEN))
     print(Decimal.of("2.5").pow(2), Decimal.of("1234.5").to_int(), Fraction.new(3, 4).pow(-2), Fraction.new(7, 2) div Fraction.new(1, 1))
+    let huge = big(2).pow(2000)
+    let half = big(2).pow(1000)
+    print(huge / half == half.to_float(), half / huge, big(10).pow(400) / big(10).pow(400), big(-1) / big(3))
+    print(Fraction.from_float(5e-324).unwrap().to_float(), Fraction.new(9007199254740993, 9007199254740994).to_float(), math.isqrt(9223372036854775807))
     print(math.PI, math.INF, math.fsum([0.1, 0.1, 0.1]), math.dist([0.0, 0.0], [3.0, 4.0]))
 }
 

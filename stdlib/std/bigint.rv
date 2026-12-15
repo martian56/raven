@@ -20,6 +20,7 @@ extern "C" {
     fun raven_bigint_to_int(a: str) -> int
     fun raven_bigint_to_float(a: str) -> float
     fun raven_bigint_from_float(x: float) -> str
+    fun raven_bigint_div_float(a: str, b: str) -> float
 }
 
 // An arbitrary precision integer. It supports `+ - * div % ** -`, the
@@ -68,16 +69,11 @@ class BigInt {
         return BigInt(_b: raven_bigint_binop(4, self._b, o._b))
     }
 
-    // `a / b`: the quotient as a float. Operands past the float range are
-    // scaled down together first, so `n / n` is 1.0 for any size.
+    // `a / b`: the exact quotient rounded once to the nearest float, so
+    // operands of any size give the right result.
     fun div(self, o: BigInt) -> float {
         o._nonzero()
-        let bits = max(self.bit_length(), o.bit_length())
-        if bits <= 1000 {
-            return self.to_float() / o.to_float()
-        }
-        let shift = bits - 1000
-        return self.shr(shift).to_float() / o.shr(shift).to_float()
+        return raven_bigint_div_float(self._b, o._b)
     }
 
     // The quotient and remainder of `div` and `%` together.
