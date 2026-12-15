@@ -1,4 +1,5 @@
-//! Client-side TLS for compiled Raven programs, backing `std/tls`.
+//! TLS for compiled Raven programs, backing `std/tls`: client connections and
+//! the server side of accepted ones.
 //!
 //! Mirrors `std/net`'s C ABI conventions: each connection and each config lives
 //! in a global registry keyed by an opaque `i64` id (0 means failure), inputs
@@ -15,7 +16,9 @@
 
 use crate::object;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::{ClientConfig, ClientConnection, RootCertStore};
+use rustls::{
+    ClientConfig, ClientConnection, Connection, RootCertStore, ServerConfig, ServerConnection,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
@@ -25,7 +28,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-type TlsStream = (ClientConnection, TcpStream);
+type TlsStream = (Connection, TcpStream);
 type TlsEntry = Arc<TlsConn>;
 
 /// One TLS connection. The session state sits behind `conn`, which is only
@@ -34,7 +37,7 @@ type TlsEntry = Arc<TlsConn>;
 /// does not block a writer, and close can shut the socket down to wake both.
 /// Lock order: `read_lock`, then `write_lock`, then `conn`.
 struct TlsConn {
-    conn: Mutex<ClientConnection>,
+    conn: Mutex<Connection>,
     sock: TcpStream,
     read_lock: Mutex<()>,
     write_lock: Mutex<()>,
@@ -308,10 +311,7 @@ fn prepare(
 
 /// Run the TLS handshake to completion over `tcp`. Caller wraps this in
 /// `gc::blocking`.
-fn drive_handshake(
-    conn: &mut ClientConnection,
-    tcp: &mut TcpStream,
-) -> Result<(), std::string::String> {
+fn drive_handshake(conn: &mut Connection, tcp: &mut TcpStream) -> Result<(), std::string::String> {
     while conn.is_handshaking() {
         let (rd, wr) = conn.complete_io(tcp).map_err(|e| e.to_string())?;
         if rd == 0 && wr == 0 && conn.is_handshaking() {
@@ -367,7 +367,9 @@ pub extern "C" fn raven_tls_connect(
     };
 
     let result = crate::gc::blocking(|| -> Result<TlsStream, std::string::String> {
-        let mut conn = ClientConnection::new(config, server).map_err(|e| e.to_string())?;
+        let mut conn: Connection = ClientConnection::new(config, server)
+            .map_err(|e| e.to_string())?
+            .into();
         let mut tcp = TcpStream::connect(&addr).map_err(|e| e.to_string())?;
         drive_handshake(&mut conn, &mut tcp)?;
         Ok((conn, tcp))
@@ -420,12 +422,106 @@ pub extern "C" fn raven_tls_upgrade(
     };
 
     let result = crate::gc::blocking(|| -> Result<TlsStream, std::string::String> {
-        let mut conn = ClientConnection::new(config, server).map_err(|e| e.to_string())?;
+        let mut conn: Connection = ClientConnection::new(config, server)
+            .map_err(|e| e.to_string())?
+            .into();
         let mut tcp = tcp;
         drive_handshake(&mut conn, &mut tcp)?;
         Ok((conn, tcp))
     });
 
+    match result {
+        Ok(stream) => {
+            clear_error();
+            register_stream(stream)
+        }
+        Err(e) => {
+            set_error(e);
+            0
+        }
+    }
+}
+
+/// Server configurations from `raven_tls_server_config`, keyed by id.
+fn server_cfg_registry() -> &'static Mutex<HashMap<i64, Arc<ServerConfig>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<i64, Arc<ServerConfig>>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn build_server_config(
+    cert_path: &str,
+    key_path: &str,
+) -> Result<ServerConfig, std::string::String> {
+    let cert =
+        std::fs::read(cert_path).map_err(|e| format!("read certificate {cert_path}: {e}"))?;
+    let key = std::fs::read(key_path).map_err(|e| format!("read key {key_path}: {e}"))?;
+    let certs = load_certs(&cert)?;
+    let key = load_key(&key)?;
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| e.to_string())
+}
+
+/// Load a PEM certificate chain and private key into a server configuration.
+/// Returns its id, or 0 with the last error set.
+#[no_mangle]
+pub extern "C" fn raven_tls_server_config(
+    cert_path: *const object::String,
+    key_path: *const object::String,
+) -> i64 {
+    let (Some(cert), Some(key)) = (read_str(cert_path), read_str(key_path)) else {
+        set_error("certificate or key path is not valid UTF-8".to_string());
+        return 0;
+    };
+    match crate::gc::blocking(|| build_server_config(&cert, &key)) {
+        Ok(config) => {
+            let id = next_id();
+            lock(server_cfg_registry()).insert(id, Arc::new(config));
+            clear_error();
+            id
+        }
+        Err(e) => {
+            set_error(e);
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn raven_tls_server_config_free(cfg: i64) {
+    lock(server_cfg_registry()).remove(&cfg);
+}
+
+/// Run the server side of the TLS handshake on an accepted `std/net` stream.
+/// The net stream id is consumed: its socket moves into the returned TLS
+/// stream, and a failed handshake closes it. An unknown config leaves the net
+/// stream usable.
+#[no_mangle]
+pub extern "C" fn raven_tls_accept(net_stream_id: i64, cfg: i64) -> i64 {
+    let Some(config) = lock(server_cfg_registry()).get(&cfg).cloned() else {
+        set_error("unknown tls server config id".to_string());
+        return 0;
+    };
+    let tcp = match crate::net_take_stream(net_stream_id) {
+        Ok(t) => t,
+        Err(why) => {
+            set_error(why.to_string());
+            return 0;
+        }
+    };
+    let result = crate::gc::blocking(|| -> Result<TlsStream, std::string::String> {
+        let mut conn: Connection = ServerConnection::new(config)
+            .map_err(|e| e.to_string())?
+            .into();
+        let mut tcp = tcp;
+        drive_handshake(&mut conn, &mut tcp)?;
+        Ok((conn, tcp))
+    });
     match result {
         Ok(stream) => {
             clear_error();
@@ -785,5 +881,49 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("close did not wake the reader");
         assert!(got.is_empty());
+    }
+
+    #[test]
+    fn server_accepts_a_tls_client() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("raven_tls_server_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cert_path = dir.join("cert.pem");
+        let key_path = dir.join("key.pem");
+        std::fs::write(&cert_path, cert.pem()).unwrap();
+        std::fs::write(&key_path, key.serialize_pem()).unwrap();
+        let cfg = raven_tls_server_config(
+            raven_str(cert_path.to_str().unwrap()),
+            raven_str(key_path.to_str().unwrap()),
+        );
+        assert!(cfg > 0, "server config failed");
+
+        let listener = crate::raven_net_listen(raven_str("127.0.0.1:0"));
+        assert!(listener > 0);
+        let addr = rust_bytes(crate::raven_net_local_addr(listener));
+        let addr = std::string::String::from_utf8(addr).unwrap();
+        let server = std::thread::spawn(move || {
+            let tcp = crate::raven_net_accept(listener);
+            let tls = raven_tls_accept(tcp, cfg);
+            assert!(tls > 0, "accept failed");
+            let got = rust_bytes(raven_tls_read(tls, 4));
+            assert_eq!(raven_tls_write(tls, raven_str("pong")), 4);
+            raven_tls_close(tls);
+            got
+        });
+        let parsed: std::net::SocketAddr = addr.parse().unwrap();
+        let id = connect(parsed);
+        assert_eq!(raven_tls_write(id, raven_str("ping")), 4);
+        assert_eq!(rust_bytes(raven_tls_read(id, 4)), b"pong");
+        assert_eq!(server.join().unwrap(), b"ping");
+        raven_tls_close(id);
+        crate::raven_net_close(listener);
+        raven_tls_server_config_free(cfg);
+        assert_eq!(raven_tls_accept(1, cfg), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

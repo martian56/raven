@@ -1,8 +1,9 @@
 # std.net
 
-TCP networking: connect a client stream, bind a listener and accept
-connections, read and write bytes, resolve DNS names, and probe whether an
-address is reachable. The handle types (`TcpStream`, `TcpListener`) and the
+TCP, UDP, and Unix domain sockets: connect a client stream, bind a listener
+and accept connections, read and write bytes, send datagrams, resolve DNS
+names, probe whether an address is reachable, and parse IP addresses. The
+handle types (`TcpStream`, `TcpListener`, `UdpSocket`, `UnixListener`) and the
 free functions all return values through the `Result[T, Error]` model.
 
 ```rust
@@ -144,6 +145,22 @@ hang. This method does not return a `Result`.
 This end's address and the remote end's address, as `"host:port"`. An IPv6
 host is bracketed, as in `"[::1]:51000"`.
 
+### `set_nodelay(self, on: bool) -> Result[bool, Error]`
+
+Turn Nagle's algorithm off (`true`) so small writes go out at once, or back
+on. Streams from `accept` start with it off.
+
+### `set_keepalive(self, on: bool) -> Result[bool, Error]`
+
+Turn TCP keepalive probes on or off, so a peer that vanished from an idle
+connection is eventually noticed. The probe timing is the operating system's.
+
+### `shutdown_write(self)` and `shutdown_read(self)`
+
+Half-close the stream. After `shutdown_write` the peer reads end of file while
+this end can still read the reply, the way a client signals the end of an
+upload. Both return `Result[bool, Error]`.
+
 ### `close(self)`
 
 Close the stream, releasing the runtime-side socket. It does not return a
@@ -282,6 +299,74 @@ fun main() {
 }
 ```
 
+## UDP
+
+`UdpSocket.bind(addr)` (or `bind_udp(addr)`) binds a datagram socket; port 0
+picks a free one. Each `send_to(data, addr)` sends one datagram, and
+`recv_from(max)` waits for the next one and returns its payload with the
+sender's `"host:port"`. A datagram longer than `max` is cut to `max` bytes.
+After `connect(addr)` the socket talks to that peer alone through `send(data)`
+and `recv(max)`. `set_read_timeout_ms`, `set_broadcast`, `local_addr`, and
+`close` round it out.
+
+```rust
+from std.net import UdpSocket
+
+fun main() {
+    let server = UdpSocket.bind("127.0.0.1:0").unwrap()
+    let client = UdpSocket.bind("127.0.0.1:0").unwrap()
+    let _ = client.send_to("ping", server.local_addr().unwrap())
+    let (data, from) = server.recv_from(1500).unwrap()
+    let _ = server.send_to("pong", from)
+    let (reply, _) = client.recv_from(1500).unwrap()
+    print(data, reply)
+}
+```
+
+## Unix domain sockets
+
+On Linux and other Unix systems, `connect_unix(path)` connects to a Unix
+domain socket (a Docker daemon, a local Postgres) and returns a `TcpStream`:
+every stream method above works the same. `listen_unix(path)` returns a
+`UnixListener` whose `accept` yields those streams; closing it removes the
+socket file. On Windows both return an `Err` saying Unix sockets are not
+supported.
+
+```rust
+from std.net import connect_unix
+
+fun main() {
+    match connect_unix("/var/run/docker.sock") {
+        case Ok(s) {
+            let _ = s.write("GET /version HTTP/1.0\r\n\r\n")
+            print(s.read_all().unwrap_or(""))
+            s.close()
+        }
+        case Err(e) { print(e.message) }
+    }
+}
+```
+
+## IP addresses
+
+`IpAddr.parse(text)` (or `ip_address(text)`) parses an IPv4 or IPv6 address,
+brackets allowed, like Python's `ipaddress.ip_address`; anything else is an
+`Err`. The value prints in canonical form and answers `is_v4`, `is_v6`,
+`is_loopback`, `is_private` (RFC 1918, or `fc00::/7` for IPv6), `is_multicast`,
+`is_unspecified`, and `is_link_local`. `in_network(cidr)` checks membership in
+a network such as `"10.0.0.0/8"`; an address of the other family is never in
+it, and a malformed network is an `Err`.
+
+```rust
+from std.net import IpAddr
+
+fun main() {
+    let ip = IpAddr.parse("10.0.0.5").unwrap()
+    print(ip.is_private(), ip.in_network("10.0.0.0/8").unwrap()) // true true
+    print(IpAddr.parse("[::1]").unwrap()) // ::1
+}
+```
+
 ## Worked example: a one-shot client
 
 Connect, send a request, read the reply, and close, handling the `Result` at
@@ -310,6 +395,7 @@ fun main() {
 ## See also
 
 - [std.http](http.md) builds request and response handling on top of TCP.
+- [std.tls](tls.md) encrypts a stream, as a client or as a server.
 - [std.error](error.md) for the `Error` type, `error_kind`, and the `?`
   operator used above.
 - [std.string](string.md) for slicing and scanning the byte buffers that

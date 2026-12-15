@@ -1,9 +1,10 @@
 # std.tls
 
-Client-side TLS streams over the raven-runtime TLS backend. Use `std.tls` when
-you need a raw encrypted byte stream for a protocol such as Redis, Postgres,
-MySQL, or SMTP after STARTTLS negotiation. For ordinary HTTPS requests, use
-[std.http](http.md); its client already handles TLS.
+TLS streams over the raven-runtime TLS backend, for clients and servers. Use
+`std.tls` when you need a raw encrypted byte stream for a protocol such as
+Redis, Postgres, MySQL, or SMTP after STARTTLS negotiation, or to serve one.
+For ordinary HTTPS requests, use [std.http](http.md); its client already
+handles TLS.
 
 ## Importing
 
@@ -100,6 +101,44 @@ TLS. On success the original TCP stream is consumed.
 ### `upgrade_with(stream, server_name, cfg) -> Result[TlsStream, Error]`
 
 The configured form of `upgrade`.
+
+## Serving TLS
+
+### `server_config(cert_path: str, key_path: str) -> Result[TlsServerConfig, Error]`
+
+Load a PEM certificate chain and its private key (PKCS#8, PKCS#1, or SEC1)
+once for a server. A missing or malformed file is an `Err` of kind `"tls"`.
+`free()` releases it; streams already accepted keep working.
+
+### `accept(stream: TcpStream, cfg: TlsServerConfig) -> Result[TlsStream, Error]`
+
+Run the server side of the handshake on a connection accepted with
+[std.net](net.md) and return the encrypted stream, which has the same methods
+as a client one. The TCP stream is consumed; a failed handshake closes it.
+Accept and handshake each connection on its own goroutine, so one slow client
+does not hold up the rest.
+
+```rust
+from std.net import listen
+from std.tls import server_config, accept
+
+fun main() {
+    let cfg = server_config("cert.pem", "key.pem").unwrap()
+    let listener = listen("0.0.0.0:8443").unwrap()
+    while true {
+        let conn = listener.accept().unwrap()
+        spawn {
+            match accept(conn, cfg) {
+                case Ok(tls) {
+                    let _ = tls.write("hello over TLS\n")
+                    tls.close()
+                }
+                case Err(e) { print(e.message) }
+            }
+        }
+    }
+}
+```
 
 ## Stream Methods
 

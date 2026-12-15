@@ -1,0 +1,14 @@
+sent 4
+server got ping true
+client got pong
+server got ag
+timeout: true
+unix sockets behave: true
+got 12 bytes request body
+10.0.0.5 true true true false
+::1 true true false
+true false true
+true true
+true true
+true
+tls true

@@ -22,6 +22,7 @@ pub mod fmtspec;
 pub mod fs_ext;
 pub mod gc;
 pub(crate) mod json;
+mod net_ext;
 pub mod netpoll;
 pub mod object;
 pub mod reflect;
@@ -376,6 +377,9 @@ fn http_stream_registry() -> &'static Mutex<HashMap<i64, HttpStreamEntry>> {
 enum Socket {
     Listener(Arc<NetListener>),
     Stream(Arc<NetStream>),
+    Udp(Arc<net_ext::NetUdp>),
+    #[cfg(unix)]
+    UnixListener(Arc<net_ext::NetUnixListener>),
 }
 
 struct NetListener {
@@ -383,16 +387,77 @@ struct NetListener {
     entry: Arc<netpoll::IoEntry>,
 }
 
+/// The socket behind a stream id: TCP, or a Unix domain socket on Unix.
+enum StreamIo {
+    Tcp(mio::net::TcpStream),
+    #[cfg(unix)]
+    Unix(mio::net::UnixStream),
+}
+
+impl StreamIo {
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            StreamIo::Tcp(s) => (&*s).read(buf),
+            #[cfg(unix)]
+            StreamIo::Unix(s) => (&*s).read(buf),
+        }
+    }
+
+    fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            StreamIo::Tcp(s) => (&*s).write(buf),
+            #[cfg(unix)]
+            StreamIo::Unix(s) => (&*s).write(buf),
+        }
+    }
+
+    fn shutdown(&self, how: std::net::Shutdown) -> io::Result<()> {
+        match self {
+            StreamIo::Tcp(s) => s.shutdown(how),
+            #[cfg(unix)]
+            StreamIo::Unix(s) => s.shutdown(how),
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<std::string::String> {
+        match self {
+            StreamIo::Tcp(s) => s.local_addr().map(|a| a.to_string()),
+            #[cfg(unix)]
+            StreamIo::Unix(s) => s.local_addr().map(|a| net_ext::unix_addr_string(&a)),
+        }
+    }
+
+    fn peer_addr(&self) -> io::Result<std::string::String> {
+        match self {
+            StreamIo::Tcp(s) => s.peer_addr().map(|a| a.to_string()),
+            #[cfg(unix)]
+            StreamIo::Unix(s) => s.peer_addr().map(|a| net_ext::unix_addr_string(&a)),
+        }
+    }
+
+    fn is_tcp(&self) -> bool {
+        matches!(self, StreamIo::Tcp(_))
+    }
+}
+
 struct NetStream {
-    io: mio::net::TcpStream,
+    io: StreamIo,
     entry: Arc<netpoll::IoEntry>,
     read_ms: AtomicI64,
     write_ms: AtomicI64,
 }
 
 impl NetStream {
-    fn new(mut io: mio::net::TcpStream) -> io::Result<Self> {
-        let entry = netpoll::register(&mut io)?;
+    fn new(io: mio::net::TcpStream) -> io::Result<Self> {
+        Self::with_io(StreamIo::Tcp(io))
+    }
+
+    fn with_io(mut io: StreamIo) -> io::Result<Self> {
+        let entry = match &mut io {
+            StreamIo::Tcp(s) => netpoll::register(s)?,
+            #[cfg(unix)]
+            StreamIo::Unix(s) => netpoll::register(s)?,
+        };
         Ok(NetStream {
             io,
             entry,
@@ -434,7 +499,7 @@ fn net_get(id: i64) -> io::Result<Socket> {
 fn net_get_stream(id: i64) -> io::Result<Arc<NetStream>> {
     match net_get(id)? {
         Socket::Stream(s) => Ok(s),
-        Socket::Listener(_) => Err(io::Error::new(
+        _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "id is not a stream",
         )),
@@ -474,6 +539,7 @@ pub(crate) fn net_take_stream(id: i64) -> Result<TcpStream, &'static str> {
     let arc = {
         let mut reg = net_registry().lock().unwrap();
         match reg.get(&id) {
+            Some(Socket::Stream(s)) if !s.io.is_tcp() => return Err("not a TCP stream id"),
             Some(Socket::Stream(s)) if Arc::strong_count(s) == 1 => match reg.remove(&id) {
                 Some(Socket::Stream(s)) => s,
                 _ => return Err("not a connected net stream id"),
@@ -483,7 +549,7 @@ pub(crate) fn net_take_stream(id: i64) -> Result<TcpStream, &'static str> {
         }
     };
     let Ok(NetStream {
-        mut io,
+        io: StreamIo::Tcp(mut io),
         entry,
         read_ms,
         write_ms,
@@ -1869,7 +1935,12 @@ pub extern "C" fn raven_net_accept(listener_id: i64) -> i64 {
             let _ = s.set_nodelay(true);
             NetStream::new(s)
         }),
-        Ok(Socket::Stream(_)) => Err(io::Error::new(
+        #[cfg(unix)]
+        Ok(Socket::UnixListener(l)) => netpoll::retry(&l.entry, netpoll::Dir::Read, None, || {
+            l.io.accept().map(|(s, _)| s)
+        })
+        .and_then(|s| NetStream::with_io(StreamIo::Unix(s))),
+        Ok(_) => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "id is not a listener",
         )),
@@ -1928,7 +1999,7 @@ pub extern "C" fn raven_net_read(stream_id: i64, max: i64) -> *mut object::Strin
             }
             buf.resize(cap, 0);
         }
-        let read = (&stream.io).read(&mut buf[..cap]);
+        let read = stream.io.read(&mut buf[..cap]);
         read.map(|n| object::raven_string_from_bytes(buf.as_ptr(), n))
     });
     if let Some(buf) = owned {
@@ -1978,7 +2049,7 @@ pub extern "C" fn raven_net_write(stream_id: i64, data: *const object::String) -
         while done < bytes.len() {
             let deadline = NetStream::deadline(&s.write_ms);
             let n = netpoll::retry(&s.entry, netpoll::Dir::Write, deadline, || {
-                (&s.io).write(&bytes[done..])
+                s.io.write(&bytes[done..])
             })?;
             if n == 0 {
                 return Err(io::Error::new(
@@ -2018,6 +2089,14 @@ pub extern "C" fn raven_net_close(stream_id: i64) {
             netpoll::close(&stream.entry);
         }
         Some(Socket::Listener(listener)) => netpoll::close(&listener.entry),
+        Some(Socket::Udp(sock)) => netpoll::close(&sock.entry),
+        #[cfg(unix)]
+        Some(Socket::UnixListener(listener)) => {
+            netpoll::close(&listener.entry);
+            if let Some(path) = &listener.path {
+                let _ = std::fs::remove_file(path);
+            }
+        }
         None => {}
     }
 }
@@ -2070,11 +2149,10 @@ pub extern "C" fn raven_net_set_write_timeout_ms(stream_id: i64, ms: i64) {
     }
 }
 
-fn net_addr_string(result: io::Result<std::net::SocketAddr>) -> *mut object::String {
+fn net_addr_string(result: io::Result<std::string::String>) -> *mut object::String {
     match result {
-        Ok(addr) => {
+        Ok(text) => {
             net_clear_error();
-            let text = addr.to_string();
             object::raven_string_from_bytes(text.as_ptr(), text.len())
         }
         Err(e) => {
@@ -2089,8 +2167,11 @@ fn net_addr_string(result: io::Result<std::net::SocketAddr>) -> *mut object::Str
 #[no_mangle]
 pub extern "C" fn raven_net_local_addr(id: i64) -> *mut object::String {
     net_addr_string(net_get(id).and_then(|sock| match sock {
-        Socket::Listener(l) => l.io.local_addr(),
+        Socket::Listener(l) => l.io.local_addr().map(|a| a.to_string()),
         Socket::Stream(s) => s.io.local_addr(),
+        Socket::Udp(u) => u.io.local_addr().map(|a| a.to_string()),
+        #[cfg(unix)]
+        Socket::UnixListener(l) => l.io.local_addr().map(|a| net_ext::unix_addr_string(&a)),
     }))
 }
 
