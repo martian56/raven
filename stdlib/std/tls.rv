@@ -1,4 +1,4 @@
-// std.tls: client-side TLS over the raven-runtime C ABI. Like std.net, the
+// std.tls: TLS clients and servers over the raven-runtime C ABI. Like std.net, the
 // runtime keeps each TLS connection in a registry keyed by an opaque integer id
 // and hands Raven that id; TlsStream wraps it. Reads and writes carry bytes in a
 // `str` buffer, the same convention std.net uses. Fallible ops return
@@ -27,6 +27,11 @@ class TlsConfig {
     id: int
 }
 
+// A server certificate and key, loaded once and used for every `accept`.
+class TlsServerConfig {
+    id: int
+}
+
 extern "C" {
     fun raven_tls_last_error() -> str
     fun raven_tls_config_new() -> int
@@ -41,6 +46,9 @@ extern "C" {
     fun raven_tls_close(stream_id: int)
     fun raven_tls_set_read_timeout_ms(stream_id: int, ms: int)
     fun raven_tls_set_write_timeout_ms(stream_id: int, ms: int)
+    fun raven_tls_server_config(cert_path: str, key_path: str) -> int
+    fun raven_tls_server_config_free(cfg: int)
+    fun raven_tls_accept(net_stream_id: int, cfg: int) -> int
 }
 
 // An Error tagged with kind "tls", its message a context prefix joined to the
@@ -101,6 +109,34 @@ fun upgrade_with(stream: TcpStream, server_name: str, cfg: TlsConfig) -> Result[
     }
     if raven_tls_last_error().length() > 0 {
         return Err(tls_error("upgrade"))
+    }
+    return Ok(TlsStream(id: id))
+}
+
+// Load a PEM certificate chain and private key (PKCS#8, PKCS#1, or SEC1) for
+// a TLS server.
+fun server_config(cert_path: str, key_path: str) -> Result[TlsServerConfig, Error] {
+    let id = raven_tls_server_config(cert_path, key_path)
+    if id == 0 {
+        return Err(tls_error("server_config"))
+    }
+    return Ok(TlsServerConfig(id: id))
+}
+
+impl TlsServerConfig {
+    // Release the config. Connections already accepted keep working.
+    fun free(self) {
+        raven_tls_server_config_free(self.id)
+    }
+}
+
+// Run the server side of the TLS handshake on a connection accepted with
+// std.net, and return the encrypted stream. The TcpStream is consumed: do not
+// use it again. A failed handshake closes it.
+fun accept(stream: TcpStream, cfg: TlsServerConfig) -> Result[TlsStream, Error] {
+    let id = raven_tls_accept(stream.id, cfg.id)
+    if id == 0 {
+        return Err(tls_error("accept"))
     }
     return Ok(TlsStream(id: id))
 }
