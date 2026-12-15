@@ -52,9 +52,6 @@ fun _rescale(coef: BigInt, exp: int, to: int, mode: str) -> BigInt {
 // the exponent it was written with, so `Decimal.of("1.10")` prints as 1.10,
 // while comparison and hashing go by value (1.1 == 1.10).
 class Decimal {
-    coef: BigInt
-    exp: int
-
     // Rounding modes, as Python's ROUND_* names.
     HALF_EVEN = "ROUND_HALF_EVEN"
     HALF_UP = "ROUND_HALF_UP"
@@ -63,9 +60,11 @@ class Decimal {
     DOWN = "ROUND_DOWN"
     CEILING = "ROUND_CEILING"
     FLOOR = "ROUND_FLOOR"
-
     // Significant digits kept by `/` when the quotient does not end.
     PRECISION = 28
+
+    coef: BigInt
+    exp: int
 
     fun from_int(x: int) -> Decimal = Decimal(coef: big(x), exp: 0)
 
@@ -86,8 +85,12 @@ class Decimal {
             mant = s.slice(0, at)
             let exp_text = s.slice(at + 1, len(s))
             match exp_text.parse_int() {
-                case Some(v) { e = v }
-                case None { return Err(_dec_error("invalid decimal: \"" + text + "\"")) }
+                case Some(v) {
+                    e = v
+                }
+                case None {
+                    return Err(_dec_error("invalid decimal: \"" + text + "\""))
+                }
             }
         }
         var sign = ""
@@ -111,18 +114,16 @@ class Decimal {
     // Like `parse`, but panics on invalid text; handy for literals.
     fun of(text: str) -> Decimal {
         match Decimal.parse(text) {
-            case Ok(d) { return d }
+            case Ok(d) {
+                return d
+            }
             case Err(e) { panic(e.message) }
         }
     }
 
     fun _aligned(self, o: Decimal) -> (BigInt, BigInt, int) {
         let e = self.exp if self.exp < o.exp else o.exp
-        return (
-            self.coef * _ten_pow(self.exp - e),
-            o.coef * _ten_pow(o.exp - e),
-            e,
-        )
+        return (self.coef * _ten_pow(self.exp - e), o.coef * _ten_pow(o.exp - e), e)
     }
 
     fun add(self, o: Decimal) -> Decimal {

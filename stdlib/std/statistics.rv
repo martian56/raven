@@ -153,13 +153,13 @@ fun quantiles(xs: list[float], n: int = 4, method: str = "exclusive") -> list[fl
     let out: list[float] = []
     if method == "inclusive" {
         for i in range(1, n) {
-            let j = (i * (m - 1)) div n
-            let delta = i * (m - 1) - j * n
-            if j + 1 < m {
-                out.push((s[j] * float(n - delta) + s[j + 1] * float(delta)) / float(n))
-            } else {
-                out.push(s[j])
+            let lo = (i * (m - 1)) div n
+            let delta = i * (m - 1) - lo * n
+            var v = s[lo]
+            if lo + 1 < m {
+                v = (s[lo] * float(n - delta) + s[lo + 1] * float(delta)) / float(n)
             }
+            out.push(v)
         }
         return out
     }

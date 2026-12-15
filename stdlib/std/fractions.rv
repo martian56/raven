@@ -55,8 +55,12 @@ class Fraction {
         if at >= 0 {
             mant = s.slice(0, at)
             match s.slice(at + 1, len(s)).parse_int() {
-                case Some(v) { e = v }
-                case None { return Err(_frac_error("invalid fraction: \"" + text + "\"")) }
+                case Some(v) {
+                    e = v
+                }
+                case None {
+                    return Err(_frac_error("invalid fraction: \"" + text + "\""))
+                }
             }
         }
         let dot = mant.index_of(".")
@@ -91,9 +95,15 @@ class Fraction {
         return Ok(_reduced(BigInt.from_float(n).unwrap(), d))
     }
 
-    fun add(self, o: Fraction) -> Fraction = _reduced(self.num * o.den + o.num * self.den, self.den * o.den)
+    fun add(self, o: Fraction) -> Fraction = _reduced(
+        self.num * o.den + o.num * self.den,
+        self.den * o.den,
+    )
 
-    fun sub(self, o: Fraction) -> Fraction = _reduced(self.num * o.den - o.num * self.den, self.den * o.den)
+    fun sub(self, o: Fraction) -> Fraction = _reduced(
+        self.num * o.den - o.num * self.den,
+        self.den * o.den,
+    )
 
     fun mul(self, o: Fraction) -> Fraction = _reduced(self.num * o.num, self.den * o.den)
 
