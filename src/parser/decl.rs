@@ -810,7 +810,8 @@ impl Parser {
                 self.skip_pub();
             }
             let item_attr = matches!(self.peek_kind(), TokenKind::At)
-                && matches!(self.peek_kind_at(1), TokenKind::Identifier(n) if n == "derive" || n == "repr");
+                && matches!(self.peek_kind_at(1), TokenKind::Identifier(n) if n == "derive" || n == "repr")
+                && matches!(self.peek_kind_at(2), TokenKind::LParen);
             if item_attr
                 || (self.peek_word("class")
                     && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)))

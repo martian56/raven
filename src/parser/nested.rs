@@ -191,6 +191,21 @@ fn rename_value(e: &mut Expr, scope: &Scope, all: &HashSet<String>, types: &Resp
 }
 
 pub fn rename_in(d: &mut Decl, scope: &Scope, all: &HashSet<String>) {
+    // A generic parameter named like a nested type hides it in the item.
+    let generics: Vec<&str> = match &d.kind {
+        DeclKind::Struct(s) => s.generics.iter().map(|g| g.name.as_str()).collect(),
+        DeclKind::Enum(e) => e.generics.iter().map(|g| g.name.as_str()).collect(),
+        DeclKind::Impl(i) => i.generics.iter().map(|g| g.name.as_str()).collect(),
+        DeclKind::Trait(t) => t.generics.iter().map(|g| g.name.as_str()).collect(),
+        _ => Vec::new(),
+    };
+    if generics.iter().any(|g| scope.contains_key(*g)) {
+        let mut inner = scope.clone();
+        for g in generics {
+            inner.remove(g);
+        }
+        return rename_in(d, &inner, all);
+    }
     let subst = HashMap::new();
     let hook = |n: &str| lookup(n, scope, all);
     let types = Respan::rename_types(&subst, &hook);

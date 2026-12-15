@@ -59,6 +59,10 @@ fun main() {
     print(fnode.twice(), forest.Tree.Node(6).twice())
     let o = Outer(5)
     print(o.id("generic"), o.apply(), Outer.Mode.On == Outer.Mode.On)
+    let hb = Holder.Box[int](1)
+    let h = Holder()
+    h.derive = 4
+    print(hb.value, h.derive)
 }
 
 class Outer {
@@ -79,5 +83,26 @@ class Outer {
     fun id[Inner](self, v: Inner) -> Inner = v
 
     fun apply(self, f: fun(Inner) -> int = (v: Inner) => v.x) -> int = f(Inner(self.y))
+}
+
+
+class Holder {
+    class Inner {
+        x: int
+    }
+
+    class Box[Inner] {
+        value: Inner
+    }
+
+    hidden: int = 0
+
+    @property
+    fun derive(self) -> int = self.hidden
+
+    @derive.setter
+    fun derive(self, v: int) {
+        self.hidden = v
+    }
 }
 
