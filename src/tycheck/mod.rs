@@ -111,6 +111,9 @@ pub struct TypeMap {
     /// Method calls resolved to an overload (`s.split()` to `__split_0`),
     /// keyed by the call's span.
     pub method_renames: rustc_hash::FxHashMap<UseKey, String>,
+    /// For a method call laid out per class, which layout the receiver's
+    /// class takes, keyed by the call's span.
+    pub method_choices: rustc_hash::FxHashMap<UseKey, usize>,
     /// Non-`bool` values used as conditions, tested for truthiness (a
     /// collection or string is true when non-empty, a number when non-zero,
     /// an `Option` when `Some`).
@@ -189,6 +192,14 @@ impl TypeMap {
     pub fn record_method_rename(&mut self, span: &Span, method: &str) {
         self.method_renames
             .insert(UseKey::from_span(span), method.to_string());
+    }
+
+    pub fn record_method_choice(&mut self, span: &Span, choice: usize) {
+        self.method_choices.insert(UseKey::from_span(span), choice);
+    }
+
+    pub fn method_choice(&self, span: &Span) -> Option<usize> {
+        self.method_choices.get(&UseKey::from_span(span)).copied()
     }
 
     /// The overload the method call at `span` resolved to, if any.

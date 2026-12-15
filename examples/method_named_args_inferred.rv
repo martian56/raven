@@ -1,0 +1,53 @@
+// Named and default arguments on methods whose receiver's class is only
+// known after type inference.
+class Rect {
+    w: int
+    h: int
+    fun scale(self, k: int = 2) -> Rect = Rect(self.w * k, self.h * k)
+}
+
+class Circle {
+    r: int
+    fun scale(self, factor: int, grow: bool = true) -> Circle = Circle(if grow { self.r * factor } else { self.r })
+}
+
+class Holder[T] {
+    item: T
+    fun get(self) -> T = self.item
+}
+
+fun make() -> Rect = Rect(1, 2)
+
+fun main() {
+    print(make().scale(k: 3).w)
+    print(make().scale().h)
+    let shapes = [make(), Rect(2, 2)]
+    print(shapes[0].scale(k: 5).w)
+    let h = Holder(Circle(4))
+    print(h.get().scale(factor: 3).r, h.get().scale(2, grow: false).r)
+    print(h.item.scale(factor: 10).r)
+    let d = {"a": 1}
+    print(d.get("a"))
+    traits()
+}
+
+trait Grower {
+    fun grow(self, by: int = 1) -> int
+}
+
+class A: Grower {
+    n: int
+    fun grow(self, by: int = 1) -> int = self.n + by
+}
+
+class B {
+    fun grow(self, amount: int, twice: bool = false) -> int = if twice { amount * 2 } else { amount }
+}
+
+fun g[T: Grower](x: T) -> int = x.grow(by: 10) + x.grow()
+
+fun dg(x: Grower) -> int = x.grow(by: 100)
+
+fun traits() {
+    print(g(A(1)), dg(A(1)), B().grow(amount: 3, twice: true))
+}

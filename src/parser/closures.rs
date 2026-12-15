@@ -901,6 +901,7 @@ impl<'a> Walk<'a> {
                     self.expr(a);
                 }
             }
+            ExprKind::MethodChoice { .. } => unreachable!("made after closure conversion"),
             ExprKind::Index { receiver, index } => {
                 self.expr(receiver);
                 self.expr(index);

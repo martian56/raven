@@ -372,13 +372,13 @@ fun main() {
 ```
 
 Methods work the same way. Arguments are matched to the method of the
-receiver's class when that class is visible in the source: `self`, a parameter
-or `let` with a class annotation, a local built with `Class(...)`, or a
-`Class(...)` call itself. Otherwise defaults and named arguments on a method
-apply only when every method with that name, across all types in the program,
-has the same parameters, and named arguments on an ambiguous name such as `get`
-(which `dict` also has) are an error. A class reached through a module alias
-takes named arguments too: `geo.Point(x: 1, y: 2)`, `time.DateTime.of(...)`.
+receiver's class once its type is known, so `make().scale(k: 3)`,
+`self.items[0].scale(k: 3)`, and `x.grow(by: 2)` on a generic `x: T` with a
+`[T: Grower]` bound all reach the right parameters, even when other classes
+have a `scale` or `grow` with different ones. Through a trait (a trait-typed
+value or a generic bound) the trait's own parameter names and defaults apply.
+Named arguments on a method of a built-in type such as `dict.get` are an error.
+A class reached through a module alias takes named arguments too: `geo.Point(x: 1, y: 2)`, `time.DateTime.of(...)`.
 A function called through its module (`math.isclose(a, b)`) fills its defaults
 the same way. A default value is evaluated in the module that declares the
 function, so it can name that module's private helpers and constants.

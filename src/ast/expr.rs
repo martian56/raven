@@ -197,6 +197,16 @@ pub enum ExprKind {
         generics: Vec<Type>,
         args: Vec<Expr>,
     },
+    /// A method call with named or default arguments whose classes disagree
+    /// on the parameters of `name`: the arguments in order for each class
+    /// that has the method. The type checker picks one once it knows the
+    /// receiver's type. Only the whole-program call expansion makes these.
+    MethodChoice {
+        receiver: Box<Expr>,
+        name: String,
+        generics: Vec<Type>,
+        choices: Vec<(String, Vec<Expr>)>,
+    },
     /// Field access: `receiver.name`. No call parens.
     Field { receiver: Box<Expr>, name: String },
     /// Indexing: `receiver[index]`.

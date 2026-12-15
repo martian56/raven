@@ -1729,6 +1729,12 @@ impl<'a, 'b> Checker<'a, 'b> {
                 Ok(Ty::List(Box::new(Ty::Int)))
             }
             ExprKind::Call { callee, args } => self.check_call(callee, args, &expr.span),
+            ExprKind::MethodChoice {
+                receiver,
+                name,
+                generics,
+                choices,
+            } => self.check_method_choice(receiver, name, generics, choices, &expr.span),
             ExprKind::MethodCall {
                 receiver,
                 name,
@@ -3306,6 +3312,76 @@ impl<'a, 'b> Checker<'a, 'b> {
 
         let on_self = is_self(receiver);
         let recv_ty = self.check_expr(receiver)?;
+        self.check_method_on(recv_ty, name, generics, args, span)
+    }
+
+    /// `receiver.name(...)` where classes disagree on the parameters of
+    /// `name`: take the argument list laid out for the receiver's class.
+    fn check_method_choice(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+        generics: &[crate::ast::Type],
+        choices: &[(String, Vec<Expr>)],
+        span: &Span,
+    ) -> Result<Ty, RavenError> {
+        let recv_ty = self.check_expr(receiver)?;
+        let resolved = self.infer.resolve(&recv_ty);
+        let owners: Vec<String> = match resolved.strip_self() {
+            Ty::Struct { name, .. } | Ty::Enum { name, .. } | Ty::Dyn { name, .. } => {
+                vec![name.clone()]
+            }
+            Ty::Param(p) => self
+                .param_bounds
+                .get(p)
+                .map(|b| b.iter().map(|(t, _)| t.clone()).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let short = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
+        let pick = owners
+            .iter()
+            .find_map(|o| {
+                choices
+                    .iter()
+                    .position(|(c, _)| c == o)
+                    .or_else(|| choices.iter().position(|(c, _)| short(c) == short(o)))
+            })
+            .or_else(|| choices.iter().position(|(c, _)| c.is_empty()));
+        let Some(i) = pick else {
+            if matches!(resolved.strip_self(), Ty::Error) {
+                return Ok(Ty::Error);
+            }
+            let mut classes: Vec<String> = choices
+                .iter()
+                .filter(|(c, _)| !c.is_empty())
+                .map(|(c, _)| short(c))
+                .collect();
+            classes.sort();
+            return Err(RavenError::ty(
+                TypeError::Custom(format!(
+                    "named or default arguments on `.{name}()` need the receiver's class, but this receiver is `{}`",
+                    resolved.strip_self()
+                )),
+                span.clone(),
+            )
+            .with_hint(format!(
+                "`{name}` takes named arguments on {}; pass the arguments by position here",
+                classes.join(", ")
+            )));
+        };
+        self.types.record_method_choice(span, i);
+        self.check_method_on(recv_ty, name, generics, &choices[i].1, span)
+    }
+
+    fn check_method_on(
+        &mut self,
+        recv_ty: Ty,
+        name: &str,
+        generics: &[crate::ast::Type],
+        args: &[Expr],
+        span: &Span,
+    ) -> Result<Ty, RavenError> {
         let recv_resolved = self.infer.resolve(&recv_ty);
         let recv_stripped = recv_resolved.strip_self().clone();
         // `x as int` and `x as float` on a C numeric value convert it.

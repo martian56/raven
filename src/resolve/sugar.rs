@@ -106,6 +106,9 @@ struct Visible {
     /// here, so defaults and named arguments apply only when every method of
     /// that name agrees.
     methods: HashMap<String, Vec<MethodSig>>,
+    /// Trait method parameters (without `self`) by method name, with the
+    /// trait, for calls on a generic or trait-typed receiver.
+    trait_methods: HashMap<String, Vec<(String, Vec<Param>)>>,
     /// Per file, the names bound by whole-module imports (`import std.time`,
     /// `import "./geo" as g`). Only these can qualify a class as `g.Point`.
     module_aliases: HashMap<FileKey, std::collections::HashSet<String>>,
@@ -128,6 +131,7 @@ impl Visible {
             declared: HashMap::new(),
             members: HashMap::new(),
             methods: HashMap::new(),
+            trait_methods: HashMap::new(),
             module_aliases: HashMap::new(),
             module_sources: HashMap::new(),
             pending: Default::default(),
@@ -215,6 +219,15 @@ impl Visible {
                             .entry(e.name.clone())
                             .or_default()
                             .push((d.span.file.clone(), named));
+                    }
+                }
+                DeclKind::Trait(t) => {
+                    for f in &t.members {
+                        let params = f.params.iter().filter(|p| p.name != "self").cloned();
+                        v.trait_methods
+                            .entry(f.name.clone())
+                            .or_default()
+                            .push((t.name.clone(), params.collect()));
                     }
                 }
                 DeclKind::Impl(im) => {
@@ -852,16 +865,25 @@ fn rewrite(
                     *args = ordered;
                     return Ok(());
                 }
-                check_no_named(args).map_err(|err| match scope.methods.get(name.as_str()) {
-                    Some(sigs) if sigs.len() > 1 => bad(
-                        format!(
-                            "named arguments on `.{name}()` need one meaning, but {} methods are called `{name}`",
-                            sigs.len()
-                        ),
-                        err.span(),
-                    ),
-                    _ => err,
-                })
+                if let Some(choices) = per_class_args(scope, name, args, &e.span)? {
+                    let ExprKind::MethodCall {
+                        receiver,
+                        name,
+                        generics,
+                        ..
+                    } = std::mem::replace(&mut e.kind, ExprKind::Bool(false))
+                    else {
+                        unreachable!("matched a method call above")
+                    };
+                    e.kind = ExprKind::MethodChoice {
+                        receiver,
+                        name,
+                        generics,
+                        choices,
+                    };
+                    return Ok(());
+                }
+                check_no_named(args)
             } else {
                 Ok(())
             }
@@ -921,6 +943,64 @@ fn rewrite(
         }
         _ => Ok(()),
     }
+}
+
+type ClassArgs = (String, Vec<Expr>);
+
+/// For a method call whose classes disagree on the parameters of `name`,
+/// the arguments laid out for each class whose method needs them reordered
+/// or filled in. The type checker picks the layout of the receiver's class.
+/// A call with only positional arguments keeps them as written, under the
+/// empty name, for a receiver of any other type.
+fn per_class_args(
+    scope: &Visible,
+    name: &str,
+    args: &[Expr],
+    span: &crate::span::Span,
+) -> Result<Option<Vec<ClassArgs>>, RavenError> {
+    let Some(sigs) = scope.methods.get(name) else {
+        return Ok(None);
+    };
+    let named = args
+        .iter()
+        .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
+    let mut owners: Vec<&str> = Vec::new();
+    for s in sigs {
+        if let Some(o) = s.owner.as_deref() {
+            if !owners.contains(&o) {
+                owners.push(o);
+            }
+        }
+    }
+    let mut choices: Vec<ClassArgs> = Vec::new();
+    let mut first_err: Option<RavenError> = None;
+    let traits = scope.trait_methods.get(name).into_iter().flatten();
+    let layouts = owners
+        .into_iter()
+        .filter_map(|o| Some((o, scope.class_method(o, name)?)))
+        .chain(traits.map(|(t, p)| (t.as_str(), p)));
+    for (owner, params) in layouts {
+        if !needs_ordering(params, args) {
+            continue;
+        }
+        let mut copy: Vec<Expr> = args.iter().map(fresh).collect();
+        match order_args(name, &mut copy, params, span, true) {
+            Ok(ordered) => choices.push((owner.to_string(), ordered)),
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    if choices.is_empty() {
+        return match first_err {
+            Some(e) if named => Err(e),
+            _ => Ok(None),
+        };
+    }
+    if !named {
+        choices.push((String::new(), args.to_vec()));
+    }
+    Ok(Some(choices))
 }
 
 /// The merged name of the type (`want_type`) or module global `name` that

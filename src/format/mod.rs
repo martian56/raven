@@ -1295,6 +1295,23 @@ impl Printer<'_> {
 
     fn expr_at_inner(&mut self, e: &Expr, base: usize, col: usize) -> String {
         match &e.kind {
+            ExprKind::MethodChoice {
+                receiver,
+                name,
+                generics,
+                choices,
+            } => {
+                let call = Expr {
+                    kind: ExprKind::MethodCall {
+                        receiver: receiver.clone(),
+                        name: name.clone(),
+                        generics: generics.clone(),
+                        args: choices.last().map(|c| c.1.clone()).unwrap_or_default(),
+                    },
+                    span: e.span.clone(),
+                };
+                self.expr_at(&call, base, col)
+            }
             ExprKind::NamedArg { name, value } if matches!(name.as_str(), ".." | "*" | "**") => {
                 format!("{name}{}", self.expr_at(value, base, col + name.len()))
             }

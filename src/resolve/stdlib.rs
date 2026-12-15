@@ -2068,6 +2068,7 @@ fn rewrite_expr_inner(expr: &mut Expr, rename: &HashMap<String, String>) {
                 rewrite_expr(a, rename);
             }
         }
+        ExprKind::MethodChoice { .. } => unreachable!("made after modules merge"),
         ExprKind::Field { receiver, .. } => rewrite_expr(receiver, rename),
         ExprKind::Index { receiver, index } => {
             rewrite_expr(receiver, rename);

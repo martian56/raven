@@ -553,6 +553,20 @@ fn walk_expr_inner(
             for a in args {
                 walk_expr(a, scope, map)?;
             }
+        }
+        ExprKind::MethodChoice {
+            receiver,
+            generics,
+            choices,
+            ..
+        } => {
+            walk_expr(receiver, scope, map)?;
+            for g in generics {
+                walk_type(g, scope, map)?;
+            }
+            for a in choices.iter().flat_map(|(_, a)| a) {
+                walk_expr(a, scope, map)?;
+            }
             // The method name itself is resolved by the type checker
             // once the receiver type is known. We deliberately do not
             // bind it here.
