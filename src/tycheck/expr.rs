@@ -3384,19 +3384,16 @@ impl<'a, 'b> Checker<'a, 'b> {
             _ => Vec::new(),
         };
         // `self.m()` in a trait default copied into an impl calls the trait's
-        // method, so it takes the trait's layout.
+        // method, so only the trait's layout applies.
         if let (true, Some(t), Some(own)) = (on_self, &self.default_of, &self.self_ty) {
             if super::env::tys_equal(own, &resolved) && trait_has(t) {
-                owners.insert(0, t.clone());
+                owners = vec![t.clone()];
             }
         }
         let short = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
-        let pick = owners.iter().find_map(|o| {
-            choices
-                .iter()
-                .position(|(c, _)| c == o)
-                .or_else(|| choices.iter().position(|(c, _)| short(c) == short(o)))
-        });
+        let pick = owners
+            .iter()
+            .find_map(|o| choices.iter().position(|(c, _)| c == o));
         let filled;
         let chosen = match pick {
             Some(i) => {

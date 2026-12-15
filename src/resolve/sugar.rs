@@ -1004,12 +1004,25 @@ fn per_class_args(
     // One layout per class, its own method winning over a trait's.
     let mut layouts: Vec<(&str, &Vec<Param>, bool)> = Vec::new();
     let mut slot: HashMap<&str, usize> = HashMap::new();
+    // Two impls of one generic class (`Box[int]`, `Box[str]`) whose own
+    // methods take different parameters get no layout: the class name alone
+    // cannot tell them apart.
+    let mut split: std::collections::HashSet<&str> = Default::default();
+    let same = |a: &[Param], b: &[Param]| {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(x, y)| x.name == y.name && x.default == y.default && x.kind == y.kind)
+    };
     for s in sigs {
         let Some(o) = s.owner.as_deref() else {
             continue;
         };
         match slot.get(o) {
             Some(&i) if s.inherent && !layouts[i].2 => layouts[i] = (o, &s.params, true),
+            Some(&i) if s.inherent && !same(layouts[i].1, &s.params) => {
+                split.insert(o);
+            }
             Some(_) => {}
             None => {
                 slot.insert(o, layouts.len());
@@ -1019,6 +1032,7 @@ fn per_class_args(
     }
     let layouts = layouts
         .into_iter()
+        .filter(|(o, _, _)| !split.contains(o))
         .map(|(o, p, _)| (o, p))
         .chain(traits.iter().map(|(t, p)| (t.as_str(), p)));
     let mut choices: Vec<ClassArgs> = Vec::new();
