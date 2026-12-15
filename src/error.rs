@@ -508,6 +508,23 @@ impl RavenError {
         out
     }
 
+    /// The diagnostic as plain text for an editor: the headline, the caret
+    /// label, then the `help:` and `note:` lines.
+    pub fn plain_message(&self) -> String {
+        let d = self.diagnostic();
+        let mut out = d.headline;
+        if let Some(l) = d.label {
+            out.push_str(&format!("\n{l}"));
+        }
+        for h in &d.helps {
+            out.push_str(&format!("\nhelp: {h}"));
+        }
+        for n in &d.notes {
+            out.push_str(&format!("\nnote: {n}"));
+        }
+        out
+    }
+
     /// Build the friendly headline, the inline caret label, and the
     /// `help:`/`note:` lines for this error. Any attached hint becomes the
     /// first `help:` line.
@@ -567,6 +584,10 @@ impl Warning {
 
     pub fn display(&self, source: &str) -> String {
         self.render(source, color_for_stderr())
+    }
+
+    pub fn plain_message(&self) -> String {
+        self.0.plain_message()
     }
 }
 

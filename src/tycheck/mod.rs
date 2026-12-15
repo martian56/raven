@@ -358,6 +358,27 @@ fn check_file_with<'a>(
     resolved: &'a ResolvedFile<'a>,
     lazy_implicit: bool,
 ) -> Result<TypedFile<'a>, Vec<RavenError>> {
+    let (typed, errors) = check_file_partial_with(resolved, lazy_implicit)?;
+    if errors.is_empty() {
+        Ok(typed)
+    } else {
+        Err(errors)
+    }
+}
+
+/// Type check every body and return what was inferred alongside the errors
+/// the body pass recovered from. Fails outright only when collecting the
+/// declarations or checking the declared types fails.
+pub fn check_file_partial<'a>(
+    resolved: &'a ResolvedFile<'a>,
+) -> Result<(TypedFile<'a>, Vec<RavenError>), Vec<RavenError>> {
+    check_file_partial_with(resolved, false)
+}
+
+fn check_file_partial_with<'a>(
+    resolved: &'a ResolvedFile<'a>,
+    lazy_implicit: bool,
+) -> Result<(TypedFile<'a>, Vec<RavenError>), Vec<RavenError>> {
     let t0 = std::time::Instant::now();
     crate::error::reset_warnings();
     let mut env = TypeEnv::new();
@@ -379,19 +400,23 @@ fn check_file_with<'a>(
     }
     let mut types = TypeMap::new();
     let t1 = std::time::Instant::now();
-    if let Err(es) = expr::check_bodies(resolved, &mut env, &mut types, lazy_implicit) {
-        return Err(hints::improve(es, resolved, &env));
-    }
+    let errors = match expr::check_bodies(resolved, &mut env, &mut types, lazy_implicit) {
+        Ok(()) => Vec::new(),
+        Err(es) => hints::improve(es, resolved, &env),
+    };
     if std::env::var_os("RAVEN_TIMINGS").is_some() {
         eprintln!("  (bodies {:.1} ms)", t1.elapsed().as_secs_f64() * 1000.0);
     }
-    Ok(TypedFile {
-        file: resolved.file,
-        resolved,
-        env,
-        types,
-        warnings: crate::error::take_warnings(),
-    })
+    Ok((
+        TypedFile {
+            file: resolved.file,
+            resolved,
+            env,
+            types,
+            warnings: crate::error::take_warnings(),
+        },
+        errors,
+    ))
 }
 
 /// Run the type checker and return either a `TypedFile` or the first

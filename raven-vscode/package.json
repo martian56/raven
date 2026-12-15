@@ -6,7 +6,7 @@
   "publisher": "martian56",
   "icon": "icons/raven-fullsize.png",
   "engines": {
-    "vscode": "^1.74.0"
+    "vscode": "^1.82.0"
   },
   "categories": [
     "Programming Languages",
@@ -60,7 +60,12 @@
           "type": "string",
           "default": "raven",
           "scope": "machine-overridable",
-          "description": "Path to the raven executable used by Run Raven File. Defaults to raven on PATH."
+          "description": "Path to the raven executable used by Run Raven File and the language server. Defaults to raven on PATH."
+        },
+        "raven.languageServer.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start the Raven language server (raven lsp) for diagnostics, hover, go to definition, completion, outline, and formatting. Needs a raven that has the lsp command."
         }
       }
     },
@@ -70,6 +75,11 @@
         "title": "Run Raven File",
         "category": "Raven",
         "icon": "$(play)"
+      },
+      {
+        "command": "raven.restartLanguageServer",
+        "title": "Restart Language Server",
+        "category": "Raven"
       }
     ],
     "menus": {
@@ -107,7 +117,7 @@
   },
   "devDependencies": {
     "@types/node": "26.x",
-    "@types/vscode": "^1.74.0",
+    "@types/vscode": "^1.82.0",
     "typescript": "^7.0.2"
   },
   "repository": {
@@ -118,5 +128,8 @@
   "bugs": {
     "url": "https://github.com/martian56/raven/issues"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
 }

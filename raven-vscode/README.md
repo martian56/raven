@@ -11,20 +11,20 @@
 - **Syntax highlighting** for Raven source, including PascalCase types, traits, generics, `match` arms, `${...}` string interpolation, `c"..."` and `"""..."""` strings, ranges, and `extern` blocks
 - **Snippets** for common patterns (bindings, functions, control flow, classes, enums, traits, impls, `match`, comprehensions, lambdas, concurrency, `defer`, imports, `main`, printing)
 - **Comments & brackets**: line comments (`//`), block comments, sensible bracket/indent behavior for `.rv` files
+- **Language server** (`raven lsp`): errors as you type, hover with types and signatures, go to definition (into the standard library too), find references, completion for members after `.` and for `std` modules, the document outline, and formatting
 - **Run Raven File**: runs the current file with `raven run` in a terminal (see below)
-- **Hovers & completions** for built-in functions, keywords, and types (completions stay out of strings and comments)
 
-This extension does not embed the compiler. For full type-checking and navigation, use the `raven` CLI or your usual workflow outside the editor.
+The extension does not embed the compiler; the language server is the `raven` you have installed. When it is turned off, or that `raven` has no `lsp` command, the extension falls back to hovers and completions for built-in functions, keywords, and types.
 
 ---
 
 ## Requirements
 
-The **Run Raven File** command expects a `raven` executable on your system `PATH`, or set `raven.path` in your settings to its full path.
+The language server and the **Run Raven File** command expect a `raven` executable on your system `PATH`, or set `raven.path` in your settings to its full path. After installing a new `raven`, run **Raven: Restart Language Server**.
 
 - Install a [release build](https://github.com/martian56/raven/releases), or build from source using the instructions in the main repository.
 
-If `raven` is not installed, you still get highlighting and snippets; only run-in-terminal will fail until the CLI is available.
+If `raven` is not installed, you still get highlighting and snippets.
 
 ---
 
@@ -43,7 +43,10 @@ program output both appear in that terminal.
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
-| `raven.path` | `raven` | The `raven` executable used by Run Raven File. |
+| `raven.path` | `raven` | The `raven` executable used by Run Raven File and the language server. |
+| `raven.languageServer.enabled` | `true` | Start the language server (`raven lsp`). |
+
+To format on save, add `"[raven]": { "editor.formatOnSave": true }` to your settings.
 
 ---
 

@@ -27,6 +27,7 @@ pub mod format;
 pub mod hir;
 pub mod lexer;
 pub mod lock;
+pub mod lsp;
 pub mod macros;
 pub mod manifest;
 pub mod mir;

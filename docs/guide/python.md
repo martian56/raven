@@ -197,6 +197,7 @@ values through channels.
 | Run tests | `pytest` | `rvpm test` |
 | Format | `black` | `raven fmt --write file.rv` or `rvpm fmt` |
 | Type check | `mypy` | `raven check file.rv` (also part of every build) |
+| Editor support | Pylance | `raven lsp`, started by the VS Code extension ([Editor setup](editor.md)) |
 
 A Raven program compiles to a native executable: `raven build app.rv -o app`
 or `rvpm build` makes one you can copy to another machine of the same OS.

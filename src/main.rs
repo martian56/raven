@@ -87,6 +87,7 @@ fn run() -> ExitCode {
         Some("fmt") => run_fmt(&args[2..]),
         Some("check") => run_check(&args[2..]),
         Some("run") => run_program(&args[2..]),
+        Some("lsp") => run_lsp(&args[2..]),
         _ => {
             eprintln!("raven: unknown subcommand '{}'", first.to_string_lossy());
             eprintln!("Run 'raven help' for usage.");
@@ -111,6 +112,7 @@ fn print_usage() {
     println!("  check <file.rv>...              Type-check source files without building them");
     println!("  fmt <file.rv>... [--write | --check]");
     println!("                                  Print formatted source, rewrite it, or verify it");
+    println!("  lsp                             Start the language server on stdio");
     println!("  help                            Print this message");
     println!("  version                         Print the compiler version");
     println!();
@@ -377,6 +379,29 @@ fn run_check(args: &[OsString]) -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+fn run_lsp(args: &[OsString]) -> ExitCode {
+    if wants_help(args) {
+        println!("Usage: raven lsp");
+        println!();
+        println!("Serves the Language Server Protocol on stdin and stdout, for editors.");
+        return ExitCode::SUCCESS;
+    }
+    // Editors pass `--stdio`; stdio is the only transport.
+    if let Some(flag) = args.iter().find(|a| *a != "--stdio") {
+        return usage_error(
+            "lsp",
+            format!("unexpected argument `{}`", flag.to_string_lossy()),
+        );
+    }
+    match raven::lsp::run_stdio() {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            eprintln!("raven: lsp: {e}");
+            ExitCode::from(1)
+        }
     }
 }
 
