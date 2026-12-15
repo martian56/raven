@@ -158,7 +158,20 @@ pub fn expand_derives(
         let tokens = Lexer::new(text, std::path::PathBuf::from(label))
             .tokenize()
             .map_err(|e| derive_error(format!("lex: {e}")))?;
-        let parsed = parse(&tokens).map_err(|e| derive_error(format!("parse: {e}")))?;
+        let mut parsed = parse(&tokens).map_err(|e| derive_error(format!("parse: {e}")))?;
+        let nested: std::collections::HashSet<String> = items
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DeclKind::Struct(s) => Some(&s.name),
+                DeclKind::Enum(e) => Some(&e.name),
+                _ => None,
+            })
+            .filter(|n| n.contains('.'))
+            .cloned()
+            .collect();
+        if !nested.is_empty() {
+            crate::parser::nested::qualify(&mut parsed.items, &nested);
+        }
         combined.extend(parsed.items);
     }
     Ok(needs_json_helpers)

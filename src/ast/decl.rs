@@ -142,6 +142,9 @@ pub struct Struct {
     /// Methods declared without a body (here or in a base class) and not
     /// implemented. A class with any cannot be constructed.
     pub abstract_methods: Vec<String>,
+    /// Classes and enums declared in the body, named `Outer.Inner` once
+    /// desugared.
+    pub nested: Vec<Decl>,
     pub name_span: Span,
     pub span: Span,
 }

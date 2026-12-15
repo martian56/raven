@@ -1,0 +1,60 @@
+// Classes and enums declared inside a class: `Outer.Inner` outside the class,
+// the bare name inside it, and through an import of the outer class.
+from "./nested_parts/forest" import Tree as Forest
+import "./nested_parts/forest" as forest
+
+class Tree {
+    root: Tree.Node
+    size: int = 1
+
+    class Node {
+        value: int
+        kind: Kind = Kind.Leaf
+
+        fun describe(self) -> str = "node ${self.value} ${self.kind}"
+
+        fun leaf(v: int) -> Node = Node(v)
+    }
+
+    enum Kind {
+        Leaf,
+        Branch,
+    }
+
+    class Builder {
+        items: list[int] = []
+        MAX = 3
+
+        fun add(self, v: int) -> Builder {
+            if len(self.items) < MAX {
+                self.items.push(v)
+            }
+            return self
+        }
+
+        fun build(self) -> Tree = Tree(Node(self.items[0], Kind.Branch), len(self.items))
+    }
+
+    fun first(self) -> Node = self.root
+}
+
+fun show(n: Tree.Node) -> str = n.describe()
+
+fun main() {
+    let t = Tree.Builder().add(1).add(2).add(3).add(4).build()
+    print(t.size, show(t.first()))
+    let n = Tree.Node(5)
+    print(n.describe(), Tree.Node.leaf(7).value)
+    let k: Tree.Kind = Tree.Kind.Leaf
+    print(k, Tree.Builder.MAX)
+    let nodes: list[Tree.Node] = [n, Tree.Node.leaf(9)]
+    for x in nodes {
+        match x.kind {
+            case Tree.Kind.Leaf { print("leaf", x.value) }
+            case _ { print("other") }
+        }
+    }
+    let f = Forest(Forest.Node(4))
+    let fnode: Forest.Node = f.root
+    print(fnode.twice(), forest.Tree.Node(6).twice())
+}

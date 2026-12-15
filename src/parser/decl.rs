@@ -804,9 +804,20 @@ impl Parser {
         let mut fields: Vec<StructField> = Vec::new();
         let mut methods = Vec::new();
         let mut consts = Vec::new();
+        let mut nested = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace) {
             if self.peek_word("pub") {
                 self.skip_pub();
+            }
+            if self.peek_word("class") && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) {
+                nested.push(self.parse_class_decl(Vec::new(), false)?);
+                self.skip_separators();
+                continue;
+            }
+            if matches!(self.peek_kind(), TokenKind::Enum) {
+                nested.push(self.parse_enum_decl(Vec::new())?);
+                self.skip_separators();
+                continue;
             }
             // `get name(self) -> T { ... }`, `set name(self, v: T) { ... }`,
             // and Python's `@property` / `@name.setter` before a `fun`.
@@ -927,6 +938,7 @@ impl Parser {
                 implements: traits,
                 base: None,
                 abstract_methods: Vec::new(),
+                nested,
                 name_span,
                 span: span.clone(),
             }),

@@ -656,6 +656,7 @@ impl Printer<'_> {
         if s.fields.is_empty()
             && s.methods.is_empty()
             && s.consts.is_empty()
+            && s.nested.is_empty()
             && !self.has_comment_in(&s.span)
         {
             head.push_str(" {}");
@@ -685,8 +686,17 @@ impl Printer<'_> {
         for field in &s.fields {
             self.struct_field_line(field);
         }
-        for (i, m) in s.methods.iter().enumerate() {
+        for (i, d) in s.nested.iter().enumerate() {
             if i > 0 || !s.fields.is_empty() || !s.consts.is_empty() {
+                self.blank();
+            }
+            self.emit_comments_before(d.span.start);
+            if let Some(tr) = self.decl(d) {
+                self.attach_trailing(&tr);
+            }
+        }
+        for (i, m) in s.methods.iter().enumerate() {
+            if i > 0 || !s.fields.is_empty() || !s.consts.is_empty() || !s.nested.is_empty() {
                 self.blank();
             }
             self.emit_comments_before(m.span.start);

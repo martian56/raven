@@ -41,6 +41,7 @@ has the full rules.
 | `pip install`, `venv` | `rvpm add`, `rv.toml` | Dependencies are git tags; see [rvpm](rvpm.md). |
 | `pytest` | `rvpm test` | `test_*` functions in `*_test.rv` files. |
 | `try:` / `except E as e:` / `finally:` / `raise` | `try { } except e { } finally { }`, `raise e` | Sugar over `Result` and `?`; see Errors below. |
+| a class inside a class | the same, with braces | `Outer.Inner` outside, `Inner` inside; no access to an outer instance. |
 | `with open(p) as f:` | `with open(p)? as f { }` | The class implements `Resource`. |
 | `threading`, `asyncio` | `spawn`, channels | Goroutines run in parallel on every core. |
 

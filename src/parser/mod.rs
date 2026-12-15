@@ -30,6 +30,7 @@ mod desugar;
 mod expr;
 mod flow;
 mod generators;
+pub(crate) mod nested;
 mod pattern;
 mod scoped;
 mod stmt;
