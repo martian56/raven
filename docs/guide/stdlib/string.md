@@ -166,8 +166,17 @@ that is not a letter: `"hello big-world".title()` is `"Hello Big-World"`.
 ### `is_digit`, `is_alpha`, `is_alnum`, `is_ascii`
 
 `is_digit`, `is_alpha`, and `is_alnum` are true when the string is non-empty
-and every character is an ASCII digit, ASCII letter, or either.
-`is_ascii` is true when every byte is below 128, the empty string included.
+and every character is a digit, a letter, or either. They follow Unicode, so
+`"é".is_alpha()` and `"\u{661}\u{662}".is_digit()` are true; ASCII text never
+leaves the fast byte check. `is_ascii_digit` and `is_ascii_alpha` accept ASCII
+characters only. `is_ascii` is true when every byte is below 128, the empty
+string included.
+
+```rust
+fun main() {
+    print("é".is_alpha(), "abc1".is_alpha(), "42".is_ascii_digit()) // true false true
+}
+```
 
 ### `char_count(self) -> int`
 
@@ -176,7 +185,8 @@ The number of characters, the same as `len`: `"héllo".char_count()` is 5.
 
 ### `trim(self) -> str`
 
-Remove leading and trailing ASCII whitespace. Interior whitespace is kept.
+Remove leading and trailing whitespace, including Unicode spaces such as the
+no-break space U+00A0. Interior whitespace is kept. `strip()` is the same.
 
 ```rust
 import std.string
@@ -202,7 +212,7 @@ fun main() {
 
 ### `trim_start(self) -> str` and `trim_end(self) -> str`
 
-Remove leading (`trim_start`) or trailing (`trim_end`) ASCII whitespace only,
+Remove leading (`trim_start`) or trailing (`trim_end`) whitespace only,
 leaving the other end untouched.
 
 ```rust

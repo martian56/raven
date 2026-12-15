@@ -1,0 +1,48 @@
+// std.statistics, std.bigint, std.decimal, std.fractions, and the std.math additions.
+import std.statistics as stats
+from std.decimal import Decimal
+from std.bigint import BigInt, big
+from std.fractions import Fraction
+import std.math
+
+fun main() {
+    let xs = [2.0, 4.0, 4.0, 5.0]
+    print(stats.mean(xs), stats.median(xs), stats.stdev(xs), stats.quantiles(xs, 4))
+    print(stats.mode([1, 2, 2, 3]), stats.multimode(["a", "b", "a", "b"]))
+    let fit = stats.linear_regression([1.0, 2.0, 3.0], [2.0, 4.0, 6.5])
+    print(fit.slope, fit.intercept, stats.correlation([1.0, 2.0, 3.0], [1.0, 2.0, 2.9]))
+
+    let price = Decimal.parse("19.99").unwrap()
+    print(price * Decimal.from_int(3))
+    print(price.round(1, Decimal.HALF_EVEN), Decimal.of("2.675").round(2, Decimal.HALF_UP))
+    print(Decimal.of("0.1") + Decimal.of("0.2") == Decimal.of("0.3"))
+    print(Decimal.from_int(1) / Decimal.from_int(3), Decimal.from_int(1) / Decimal.from_int(4))
+    print(Decimal.of("1.00") / Decimal.from_int(2), Decimal.of("1e3"), Decimal.of("0.0000001"))
+    print(Decimal.of("-7.5") div Decimal.of("2"), Decimal.of("-7.5") % Decimal.of("2"))
+    print(Decimal.of("19.999").quantize(Decimal.of("0.01")))
+
+    print(BigInt.from_int(2).pow(100))
+    print(big(-7) div big(2), big(-7) % big(2), big(1) << 70, bigint_fact())
+    print(BigInt.parse("ff", 16).unwrap(), big(255).to_str_radix(2), big(10) > big(9))
+    print(Fraction.new(1, 3) + Fraction.new(1, 6), Fraction.new(6, 3), Fraction.parse("0.75").unwrap())
+    print(Fraction.from_float(0.1).unwrap().limit_denominator(100), Fraction.new(1, 2) < Fraction.new(2, 3))
+    print(math.comb(5, 2), math.isqrt(17), math.prod([1, 2, 3]), math.perm(5, 2))
+    print(stats.mode(["red", "blue", "red"]), stats.multimode([1, 1, 2, 2, 3]))
+    let line = stats.linear_regression([1.0, 2.0, 3.0], [3.0, 5.0, 7.0])
+    print(line.slope, line.intercept, line.predict(10.0), stats.pvariance([1.0, 2.0, 3.0, 4.0]))
+    print(stats.harmonic_mean([40.0, 60.0]), stats.median_low([1.0, 3.0, 5.0, 7.0]), stats.quantiles([1.0, 2.0, 3.0, 4.0, 5.0], 4, "inclusive"))
+    let counts: dict[BigInt, int] = {}
+    counts[big(2).pow(80)] = 1
+    print(counts[big(4).pow(40)], big(3).modpow(big(200), big(1000)), big(-12).gcd(big(18)), big(2).pow(64).to_int())
+    print(Decimal.of("1.10") == Decimal.of("1.1"), Decimal.of("1.10"), Decimal.of("1.10").normalize(), Decimal.of("-0.125").round(2, Decimal.HALF_EVEN))
+    print(Decimal.of("2.5").pow(2), Decimal.of("1234.5").to_int(), Fraction.new(3, 4).pow(-2), Fraction.new(7, 2) div Fraction.new(1, 1))
+    print(math.PI, math.INF, math.fsum([0.1, 0.1, 0.1]), math.dist([0.0, 0.0], [3.0, 4.0]))
+}
+
+fun bigint_fact() -> BigInt {
+    var out = big(1)
+    for i in range(1, 26) {
+        out = out * big(i)
+    }
+    return out
+}

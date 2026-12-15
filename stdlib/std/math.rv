@@ -27,7 +27,17 @@ extern "C" {
     fun cosh(x: float) -> float
     fun tanh(x: float) -> float
     fun fmod(a: float, b: float) -> float
+    fun expm1(x: float) -> float
+    fun log1p(x: float) -> float
+    fun copysign(x: float, y: float) -> float
+    fun nextafter(x: float, y: float) -> float
 }
+
+let PI: float = 3.141592653589793
+let E: float = 2.718281828459045
+let TAU: float = 6.283185307179586
+let INF: float = 1.0 / 0.0
+let NAN: float = 0.0 / 0.0
 
 fun pi() -> float {
     return 3.141592653589793
@@ -274,3 +284,105 @@ fun factorial(n: int) -> int {
 
 // The logarithm of `x` in `base`: `log_base(8.0, 2.0)` is 3.
 fun log_base(x: float, base: float) -> float = log(x) / log(base)
+
+// The number of ways to choose `k` items from `n` without order.
+fun comb(n: int, k: int) -> int {
+    if n < 0 or k < 0 {
+        panic("comb needs non-negative n and k")
+    }
+    if k > n {
+        return 0
+    }
+    let kk = min_int(k, n - k)
+    var out = 1
+    for i in range(1, kk + 1) {
+        let g = gcd(out, i)
+        out = (out div g) * ((n - kk + i) div (i div g))
+    }
+    return out
+}
+
+// The number of ways to choose `k` items from `n` in order; `k` defaults
+// to `n`.
+fun perm(n: int, k: int = -1) -> int {
+    let kk = n if k < 0 else k
+    if n < 0 {
+        panic("perm needs a non-negative n")
+    }
+    if kk > n {
+        return 0
+    }
+    var out = 1
+    for i in range(n - kk + 1, n + 1) {
+        out *= i
+    }
+    return out
+}
+
+// The integer square root: the largest `r` with `r * r <= n`.
+fun isqrt(n: int) -> int {
+    if n < 0 {
+        panic("isqrt needs a non-negative n")
+    }
+    if n < 2 {
+        return n
+    }
+    var x = int(sqrt(float(n)))
+    while x * x > n {
+        x -= 1
+    }
+    while (x + 1) * (x + 1) <= n {
+        x += 1
+    }
+    return x
+}
+
+// The product of `xs`, 1 for an empty list.
+fun prod(xs: list[int]) -> int {
+    var out = 1
+    for x in xs {
+        out *= x
+    }
+    return out
+}
+
+fun prod_float(xs: list[float]) -> float {
+    var out = 1.0
+    for x in xs {
+        out *= x
+    }
+    return out
+}
+
+// The sum of `xs` without the rounding error a plain loop collects
+// (Neumaier's compensated sum).
+fun fsum(xs: list[float]) -> float {
+    var total = 0.0
+    var comp = 0.0
+    for x in xs {
+        let t = total + x
+        if fabs(total) >= fabs(x) {
+            comp += (total - t) + x
+        } else {
+            comp += (x - t) + total
+        }
+        total = t
+    }
+    return total + comp
+}
+
+// The Euclidean distance between points `p` and `q`.
+fun dist(p: list[float], q: list[float]) -> float {
+    if len(p) != len(q) {
+        panic("dist needs points of the same dimension")
+    }
+    var acc = 0.0
+    for i in range(len(p)) {
+        let d = p[i] - q[i]
+        acc += d * d
+    }
+    return sqrt(acc)
+}
+
+// `x * 2 ** e`.
+fun ldexp(x: float, e: int) -> float = x * pow(2.0, float(e))

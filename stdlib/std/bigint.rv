@@ -1,0 +1,186 @@
+// std.bigint: integers of any size, as Python's `int`. Arithmetic runs in the
+// runtime (num-bigint). See docs/guide/stdlib/bigint.md.
+
+import std.error
+
+extern "C" {
+    fun raven_bigint_from_int(x: int) -> str
+    fun raven_bigint_parse(s: str, radix: int) -> str
+    fun raven_bigint_to_str(a: str, radix: int) -> str
+    fun raven_bigint_binop(op: int, a: str, b: str) -> str
+    fun raven_bigint_cmp(a: str, b: str) -> int
+    fun raven_bigint_pow(a: str, e: int) -> str
+    fun raven_bigint_modpow(a: str, e: str, m: str) -> str
+    fun raven_bigint_shift(a: str, n: int) -> str
+    fun raven_bigint_neg(a: str) -> str
+    fun raven_bigint_isqrt(a: str) -> str
+    fun raven_bigint_bit_length(a: str) -> int
+    fun raven_bigint_sign(a: str) -> int
+    fun raven_bigint_fits_int(a: str) -> bool
+    fun raven_bigint_to_int(a: str) -> int
+    fun raven_bigint_to_float(a: str) -> float
+    fun raven_bigint_from_float(x: float) -> str
+}
+
+// An arbitrary precision integer. It supports `+ - * div % ** -`, the
+// bitwise operators, `<<`/`>>`, comparisons, and hashing, and prints in
+// decimal.
+class BigInt {
+    _b: str
+
+    // `x` as a BigInt.
+    fun from_int(x: int) -> BigInt = BigInt(_b: raven_bigint_from_int(x))
+
+    // The integer part of a finite float.
+    fun from_float(x: float) -> Result[BigInt, Error] {
+        let b = raven_bigint_from_float(x)
+        if __str_len(b) == 0 {
+            return Err(Error(kind: "bigint", message: "cannot convert ${x} to an integer"))
+        }
+        return Ok(BigInt(_b: b))
+    }
+
+    // Parse `s` in base `radix` (2 to 36). A leading sign and `_` between
+    // digits are allowed.
+    fun parse(s: str, radix: int = 10) -> Result[BigInt, Error] {
+        let b = raven_bigint_parse(s, radix)
+        if __str_len(b) == 0 {
+            return Err(Error(kind: "bigint", message: "invalid integer: \"" + s + "\""))
+        }
+        return Ok(BigInt(_b: b))
+    }
+
+    fun add(self, o: BigInt) -> BigInt = BigInt(_b: raven_bigint_binop(0, self._b, o._b))
+
+    fun sub(self, o: BigInt) -> BigInt = BigInt(_b: raven_bigint_binop(1, self._b, o._b))
+
+    fun mul(self, o: BigInt) -> BigInt = BigInt(_b: raven_bigint_binop(2, self._b, o._b))
+
+    // `a div b`: the quotient rounded toward negative infinity.
+    fun floordiv(self, o: BigInt) -> BigInt {
+        o._nonzero()
+        return BigInt(_b: raven_bigint_binop(3, self._b, o._b))
+    }
+
+    // `a % b`: the remainder with the divisor's sign.
+    fun mod(self, o: BigInt) -> BigInt {
+        o._nonzero()
+        return BigInt(_b: raven_bigint_binop(4, self._b, o._b))
+    }
+
+    // `a / b`: the quotient as a float.
+    fun div(self, o: BigInt) -> float {
+        o._nonzero()
+        return self.to_float() / o.to_float()
+    }
+
+    // The quotient and remainder of `div` and `%` together.
+    fun divmod(self, o: BigInt) -> (BigInt, BigInt) = (self.floordiv(o), self.mod(o))
+
+    fun neg(self) -> BigInt = BigInt(_b: raven_bigint_neg(self._b))
+
+    fun abs(self) -> BigInt = self.neg() if self.sign() < 0 else self
+
+    // `self ** e` for a non-negative `e`.
+    fun pow(self, e: int) -> BigInt {
+        if e < 0 {
+            panic("BigInt.pow needs a non-negative exponent")
+        }
+        return BigInt(_b: raven_bigint_pow(self._b, e))
+    }
+
+    // `self ** e % m`, as Python's three-argument `pow`.
+    fun modpow(self, e: BigInt, m: BigInt) -> BigInt {
+        m._nonzero()
+        if e.sign() < 0 {
+            panic("BigInt.modpow needs a non-negative exponent")
+        }
+        return BigInt(_b: raven_bigint_modpow(self._b, e._b, m._b))
+    }
+
+    fun gcd(self, o: BigInt) -> BigInt = BigInt(_b: raven_bigint_binop(5, self._b, o._b))
+
+    fun lcm(self, o: BigInt) -> BigInt = BigInt(_b: raven_bigint_binop(9, self._b, o._b))
+
+    // The largest `r` with `r * r <= self`.
+    fun isqrt(self) -> BigInt {
+        if self.sign() < 0 {
+            panic("BigInt.isqrt needs a non-negative value")
+        }
+        return BigInt(_b: raven_bigint_isqrt(self._b))
+    }
+
+    fun bitand(self, o: BigInt) -> BigInt = BigInt(_b: raven_bigint_binop(6, self._b, o._b))
+
+    fun bitor(self, o: BigInt) -> BigInt = BigInt(_b: raven_bigint_binop(7, self._b, o._b))
+
+    fun bitxor(self, o: BigInt) -> BigInt = BigInt(_b: raven_bigint_binop(8, self._b, o._b))
+
+    fun shl(self, n: int) -> BigInt = BigInt(_b: raven_bigint_shift(self._b, n))
+
+    fun shr(self, n: int) -> BigInt = BigInt(_b: raven_bigint_shift(self._b, 0 - n))
+
+    // -1, 0, or 1.
+    fun sign(self) -> int = raven_bigint_sign(self._b)
+
+    fun is_zero(self) -> bool = self.sign() == 0
+
+    // The number of bits needed for the absolute value.
+    fun bit_length(self) -> int = raven_bigint_bit_length(self._b)
+
+    // The value as an int, or None when it does not fit in 64 bits.
+    fun to_int(self) -> Option[int] {
+        if raven_bigint_fits_int(self._b) {
+            return Some(raven_bigint_to_int(self._b))
+        }
+        return None
+    }
+
+    // The nearest float (infinite past the float range).
+    fun to_float(self) -> float = raven_bigint_to_float(self._b)
+
+    // The digits in base `radix` (2 to 36), lowercase, with a `-` sign.
+    fun to_str_radix(self, radix: int) -> str {
+        if radix < 2 or radix > 36 {
+            panic("BigInt.to_str_radix needs a radix from 2 to 36")
+        }
+        return raven_bigint_to_str(self._b, radix)
+    }
+
+    fun _nonzero(self) {
+        if self.sign() == 0 {
+            panic("integer division by zero")
+        }
+    }
+}
+
+// `x` as a BigInt, short for `BigInt.from_int(x)`.
+fun big(x: int) -> BigInt = BigInt.from_int(x)
+
+// `n!` exactly.
+fun factorial(n: int) -> BigInt {
+    if n < 0 {
+        panic("factorial needs a non-negative n")
+    }
+    var out = big(1)
+    for i in range(2, n + 1) {
+        out = out * big(i)
+    }
+    return out
+}
+
+impl ToString for BigInt {
+    fun to_string(self) -> str = raven_bigint_to_str(self._b, 10)
+}
+
+impl Eq for BigInt {
+    fun equals(self, other: BigInt) -> bool = self._b == other._b
+}
+
+impl Ord for BigInt {
+    fun compare(self, other: BigInt) -> int = raven_bigint_cmp(self._b, other._b)
+}
+
+impl Hash for BigInt {
+    fun hash(self) -> int = self._b.hash()
+}

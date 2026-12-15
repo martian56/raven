@@ -1076,6 +1076,7 @@ impl Default for TestOptions {
 pub struct TestReport {
     pub passed: usize,
     pub failed: usize,
+    pub skipped: usize,
     pub outcome_lines: Vec<String>,
 }
 
@@ -1098,19 +1099,19 @@ pub fn test_in(
     let (_outcome, _report, lock) = ensure_lock(project_dir, cache_root)?;
     let ctx = PackageContext::new(cache_root.to_path_buf(), &lock);
 
-    // Each suite is (relative import path of the test file, test function names).
-    let mut suites: Vec<(String, Vec<String>)> = Vec::new();
+    // Each suite is (relative import path of the test file, its tests).
+    let mut suites: Vec<(String, TestFile)> = Vec::new();
     for file in discover_test_files(project_dir)? {
-        let mut names = test_functions_in(&file)?;
+        let mut found = test_functions_in(&file)?;
         if let Some(f) = &opts.filter {
-            names.retain(|n| n.contains(f.as_str()));
+            found.tests.retain(|n| n.contains(f.as_str()));
         }
-        if !names.is_empty() {
-            suites.push((test_import_path(project_dir, &file), names));
+        if !found.tests.is_empty() {
+            suites.push((test_import_path(project_dir, &file), found));
         }
     }
 
-    let total: usize = suites.iter().map(|s| s.1.len()).sum();
+    let total: usize = suites.iter().map(|s| s.1.tests.len()).sum();
     let mut lines = vec![format!(
         "running {} test{}",
         total,
@@ -1121,6 +1122,7 @@ pub fn test_in(
         return Ok(TestReport {
             passed: 0,
             failed: 0,
+            skipped: 0,
             outcome_lines: lines,
         });
     }
@@ -1152,12 +1154,13 @@ pub fn test_in(
 
     let mut passed = 0usize;
     let mut failed = 0usize;
+    let mut skipped = 0usize;
     // Compile one dispatcher per file, then run each of its tests in isolation.
     // The closure lets the generated entry be removed whether the run succeeds
     // or fails.
     let run = (|| -> Result<(), OpError> {
-        for (import, names) in &suites {
-            std::fs::write(&main_path, generate_test_dispatcher(import, names)).map_err(|e| {
+        for (import, found) in &suites {
+            std::fs::write(&main_path, generate_test_dispatcher(import, found)).map_err(|e| {
                 OpError::Io {
                     action: "write".to_string(),
                     path: main_path.clone(),
@@ -1165,9 +1168,17 @@ pub fn test_in(
                 }
             })?;
             driver::build_binary_native(&main_path, &binary, Some(&ctx), &native)?;
-            for name in names {
+            for name in &found.tests {
                 let outcome = run_one_test(&binary, name, opts.timeout)?;
                 let ok = !outcome.timed_out && outcome.status.is_some_and(|s| s.success());
+                let skip = (!ok && !outcome.timed_out)
+                    .then(|| skip_reason(&outcome.stderr))
+                    .flatten();
+                if let Some(reason) = skip {
+                    skipped += 1;
+                    lines.push(format!("  skip {} ({})", name, reason));
+                    continue;
+                }
                 if ok {
                     passed += 1;
                     lines.push(format!("  ok   {}", name));
@@ -1201,17 +1212,33 @@ pub fn test_in(
     let _ = std::fs::remove_file(&main_path);
     run?;
 
-    lines.push(format!(
+    let mut summary = format!(
         "test result: {}. {} passed; {} failed",
         if failed == 0 { "ok" } else { "FAILED" },
         passed,
         failed
-    ));
+    );
+    if skipped > 0 {
+        summary.push_str(&format!("; {} skipped", skipped));
+    }
+    lines.push(summary);
     Ok(TestReport {
         passed,
         failed,
+        skipped,
         outcome_lines: lines,
     })
+}
+
+/// The panic text `std.test.skip(reason)` starts with.
+const SKIP_MARKER: &str = "raven-test-skip: ";
+
+/// The reason a test called `std.test.skip`, read from its stderr.
+fn skip_reason(stderr: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let at = text.find(SKIP_MARKER)?;
+    let rest = &text[at + SKIP_MARKER.len()..];
+    Some(rest.lines().next().unwrap_or("").trim().to_string())
 }
 
 struct TestOutcome {
@@ -1354,8 +1381,17 @@ fn collect_test_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), OpError>
     Ok(())
 }
 
-/// Parse `file` and return the names of its zero-argument `test_*` functions.
-fn test_functions_in(file: &Path) -> Result<Vec<String>, OpError> {
+/// The tests in one `*_test.rv` file, and whether it defines the per-test
+/// `setup_each` and `teardown_each` hooks.
+#[derive(Debug, Default)]
+struct TestFile {
+    tests: Vec<String>,
+    setup: bool,
+    teardown: bool,
+}
+
+/// Parse `file` and return its zero-argument `test_*` functions and hooks.
+fn test_functions_in(file: &Path) -> Result<TestFile, OpError> {
     let source = std::fs::read_to_string(file).map_err(|e| OpError::Io {
         action: "read".to_string(),
         path: file.to_path_buf(),
@@ -1371,15 +1407,20 @@ fn test_functions_in(file: &Path) -> Result<Vec<String>, OpError> {
         file: file.to_path_buf(),
         message: format!("{}", e),
     })?;
-    let mut names = Vec::new();
+    let mut found = TestFile::default();
     for item in &parsed.items {
         if let crate::ast::DeclKind::Function(func) = &item.kind {
-            if func.name.starts_with("test_") && func.params.is_empty() {
-                names.push(func.name.clone());
+            if !func.params.is_empty() {
+                continue;
             }
+            if func.name.starts_with("test_") {
+                found.tests.push(func.name.clone());
+            }
+            found.setup |= func.name == "setup_each";
+            found.teardown |= func.name == "teardown_each";
         }
     }
-    Ok(names)
+    Ok(found)
 }
 
 /// The `import` path the generated dispatcher uses to reach `file` from the
@@ -1398,14 +1439,27 @@ fn test_import_path(project_dir: &Path, file: &Path) -> String {
 
 /// Render a runner that imports a test file's functions and calls the one named
 /// by the first process argument. Running it per test name isolates panics.
-fn generate_test_dispatcher(import: &str, names: &[String]) -> String {
+/// `setup_each` runs before the test and `teardown_each` after it, also when
+/// the test fails.
+fn generate_test_dispatcher(import: &str, found: &TestFile) -> String {
+    let names = &found.tests;
+    let mut imported = names.clone();
+    if found.setup {
+        imported.push("setup_each".to_string());
+    }
+    if found.teardown {
+        imported.push("teardown_each".to_string());
+    }
     let mut src = String::from("from std.env import arg_at\n");
+    if found.teardown {
+        src.push_str("from std.sync import catch_panic\n");
+    }
     src.push_str(&format!(
         "from \"{}\" import {}\n\n",
         import,
-        names.join(", ")
+        imported.join(", ")
     ));
-    src.push_str("fun main() {\n    let name = arg_at(1)\n");
+    src.push_str("fun __rvpm_run(name: str) {\n");
     for (i, name) in names.iter().enumerate() {
         let kw = if i == 0 { "if" } else { "} else if" };
         src.push_str(&format!(
@@ -1413,7 +1467,18 @@ fn generate_test_dispatcher(import: &str, names: &[String]) -> String {
             kw, name, name
         ));
     }
-    src.push_str("    }\n}\n");
+    src.push_str("    }\n}\n\nfun main() {\n    let name = arg_at(1)\n");
+    if found.setup {
+        src.push_str("    setup_each()\n");
+    }
+    if found.teardown {
+        src.push_str("    let failure = catch_panic(() => __rvpm_run(name))\n");
+        src.push_str("    teardown_each()\n");
+        src.push_str("    if let Some(msg) = failure {\n        panic(msg)\n    }\n");
+    } else {
+        src.push_str("    __rvpm_run(name)\n");
+    }
+    src.push_str("}\n");
     src
 }
 
@@ -2294,21 +2359,41 @@ mod tests {
             "fun test_a() {}\nfun test_b(x: int) {}\nfun helper() {}\nfun test_c() {}\n",
         )
         .unwrap();
-        let names = test_functions_in(&f).unwrap();
-        assert_eq!(names, vec!["test_a".to_string(), "test_c".to_string()]);
+        let found = test_functions_in(&f).unwrap();
+        assert_eq!(
+            found.tests,
+            vec!["test_a".to_string(), "test_c".to_string()]
+        );
+        assert!(!found.setup && !found.teardown);
     }
 
     #[test]
     fn dispatcher_imports_and_calls_by_name() {
-        let src = generate_test_dispatcher(
-            "./src/a_test",
-            &["test_a".to_string(), "test_b".to_string()],
-        );
+        let mut found = TestFile {
+            tests: vec!["test_a".to_string(), "test_b".to_string()],
+            ..Default::default()
+        };
+        let src = generate_test_dispatcher("./src/a_test", &found);
         assert!(src.contains("from \"./src/a_test\" import test_a, test_b"));
         assert!(src.contains("if name.equals(\"test_a\") {"));
         assert!(src.contains("} else if name.equals(\"test_b\") {"));
         assert!(src.contains("test_a()"));
         assert!(src.contains("test_b()"));
+        assert!(!src.contains("catch_panic"));
+
+        found.setup = true;
+        found.teardown = true;
+        let src = generate_test_dispatcher("./src/a_test", &found);
+        assert!(src.contains("import test_a, test_b, setup_each, teardown_each"));
+        assert!(src.contains("    setup_each()\n"));
+        assert!(src.contains("catch_panic(() => __rvpm_run(name))"));
+    }
+
+    #[test]
+    fn skip_reason_reads_the_marker() {
+        let err = b"panic: raven-test-skip: windows only\nmore\n";
+        assert_eq!(skip_reason(err).as_deref(), Some("windows only"));
+        assert_eq!(skip_reason(b"panic: boom"), None);
     }
 
     #[test]

@@ -380,7 +380,10 @@ fails only that test. A test that runs longer than `--timeout` seconds
 (default 60) is stopped and fails. The command prints a per-test `ok`/`FAIL`
 line with the reason (exit code, crash, or timeout), the output of each
 failing test indented under it, and a summary, and exits non-zero if any
-test fails. `--nocapture` also shows the output of passing tests.
+test fails. `--nocapture` also shows the output of passing tests. A test that
+calls `std.test.skip(reason)` is listed as `skip` and does not fail the run. A
+test file's `setup_each()` and `teardown_each()` functions, when present, run
+before and after each of its tests.
 
 ```
 running 2 tests

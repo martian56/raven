@@ -371,6 +371,9 @@ impl str {
         var i = 0
         while i < n {
             let b = __str_byte_at(self, i)
+            if b >= 128 {
+                return raven_str_all_kind(self, 3)
+            }
             if not (b == 32 or (b >= 9 and b <= 13)) {
                 return false
             }
