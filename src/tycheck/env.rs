@@ -352,12 +352,10 @@ impl TypeEnv {
                 if imp.trait_name.is_none() {
                     continue;
                 }
-                let head = shallow_head(imp.self_ty.strip_self());
                 for m in imp.methods.keys() {
                     let clash = self.impls_with_method(m).iter().any(|&j| {
                         let other = &self.impls[j];
-                        other.trait_name.is_none()
-                            && (head.is_none() || shallow_head(other.self_ty.strip_self()) == head)
+                        other.trait_name.is_none() && types_overlap(&imp.self_ty, &other.self_ty)
                     });
                     if clash {
                         out.insert((i, m.clone()));
@@ -398,11 +396,10 @@ impl TypeEnv {
                 "the compiler calls `{method}` of `{t}` itself (to print, compare, hash, or iterate), so it cannot pick between the two"
             ));
         }
-        let head = shallow_head(imp.self_ty.strip_self());
         let inherent_static = self.impls_with_method(method).iter().any(|&j| {
             let other = &self.impls[j];
             other.trait_name.is_none()
-                && (head.is_none() || shallow_head(other.self_ty.strip_self()) == head)
+                && types_overlap(&imp.self_ty, &other.self_ty)
                 && other.methods.get(method).is_some_and(|m| !m.has_self)
         });
         let own_static = imp.methods.get(method).is_some_and(|m| !m.has_self);
@@ -488,6 +485,35 @@ fn shallow_head(ty: &Ty) -> Option<ShallowHead> {
         Ty::Var(_) | Ty::Param(_) | Ty::Error => None,
         Ty::SelfTy(inner) => shallow_head(inner),
         other => Some(ShallowHead::Kind(std::mem::discriminant(other))),
+    }
+}
+
+/// Whether some type is both an `a` and a `b`, a type parameter standing
+/// for any type.
+pub fn types_overlap(a: &Ty, b: &Ty) -> bool {
+    match (a.strip_self(), b.strip_self()) {
+        (Ty::Param(_) | Ty::Var(_) | Ty::Error, _) | (_, Ty::Param(_) | Ty::Var(_) | Ty::Error) => {
+            true
+        }
+        (
+            Ty::Struct {
+                id: x, args: xa, ..
+            },
+            Ty::Struct {
+                id: y, args: ya, ..
+            },
+        )
+        | (
+            Ty::Enum {
+                id: x, args: xa, ..
+            },
+            Ty::Enum {
+                id: y, args: ya, ..
+            },
+        ) => x == y && xa.len() == ya.len() && xa.iter().zip(ya).all(|(p, q)| types_overlap(p, q)),
+        (Ty::List(p), Ty::List(q)) | (Ty::Option(p), Ty::Option(q)) => types_overlap(p, q),
+        (Ty::Result(p1, p2), Ty::Result(q1, q2)) => types_overlap(p1, q1) && types_overlap(p2, q2),
+        (x, y) => x == y,
     }
 }
 

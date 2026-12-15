@@ -3302,6 +3302,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             return self.check_assoc_fn_call(&type_ref, name, args, span);
         }
 
+        let on_self = matches!(receiver.kind, ExprKind::SelfLower);
         let recv_ty = self.check_expr(receiver)?;
         let recv_resolved = self.infer.resolve(&recv_ty);
         let recv_stripped = recv_resolved.strip_self().clone();
@@ -3529,7 +3530,9 @@ impl<'a, 'b> Checker<'a, 'b> {
                         .position(|(_, _, _, n)| supers.contains(n))
                 });
             if let Some(r) = pick.filter(|_| {
-                !inherent_matches.is_empty() && super::env::tys_equal(own, &recv_stripped)
+                on_self
+                    && !inherent_matches.is_empty()
+                    && super::env::tys_equal(own, &recv_stripped)
             }) {
                 let (idx, sig, subst, _) = trait_matches.swap_remove(r);
                 self.env.demand_impl(idx);

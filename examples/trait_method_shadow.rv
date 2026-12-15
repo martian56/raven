@@ -71,6 +71,37 @@ impl Labeled for Tagged {
 
 impl Loud for Tagged {}
 
+trait Maker {
+    fun make() -> int
+}
+
+class Cell[T] {
+    v: T
+}
+
+impl Cell[int] {
+    fun make(self) -> int = self.v
+}
+
+impl Maker for Cell[str] {
+    fun make() -> int = 5
+}
+
+trait Relay {
+    fun m(self) -> int
+    fun relay(self, other: Plain) -> int = other.m() * 10 + self.m()
+}
+
+class Plain {}
+
+impl Plain {
+    fun m(self) -> int = 1
+}
+
+impl Relay for Plain {
+    fun m(self) -> int = 2
+}
+
 fun write_all[W: Writer](w: W, parts: list[str]) -> int {
     var total = 0
     for p in parts {
@@ -105,4 +136,7 @@ fun main() {
 
     let t = Tagged()
     print(t.label(), t.shout(), t.twice())
+
+    print(Cell(3).make(), Cell[str].make())
+    print(Plain().relay(Plain()))
 }

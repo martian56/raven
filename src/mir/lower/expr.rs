@@ -1940,22 +1940,15 @@ fn lower_closure_call(
 /// `m$$Trait` when this type's impl was renamed because an inherent `m`
 /// shadows it, otherwise plain `m`.
 fn trait_method<'n>(cx: &LowerCx<'_>, recv: &crate::tycheck::Ty, name: &'n str) -> &'n str {
-    use crate::tycheck::Ty;
     let Some((base, _)) = name.split_once(crate::tycheck::env::TRAIT_METHOD_SEP) else {
         return name;
     };
     let recv = super::substitute(recv, cx.subst);
-    let same_head = |a: &Ty| match (a.strip_self(), recv.strip_self()) {
-        (Ty::Param(_), _) => true,
-        (Ty::Struct { id: x, .. }, Ty::Struct { id: y, .. })
-        | (Ty::Enum { id: x, .. }, Ty::Enum { id: y, .. }) => x == y,
-        (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
-    };
-    let renamed = cx
-        .decls
-        .methods
-        .get(name)
-        .is_some_and(|b| b.entries().iter().any(|e| same_head(&e.self_ty)));
+    let renamed = cx.decls.methods.get(name).is_some_and(|b| {
+        b.entries()
+            .iter()
+            .any(|e| crate::tycheck::env::types_overlap(&e.self_ty, &recv))
+    });
     if renamed {
         name
     } else {
