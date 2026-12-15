@@ -401,3 +401,23 @@ fn copy_works_for_a_class_from_a_git_dependency() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn log_file_handler_reports_failed_writes() {
+    let dir = workdir();
+    std::fs::write(
+        dir.join("logfail.rv"),
+        "from std.log import Logger, FileHandler\n\nfun main() {\n    let l = Logger.new(\"app\").with_handler(FileHandler(path: \"missing/dir/app.log\"))\n    l.warning(\"kept\")\n    print(\"done\")\n}\n",
+    )
+    .unwrap();
+    let out = raven(&dir, &["run", "logfail.rv"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("cannot write to \"missing/dir/app.log\"")
+            && stderr.contains("WARN app: kept"),
+        "{}",
+        text(&out)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

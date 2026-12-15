@@ -1,0 +1,49 @@
+// A default that builds a shared cell, a variadic call inside a method
+// default, and two classes that share a method name.
+
+fun total(*xs: int) -> int {
+    var s = 0
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+fun counted(cb: fun() -> int = () => {
+    var n = 0
+    let read = () => n
+    n = 1
+    return read()
+}) -> int = cb()
+
+class A {
+    fun f(self, n: int = total(1, 2)) -> int {
+        return n
+    }
+
+    fun scale(self, k: int = 2) -> int {
+        return k
+    }
+}
+
+class B {
+    fun f(self, other: int = 0) -> int {
+        return other
+    }
+
+    fun scale(self, factor: int = 3) -> int {
+        return factor
+    }
+}
+
+fun main() {
+    print(counted())
+    print(A().f())
+    print(B().f())
+    let x = A()
+    print(x.scale(k: 4))
+    if true {
+        let x = B()
+        print(x.scale(factor: 5))
+    }
+}

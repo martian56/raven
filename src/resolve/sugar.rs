@@ -21,7 +21,10 @@ pub fn expand(items: &mut [Decl]) -> Result<(), RavenError> {
 /// single module before merging), calls it cannot resolve are left for the
 /// whole-program pass.
 pub fn expand_calls(items: &mut [Decl], strict: bool) -> Result<(), RavenError> {
-    let scope = Visible::build(items);
+    let mut scope = Visible::build(items);
+    if strict {
+        scope.expand_defaults();
+    }
     let mut error: Option<RavenError> = None;
     for decl in items.iter_mut() {
         let file = decl.span.file.clone();
@@ -121,7 +124,88 @@ struct Visible {
     pending: std::collections::HashSet<String>,
 }
 
+/// Whether `e` calls anything, so copying it into a call may need expanding.
+fn has_call(e: &Expr) -> bool {
+    let mut found = false;
+    let mut copy = e.clone();
+    visit::expr(&mut copy, &mut |x: &mut Expr| {
+        found |= matches!(x.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
+    });
+    found
+}
+
 impl Visible {
+    /// Expand the calls inside cached parameter and field defaults, since a
+    /// default copied into a call is not visited again.
+    fn expand_defaults(&mut self) {
+        let expand = |scope: &Visible, d: &Expr| -> Option<Expr> {
+            if !has_call(d) {
+                return None;
+            }
+            let file = d.span.file.clone();
+            let none = std::collections::HashSet::new();
+            let plain = Receivers::default();
+            let mut copy = d.clone();
+            let mut ok = true;
+            visit::expr(&mut copy, &mut |y: &mut Expr| {
+                ok = ok && rewrite(y, scope, &file, &none, &plain, true).is_ok();
+            });
+            ok.then_some(copy)
+        };
+        let params = |scope: &Visible, ps: &[Param]| -> Vec<(usize, Expr)> {
+            ps.iter()
+                .enumerate()
+                .filter_map(|(i, p)| Some((i, expand(scope, p.default.as_ref()?)?)))
+                .collect()
+        };
+        let mut funcs = Vec::new();
+        for (k, v) in &self.funcs {
+            for (j, (_, ps)) in v.iter().enumerate() {
+                for (i, e) in params(self, ps) {
+                    funcs.push((k.clone(), j, i, e));
+                }
+            }
+        }
+        let mut methods = Vec::new();
+        for (k, v) in &self.methods {
+            for (j, sig) in v.iter().enumerate() {
+                for (i, e) in params(self, &sig.params) {
+                    methods.push((k.clone(), j, i, e));
+                }
+            }
+        }
+        let mut traits = Vec::new();
+        for (k, v) in &self.trait_methods {
+            for (j, (_, ps)) in v.iter().enumerate() {
+                for (i, e) in params(self, ps) {
+                    traits.push((k.clone(), j, i, e));
+                }
+            }
+        }
+        let mut fields = Vec::new();
+        for (k, v) in &self.structs {
+            for (j, (_, fs)) in v.iter().enumerate() {
+                for (i, f) in fs.iter().enumerate() {
+                    if let Some(e) = f.default.as_ref().and_then(|d| expand(self, d)) {
+                        fields.push((k.clone(), j, i, e));
+                    }
+                }
+            }
+        }
+        for (k, j, i, e) in funcs {
+            self.funcs.get_mut(&k).unwrap()[j].1[i].default = Some(e);
+        }
+        for (k, j, i, e) in methods {
+            self.methods.get_mut(&k).unwrap()[j].params[i].default = Some(e);
+        }
+        for (k, j, i, e) in traits {
+            self.trait_methods.get_mut(&k).unwrap()[j].1[i].default = Some(e);
+        }
+        for (k, j, i, e) in fields {
+            self.structs.get_mut(&k).unwrap()[j].1[i].default = Some(e);
+        }
+    }
+
     fn build(items: &[Decl]) -> Self {
         let mut v = Visible {
             structs: HashMap::new(),
@@ -855,7 +939,14 @@ fn rewrite(
                 let shared = scope.methods.get(name.as_str()).is_some_and(|sigs| {
                     sigs.len() > 1 && sigs.iter().any(|s| needs_ordering(&s.params, args))
                 });
-                if shared {
+                let keyword_only = scope.methods.get(name.as_str()).is_some_and(|sigs| {
+                    sigs.iter().any(|s| {
+                        s.params
+                            .iter()
+                            .any(|p| p.kind == crate::ast::ParamKind::KeywordOnly)
+                    })
+                });
+                if shared || keyword_only {
                     let class = types.class_of(receiver, locals, scope);
                     if let Some(params) = class.and_then(|c| scope.class_method(&c, name)) {
                         if needs_ordering(params, args) {

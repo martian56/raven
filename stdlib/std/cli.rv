@@ -406,7 +406,18 @@ class ArgumentParser {
     fun _parse_into(self, argv: list[str], ns: Namespace) -> Result[bool, Error] {
         let seen: set[str] = set()
         var loose: list[str] = []
-        let fixed = len([a for a in self._args if a.positional()])
+        // The command comes once the parent's positionals have their minimum,
+        // as soon as a value names a command, and at the latest when they
+        // can take no more.
+        var least = 0
+        var most = 0
+        for a in self._args {
+            if a.positional() {
+                least += _min_count(a)
+                let n = _max_count(a)
+                most = -1 if n < 0 or most < 0 else most + n
+            }
+        }
         var i = 0
         var only_positional = false
         while i < len(argv) {
@@ -418,8 +429,9 @@ class ArgumentParser {
             }
             if only_positional or not arg.startswith("-") or arg == "-" or _is_number(arg) {
                 if let Some(s) = self._sub {
-                    if len(loose) == fixed {
-                        let p = s._parsers.get(arg)
+                    let p = s._parsers.get(arg)
+                    let full = most >= 0 and len(loose) >= most
+                    if len(loose) >= least and (p.is_some() or full) {
                         if p.is_none() {
                             let opts = ", ".join([repr(k) for k in s._parsers.keys()])
                             return Err(
@@ -578,6 +590,17 @@ fun _min_count(a: Argument) -> int {
     }
     if a.nargs == "?" or a.nargs == "*" {
         return 0
+    }
+    return a.nargs.parse_int() or 1
+}
+
+// How many values a positional can take, or -1 for no limit.
+fun _max_count(a: Argument) -> int {
+    if a.nargs == "" or a.nargs == "?" {
+        return 1
+    }
+    if a.nargs == "*" or a.nargs == "+" {
+        return -1
     }
     return a.nargs.parse_int() or 1
 }

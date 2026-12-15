@@ -78,3 +78,12 @@ options:
   -h, --help            show this help message and exit
   --release
 
+  points = ["a", "b"]
+  cmd = ["run"]
+[usage] usage: pair [-h] points points {run} ...
+pair: error: argument cmd: invalid choice: "c" (choose from "run")
+
+  name = ["anon"]
+  cmd = ["run"]
+  name = ["bob"]
+  cmd = ["run"]

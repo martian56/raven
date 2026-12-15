@@ -52,4 +52,16 @@ fun main() {
     show(g, [])
     show(g, ["--help"])
     show(b, ["--help"])
+
+    // The command follows however many values the parent's positionals take.
+    let pair = cli.ArgumentParser(prog: "pair")
+    pair.add_argument("points", nargs: "2")
+    pair.add_subparsers(dest: "cmd").add_parser("run")
+    show(pair, ["a", "b", "run"])
+    show(pair, ["a", "b", "c"])
+    let opt = cli.ArgumentParser(prog: "opt")
+    opt.add_argument("name", nargs: "?", default: "anon")
+    opt.add_subparsers(dest: "cmd").add_parser("run")
+    show(opt, ["run"])
+    show(opt, ["bob", "run"])
 }

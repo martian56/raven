@@ -89,6 +89,8 @@ A `count` option holds how many times it was given (`-vvv` is 3), read with
 `add_subparsers(dest)` returns a `Subparsers`; each `add_parser(name, help)`
 returns a parser for that command. The chosen command's name is stored under
 `dest`, and the command's own arguments land in the same `Namespace`.
+The parent's positionals come first: once they have their minimum number of
+values, the next value that names a command starts it.
 
 ```rust
 import std.cli
