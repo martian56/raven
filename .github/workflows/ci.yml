@@ -115,6 +115,9 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
     - uses: actions/checkout@v7
       with:
@@ -139,7 +142,39 @@ jobs:
     - name: Install valgrind
       run: sudo apt-get update && sudo apt-get install -y valgrind
     - name: Compile-time gate (instruction counts, base against pull request)
-      run: bash benchmarks/compile-time/ab.sh "$RUNNER_TEMP/base/raven" "$RUNNER_TEMP/new/raven"
+      run: |
+        set -o pipefail
+        bash benchmarks/compile-time/ab.sh "$RUNNER_TEMP/base/raven" "$RUNNER_TEMP/new/raven" 2>&1 | tee "$RUNNER_TEMP/compile-ab.txt"
+    # Wall-clock times on a shared runner are noisy, so this table is a report
+    # and never fails the job.
+    - name: Runtime benchmarks (base against pull request)
+      if: ${{ !cancelled() }}
+      run: bash benchmarks/runtime/ab.sh "$RUNNER_TEMP/base/raven" "$RUNNER_TEMP/new/raven" | tee "$RUNNER_TEMP/runtime-ab.md"
+    - name: Write benchmark comment
+      if: ${{ !cancelled() }}
+      run: |
+        {
+          echo "### Benchmarks"
+          echo
+          echo "Compile time, compiler instructions (valgrind), main against this PR. The gate fails above 1.03x."
+          echo
+          echo '```'
+          grep '^ab:' "$RUNNER_TEMP/compile-ab.txt" || echo "compile-time step did not run"
+          echo '```'
+          echo
+          echo "Runtime, best of 5 wall-clock runs on the same runner. Shared runners are noisy: treat differences under 10% as noise."
+          echo
+          cat "$RUNNER_TEMP/runtime-ab.md" 2>/dev/null || echo "runtime step did not run"
+          echo
+          echo "<sub>Commit ${{ github.event.pull_request.head.sha }}</sub>"
+        } > "$RUNNER_TEMP/bench-comment.md"
+        cat "$RUNNER_TEMP/bench-comment.md" >> "$GITHUB_STEP_SUMMARY"
+    - name: Post benchmark comment
+      if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+      uses: marocchino/sticky-pull-request-comment@v2
+      with:
+        header: benchmarks
+        path: ${{ runner.temp }}/bench-comment.md
 
   vscode:
     needs: changes
