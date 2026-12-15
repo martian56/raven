@@ -1,0 +1,84 @@
+// A type's own method and a trait method with the same name: direct calls
+// run the type's own, calls through the trait run the trait's.
+from std.io import StringBuilder, Writer
+
+trait Named {
+    fun name(self) -> str
+}
+
+trait Greeter: Named {
+    fun greet(self) -> str = "hi " + self.name()
+}
+
+class Counter {
+    n: int
+}
+
+impl Counter {
+    fun write(self, s: str) -> Counter {
+        self.n += 1
+        return self
+    }
+
+    fun name(self) -> int = self.n
+}
+
+impl Writer for Counter {
+    fun write(self, data: str) -> Result[int, Error] {
+        self.write(data)
+        return Ok(len(data))
+    }
+
+    fun flush(self) -> Result[bool, Error] = Ok(true)
+}
+
+impl Named for Counter {
+    fun name(self) -> str = "counter"
+}
+
+impl Greeter for Counter {}
+
+class Box[T] {
+    v: T
+}
+
+impl[T] Box[T] {
+    fun name(self) -> int = 7
+}
+
+impl Named for Box[int] {
+    fun name(self) -> str = "box of ${self.v}"
+}
+
+fun write_all[W: Writer](w: W, parts: list[str]) -> int {
+    var total = 0
+    for p in parts {
+        total += w.write(p).unwrap()
+    }
+    return total
+}
+
+fun through(w: Writer, s: str) -> int = w.write(s).unwrap()
+
+fun label[N: Named](x: N) -> str = x.name()
+
+fun main() {
+    let c = Counter(0)
+    c.write("a").write("b")
+    print(c.n)
+    print(write_all(c, ["xy", "z"]), c.n)
+    print(through(c, "four"), c.n)
+    print(c.name(), label(c), c.greet())
+    let g: Greeter = c
+    print(g.greet(), g.name())
+
+    let b = Box(3)
+    print(b.name(), label(b))
+    let n: Named = b
+    print(n.name())
+
+    let sb = StringBuilder.new()
+    sb.write("a").write_line("b")
+    print(write_all(sb, ["c", "d"]), through(sb, "e"))
+    print(sb.to_string())
+}

@@ -114,7 +114,7 @@ fn check_decl_body(
     types: &mut TypeMap,
 ) -> Vec<RavenError> {
     match &decl.kind {
-        DeclKind::Function(f) => check_function(f, None, &[], resolved, env, types),
+        DeclKind::Function(f) => check_function(f, None, None, &[], resolved, env, types),
         DeclKind::Impl(i) => {
             let mut errors: Vec<RavenError> = Vec::new();
             let impl_sig = env
@@ -147,10 +147,13 @@ fn check_decl_body(
                     Ty::Error
                 }
             };
+            let trait_name = impl_sig.as_ref().and_then(|s| s.trait_name.as_deref());
             for f in &i.items {
+                let default_of = trait_name.filter(|_| crate::span::in_default_copy(&f.span));
                 errors.extend(check_function(
                     f,
                     Some(&self_ty),
+                    default_of,
                     &impl_generics,
                     resolved,
                     env,
@@ -168,7 +171,7 @@ fn check_decl_body(
                 if matches!(m.body, FunctionBody::None) || mentions_self(m) {
                     continue;
                 }
-                errors.extend(check_function(m, None, &[], resolved, env, types));
+                errors.extend(check_function(m, None, None, &[], resolved, env, types));
             }
             errors
         }
@@ -240,6 +243,7 @@ fn const_id_of(decl: &Decl, resolved: &ResolvedFile<'_>) -> crate::resolve::Decl
 fn check_function(
     f: &Function,
     self_ty: Option<&Ty>,
+    default_of: Option<&str>,
     extra_generics: &[GenericParamSig],
     resolved: &ResolvedFile<'_>,
     env: &TypeEnv,
@@ -270,6 +274,7 @@ fn check_function(
     let mut cx =
         Checker::new(resolved, env, types, self_ty.cloned(), ret_ty.clone()).with_scope(full_scope);
     cx.errors = setup_errors;
+    cx.default_of = default_of.map(str::to_string);
     cx.in_main = self_ty.is_none() && f.name == "main" && ret_ty == Ty::Unit;
     // Record the trait bounds of every in-scope generic parameter (the
     // enclosing impl's plus this function's own) so a method call on a
@@ -400,6 +405,10 @@ struct Checker<'a, 'b> {
     lambda_hint: Option<Vec<Ty>>,
     /// Checking `s[i]`, which calls `index` itself and takes no overload.
     in_subscript: bool,
+    /// The trait whose default method this is, copied into an impl. A call
+    /// on `self` there means the trait's method even when the type has an
+    /// inherent one of the same name.
+    default_of: Option<String>,
 }
 
 /// Keys used by the locals map. Mirrors the resolver's `Binding`
@@ -468,6 +477,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             in_main: false,
             lambda_hint: None,
             in_subscript: false,
+            default_of: None,
         }
     }
 
@@ -3487,6 +3497,26 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
             }
         }
+        if let (Some(t), Some(own)) = (&self.default_of, &self.self_ty) {
+            let supers = self
+                .env
+                .traits
+                .values()
+                .find(|s| &s.name == t)
+                .map(|s| s.supers.clone())
+                .unwrap_or_default();
+            let pick = trait_matches
+                .iter()
+                .position(|(_, _, _, n)| n == t || supers.contains(n));
+            if let Some(r) = pick.filter(|_| {
+                !inherent_matches.is_empty() && super::env::tys_equal(own, &recv_stripped)
+            }) {
+                let (idx, sig, subst, _) = trait_matches.swap_remove(r);
+                self.env.demand_impl(idx);
+                self.rename_shadowed(idx, name, span);
+                return self.apply_method_call(&sig, &subst, args, name, span, &explicit);
+            }
+        }
         // Prefer inherent over trait if both exist.
         if !inherent_matches.is_empty() && inherent_matches.len() == 1 {
             let (idx, sig, subst) = inherent_matches.into_iter().next().unwrap();
@@ -3496,6 +3526,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         if inherent_matches.is_empty() && trait_matches.len() == 1 {
             let (idx, sig, subst, _) = trait_matches.into_iter().next().unwrap();
             self.env.demand_impl(idx);
+            self.rename_shadowed(idx, name, span);
             return self.apply_method_call(&sig, &subst, args, name, span, &explicit);
         }
         // The impls of a trait and of its supertraits share the method;
@@ -3517,6 +3548,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             if let Some(r) = root {
                 let (idx, sig, subst, _) = trait_matches.swap_remove(r);
                 self.env.demand_impl(idx);
+                self.rename_shadowed(idx, name, span);
                 return self.apply_method_call(&sig, &subst, args, name, span, &explicit);
             }
         }
@@ -3534,6 +3566,14 @@ impl<'a, 'b> Checker<'a, 'b> {
             },
             span.clone(),
         ))
+    }
+
+    /// A call that resolved to a trait method shadowed by an inherent one
+    /// names the trait method's own symbol.
+    fn rename_shadowed(&mut self, impl_idx: usize, name: &str, span: &Span) {
+        if let Some(alt) = self.env.impl_method_name(impl_idx, name) {
+            self.types.record_method_rename(span, &alt);
+        }
     }
 
     /// If `receiver` is a bare reference to a type name (a struct or enum
@@ -4086,6 +4126,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         // abstract. Without this, the trait parameter leaks out as a fresh
         // `Param` that cannot unify with the concrete element type.
         let mut found: Option<FnSig> = None;
+        let mut via = String::new();
         let mut trait_subst: HashMap<ParamId, Ty> = HashMap::new();
         for (trait_name, bound_args) in &bounds {
             let trait_sig = self
@@ -4106,6 +4147,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
             }
             found = Some(msig);
+            via = trait_name.clone();
             break;
         }
         let Some(sig) = found else {
@@ -4164,6 +4206,10 @@ impl<'a, 'b> Checker<'a, 'b> {
         for (pt, arg) in user_params.iter().zip(args.iter()) {
             let a = self.check_arg(arg, pt)?;
             self.unify(pt, &a, &arg.span)?;
+        }
+        if self.env.trait_method_shadowed(&via, name) {
+            let alt = super::env::trait_method_name(name, &via);
+            self.types.record_method_rename(span, &alt);
         }
         Ok(substitute(
             &substitute_self(&sig.ret, &recv_ty),

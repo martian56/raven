@@ -231,6 +231,15 @@ pub struct TypeEnv {
     /// leaves them out.
     pub skipped_implicit: HashSet<SpanKey>,
     pub overloaded: std::cell::OnceCell<HashSet<String>>,
+    shadowed: std::cell::OnceCell<HashSet<(usize, String)>>,
+}
+
+/// The separator in the name of a trait method that an inherent method of
+/// the same name shadows (`write$$Writer`).
+pub const TRAIT_METHOD_SEP: &str = "$$";
+
+pub fn trait_method_name(method: &str, trait_name: &str) -> String {
+    format!("{method}{TRAIT_METHOD_SEP}{trait_name}")
 }
 
 /// The suffix of an overload method name after `__{name}_`: an argument
@@ -331,6 +340,50 @@ impl TypeEnv {
                 set
             })
             .contains(name)
+    }
+
+    /// Trait impl methods, by impl index and name, that share their name
+    /// with an inherent method of the same type. They get their own symbol
+    /// so the two bodies do not collide.
+    fn shadowed(&self) -> &HashSet<(usize, String)> {
+        self.shadowed.get_or_init(|| {
+            let mut out = HashSet::new();
+            for (i, imp) in self.impls.iter().enumerate() {
+                if imp.trait_name.is_none() {
+                    continue;
+                }
+                let head = shallow_head(imp.self_ty.strip_self());
+                for m in imp.methods.keys() {
+                    let clash = self.impls_with_method(m).iter().any(|&j| {
+                        let other = &self.impls[j];
+                        other.trait_name.is_none()
+                            && shallow_head(other.self_ty.strip_self()) == head
+                    });
+                    if clash {
+                        out.insert((i, m.clone()));
+                    }
+                }
+            }
+            out
+        })
+    }
+
+    /// The name the trait impl at `idx` gives `method` after lowering:
+    /// `method$$Trait` when an inherent method of the same name shadows it.
+    pub fn impl_method_name(&self, idx: usize, method: &str) -> Option<String> {
+        let imp = &self.impls[idx];
+        let t = imp.trait_name.as_ref()?;
+        self.shadowed()
+            .contains(&(idx, method.to_string()))
+            .then(|| trait_method_name(method, t))
+    }
+
+    /// Whether some impl of `trait_name` has a shadowed `method`, so calls
+    /// through the trait must name it `method$$Trait`.
+    pub fn trait_method_shadowed(&self, trait_name: &str, method: &str) -> bool {
+        self.shadowed()
+            .iter()
+            .any(|(i, m)| m == method && self.impls[*i].trait_name.as_deref() == Some(trait_name))
     }
 
     pub fn trait_impl_pairs(&self) -> std::rc::Rc<Vec<(String, Ty)>> {

@@ -1304,6 +1304,44 @@ methods the trait does not declare, and must match each signature. To
 implement a trait for a type declared elsewhere, write
 `impl Trait for Type { ... }`.
 
+A type can keep a method of its own and a trait method with the same name,
+each in its own `impl`. A call on the value itself runs the type's own
+method; a call through the trait (a trait-typed value or a `[T: Trait]`
+bound) runs the trait's, and so does a call on `self` in a default method of
+that trait. A class that is subclassed, or subclasses another, cannot have
+both.
+
+```rust
+trait Writer {
+    fun write(self, data: str) -> Result[int, Error]
+}
+
+class Log {
+    lines: list[str]
+}
+
+impl Log {
+    fun write(self, s: str) -> Log {
+        self.lines.push(s)
+        return self
+    }
+}
+
+impl Writer for Log {
+    fun write(self, data: str) -> Result[int, Error] {
+        self.write(data)
+        return Ok(len(data))
+    }
+}
+
+fun main() {
+    let log = Log([])
+    log.write("a").write("b")
+    let w: Writer = log
+    print(w.write("cd").unwrap(), log.lines) // 2 ["a", "b", "cd"]
+}
+```
+
 A class that replaces a default can still call it with `super()`:
 
 ```rust

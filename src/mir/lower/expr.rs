@@ -215,6 +215,13 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
                 record_reflect_type(cx, &concrete_t);
             }
             let concrete = MirType::from_ty(&concrete_t);
+            let methods_for = |cx: &LowerCx<'_>, t: &crate::tycheck::Ty| -> Vec<String> {
+                methods
+                    .iter()
+                    .map(|m| trait_method(cx, t, m).to_string())
+                    .collect()
+            };
+            let own_methods = methods_for(cx, &concrete_t);
             let dst = cx.builder.fresh_temp("dyn", ty);
             // A base-class value may hold a subclass; the trait object takes
             // the vtable of the class the object really is.
@@ -222,6 +229,7 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             for (sub, sub_header) in subclasses {
                 record_reflect_type(cx, sub);
                 let sub_ty = MirType::from_ty(sub);
+                let sub_methods = methods_for(cx, sub);
                 let is = cx.builder.fresh_temp("is_sub", MirType::Bool);
                 cx.builder.assign(
                     cx.current,
@@ -248,7 +256,7 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
                         value: v.clone(),
                         concrete_ty: sub_ty,
                         trait_name: trait_name.clone(),
-                        methods: methods.clone(),
+                        methods: sub_methods,
                         header: *sub_header,
                     },
                 );
@@ -263,7 +271,7 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
                     value: v,
                     concrete_ty: concrete,
                     trait_name: trait_name.clone(),
-                    methods: methods.clone(),
+                    methods: own_methods,
                     header: *header,
                 },
             );
@@ -1928,6 +1936,32 @@ fn lower_closure_call(
 /// Lower a method call. A concrete receiver dispatches statically to the
 /// per-type method symbol `<RecvType>$<method>`. A `dyn Trait` receiver
 /// dispatches virtually through the receiver's vtable.
+/// The method a call through a trait reaches on `recv`: the trait's own
+/// `m$$Trait` when this type's impl was renamed because an inherent `m`
+/// shadows it, otherwise plain `m`.
+fn trait_method<'n>(cx: &LowerCx<'_>, recv: &crate::tycheck::Ty, name: &'n str) -> &'n str {
+    use crate::tycheck::Ty;
+    let Some((base, _)) = name.split_once(crate::tycheck::env::TRAIT_METHOD_SEP) else {
+        return name;
+    };
+    let recv = super::substitute(recv, cx.subst);
+    let same_head = |a: &Ty| match (a.strip_self(), recv.strip_self()) {
+        (Ty::Struct { id: x, .. }, Ty::Struct { id: y, .. })
+        | (Ty::Enum { id: x, .. }, Ty::Enum { id: y, .. }) => x == y,
+        (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+    };
+    let renamed = cx
+        .decls
+        .methods
+        .get(name)
+        .is_some_and(|b| b.entries().iter().any(|e| same_head(&e.self_ty)));
+    if renamed {
+        name
+    } else {
+        base
+    }
+}
+
 fn lower_method_call(
     cx: &mut LowerCx<'_>,
     receiver: &HirExpr,
@@ -1936,6 +1970,7 @@ fn lower_method_call(
     ty: MirType,
     result_ty: &crate::tycheck::Ty,
 ) -> MirOperand {
+    let name = trait_method(cx, &receiver.ty, name);
     let recv_ty = mir_ty(&receiver.ty, cx.subst);
 
     // `a is b`: a heap object's identity is its address.

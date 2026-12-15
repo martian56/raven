@@ -19,6 +19,21 @@ thread_local! {
     // Per compilation: the driver resets it, so compiling the same program
     // twice in one process gives the same generated names.
     static NEXT_COPY: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
+    static DEFAULT_COPIES: std::cell::RefCell<std::collections::HashSet<usize>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// A copy id for a trait default method copied into an impl.
+pub fn next_default_copy_id() -> usize {
+    let id = next_copy_id();
+    DEFAULT_COPIES.with(|s| s.borrow_mut().insert(id));
+    id
+}
+
+/// Whether `span` is inside a trait default method copied into an impl.
+pub fn in_default_copy(span: &Span) -> bool {
+    let id = span.copy_id();
+    id != 0 && DEFAULT_COPIES.with(|s| s.borrow().contains(&id))
 }
 const COPY_SHIFT: u32 = 40;
 
@@ -49,6 +64,7 @@ pub fn next_copy_id() -> usize {
 /// spans carry ids from the previous one.
 pub fn reset_copy_ids() {
     NEXT_COPY.with(|c| c.set(1));
+    DEFAULT_COPIES.with(|s| s.borrow_mut().clear());
 }
 
 impl Span {
