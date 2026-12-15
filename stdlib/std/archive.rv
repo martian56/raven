@@ -150,16 +150,18 @@ class ZipReader {
             if (flags & 1) == 1 {
                 return Err(_arc_error("encrypted entry " + name + " is not supported"))
             }
-            entries.push(ZipEntry(
-                name: name,
-                size: _u32(data, at + 24),
-                compressed_size: _u32(data, at + 20),
-                is_dir: name.ends_with("/"),
-                crc: _u32(data, at + 16),
-                method: _u16(data, at + 10),
-                modified: _dos_time(_u16(data, at + 14), _u16(data, at + 12)),
-                _offset: _u32(data, at + 42),
-            ))
+            entries.push(
+                ZipEntry(
+                    name: name,
+                    size: _u32(data, at + 24),
+                    compressed_size: _u32(data, at + 20),
+                    is_dir: name.ends_with("/"),
+                    crc: _u32(data, at + 16),
+                    method: _u16(data, at + 10),
+                    modified: _dos_time(_u16(data, at + 14), _u16(data, at + 12)),
+                    _offset: _u32(data, at + 42),
+                ),
+            )
             at += 46 + name_len + extra_len + comment_len
         }
         return Ok(ZipReader(_data: data, _entries: entries))
@@ -192,8 +194,12 @@ class ZipReader {
     // The contents of member `name`, checked against its CRC.
     fun read(self, name: str) -> Result[str, Error] {
         match self._entry(name) {
-            case Some(e) { return self._read_entry(e) }
-            case None { return Err(_arc_error("no member named " + name)) }
+            case Some(e) {
+                return self._read_entry(e)
+            }
+            case None {
+                return Err(_arc_error("no member named " + name))
+            }
         }
     }
 
@@ -234,9 +240,9 @@ class ZipReader {
         for e in self._entries {
             if e.is_dir {
                 _extract_one(dest, e.name, true, "")?
-            } else {
-                _extract_one(dest, e.name, false, self._read_entry(e)?)?
+                continue
             }
+            _extract_one(dest, e.name, false, self._read_entry(e)?)?
         }
         return Ok(len(self._entries))
     }
@@ -279,7 +285,16 @@ class ZipWriter {
                 method = 8
             }
         }
-        self._add(_ZipItem(name: clean, data: data, stored: stored, method: method, crc: crc32(data), offset: 0))
+        self._add(
+            _ZipItem(
+                name: clean,
+                data: data,
+                stored: stored,
+                method: method,
+                crc: crc32(data),
+                offset: 0,
+            ),
+        )
         return Ok(true)
     }
 
@@ -459,15 +474,17 @@ class TarReader {
             } else if flag == 49 {
                 kind = "link"
             }
-            entries.push(TarEntry(
-                name: name,
-                size: size,
-                kind: kind,
-                mode: _octal(data, at + 100, 8),
-                mtime: _octal(data, at + 136, 12),
-                link: _cstr(data, at + 157, 100),
-                _offset: body_at,
-            ))
+            entries.push(
+                TarEntry(
+                    name: name,
+                    size: size,
+                    kind: kind,
+                    mode: _octal(data, at + 100, 8),
+                    mtime: _octal(data, at + 136, 12),
+                    link: _cstr(data, at + 157, 100),
+                    _offset: body_at,
+                ),
+            )
             at = next
         }
         return Ok(TarReader(_data: data, _entries: entries))
@@ -610,9 +627,9 @@ fun make_archive(base_name: str, format: str, root_dir: str) -> Result[str, Erro
             let rel = p.slice(cut, len(p)).replace("\\", "/")
             if is_dir(p) {
                 w.add_dir(rel)?
-            } else {
-                w.add_file(rel, read(p)?)?
+                continue
             }
+            w.add_file(rel, read(p)?)?
         }
         let out = base_name + ".zip"
         w.save(out)?
@@ -629,9 +646,9 @@ fun make_archive(base_name: str, format: str, root_dir: str) -> Result[str, Erro
         let rel = p.slice(cut, len(p)).replace("\\", "/")
         if is_dir(p) {
             t.add_dir(rel)?
-        } else {
-            t.add_file(rel, read(p)?)?
+            continue
         }
+        t.add_file(rel, read(p)?)?
     }
     let out = base_name + (".tar.gz" if format == "gztar" else ".tar")
     t.save(out)?

@@ -35,7 +35,12 @@ fun bisect_right[T: Ord](xs: list[T], x: T, lo: int = 0, hi: int = -1) -> int {
 }
 
 // The same as `bisect_right`.
-fun bisect[T: Ord](xs: list[T], x: T, lo: int = 0, hi: int = -1) -> int = bisect_right(xs, x, lo, hi)
+fun bisect[T: Ord](xs: list[T], x: T, lo: int = 0, hi: int = -1) -> int = bisect_right(
+    xs,
+    x,
+    lo,
+    hi,
+)
 
 // Insert `x` into sorted `xs`, before any equal items.
 fun insort_left[T: Ord](xs: list[T], x: T) {

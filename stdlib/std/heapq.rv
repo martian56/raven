@@ -120,10 +120,12 @@ fun nlargest_by[T, K: Ord](n: int, xs: list[T], key: fun(T) -> K) -> list[T] {
     for i in range(len(xs)) {
         keyed.push((key(xs[i]), i))
     }
-    let order = keyed.sorted_by((a, b) => {
-        let c = b.0.compare(a.0)
-        return c if c != 0 else a.1 - b.1
-    })
+    let order = keyed.sorted_by(
+        (a, b) => {
+            let c = b.0.compare(a.0)
+            return c if c != 0 else a.1 - b.1
+        },
+    )
     let out: list[T] = []
     for p in order[0..max(0, min(n, len(order)))] {
         out.push(xs[p.1])

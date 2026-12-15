@@ -226,7 +226,9 @@ fun _step_matches(e: Element, s: _Step) -> bool {
                     return false
                 }
             }
-            case None { return false }
+            case None {
+                return false
+            }
         }
     }
     return true
@@ -292,7 +294,10 @@ fun _skip_ws(p: _Parser) {
     }
 }
 
-fun _starts(p: _Parser, s: str) -> bool = p.src.byte_slice(p.pos, min(p.pos + __str_len(s), __str_len(p.src))) == s
+fun _starts(p: _Parser, s: str) -> bool = p.src.byte_slice(
+    p.pos,
+    min(p.pos + __str_len(s), __str_len(p.src)),
+) == s
 
 // Skip past the next `end`, or fail when it never comes.
 fun _skip_past(p: _Parser, end: str, what: str) -> Result[bool, Error] {

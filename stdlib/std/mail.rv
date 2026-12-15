@@ -265,11 +265,10 @@ fun _body_part(m: Message, seed: int) -> str {
     let parts: list[str] = [main]
     for a in m._attachments {
         let name = a.filename.replace("\"", "")
-        parts.push(
-            "Content-Type: " + a.content_type + "; name=\"" + name + "\"\r\n"
-                + "Content-Disposition: attachment; filename=\"" + name + "\"\r\n"
-                + "Content-Transfer-Encoding: base64\r\n\r\n" + _b64_lines(a.data),
-        )
+        var part = "Content-Type: " + a.content_type + "; name=\"" + name + "\"\r\n"
+        part += "Content-Disposition: attachment; filename=\"" + name + "\"\r\n"
+        part += "Content-Transfer-Encoding: base64\r\n\r\n" + _b64_lines(a.data)
+        parts.push(part)
     }
     return _multipart("mixed", parts, "=_raven_mix_${seed}")
 }
@@ -296,7 +295,11 @@ class SmtpClient {
     }
 
     // Connect over TLS from the first byte (SMTPS, usually port 465).
-    fun connect_tls(addr: str, server_name: str, helo: str = "localhost") -> Result[SmtpClient, Error] {
+    fun connect_tls(
+        addr: str,
+        server_name: str,
+        helo: str = "localhost",
+    ) -> Result[SmtpClient, Error] {
         let s = tls_connect(addr, server_name)?
         let c = SmtpClient(_r: s, _w: s)
         c._expect(220)?
@@ -305,7 +308,11 @@ class SmtpClient {
     }
 
     // Connect plain, then switch to TLS with STARTTLS (usually port 587).
-    fun connect_starttls(addr: str, server_name: str, helo: str = "localhost") -> Result[SmtpClient, Error] {
+    fun connect_starttls(
+        addr: str,
+        server_name: str,
+        helo: str = "localhost",
+    ) -> Result[SmtpClient, Error] {
         let s = tcp_connect(addr)?
         let c = SmtpClient(_r: s, _w: s)
         c._expect(220)?

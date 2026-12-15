@@ -127,5 +127,8 @@ fun add_type(mime: str, ext: str) {
 // Whether the type is text that should carry a charset.
 fun is_text(mime: str) -> bool {
     let t = mime.split(";")[0].strip().to_lower()
-    return t.starts_with("text/") or t == "application/json" or t == "application/xml" or t == "application/javascript" or t.ends_with("+xml") or t.ends_with("+json")
+    if t.starts_with("text/") or t.ends_with("+xml") or t.ends_with("+json") {
+        return true
+    }
+    return t == "application/json" or t == "application/xml" or t == "application/javascript"
 }
