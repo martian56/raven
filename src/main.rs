@@ -385,10 +385,10 @@ fn run_program(args: &[OsString]) -> ExitCode {
         return usage_error("run", "run needs a file");
     };
     if file == "--help" || file == "-h" {
-        println!("Usage: raven run <file.rv> [args...]");
+        println!("Usage: raven run <file.rv> [--] [args...]");
         println!();
         println!("Compiles the file and runs it, passing the remaining arguments to the");
-        println!("program and exiting with its exit code.");
+        println!("program (a leading `--` is dropped) and exiting with its exit code.");
         return ExitCode::SUCCESS;
     }
     if is_flag(file) {
@@ -408,7 +408,9 @@ fn run_program(args: &[OsString]) -> ExitCode {
     if let Err(e) = driver::build_binary(input, &exe, None) {
         return report(e);
     }
-    let status = std::process::Command::new(&exe).args(&args[1..]).status();
+    let status = std::process::Command::new(&exe)
+        .args(program_args(&args[1..]))
+        .status();
     let _ = std::fs::remove_file(&exe);
     match status {
         Ok(s) => {
@@ -424,9 +426,29 @@ fn run_program(args: &[OsString]) -> ExitCode {
     }
 }
 
+/// The arguments `raven run` passes to the program: everything after the
+/// file, minus a leading `--` separator.
+fn program_args(rest: &[OsString]) -> &[OsString] {
+    match rest.split_first() {
+        Some((first, tail)) if first == "--" => tail,
+        _ => rest,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_drops_the_leading_separator() {
+        let args: Vec<OsString> = ["--", "-n", "3", "--", "x"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        assert_eq!(program_args(&args), &args[1..]);
+        assert_eq!(program_args(&args[1..]), &args[1..]);
+        assert!(program_args(&[]).is_empty());
+    }
 
     #[test]
     fn same_file_detects_the_input_as_output() {
