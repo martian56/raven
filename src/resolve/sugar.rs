@@ -964,21 +964,38 @@ fn per_class_args(
     let named = args
         .iter()
         .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
-    let mut owners: Vec<&str> = Vec::new();
+    let traits = scope
+        .trait_methods
+        .get(name)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let needed = sigs.iter().any(|s| needs_ordering(&s.params, args))
+        || traits.iter().any(|(_, p)| needs_ordering(p, args));
+    if !named && !needed {
+        return Ok(None);
+    }
+    // One layout per class, its own method winning over a trait's.
+    let mut layouts: Vec<(&str, &Vec<Param>, bool)> = Vec::new();
+    let mut slot: HashMap<&str, usize> = HashMap::new();
     for s in sigs {
-        if let Some(o) = s.owner.as_deref() {
-            if !owners.contains(&o) {
-                owners.push(o);
+        let Some(o) = s.owner.as_deref() else {
+            continue;
+        };
+        match slot.get(o) {
+            Some(&i) if s.inherent && !layouts[i].2 => layouts[i] = (o, &s.params, true),
+            Some(_) => {}
+            None => {
+                slot.insert(o, layouts.len());
+                layouts.push((o, &s.params, s.inherent));
             }
         }
     }
+    let layouts = layouts
+        .into_iter()
+        .map(|(o, p, _)| (o, p))
+        .chain(traits.iter().map(|(t, p)| (t.as_str(), p)));
     let mut choices: Vec<ClassArgs> = Vec::new();
     let mut first_err: Option<RavenError> = None;
-    let traits = scope.trait_methods.get(name).into_iter().flatten();
-    let layouts = owners
-        .into_iter()
-        .filter_map(|o| Some((o, scope.class_method(o, name)?)))
-        .chain(traits.map(|(t, p)| (t.as_str(), p)));
     for (owner, params) in layouts {
         if !needs_ordering(params, args) {
             continue;
