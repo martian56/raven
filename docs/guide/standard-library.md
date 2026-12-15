@@ -174,8 +174,9 @@ methods as free functions for older code; call the methods.
 | Module | What it is for |
 |--------|----------------|
 | [std.net](stdlib/net.md) | TCP sockets |
-| [std.http](stdlib/http.md) | an HTTP client and server |
+| [std.http](stdlib/http.md) | an HTTP client and server, with streaming responses and WebSockets |
 | [std.tls](stdlib/tls.md) | verified TLS streams and STARTTLS upgrades |
+| [std.websocket](stdlib/websocket.md) | WebSocket clients and the connection type `std.http` serves |
 | [std.json](stdlib/json.md) | JSON parse and stringify |
 
 ### Concurrency, errors, FFI, testing

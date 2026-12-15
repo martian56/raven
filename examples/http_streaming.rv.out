@@ -1,0 +1,10 @@
+true
+7|part 0/|7|part 1/|7|part 2/|0
+false true
+part 0|part 1|part 2|
+true false
+true true
+true
+200 true
+data: hello||event: update|data: line one|data: line two||
+200 1572864 Some("1572864") true

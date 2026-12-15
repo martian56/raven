@@ -54,7 +54,44 @@ class HttpResponse {
 | `body` | The full response body as a `str`. |
 
 Read the fields directly off the value once you have unwrapped the `Ok`
-case.
+case, or use its methods:
+
+| Method | Returns |
+|--------|---------|
+| `r.is_success()` | whether the status is 2xx (`is_redirect`, `is_client_error`, and `is_server_error` cover 3xx, 4xx, and 5xx) |
+| `r.header(name)` | a header as an `Option[str]`, case-insensitive; repeats are joined with `, ` |
+| `r.header_all(name)` | every value of a header, as a `list[str]` |
+| `r.header_map()` | all headers as a `dict[str, list[str]]` keyed by lowercase name |
+| `r.text()` | the body |
+| `r.json()` | the body decoded into a `FromJson` type, as a `Result` |
+| `r.json_value()` | the body parsed to a `JsonValue` |
+| `r.error_for_status()` | `Ok(r)` below 400, otherwise an `Err` of kind `"http_status"` (like `raise_for_status`) |
+
+```rust
+from std.http import get
+from std.json import FromJson
+
+@derive(FromJson)
+class User {
+    name: str
+}
+
+fun main() {
+    match get("https://api.example.com/users") {
+        case Ok(r) {
+            print(r.status_code, r.header("content-type"))
+            match r.error_for_status() {
+                case Ok(_) {
+                    let users: list[User] = r.json().unwrap_or([])
+                    print(users.len())
+                }
+                case Err(e) { print(e.message) }
+            }
+        }
+        case Err(e) { print("request failed: ${e.message}") }
+    }
+}
+```
 
 ## A 404 is not an error
 
@@ -177,6 +214,46 @@ fun main() {
 pass `""` for both body and headers, while `post` and `put` pass your body
 and `""` for headers.
 
+### `request_with(method, url, body, headers: dict[str, str], timeout_ms = 0)`
+
+Like `request`, with the headers as a dict. A header name that is not a valid
+token, or a value holding a line break, is an `Err` instead of being sent, so
+a value taken from user input cannot inject headers. `get_with(url, params,
+headers)` adds `params` as a percent-encoded query string, and
+`with_query(url, params)` builds that URL on its own.
+
+```rust
+from std.http import request_with, get_with
+
+fun main() {
+    let r = request_with("GET", "https://example.com/api", "", {"Accept": "application/json"})
+    print(r.is_ok())
+    let s = get_with("https://example.com/search", {"q": "raven lang"}, {"X-Token": "abc"})
+    print(s.is_ok())
+}
+```
+
+### `request_ctx(ctx, method, url, body, headers) -> Result[HttpResponse, Error]`
+
+Like `request`, but bounded by a [`Context`](sync.md): the context's deadline
+caps the request, and a cancel returns an `Err` of kind `"cancelled"` at once
+(the abandoned request finishes in the background). A handler passes
+`req.ctx()` so its outgoing calls stop when its client leaves.
+`Client.send_ctx` and `Client.get_ctx` do the same for a client.
+
+```rust
+from std.http import request_ctx
+from std.sync import background
+
+fun main() {
+    let ctx = background().with_timeout(2000)
+    match request_ctx(ctx, "GET", "https://example.com/slow", "", "") {
+        case Ok(r) { print(r.status_code) }
+        case Err(e) { print(e.kind) } // "deadline" after two seconds
+    }
+}
+```
+
 ### `request_with_timeout(method, url, body, headers, timeout_ms) -> Result[HttpResponse, Error]`
 
 Like `request`, with an overall deadline for connecting, sending, and reading
@@ -213,8 +290,10 @@ a `requests.Session`. Paths are joined to the base URL. `with_header`,
 default and leave the original unchanged, so `api.with_bearer(t).get(path)`
 adds the token for that call only; `get`, `delete`,
 `post`, `put`, and `patch` send a request (the last three send their body as
-JSON), and `send(method, path, body, extra_headers)` covers the rest. A gzip
-response is decoded for you.
+JSON), `get_with(path, params, headers)` adds a query string and headers, and
+`send(method, path, body, extra_headers)` covers the rest. Extra headers
+replace defaults of the same name in any casing, and an invalid header is an
+`Err`. A gzip response is decoded for you.
 
 ```rust
 from std.http import Client
@@ -667,6 +746,35 @@ class Request {
 }
 ```
 
+`req.ctx()` returns a [`Context`](sync.md) for the request. It is cancelled
+when the client disconnects, when the shutdown timeout closes the connection,
+or once the response has been sent, and with
+`app.with_handler_timeout(seconds)` it also gets a deadline that many seconds
+after the handler starts. Pass it to `request_ctx`, `recv_ctx`, `ctx.sleep`,
+or a `Select` so work for a client that left stops early. A client that
+half-closes its side of the connection after sending the request counts as
+gone. The context is made on first use, so a handler that never calls `ctx()`
+pays nothing for it.
+
+```rust
+from std.http import Server, Request, Response
+from std.sync import Select
+
+fun report(req: Request) -> Response {
+    let ctx = req.ctx()
+    if not ctx.sleep(3000) {
+        return Response.text("client left") // nobody reads this
+    }
+    return Response.text("done")
+}
+
+fun main() {
+    let app = Server.new().with_handler_timeout(10)
+    app.get("/report", report)
+    let _ = app.listen(8080)
+}
+```
+
 `req.ip` is the socket's peer address. Behind a proxy you control, call
 `app.with_trust_proxy()` to take it from the first `X-Forwarded-For` entry
 instead.
@@ -735,6 +843,10 @@ class Response {
 | `Response.redirect_with(code, location)` | `code` (301, 303, 307, 308) | sets `Location` |
 | `Response.status(code)` | `code` | none; finish with `json_body` or `text_body` |
 | `Response.with_body(status, body)` | any | none |
+| `Response.stream(content_type, f)` | 200 | `content_type`; `f` writes the body (see Streaming) |
+| `Response.stream_sized(content_type, length, f)` | 200 | as `stream`, with a known `Content-Length` |
+| `Response.sse(f)` | 200 | `text/event-stream` |
+| `Response.websocket(req, f)` | 101 / 426 / 400 | upgrades to a WebSocket (see WebSockets) |
 
 The builders return the response, so they chain:
 
@@ -808,8 +920,9 @@ from its extension, in any case: text types (`html`, `css`, `js`, `mjs`,
 `json`, `map`, `svg`, `txt`, `csv`, `md`, `xml`), images (`png`, `jpg`, `gif`,
 `webp`, `avif`, `ico`), fonts (`woff`, `woff2`, `ttf`, `otf`), `wasm`, `pdf`,
 `zip`, `gz`, audio and video (`mp3`, `wav`, `mp4`, `webm`); otherwise
-`application/octet-stream`. A missing file is a 404. The file is read into
-memory whole.
+`application/octet-stream`. A missing file is a 404. A file up to 1 MiB is
+read into memory whole; a larger one is streamed in 64 KiB pieces with its
+`Content-Length`.
 
 `Server.static(prefix, dir)` mounts a directory: it serves
 `GET <prefix>/<path>` (and HEAD) from `<dir>/<path>`, subdirectories included.
@@ -935,6 +1048,89 @@ fun main() {
 }
 ```
 
+## Streaming responses from a handler
+
+`Response.stream(content_type, f)` sends the status and headers, then runs `f`
+with a `BodyWriter` on the connection's goroutine. Each `w.write(data)` goes
+to the client at once as a chunk of a `Transfer-Encoding: chunked` body, and
+returns `false` once the client is gone, so a loop knows to stop. The response
+ends when `f` returns. `Response.stream_sized(content_type, length, f)` sends
+a `Content-Length` instead; writing past `length` returns `false`, and a body
+shorter than declared closes the connection. An HTTP/1.0 client gets the body
+without chunking, ended by closing the connection, and a HEAD request gets the
+headers without running `f`.
+
+`Response.sse(f)` is a stream of
+[server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html):
+`w.write_event(data)` sends one event (a multi-line `data` becomes several
+`data:` lines) and `w.write_named_event(name, data)` adds an `event:` line.
+
+```rust
+from std.http import Server, Request, Response, BodyWriter
+from std.sync import sleep_millis
+
+fun ticks(w: BodyWriter) {
+    for i in range(10) {
+        if not w.write_event("tick ${i}") {
+            return // the client went away
+        }
+        sleep_millis(1000)
+    }
+}
+
+fun main() {
+    let app = Server.new()
+    app.get("/events", (req: Request) -> Response => Response.sse(ticks))
+    app.get("/export.csv", (req: Request) -> Response => Response.stream("text/csv", (w: BodyWriter) => {
+        let _ = w.write("id,name\n")
+        for i in range(3) {
+            let _ = w.write("${i},row ${i}\n")
+        }
+    }))
+    let _ = app.listen(8080)
+}
+```
+
+The write timeout applies to each write. Gzip (`with_gzip`) leaves streamed
+bodies alone.
+
+## WebSockets
+
+`app.websocket(pattern, handler)` accepts WebSocket connections on a GET route
+and runs `handler` with a [`WebSocket`](websocket.md) on the connection's
+goroutine; the connection closes when the handler returns.
+`app.websocket_with(pattern, handler)` also passes the upgrade `Request`, for
+its path captures, query, and headers. Inside an ordinary handler,
+`Response.websocket(req, f)` does the upgrade after your own checks, such as
+authentication. A request that is not a valid upgrade gets 426 Upgrade
+Required.
+
+```rust
+from std.http import Server
+from std.websocket import WebSocket, Message
+
+fun echo(ws: WebSocket) {
+    while true {
+        match ws.recv() {
+            case Ok(Text(t)) { let _ = ws.send_text("echo: ${t}") }
+            case Ok(Binary(b)) { let _ = ws.send_binary(b) }
+            case _ { return }
+        }
+    }
+}
+
+fun main() {
+    let app = Server.new()
+    app.websocket("/ws", echo)
+    let _ = app.listen(8080)
+}
+```
+
+The read and write timeouts do not apply to an upgraded connection; use
+`ws.set_read_timeout_ms` for an idle limit. A graceful shutdown waits for open
+WebSockets unless `with_shutdown_timeout` is set, which closes them at the
+deadline.
+
 ## Limits and compression
 
 `with_max_body(bytes)` answers a larger request body with 413 Payload Too
@@ -945,6 +1141,7 @@ JavaScript, XML, and SVG responses of 1 KiB or more when the client sends
 ## See also
 
 - [std.net](net.md) for the TCP sockets this client is built on.
+- [std.websocket](websocket.md) for the WebSocket type and the client side.
 - [std.json](json.md) for parsing and building request and response bodies.
 - [std.error](error.md) for the `Error` type returned on transport failure
   (the errors here are tagged with kind `"http"`).

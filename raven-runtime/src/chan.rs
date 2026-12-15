@@ -134,7 +134,7 @@ fn core<'a>(r: *const Resource) -> &'a ChanCore {
     unsafe { &*(resource::value(r) as *const ChanCore) }
 }
 
-fn core_arc(r: *const Resource) -> Arc<ChanCore> {
+pub(crate) fn core_arc(r: *const Resource) -> Arc<ChanCore> {
     let p = resource::value(r) as *const ChanCore;
     // SAFETY: as in `core`; this adds a reference for the new Arc.
     unsafe {
@@ -201,6 +201,9 @@ extern "C" fn check_unjoined_at_exit() {
         unsafe { _exit(101) };
     }
 }
+
+/// The close reason `std.sync` reads as "cancelled".
+pub(crate) const REASON_CANCELLED: i64 = 1;
 
 // ----- waking -----
 

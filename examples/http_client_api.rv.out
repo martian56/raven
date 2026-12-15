@@ -1,0 +1,16 @@
+200 true false
+Some("application/json") Some("t1") None
+ada 36
+true
+true http_status
+a b&c|abc
+http://x/p?z=1&k=v%2Fw
+rejected: header X-Evil contains a line break
+rejected: invalid header name: Bad Name
+1|from-client
+2|override
+["x"] true
+request_ctx: deadline
+handler: cancelled
+deadline: deadline
+pre-cancelled: cancelled

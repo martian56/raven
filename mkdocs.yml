@@ -147,6 +147,7 @@ nav:
       - std.net: guide/stdlib/net.md
       - std.http: guide/stdlib/http.md
       - std.tls: guide/stdlib/tls.md
+      - std.websocket: guide/stdlib/websocket.md
       - std.json: guide/stdlib/json.md
     - Concurrency, errors, FFI, testing:
       - std.sync: guide/stdlib/sync.md

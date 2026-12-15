@@ -1,0 +1,125 @@
+// HttpResponse helpers, dict headers, query strings, and request contexts
+// against an in-process server on a loopback port.
+from std.http import Server, Request, Response, HttpResponse, Client
+from std.http import request_with, get_with, with_query, request_ctx
+from std.json import ToJson, FromJson
+from std.sync import background, channel, Channel, Select
+from std.net import connect
+
+@derive(ToJson, FromJson)
+class User {
+    name: str
+    age: int
+}
+
+fun main() {
+    let app = Server.new().with_logging(false).with_handler_timeout(1)
+    app.get(
+        "/user",
+        (req: Request) -> Response => Response.json(User(name: "ada", age: 36)).header(
+            "X-Trace",
+            "t1",
+        ),
+    )
+    app.get(
+        "/echo",
+        (req: Request) -> Response => Response.text(
+            "${req.query_value("q")}|${req.header("x-token")}",
+        ),
+    )
+    app.get("/missing", (req: Request) -> Response => Response.not_found())
+    app.get(
+        "/cookies",
+        (req: Request) -> Response => Response.text("c").append_header("Set-Cookie", "a=1").header(
+            "X-Many",
+            "x",
+        ),
+    )
+    let watched: Channel[str] = channel()
+    app.get("/slow", (req: Request) -> Response => slow(req, watched))
+    app.get("/deadline", (req: Request) -> Response => Response.text(wait_out(req)))
+    let done: Channel[int] = channel()
+    spawn {
+        let _ = app.listen(0)
+        done.send(1)
+    }
+    let base = app.wait_listening().unwrap().url()
+
+    let r = request_with("GET", base + "/user", "", {"Accept": "application/json"}).unwrap()
+    print(r.status_code, r.is_success(), r.is_client_error())
+    print(r.header("content-type"), r.header("X-TRACE"), r.header("nope"))
+    let u: User = r.json().unwrap()
+    print(u.name, u.age)
+    print(r.error_for_status().is_ok())
+
+    let m = request_with("GET", base + "/missing", "", {}).unwrap()
+    print(m.is_client_error(), m.error_for_status().unwrap_err().kind)
+
+    let e = get_with(base + "/echo", {"q": "a b&c"}, {"X-Token": "abc"}).unwrap()
+    print(e.text())
+    print(with_query("http://x/p?z=1", {"k": "v/w"}))
+
+    match request_with("GET", base + "/echo", "", {"X-Evil": "a\r\nInjected: 1"}) {
+        case Ok(_) { print("injection was sent") }
+        case Err(err) { print("rejected:", err.message) }
+    }
+    match request_with("GET", base + "/echo", "", {"Bad Name": "v"}) {
+        case Ok(_) { print("bad name was sent") }
+        case Err(err) { print("rejected:", err.message) }
+    }
+
+    let c = Client.new(base).with_header("X-Token", "from-client")
+    print(c.get_with("/echo", {"q": "1"}, {}).unwrap().body)
+    print(c.get_with("/echo", {"q": "2"}, {"x-token": "override"}).unwrap().body)
+
+    let hm = request_with("GET", base + "/cookies", "", {}).unwrap().header_map()
+    print(hm.get_or("x-many", []), hm.has("content-length"))
+
+    // A context deadline shorter than the handler gives up on the request.
+    let short = background().with_timeout(100)
+    match request_ctx(short, "GET", base + "/slow", "", "") {
+        case Ok(_) { print("slow request finished early") }
+        case Err(err) { print("request_ctx:", err.kind) }
+    }
+    // A client that leaves mid-request cancels the handler's context.
+    let raw = connect("127.0.0.1:${app.wait_listening().unwrap().port}").unwrap()
+    let _ = raw.write("GET /slow HTTP/1.1\r\nHost: t\r\n\r\n")
+    raw.close()
+    print("handler:", watched.recv())
+
+    // With a handler timeout, the context runs out while the client waits.
+    print("deadline:", request_with("GET", base + "/deadline", "", {}, 5000).unwrap().body)
+
+    let cancelled = background().with_cancel()
+    cancelled.cancel()
+    print("pre-cancelled:", request_ctx(cancelled, "GET", base + "/user", "", "").unwrap_err().kind)
+
+    app.shutdown()
+    let _ = done.recv()
+}
+
+fun slow(req: Request, watched: Channel[str]) -> Response {
+    let ctx = req.ctx()
+    let sel = Select.new()
+    let timer = sel.after(5000)
+    sel.done(ctx)
+    if sel.wait() == timer {
+        spawn {
+            watched.send("timed out")
+        }
+    } else {
+        let kind = ctx.err().unwrap().kind
+        spawn {
+            watched.send(kind)
+        }
+    }
+    return Response.text("late")
+}
+
+fun wait_out(req: Request) -> str {
+    let ctx = req.ctx()
+    if ctx.sleep(5000) {
+        return "slept"
+    }
+    return ctx.err().unwrap().kind
+}

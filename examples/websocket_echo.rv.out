@@ -1,0 +1,10 @@
+echo: hello
+binary 4
+200006
+echo: after ping
+closed 1000
+hi ada (test)
+server closed 1000 bye
+426
+websocket
+handshake refused: HTTP/1.1 404 Not Found
