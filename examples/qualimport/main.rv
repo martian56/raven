@@ -1,7 +1,7 @@
 from std.io import println
-from "./lib" import banner, root, shout, twice, hyp
+from "./lib" import banner, root, shout, twice, hyp, Num
 
 fun main() {
     println(banner("hi"))
-    print(root(16.0), shout("hi"), twice(), hyp(4.0))
+    print(root(16.0), shout("hi"), twice(), hyp(4.0), Num(1).root_of(25.0))
 }

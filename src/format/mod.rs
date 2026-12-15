@@ -24,9 +24,11 @@ mod comments;
 
 use comments::Comment;
 
-/// Stands in for a newline inside a block string while printing, so
-/// re-indenting a multi-line render does not shift the string's lines.
-const BLOCK_STR_NEWLINE: char = '\u{FDD0}';
+/// Candidates for the character that stands in for a newline inside a block
+/// string while printing, so re-indenting a multi-line render does not shift
+/// the string's lines. The first one the output does not otherwise contain
+/// is used.
+const BLOCK_STR_NEWLINES: std::ops::RangeInclusive<char> = '\u{FDD0}'..='\u{FDEF}';
 
 /// The indent width used when no manifest `[fmt].indent_width` applies.
 const DEFAULT_INDENT_WIDTH: u32 = 4;
@@ -89,6 +91,8 @@ pub fn format_source_with_opts(
     indent_width: u32,
     wrap_width: u32,
 ) -> Result<String, FormatError> {
+    // The lexer drops a leading byte order mark, so spans count from after it.
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let tokens = Lexer::new(src, "<fmt>")
         .tokenize()
         .map_err(|e| FormatError::Parse(Box::new(e)))?;
@@ -100,9 +104,27 @@ pub fn format_source_with_opts(
     let file = parse(&tokens).map_err(|e| FormatError::Parse(Box::new(e)))?;
     let comments = comments::scan(src);
     let indent_unit = " ".repeat(indent_width as usize);
-    let mut p = Printer::new(src, comments, indent_unit, wrap_width as usize);
-    p.file(&file);
-    Ok(p.finish())
+    let run = |mark: Option<char>| {
+        let mut p = Printer::new(
+            src,
+            comments.clone(),
+            indent_unit.clone(),
+            wrap_width as usize,
+        );
+        p.newline_mark = mark;
+        p.file(&file);
+        p.finish()
+    };
+    if !src.contains("\"\"\"") {
+        return Ok(run(None));
+    }
+    // A mark must not occur anywhere else in the output (a comment, or a
+    // literal that decodes to it).
+    let plain = run(None);
+    match BLOCK_STR_NEWLINES.into_iter().find(|&c| !plain.contains(c)) {
+        Some(mark) => Ok(run(Some(mark))),
+        None => Ok(plain),
+    }
 }
 
 /// Accumulates the canonical output and tracks indentation, the current
@@ -121,9 +143,8 @@ struct Printer<'a> {
     /// The column an argument list, collection literal, or function signature
     /// is wrapped at when its single-line form would overflow.
     wrap_width: usize,
-    /// Block string newlines print as [`BLOCK_STR_NEWLINE`] until `finish`;
-    /// off when the source already holds that character.
-    mark_block_newlines: bool,
+    /// What block string newlines print as until `finish`, if anything.
+    newline_mark: Option<char>,
 }
 
 /// A type as `raven fmt` would print it.
@@ -150,7 +171,7 @@ impl<'a> Printer<'a> {
             comments,
             next_comment: 0,
             wrap_width,
-            mark_block_newlines: !src.is_empty() && !src.contains(BLOCK_STR_NEWLINE),
+            newline_mark: None,
         }
     }
 
@@ -191,8 +212,8 @@ impl<'a> Printer<'a> {
 
     fn finish(mut self) -> String {
         self.emit_comments_before(usize::MAX);
-        if self.mark_block_newlines {
-            self.out = self.out.replace(BLOCK_STR_NEWLINE, "\n");
+        if let Some(mark) = self.newline_mark {
+            self.out = self.out.replace(mark, "\n");
         }
         // Collapse trailing blank lines, ensure exactly one final newline.
         while self.out.ends_with('\n') {
@@ -1379,11 +1400,9 @@ impl Printer<'_> {
                 .source_string_lit(e, s)
                 .unwrap_or_else(|| render_string_lit(s)),
             ExprKind::InterpolatedString(frags) => self.render_interpolated(frags),
-            ExprKind::BlockStr(s) if self.mark_block_newlines => {
-                format!(
-                    "\"\"\"{}\"\"\"",
-                    s.replace('\n', &BLOCK_STR_NEWLINE.to_string())
-                )
+            ExprKind::BlockStr(s) if self.newline_mark.is_some() => {
+                let mark = self.newline_mark.unwrap_or('\n');
+                format!("\"\"\"{}\"\"\"", s.replace('\n', &mark.to_string()))
             }
             ExprKind::BlockStr(s) => format!("\"\"\"{}\"\"\"", s),
             ExprKind::Char(c) => format!("'{}'", render_char(*c)),

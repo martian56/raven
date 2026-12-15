@@ -241,8 +241,8 @@ fn rv_files(dir: &Path) -> Vec<PathBuf> {
     let mut v = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
-        for e in fs::read_dir(&d).expect("read dir").filter_map(|e| e.ok()) {
-            let p = e.path();
+        for e in fs::read_dir(&d).expect("read dir") {
+            let p = e.expect("read dir entry").path();
             if p.is_dir() {
                 dirs.push(p);
             } else if p.extension().and_then(|s| s.to_str()) == Some("rv") {

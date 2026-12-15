@@ -24,3 +24,11 @@ fun twice() -> str {
 
 // A parameter named like the C function does not capture `math.sqrt`.
 fun hyp(sqrt: float) -> float = math.sqrt(sqrt * sqrt + 9.0)
+
+trait Rooted {
+    fun root_of(self, sqrt: float) -> float = math.sqrt(sqrt)
+}
+
+class Num: Rooted {
+    v: int
+}

@@ -654,3 +654,18 @@ fn a_parse_error_renders_against_the_file() {
 fn an_attribute_before_a_macro_call_is_an_error() {
     assert!(format_source("@derive(Eq)\nmake_type!()\n").is_err());
 }
+
+#[test]
+fn block_string_marks_never_touch_other_text() {
+    let src = "fun f() -> str {\n    // a \u{fdd0} b\n    let c = '\\u{fdd0}'\n    if true {\n        let s = \"\"\"x\n  y\"\"\"\n        return s\n    }\n    return \"\\u{fdd1}\"\n}\n";
+    let out = fmt(src);
+    assert!(out.contains("// a \u{fdd0} b"), "got: {out}");
+    assert!(out.contains("let s = \"\"\"x\n  y\"\"\""), "got: {out}");
+    assert_eq!(fmt(&out), out);
+}
+
+#[test]
+fn byte_order_mark_keeps_spans_aligned() {
+    let out = fmt("\u{feff}fun f() -> int = if true { 1 } else { 2 }\n");
+    assert!(out.contains("if true {"), "got: {out}");
+}

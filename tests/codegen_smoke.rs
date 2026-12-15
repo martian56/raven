@@ -130,7 +130,7 @@ fn library_qualified_stdlib_import_compiles_and_run() {
     // `fmt` in scope" (it only worked in a main file). Prints `=== hi ===`.
     compile_link_run_and_check(
         "qualimport/main.rv",
-        "===hi===\n4.0 HI ABAB 5.0\n",
+        "===hi===\n4.0 HI ABAB 5.0 5.0\n",
         &runtime,
     );
 }
