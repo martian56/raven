@@ -1457,8 +1457,10 @@ fn generate_test_dispatcher(import: &str, found: &TestFile) -> String {
     if found.teardown {
         imported.push("teardown_each".to_string());
     }
-    let mut src =
-        String::from("from std.env import arg_at, exit\nfrom std.sync import catch_panic\n");
+    let mut src = String::from("from std.env import arg_at, exit\n");
+    if found.teardown {
+        src.push_str("from std.sync import catch_panic\nfrom std.test import skip_raises\n");
+    }
     src.push_str(&format!(
         "from \"{}\" import {}\n\n",
         import,
@@ -1476,26 +1478,30 @@ fn generate_test_dispatcher(import: &str, found: &TestFile) -> String {
     if found.setup {
         src.push_str("    setup_each()\n");
     }
-    // The test's own uncaught panic decides the outcome: a skip panic exits
-    // with SKIP_EXIT and its reason on stdout; any other panic fails the test.
-    src.push_str("    let failure = catch_panic(() => __rvpm_run(name))\n");
-    if found.teardown {
+    if !found.teardown {
+        // A skip ends the process itself (std.test.skip exits with SKIP_EXIT),
+        // and a failure panics at its own line.
+        src.push_str("    __rvpm_run(name)\n");
+    } else {
+        // Run teardown whatever the test did: skip panics here instead of
+        // exiting, and only the test's own panic decides the outcome.
+        src.push_str("    skip_raises(true)\n");
+        src.push_str("    let failure = catch_panic(() => __rvpm_run(name))\n");
         src.push_str("    let cleanup = catch_panic(() => teardown_each())\n");
-    }
-    src.push_str("    var skipped = \"\"\n");
-    src.push_str("    if let Some(msg) = failure {\n");
-    src.push_str(&format!(
-        "        if not msg.starts_with(\"{SKIP_PANIC}\") {{\n            panic(msg)\n        }}\n"
-    ));
-    src.push_str(&format!(
-        "        skipped = msg.remove_prefix(\"{SKIP_PANIC}\")\n    }}\n"
-    ));
-    if found.teardown {
+        src.push_str("    var skipped = \"\"\n");
+        src.push_str("    var skip_hit = false\n");
+        src.push_str("    if let Some(msg) = failure {\n");
+        src.push_str(&format!(
+            "        if not msg.starts_with(\"{SKIP_PANIC}\") {{\n            panic(msg)\n        }}\n"
+        ));
+        src.push_str(&format!(
+            "        skipped = msg.remove_prefix(\"{SKIP_PANIC}\")\n        skip_hit = true\n    }}\n"
+        ));
         src.push_str("    if let Some(msg) = cleanup {\n        panic(\"teardown_each failed: \" + msg)\n    }\n");
+        src.push_str(&format!(
+            "    if skip_hit {{\n        print(\"{SKIP_LINE}\" + skipped)\n        exit({SKIP_EXIT})\n    }}\n"
+        ));
     }
-    src.push_str(&format!(
-        "    if skipped != \"\" {{\n        print(\"{SKIP_LINE}\" + skipped)\n        exit({SKIP_EXIT})\n    }}\n"
-    ));
     src.push_str("}\n");
     src
 }
@@ -2397,8 +2403,8 @@ mod tests {
         assert!(src.contains("} else if name.equals(\"test_b\") {"));
         assert!(src.contains("test_a()"));
         assert!(src.contains("test_b()"));
-        assert!(src.contains("catch_panic(() => __rvpm_run(name))"));
-        assert!(!src.contains("teardown_each"));
+        assert!(src.contains("    __rvpm_run(name)\n"));
+        assert!(!src.contains("catch_panic"));
 
         found.setup = true;
         found.teardown = true;

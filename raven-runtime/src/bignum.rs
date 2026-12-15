@@ -169,7 +169,7 @@ fn ratio_to_f64(a: &BigInt, b: &BigInt) -> f64 {
         return f64::NAN;
     }
     if a.is_zero() {
-        return 0.0;
+        return if b.is_negative() { -0.0 } else { 0.0 };
     }
     let negative = a.is_negative() != b.is_negative();
     let (n, d) = (a.abs(), b.abs());
@@ -273,5 +273,7 @@ mod tests {
             -1.0 / 3.0
         );
         assert_eq!(ratio_to_f64(&BigInt::from(7), &BigInt::from(2)), 3.5);
+        let neg_zero = ratio_to_f64(&BigInt::zero(), &BigInt::from(-3));
+        assert!(neg_zero == 0.0 && neg_zero.is_sign_negative());
     }
 }

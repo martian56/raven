@@ -233,7 +233,9 @@ fun main() {
 
 ### `skip(reason: str)`
 
-Stops the test and reports it as skipped with `reason`.
+Stops the test and reports it as skipped with `reason`: the test process
+prints `rvpm-skip: <reason>` and exits with code 77, which `rvpm test` counts
+as a skip. Inside `assert_panics` it panics instead, so it can be asserted on.
 
 ```rust
 from std.test import skip

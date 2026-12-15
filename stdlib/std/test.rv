@@ -3,6 +3,11 @@
 // fails that test. See docs/guide/stdlib/test.md.
 
 from std.sync import catch_panic
+from std.env import exit
+
+// How many catches (assert_panics, or rvpm's teardown dispatcher) are
+// running; inside one, `skip` panics instead of ending the process.
+let _skip_catchers: list[int] = [0]
 
 fun assert_msg(cond: bool, msg: str) {
     if not cond {
@@ -105,7 +110,10 @@ fun assert_panics[T](f: fun() -> T, contains: str = "") -> str {
     let run = () => {
         let _ = f()
     }
-    match catch_panic(run) {
+    _skip_catchers[0] = _skip_catchers[0] + 1
+    let caught = catch_panic(run)
+    _skip_catchers[0] = _skip_catchers[0] - 1
+    match caught {
         case Some(msg) {
             if contains != "" and not msg.contains(contains) {
                 __panic("assertion failed: panic message \"${msg}\" does not contain \"${contains}\"")
@@ -156,7 +164,19 @@ fun assert_in[T: Eq + ToString](x: T, xs: list[T]) {
     __panic("assertion failed: ${x} not in the list")
 }
 
-// Stop the current test and report it as skipped, not failed.
+// Stop the current test and report it as skipped, not failed: the process
+// prints `rvpm-skip: <reason>` and exits with code 77, which `rvpm test`
+// reads as a skip.
 fun skip(reason: str) {
-    __panic("raven-test-skip: " + reason)
+    if _skip_catchers[0] > 0 {
+        __panic("raven-test-skip: " + reason)
+    }
+    print("rvpm-skip: " + reason)
+    exit(77)
+}
+
+// Make `skip` panic (true) or end the process (false). `rvpm test` turns
+// this on while a test runs under `teardown_each`, so teardown still runs.
+fun skip_raises(on: bool) {
+    _skip_catchers[0] = _skip_catchers[0] + (1 if on else -1)
 }
