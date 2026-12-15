@@ -1,6 +1,7 @@
 ("Ada Lovelace", "ada@example.com") ("", "bob@x.org") ("Lovelace, Ada", "ada@x")
 Ada <ada@x> "Lovelace, Ada" <ada@x> =?utf-8?b?Wm/Dqw==?= <z@x>
 ["ada@example.com", "bob@example.com", "audit@example.com"]
+false false true
 From: Bot <bot@example.com>
 To: ada@example.com
 Cc: Bob <bob@example.com>
@@ -37,6 +38,7 @@ aGVsbG8=
 C: EHLO localhost
 true false
 C: AUTH PLAIN AHVzZXIAcGFzcw==
+true
 C: MAIL FROM:<bot@example.com>
 C: RCPT TO:<ada@example.com>
 C: RCPT TO:<bob@example.com>

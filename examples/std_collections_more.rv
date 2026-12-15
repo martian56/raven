@@ -19,6 +19,12 @@ fun main() {
     recent.rotate(-2)
     print(recent)
     recent.appendleft(9)
+    let fronted: Deque[int] = Deque.new()
+    fronted.push_front(1)
+    fronted.push_front(2)
+    fronted.push_front(3)
+    fronted.rotate(1)
+    print(fronted, len(fronted))
     print(recent)
     for x in recent {
         print(x)

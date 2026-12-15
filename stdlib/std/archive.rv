@@ -67,8 +67,39 @@ fun safe_path(name: str) -> Result[str, Error] {
     return Ok("/".join(parts))
 }
 
+// Whether `name` names only the archive root (`./`, `.`), which tar writes
+// for `tar -cf x.tar -C dir .`.
+fun _is_root(name: str) -> bool {
+    for part in name.replace("\\", "/").split("/") {
+        if part != "" and part != "." {
+            return false
+        }
+    }
+    return true
+}
+
+// Checks a member path before extraction; the archive root is allowed.
+fun _check_member(name: str) -> Result[bool, Error] {
+    if _is_root(name) {
+        return Ok(true)
+    }
+    safe_path(name)?
+    return Ok(true)
+}
+
 fun _extract_one(dest: str, name: str, is_dir: bool, data: str) -> Result[bool, Error] {
+    if _is_root(name) {
+        return Ok(true)
+    }
     let rel = safe_path(name)?
+    // A symlink already under `dest` must not carry a write outside it.
+    var at = dest
+    for part in rel.split("/") {
+        at = join(at, part)
+        if is_symlink(at) {
+            return Err(_arc_error("refusing to extract through the symlink " + at))
+        }
+    }
     let target = join(dest, rel)
     if is_dir {
         create_dir_all(target)?
@@ -234,7 +265,7 @@ class ZipReader {
     // climbs out with `..`.
     fun extract_all(self, dest: str) -> Result[int, Error] {
         for e in self._entries {
-            safe_path(e.name)?
+            _check_member(e.name)?
         }
         create_dir_all(dest)?
         for e in self._entries {
@@ -390,8 +421,11 @@ fun _pax_path(body: str) -> str {
         if sp < 0 {
             break
         }
+        if sp - at > 20 {
+            break
+        }
         let rec_len = __str_substring(body, at, sp).parse_int() or 0
-        if rec_len <= 0 {
+        if rec_len <= sp - at or at + rec_len > n {
             break
         }
         let rec = __str_substring(body, sp + 1, min(at + rec_len - 1, n))
@@ -515,7 +549,7 @@ class TarReader {
     // fails the whole call before anything is written.
     fun extract_all(self, dest: str) -> Result[int, Error] {
         for e in self._entries {
-            safe_path(e.name)?
+            _check_member(e.name)?
         }
         create_dir_all(dest)?
         var count = 0

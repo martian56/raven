@@ -11,6 +11,12 @@ true 2
 </note>
 x < y & "q" Adax < y & "q"
 true missing </a> at byte 3
+<p><b />tail<i>x</i></p>
+<r>
+  <a>
+    <b />
+  </a>
+</r>
 Hello   world Hello big world
 Some("image/jpeg") Some("application/gzip") None Some(".jpg") Some("text/css")
 Some("application/x-raven-pkg") Some(".txt") true

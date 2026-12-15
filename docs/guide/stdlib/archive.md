@@ -30,7 +30,9 @@ fun main() {
 
 `extract_all(dest)` checks every member first and fails without writing
 anything if a path is absolute, has a drive letter, or climbs out of `dest`
-with `..` ("zip slip"). Tar links and special files are skipped. The writers
+with `..` ("zip slip"), and it refuses to write through a symlink that
+already exists under `dest`. A root entry (`./`, as `tar -C dir .` writes)
+is allowed and skipped. Tar links and special files are skipped. The writers
 reject the same paths, and `safe_path(name)` runs the check on its own.
 
 ## Zip

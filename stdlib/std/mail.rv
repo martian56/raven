@@ -11,14 +11,19 @@ from std.io import Reader, Writer
 from std.time import DateTime
 from std.secrets import token_hex
 from std.net import connect as tcp_connect
-from std.tls import connect as tls_connect, upgrade as tls_upgrade
+from std.tls import TlsStream, connect as tls_connect, upgrade as tls_upgrade
 
 fun _mail_error(msg: str) -> Error = Error(kind: "mail", message: msg)
 
 fun _is_ascii_text(s: str) -> bool = raven_str_is_ascii(s)
 
+// Line breaks in a header field would start a new header, so they become
+// spaces.
+fun _one_line(s: str) -> str = s.replace("\r", " ").replace("\n", " ")
+
 // A header value, as an RFC 2047 encoded word when it is not ASCII.
-fun _header_text(s: str) -> str {
+fun _header_text(raw: str) -> str {
+    let s = _one_line(raw)
     if _is_ascii_text(s) {
         return s
     }
@@ -187,7 +192,7 @@ class Message {
         }
         lines.push("Subject: " + _header_text(self._subject))
         for (k, v) in self._headers {
-            lines.push(k + ": " + _header_text(v))
+            lines.push(_one_line(k) + ": " + _header_text(v))
         }
         lines.push("MIME-Version: 1.0")
         let seed = crc32(self._subject + self._text + self._html + "${len(self._attachments)}")
@@ -197,7 +202,7 @@ class Message {
 }
 
 fun _addr_header(a: str) -> str {
-    let (name, addr) = parseaddr(a)
+    let (name, addr) = parseaddr(_one_line(a))
     return formataddr(name, addr)
 }
 
@@ -264,8 +269,8 @@ fun _body_part(m: Message, seed: int) -> str {
     }
     let parts: list[str] = [main]
     for a in m._attachments {
-        let name = a.filename.replace("\"", "")
-        var part = "Content-Type: " + a.content_type + "; name=\"" + name + "\"\r\n"
+        let name = _one_line(a.filename).replace("\"", "")
+        var part = "Content-Type: " + _one_line(a.content_type) + "; name=\"" + name + "\"\r\n"
         part += "Content-Disposition: attachment; filename=\"" + name + "\"\r\n"
         part += "Content-Transfer-Encoding: base64\r\n\r\n" + _b64_lines(a.data)
         parts.push(part)
@@ -281,6 +286,8 @@ fun _body_part(m: Message, seed: int) -> str {
 class SmtpClient {
     _r: Reader
     _w: Writer
+    _tcp: Option[TcpStream] = None
+    _tls: Option[TlsStream] = None
     _buf: str = ""
     // The extensions the server listed after EHLO, upper case: "AUTH PLAIN LOGIN", "STARTTLS", ...
     extensions: list[str] = []
@@ -288,10 +295,8 @@ class SmtpClient {
     // Connect without encryption and greet the server as `helo`.
     fun connect(addr: str, helo: str = "localhost") -> Result[SmtpClient, Error] {
         let s = tcp_connect(addr)?
-        let c = SmtpClient(_r: s, _w: s)
-        c._expect(220)?
-        c.ehlo(helo)?
-        return Ok(c)
+        let c = SmtpClient(_r: s, _w: s, _tcp: Some(s))
+        return c._started(c._greet(helo))
     }
 
     // Connect over TLS from the first byte (SMTPS, usually port 465).
@@ -301,10 +306,8 @@ class SmtpClient {
         helo: str = "localhost",
     ) -> Result[SmtpClient, Error] {
         let s = tls_connect(addr, server_name)?
-        let c = SmtpClient(_r: s, _w: s)
-        c._expect(220)?
-        c.ehlo(helo)?
-        return Ok(c)
+        let c = SmtpClient(_r: s, _w: s, _tls: Some(s))
+        return c._started(c._greet(helo))
     }
 
     // Connect plain, then switch to TLS with STARTTLS (usually port 587).
@@ -314,18 +317,50 @@ class SmtpClient {
         helo: str = "localhost",
     ) -> Result[SmtpClient, Error] {
         let s = tcp_connect(addr)?
-        let c = SmtpClient(_r: s, _w: s)
-        c._expect(220)?
-        c.ehlo(helo)?
-        c.command("STARTTLS", 220)?
-        if c._buf != "" {
+        let c = SmtpClient(_r: s, _w: s, _tcp: Some(s))
+        return c._started(c._starttls(s, server_name, helo))
+    }
+
+    fun _greet(self, helo: str) -> Result[bool, Error] {
+        self._expect(220)?
+        return self.ehlo(helo)
+    }
+
+    fun _starttls(self, s: TcpStream, server_name: str, helo: str) -> Result[bool, Error] {
+        self._greet(helo)?
+        self.command("STARTTLS", 220)?
+        if self._buf != "" {
             return Err(_mail_error("server sent data before the TLS handshake"))
         }
         let secure = tls_upgrade(s, server_name)?
-        c._r = secure
-        c._w = secure
-        c.ehlo(helo)?
-        return Ok(c)
+        self._r = secure
+        self._w = secure
+        self._tls = Some(secure)
+        return self.ehlo(helo)
+    }
+
+    // The client once setup succeeded; on failure the connection is closed.
+    fun _started(self, setup: Result[bool, Error]) -> Result[SmtpClient, Error] {
+        match setup {
+            case Ok(_) {
+                return Ok(self)
+            }
+            case Err(e) {
+                self.close()
+                return Err(e)
+            }
+        }
+    }
+
+    // Close the connection without saying QUIT.
+    fun close(self) {
+        if let Some(t) = self._tls {
+            t.close()
+        } else if let Some(s) = self._tcp {
+            s.close()
+        }
+        self._tls = None
+        self._tcp = None
     }
 
     // Send EHLO and record the server's extensions.
@@ -411,14 +446,25 @@ class SmtpClient {
 
     // End the session.
     fun quit(self) -> Result[bool, Error] {
-        self.command("QUIT", 221)?
-        return Ok(true)
+        let reply = self.command("QUIT", 221)
+        self.close()
+        match reply {
+            case Ok(_) {
+                return Ok(true)
+            }
+            case Err(e) {
+                return Err(e)
+            }
+        }
     }
 
     // Send one command line and read the reply. With `expect` other than -1,
     // a different reply code is an error. Returns the code and the reply
     // text (lines joined with "\n").
     fun command(self, line: str, expect: int = -1) -> Result[(int, str), Error] {
+        if line.contains("\r") or line.contains("\n") {
+            return Err(_mail_error("an SMTP command cannot contain a line break"))
+        }
         self._send(line + "\r\n")?
         return self._expect(expect)
     }

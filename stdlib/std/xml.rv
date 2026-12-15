@@ -143,12 +143,17 @@ fun _write(e: Element, parts: list[str], indent: str, depth: int) {
     } else {
         parts.push(">")
         parts.push(escape(e.text, false))
-        let pretty = depth >= 0 and len(e.children) > 0 and e.text.strip() == ""
+        var pretty = depth >= 0 and len(e.children) > 0 and e.text.strip() == ""
+        for c in e.children {
+            if c.tail.strip() != "" {
+                pretty = false
+            }
+        }
         for c in e.children {
             if pretty {
                 parts.push("\n" + indent * (depth + 1))
             }
-            _write(c, parts, indent, depth + 1 if depth >= 0 else -1)
+            _write(c, parts, indent, depth + 1 if pretty else -1)
             if not pretty {
                 parts.push(escape(c.tail, false))
             }

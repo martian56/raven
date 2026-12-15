@@ -21,6 +21,8 @@ fun main() {
     let back = xml.parse(doc.to_string()).unwrap()
     print(back.find_text("body").unwrap(), back.text_content())
     print(xml.parse("<a><b></a>").is_err(), xml.parse("<a>").unwrap_err().message)
+    print(xml.parse("<p><b/>tail<i>x</i></p>").unwrap().to_pretty())
+    print(xml.parse("<r><a><b/></a></r>").unwrap().to_pretty())
     let mixed = xml.parse("<p>Hello <b>big</b> world</p>").unwrap()
     print(mixed.text, mixed.children[0].tail, mixed.text_content())
     print(mimetypes.guess_type("photo.JPG"), mimetypes.guess_type("a/b.tar.gz"), mimetypes.guess_type("noext"), mimetypes.guess_extension("image/jpeg"), mimetypes.guess_type("https://x.org/a.css?v=1"))

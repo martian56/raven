@@ -61,10 +61,14 @@ fun main() {
 | `send_raw(sender, rcpts, data)` | sends already formatted message text |
 | `has_extension(name)` | whether the server listed an EHLO extension |
 | `command(line, expect = -1)` | sends any command and returns `(code, text)` |
-| `quit()` | ends the session |
+| `quit()` | ends the session and closes the connection |
+| `close()` | closes the connection without QUIT |
 
 Every method returns a `Result`; a reply code other than the expected one is
-an error that carries the server's text. The certificate is verified against
+an error that carries the server's text. A command containing a line break
+is refused, and line breaks in header fields (subject, addresses, file names)
+are turned into spaces, so user input cannot add headers or commands. A
+connect call that fails after the socket opens closes it again. The certificate is verified against
 `server_name` as in [std.tls](tls.md).
 
 ## Addresses

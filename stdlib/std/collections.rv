@@ -772,7 +772,8 @@ impl[T] Deque[T] {
         }
         var k = n % size
         while k > 0 {
-            self.front.push(self.pop_back().unwrap())
+            let item = self.pop_back().unwrap()
+            self.front.push(item)
             k -= 1
         }
     }
