@@ -1308,8 +1308,10 @@ A type can keep a method of its own and a trait method with the same name,
 each in its own `impl`. A call on the value itself runs the type's own
 method; a call through the trait (a trait-typed value or a `[T: Trait]`
 bound) runs the trait's, and so does a call on `self` in a default method of
-that trait. A class that is subclassed, or subclasses another, cannot have
-both.
+that trait. Three cases are errors instead: a class that is subclassed or
+subclasses another, a method of a built-in trait the compiler calls itself
+(`ToString`, `Eq`, `Ord`, `Hash`, `Iterator`, `Resource`), and a pair where
+one of the two has no `self`.
 
 ```rust
 trait Writer {

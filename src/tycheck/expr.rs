@@ -148,7 +148,22 @@ fn check_decl_body(
                 }
             };
             let trait_name = impl_sig.as_ref().and_then(|s| s.trait_name.as_deref());
+            let impl_idx = trait_name.and_then(|_| env.impls.iter().position(|s| s.span == i.span));
             for f in &i.items {
+                if let Some(why) = impl_idx.and_then(|idx| env.shadow_conflict(idx, &f.name)) {
+                    errors.push(
+                        RavenError::ty(
+                            TypeError::Custom(format!(
+                                "`{self_ty}` has its own `{}` and one from `{}`; {why}",
+                                f.name,
+                                trait_name.unwrap_or_default()
+                            )),
+                            f.span.clone(),
+                        )
+                        .with_hint("rename the type's own method"),
+                    );
+                    continue;
+                }
                 let default_of = trait_name.filter(|_| crate::span::in_default_copy(&f.span));
                 errors.extend(check_function(
                     f,
@@ -3507,7 +3522,12 @@ impl<'a, 'b> Checker<'a, 'b> {
                 .unwrap_or_default();
             let pick = trait_matches
                 .iter()
-                .position(|(_, _, _, n)| n == t || supers.contains(n));
+                .position(|(_, _, _, n)| n == t)
+                .or_else(|| {
+                    trait_matches
+                        .iter()
+                        .position(|(_, _, _, n)| supers.contains(n))
+                });
             if let Some(r) = pick.filter(|_| {
                 !inherent_matches.is_empty() && super::env::tys_equal(own, &recv_stripped)
             }) {

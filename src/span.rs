@@ -23,11 +23,9 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
-/// A copy id for a trait default method copied into an impl.
-pub fn next_default_copy_id() -> usize {
-    let id = next_copy_id();
+/// Record that copy `id` is a trait default method copied into an impl.
+pub fn mark_default_copy(id: usize) {
     DEFAULT_COPIES.with(|s| s.borrow_mut().insert(id));
-    id
 }
 
 /// Whether `span` is inside a trait default method copied into an impl.

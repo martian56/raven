@@ -357,7 +357,7 @@ impl TypeEnv {
                     let clash = self.impls_with_method(m).iter().any(|&j| {
                         let other = &self.impls[j];
                         other.trait_name.is_none()
-                            && shallow_head(other.self_ty.strip_self()) == head
+                            && (head.is_none() || shallow_head(other.self_ty.strip_self()) == head)
                     });
                     if clash {
                         out.insert((i, m.clone()));
@@ -376,6 +376,39 @@ impl TypeEnv {
         self.shadowed()
             .contains(&(idx, method.to_string()))
             .then(|| trait_method_name(method, t))
+    }
+
+    /// Why the trait impl at `idx` cannot keep `method` beside an inherent
+    /// one of the same name, if it cannot: the compiler calls the methods of
+    /// the core traits itself, and a static function is called by type name.
+    pub fn shadow_conflict(&self, idx: usize, method: &str) -> Option<String> {
+        self.impl_method_name(idx, method)?;
+        let imp = &self.impls[idx];
+        let t = imp.trait_name.as_deref().unwrap_or_default();
+        let core = self.traits.values().any(|s| {
+            s.name == t
+                && s.span
+                    .file
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .ends_with("std/core.rv")
+        });
+        if core {
+            return Some(format!(
+                "the compiler calls `{method}` of `{t}` itself (to print, compare, hash, or iterate), so it cannot pick between the two"
+            ));
+        }
+        let head = shallow_head(imp.self_ty.strip_self());
+        let inherent_static = self.impls_with_method(method).iter().any(|&j| {
+            let other = &self.impls[j];
+            other.trait_name.is_none()
+                && (head.is_none() || shallow_head(other.self_ty.strip_self()) == head)
+                && other.methods.get(method).is_some_and(|m| !m.has_self)
+        });
+        let own_static = imp.methods.get(method).is_some_and(|m| !m.has_self);
+        (own_static || inherent_static).then(|| {
+            format!("`Type.{method}()` could not tell which one to call, since one of them has no `self`")
+        })
     }
 
     /// Whether some impl of `trait_name` has a shadowed `method`, so calls

@@ -50,6 +50,27 @@ impl Named for Box[int] {
     fun name(self) -> str = "box of ${self.v}"
 }
 
+trait Labeled {
+    fun label(self) -> str
+    fun shout(self) -> str = self.label() + "!"
+}
+
+trait Loud: Labeled {
+    fun twice(self) -> str = self.label() + " " + self.label()
+}
+
+class Tagged {}
+
+impl Tagged {
+    fun label(self) -> int = 1
+}
+
+impl Labeled for Tagged {
+    fun label(self) -> str = "tagged"
+}
+
+impl Loud for Tagged {}
+
 fun write_all[W: Writer](w: W, parts: list[str]) -> int {
     var total = 0
     for p in parts {
@@ -81,4 +102,7 @@ fun main() {
     sb.write("a").write_line("b")
     print(write_all(sb, ["c", "d"]), through(sb, "e"))
     print(sb.to_string())
+
+    let t = Tagged()
+    print(t.label(), t.shout(), t.twice())
 }

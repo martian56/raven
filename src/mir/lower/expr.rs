@@ -1946,6 +1946,7 @@ fn trait_method<'n>(cx: &LowerCx<'_>, recv: &crate::tycheck::Ty, name: &'n str) 
     };
     let recv = super::substitute(recv, cx.subst);
     let same_head = |a: &Ty| match (a.strip_self(), recv.strip_self()) {
+        (Ty::Param(_), _) => true,
         (Ty::Struct { id: x, .. }, Ty::Struct { id: y, .. })
         | (Ty::Enum { id: x, .. }, Ty::Enum { id: y, .. }) => x == y,
         (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
