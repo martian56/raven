@@ -21,3 +21,6 @@ fun twice() -> str {
     let math = "ab"
     return math.upper() + math.upper()
 }
+
+// A parameter named like the C function does not capture `math.sqrt`.
+fun hyp(sqrt: float) -> float = math.sqrt(sqrt * sqrt + 9.0)

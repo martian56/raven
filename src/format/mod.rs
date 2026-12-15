@@ -121,6 +121,9 @@ struct Printer<'a> {
     /// The column an argument list, collection literal, or function signature
     /// is wrapped at when its single-line form would overflow.
     wrap_width: usize,
+    /// Block string newlines print as [`BLOCK_STR_NEWLINE`] until `finish`;
+    /// off when the source already holds that character.
+    mark_block_newlines: bool,
 }
 
 /// A type as `raven fmt` would print it.
@@ -130,9 +133,7 @@ pub fn type_text(t: &Type) -> String {
 
 /// One expression on one line, as `raven fmt` would print it.
 pub fn expr_text(e: &Expr) -> String {
-    Printer::new("", Vec::new(), "    ".to_string(), usize::MAX)
-        .render_expr(e)
-        .replace(BLOCK_STR_NEWLINE, "\n")
+    Printer::new("", Vec::new(), "    ".to_string(), usize::MAX).render_expr(e)
 }
 
 impl<'a> Printer<'a> {
@@ -149,6 +150,7 @@ impl<'a> Printer<'a> {
             comments,
             next_comment: 0,
             wrap_width,
+            mark_block_newlines: !src.is_empty() && !src.contains(BLOCK_STR_NEWLINE),
         }
     }
 
@@ -189,7 +191,7 @@ impl<'a> Printer<'a> {
 
     fn finish(mut self) -> String {
         self.emit_comments_before(usize::MAX);
-        if self.out.contains(BLOCK_STR_NEWLINE) {
+        if self.mark_block_newlines {
             self.out = self.out.replace(BLOCK_STR_NEWLINE, "\n");
         }
         // Collapse trailing blank lines, ensure exactly one final newline.
@@ -1377,7 +1379,7 @@ impl Printer<'_> {
                 .source_string_lit(e, s)
                 .unwrap_or_else(|| render_string_lit(s)),
             ExprKind::InterpolatedString(frags) => self.render_interpolated(frags),
-            ExprKind::BlockStr(s) if !self.src.contains(BLOCK_STR_NEWLINE) => {
+            ExprKind::BlockStr(s) if self.mark_block_newlines => {
                 format!(
                     "\"\"\"{}\"\"\"",
                     s.replace('\n', &BLOCK_STR_NEWLINE.to_string())

@@ -37,6 +37,13 @@ fn syntax_dump(src: &str) -> String {
     let mut file = parse_syntax(&tokens).expect("parse");
     for d in &mut file.items {
         raven::ast::visit::exprs_in_decl(d, &mut normalize_lambda);
+        // Import selectors carry their own byte offsets.
+        if let raven::ast::DeclKind::Import(i) = &mut d.kind {
+            for sel in &mut i.selectors {
+                sel.start = 0;
+                sel.end = 0;
+            }
+        }
     }
     strip_gensym_ids(&strip_spans(&format!("{:?}", file)))
 }
@@ -55,27 +62,25 @@ fn normalize_lambda(e: &mut raven::ast::Expr) {
     }
 }
 
+// Removes each `Span { file: "<t>...", start: .., end: .., line: .., col: .. }`
+// exactly, so nothing else in the dump can match.
 fn strip_spans(dump: &str) -> String {
+    const HEAD: &str = "Span { file: \"<t>";
     let mut out = String::with_capacity(dump.len());
     let mut rest = dump;
-    while let Some(at) = rest.find("Span { file: ") {
+    while let Some(at) = rest.find(HEAD) {
         out.push_str(&rest[..at]);
-        let tail = &rest[at..];
-        let end = tail.find(" }").expect("span end");
-        rest = &tail[end + 2..];
+        let mut tail = &rest[at + HEAD.len()..];
+        // The rest of the file name: interpolation pieces add a suffix.
+        tail = &tail[tail.find('"').expect("file name end") + 1..];
+        for field in [", start: ", ", end: ", ", line: ", ", col: "] {
+            tail = tail.strip_prefix(field).expect("span field");
+            tail = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+        }
+        rest = tail.strip_prefix(" }").expect("span end");
     }
     out.push_str(rest);
-    // Import selectors carry their own byte offsets.
-    let mut clean = String::with_capacity(out.len());
-    let mut rest = out.as_str();
-    while let Some(at) = rest.find(", start: ") {
-        clean.push_str(&rest[..at]);
-        let tail = &rest[at + 2..];
-        let end = tail.find(" }").unwrap_or(tail.len());
-        rest = &tail[end..];
-    }
-    clean.push_str(rest);
-    clean
+    out
 }
 
 fn first_difference(a: &str, b: &str) -> String {
@@ -231,15 +236,34 @@ fn stdlib_idempotent_and_semantics_preserving() {
     );
 }
 
+// Every `.rv` file under `dir`, nested directories included, sorted.
 fn rv_files(dir: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = fs::read_dir(dir)
-        .expect("read dir")
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("rv"))
-        .collect();
+    let mut v = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(&d).expect("read dir").filter_map(|e| e.ok()) {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("rv") {
+                v.push(p);
+            }
+        }
+    }
     v.sort();
     v
+}
+
+#[test]
+fn syntax_dump_keeps_slice_bounds() {
+    assert_ne!(
+        syntax_dump("let a = xs[1::2]\n"),
+        syntax_dump("let a = xs[2::2]\n")
+    );
+    assert_ne!(
+        syntax_dump("let a = xs[::2]\n"),
+        syntax_dump("let a = xs[::3]\n")
+    );
 }
 
 /// Formatting the corpus, the stdlib, and every example must keep the parse

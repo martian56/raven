@@ -128,7 +128,11 @@ fn library_qualified_stdlib_import_compiles_and_run() {
     // (`import std/fmt` then `fmt.repeat`). The qualifier must resolve when the
     // file is merged in as a library, which previously failed with "cannot find
     // `fmt` in scope" (it only worked in a main file). Prints `=== hi ===`.
-    compile_link_run_and_check("qualimport/main.rv", "===hi===\n4.0 HI ABAB\n", &runtime);
+    compile_link_run_and_check(
+        "qualimport/main.rv",
+        "===hi===\n4.0 HI ABAB 5.0\n",
+        &runtime,
+    );
 }
 
 #[test]

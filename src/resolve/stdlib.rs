@@ -319,6 +319,7 @@ pub fn expand_with_stdlib_ctx(
     // modules, accumulated as the modules are loaded and handed back to the
     // resolver alongside the entry file's own.
     let mut def_sites = DefSites::new();
+    EXTERN_SITES.with(|s| s.borrow_mut().clear());
     // The `@derive` expansion emits global helper functions under a reserved
     // prefix; reject a user declaration that would collide with one before any
     // merging, so the error names the user's declaration rather than the
@@ -728,6 +729,7 @@ pub fn expand_with_stdlib_ctx(
         );
     }
 
+    EXTERN_SITES.with(|s| def_sites.extend(s.borrow_mut().drain()));
     Ok((
         File {
             items: combined_items,
@@ -2030,6 +2032,11 @@ fn bare_ident_name(e: &Expr) -> Option<&str> {
     }
 }
 
+thread_local! {
+    /// Spans of qualified extern accesses rewritten to the bare C name.
+    static EXTERN_SITES: std::cell::RefCell<DefSites> = Default::default();
+}
+
 /// Rewrite a `dep.member` access where `dep` is a whole-module alias into the
 /// target module's namespaced symbol: `dep.fn(args)` becomes a call to
 /// `loc.<hash>.fn`, and a `dep.GLOBAL` field access becomes the bare namespaced
@@ -2068,6 +2075,11 @@ fn rewrite_module_alias_access(expr: &mut Expr, rename: &HashMap<String, String>
         mangle_local_fn(&target_key, &member)
     };
     let span = expr.span.clone();
+    if is_extern {
+        // The bare C name resolves in the module scope, so a local of the same
+        // name cannot capture it.
+        EXTERN_SITES.with(|s| s.borrow_mut().insert((span.file.clone(), span.start)));
+    }
     if is_call {
         let ExprKind::MethodCall { generics, args, .. } = &mut expr.kind else {
             return false;
