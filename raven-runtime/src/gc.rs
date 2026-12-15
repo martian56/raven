@@ -887,7 +887,11 @@ fn sweep_pages(jobs: &[PageJob], epoch: u32) -> Vec<PageSwept> {
             .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, claim).ok())
             .collect();
         let mut parts = vec![claim()];
-        parts.extend(helpers.into_iter().map(|h| h.join().unwrap_or_default()));
+        parts.extend(
+            helpers
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))),
+        );
         parts
     });
     let empty = PageSwept {
@@ -1870,7 +1874,7 @@ fn sweep() -> usize {
         let own = claim();
         own + workers
             .into_iter()
-            .map(|w| w.join().unwrap_or(0))
+            .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
             .sum::<usize>()
     })
 }
