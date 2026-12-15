@@ -510,9 +510,13 @@ fn overlap_in(a: &Ty, b: &Ty, bound: &mut HashMap<crate::tycheck::ty::ParamId, T
         if let Some(t) = bound.get(p).cloned() {
             return overlap_in(&t, b, bound);
         }
-        if !matches!(b, Ty::Param(q) if q == p) {
-            bound.insert(p.clone(), b.clone());
+        if matches!(b, Ty::Param(q) if q == p) {
+            return true;
         }
+        if mentions_param(p, b, bound, 0) {
+            return false;
+        }
+        bound.insert(p.clone(), b.clone());
         return true;
     }
     if let Ty::Param(_) = b {
@@ -544,7 +548,43 @@ fn overlap_in(a: &Ty, b: &Ty, bound: &mut HashMap<crate::tycheck::ty::ParamId, T
         (Ty::Result(p1, p2), Ty::Result(q1, q2)) => {
             overlap_in(p1, q1, bound) && overlap_in(p2, q2, bound)
         }
+        (
+            Ty::Function {
+                params: xp,
+                ret: xr,
+            },
+            Ty::Function {
+                params: yp,
+                ret: yr,
+            },
+        ) => {
+            xp.len() == yp.len()
+                && xp.iter().zip(yp).all(|(p, q)| overlap_in(p, q, bound))
+                && overlap_in(xr, yr, bound)
+        }
         (x, y) => x == y,
+    }
+}
+
+/// Whether `t`, with the bindings followed, contains parameter `p`.
+fn mentions_param(
+    p: &crate::tycheck::ty::ParamId,
+    t: &Ty,
+    bound: &HashMap<crate::tycheck::ty::ParamId, Ty>,
+    depth: u32,
+) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    let deeper = |t: &Ty| mentions_param(p, t, bound, depth + 1);
+    match t.strip_self() {
+        Ty::Param(q) if q == p => true,
+        Ty::Param(q) => bound.get(q).is_some_and(deeper),
+        Ty::Struct { args, .. } | Ty::Enum { args, .. } => args.iter().any(deeper),
+        Ty::List(x) | Ty::Option(x) => deeper(x),
+        Ty::Result(x, y) => deeper(x) || deeper(y),
+        Ty::Function { params, ret } => params.iter().any(deeper) || deeper(ret),
+        _ => false,
     }
 }
 
@@ -656,5 +696,34 @@ mod tests {
             "get",
         );
         assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn overlap_binds_each_parameter_once() {
+        let owner = span();
+        let t = Ty::Param(crate::tycheck::ty::ParamId::new(&owner, 0, "T"));
+        let u = Ty::Param(crate::tycheck::ty::ParamId::new(&owner, 1, "U"));
+        let s = |args: Vec<Ty>| Ty::Struct {
+            id: DeclId(7),
+            name: "S".into(),
+            args,
+        };
+        assert!(!types_overlap(
+            &s(vec![t.clone(), t.clone()]),
+            &s(vec![Ty::Int, Ty::Str])
+        ));
+        assert!(types_overlap(
+            &s(vec![t.clone(), t.clone()]),
+            &s(vec![Ty::Int, Ty::Int])
+        ));
+        let list = |x: &Ty| Ty::List(Box::new(x.clone()));
+        let a = s(vec![t.clone(), list(&t), t.clone()]);
+        let b = s(vec![list(&u), u.clone(), list(&u)]);
+        assert!(!types_overlap(&a, &b));
+        let f = |p: Ty| Ty::Function {
+            params: vec![p],
+            ret: Box::new(Ty::Int),
+        };
+        assert!(types_overlap(&f(u.clone()), &f(Ty::Int)));
     }
 }
