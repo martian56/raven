@@ -46,8 +46,11 @@ for f in "$here"/raven/*.rv; do
         continue
     fi
     ratio=$(awk -v n="$bn" -v b="$bb" 'BEGIN { printf "%.2f", (b > 0 ? n / b : 1) }')
+    # Multi-threaded benchmarks swing more between runs on a shared runner.
+    band=0.10
+    [[ "$n" == channels || "$n" == locks ]] && band=0.25
     mark=""
-    awk -v r="$ratio" 'BEGIN { exit !(r >= 1.10) }' && mark=" slower"
-    awk -v r="$ratio" 'BEGIN { exit !(r <= 0.90) }' && mark=" faster"
+    awk -v r="$ratio" -v b="$band" 'BEGIN { exit !(r >= 1 + b) }' && mark=" slower"
+    awk -v r="$ratio" -v b="$band" 'BEGIN { exit !(r <= 1 - b) }' && mark=" faster"
     echo "| $n | $bb | $bn | ${ratio}${mark} |"
 done

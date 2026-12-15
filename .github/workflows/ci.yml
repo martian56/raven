@@ -162,7 +162,7 @@ jobs:
           grep '^ab:' "$RUNNER_TEMP/compile-ab.txt" || echo "compile-time step did not run"
           echo '```'
           echo
-          echo "Runtime, best of 5 wall-clock runs on the same runner. Shared runners are noisy: treat differences under 10% as noise."
+          echo "Runtime, best of 5 wall-clock runs on the same runner. Shared runners are noisy: treat differences under 10% (25% for channels and locks) as noise."
           echo
           cat "$RUNNER_TEMP/runtime-ab.md" 2>/dev/null || echo "runtime step did not run"
           echo
