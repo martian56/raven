@@ -529,13 +529,13 @@ pub extern "C" fn raven_tls_set_write_timeout_ms(stream_id: i64, ms: i64) {
     }
 }
 
-/// Install the `ring` crypto provider as the process default once, so the
-/// `ClientConfig` builder and connections use it.
-fn ensure_provider() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
+/// The `ring` crypto provider. rustls deprecates it for lacking post-quantum
+/// key exchange, but the alternative (aws-lc-rs) needs cmake and nasm to build.
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    static P: std::sync::OnceLock<Arc<rustls::crypto::CryptoProvider>> = std::sync::OnceLock::new();
+    #[allow(deprecated)]
+    P.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider()))
+        .clone()
 }
 
 fn load_certs(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, std::string::String> {
@@ -559,7 +559,6 @@ fn load_key(pem: &[u8]) -> Result<PrivateKeyDer<'static>, std::string::String> {
 }
 
 fn build_client_config(spec: &TlsConfigSpec) -> Result<Arc<ClientConfig>, std::string::String> {
-    ensure_provider();
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     for pem in &spec.extra_ca_pems {
@@ -567,12 +566,13 @@ fn build_client_config(spec: &TlsConfigSpec) -> Result<Arc<ClientConfig>, std::s
             roots.add(cert).map_err(|e| e.to_string())?;
         }
     }
-    let builder = ClientConfig::builder();
+    let builder = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?;
     let config = if spec.skip_verify {
-        let provider = rustls::crypto::CryptoProvider::get_default()
-            .cloned()
-            .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
-        let verifier = Arc::new(NoCertVerifier { provider });
+        let verifier = Arc::new(NoCertVerifier {
+            provider: provider(),
+        });
         let b = builder
             .dangerous()
             .with_custom_certificate_verifier(verifier);
@@ -718,11 +718,12 @@ mod tests {
     /// `pong`, then holds the connection open without sending until the
     /// client goes away.
     fn serve_once() -> std::net::SocketAddr {
-        ensure_provider();
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let certs = vec![cert.cert.der().clone()];
-        let key = PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
-        let config = rustls::ServerConfig::builder()
+        let key = PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
+        let config = rustls::ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .unwrap();
