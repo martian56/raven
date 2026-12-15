@@ -114,6 +114,7 @@ pub fn collect_declarations(
                             .iter()
                             .filter_map(|p| p.segments.last().map(|s| s.name.clone()))
                             .collect(),
+                        super_args: Vec::new(),
                         span: t.span.clone(),
                     },
                 );
@@ -860,9 +861,25 @@ fn fill_trait(
         method_order.push(member.name.clone());
         methods.insert(member.name.clone(), sig);
     }
+    let super_args: Vec<Vec<Ty>> = t
+        .supertraits
+        .iter()
+        .map(|p| {
+            p.segments
+                .last()
+                .map(|s| {
+                    s.generics
+                        .iter()
+                        .map(|g| resolve_ty(g, resolved, env, None, &scope).unwrap_or(Ty::Error))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
     let entry = env.traits.get_mut(&id).expect("trait sig pre populated");
     entry.methods = methods;
     entry.method_order = method_order;
+    entry.super_args = super_args;
     Ok(())
 }
 

@@ -1,0 +1,5 @@
+error: this should be `dyn Source[str]`, but it's `dyn Derived`
+   ┌─ dyn_upcast_wrong_args.rv:12:30
+   │
+12 │     let s: dyn Source[str] = d
+   │                              ^ this is `dyn Derived`

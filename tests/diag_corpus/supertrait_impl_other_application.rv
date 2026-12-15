@@ -1,0 +1,27 @@
+trait Parent[T] {
+    fun get(self) -> T
+}
+trait Child: Parent[int] {
+    fun g(self) -> int
+}
+class C {
+    x: int
+}
+impl Parent[str] for C {
+    fun get(self) -> str {
+        return "s"
+    }
+}
+impl Child for C {
+    fun get(self) -> int {
+        return 5
+    }
+
+    fun g(self) -> int {
+        return 6
+    }
+}
+fun main() {
+    let p: dyn Parent[int] = C(1)
+    print(p.get())
+}

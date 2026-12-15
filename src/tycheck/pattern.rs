@@ -270,7 +270,10 @@ pub fn bind(
                         .zip(args.iter())
                         .map(|(p, a)| (p.id.clone(), a.clone()))
                         .collect();
-                    if sig.name != *name {
+                    // A class from another module keeps its namespaced name;
+                    // the pattern spells it as imported.
+                    let short = sig.name.rsplit('.').next() == Some(name.as_str());
+                    if sig.name != *name && !short {
                         return Err(RavenError::ty(
                             TypeError::TypeMismatch {
                                 expected: sig.name.clone(),

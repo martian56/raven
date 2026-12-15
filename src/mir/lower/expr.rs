@@ -694,7 +694,7 @@ fn lower_reflect_builtin(
             cx.builder.assign(cx.current, dst, rvalue);
             MirOperand::Copy(dst)
         }
-        ReflectBuiltinOp::Cast if arg_is_dyn || arg_is_class => {
+        ReflectBuiltinOp::Cast if arg_is_dyn || matches!(arg_ty, Some(MirType::Struct { .. })) => {
             let target_t =
                 super::substitute(type_arg.expect("cast carries a type argument"), cx.subst);
             let target = MirType::from_ty(&target_t);

@@ -56,6 +56,32 @@ fn own_name(method: &str) -> String {
     format!("__own_{method}")
 }
 
+/// Whether `name` is spelled like a helper this pass generates.
+fn reserved(name: &str) -> bool {
+    if name.starts_with("__own_") || name.starts_with("__super_trait_") {
+        return true;
+    }
+    name.strip_prefix("__super").is_some_and(|rest| {
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        digits > 0 && rest[digits..].starts_with('_')
+    })
+}
+
+fn check_reserved(items: &[Decl], ix: &ImplIndex, class: &str) -> Result<(), RavenError> {
+    for i in ix.all(class) {
+        if let Some(f) = impl_of(&items[i]).items.iter().find(|f| reserved(&f.name)) {
+            return Err(err(
+                format!(
+                    "`{}` is reserved for inheritance helpers; rename this method",
+                    f.name
+                ),
+                &f.span,
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Struct and trait names, and each file's selector imports, to tell a
 /// class after `:` from a trait.
 pub(crate) struct Names {
@@ -171,12 +197,8 @@ impl Names {
             .map(|s| s.name.as_str())
             .collect::<Vec<_>>()
             .join(".");
-        if self.traits.contains(&full) {
-            return None;
-        }
-        if self.structs.contains_key(&full) {
-            return Some(full);
-        }
+        // An import binding comes first: `from "./a" import Base as ToString`
+        // names the class even though a trait is called `ToString`.
         let exact = match path.segments.as_slice() {
             [one] => self
                 .local_names
@@ -197,6 +219,12 @@ impl Names {
             if self.structs.contains_key(&e) {
                 return Some(e);
             }
+        }
+        if self.traits.contains(&full) {
+            return None;
+        }
+        if self.structs.contains_key(&full) {
+            return Some(full);
         }
         let last = &path.segments.last()?.name;
         let want = if path.segments.len() == 1 {
@@ -428,6 +456,7 @@ pub fn expand(items: &mut Vec<Decl>, split: &mut usize) -> Result<Hierarchy, Rav
                 .any(|f| find_super(f).is_some())
         });
         if uses {
+            check_reserved(items, &ix, &class)?;
             let (extra, _) = rewrite_super(items, &names, &ix, &class, None)?;
             push_inherent(items, &names, &mut ix, &class, extra);
         }
@@ -472,6 +501,11 @@ pub fn expand(items: &mut Vec<Decl>, split: &mut usize) -> Result<Hierarchy, Rav
     let names = Names::build(items);
     ix = ImplIndex::build(items, &names);
 
+    let mut members: Vec<&String> = depth.keys().collect();
+    members.sort();
+    for class in members {
+        check_reserved(items, &ix, class)?;
+    }
     for class in depth.keys() {
         let mut own = HashSet::new();
         for i in ix.all(class) {
@@ -792,9 +826,18 @@ fn trait_default(
     class: &str,
     m: &str,
 ) -> Option<Function> {
-    for &i in ix.traits.get(class)? {
-        let path = &impl_of(&items[i]).trait_or_type;
-        let seg = path.segments.last()?;
+    // Each trait the class implements, then their supertraits, nearest first.
+    let mut queue: std::collections::VecDeque<TypePath> = ix
+        .traits
+        .get(class)?
+        .iter()
+        .map(|&i| impl_of(&items[i]).trait_or_type.clone())
+        .collect();
+    let mut seen: HashSet<usize> = HashSet::new();
+    while let Some(path) = queue.pop_front() {
+        let Some(seg) = path.segments.last() else {
+            continue;
+        };
         let full = path
             .segments
             .iter()
@@ -811,14 +854,10 @@ fn trait_default(
                 _ => None,
             }
         });
-        let Some(DeclKind::Trait(t)) = ti.map(|t| &items[t].kind) else {
+        let Some(ti) = ti.filter(|&t| seen.insert(t)) else {
             continue;
         };
-        let Some(member) = t
-            .members
-            .iter()
-            .find(|f| f.name == m && !matches!(f.body, FunctionBody::None))
-        else {
+        let DeclKind::Trait(t) = &items[ti].kind else {
             continue;
         };
         let subst: HashMap<String, Type> = t
@@ -827,9 +866,24 @@ fn trait_default(
             .map(|g| g.name.clone())
             .zip(seg.generics.iter().cloned())
             .collect();
-        let mut f = member.clone();
-        Respan::new(crate::span::next_copy_id(), &subst).function(&mut f);
-        return Some(f);
+        let member = t
+            .members
+            .iter()
+            .find(|f| f.name == m && !matches!(f.body, FunctionBody::None));
+        if let Some(member) = member {
+            let mut f = member.clone();
+            let mut subst = subst.clone();
+            for g in &member.generics {
+                subst.remove(&g.name);
+            }
+            Respan::new(crate::span::next_copy_id(), &subst).function(&mut f);
+            return Some(f);
+        }
+        for sup in &t.supertraits {
+            let mut sup = sup.clone();
+            Respan::new(crate::span::next_copy_id(), &subst).path(&mut sup);
+            queue.push_back(sup);
+        }
     }
     None
 }
@@ -1033,7 +1087,12 @@ pub fn dispatch(items: &mut Vec<Decl>, h: &Hierarchy) -> Result<(), RavenError> 
                     continue;
                 }
                 if !compatible(f, c, g, d, &is_sub) {
-                    if derived || mentions_self(f) || mentions_self(g) {
+                    // `Self` names each class in its own method, so `Self`
+                    // overrides cannot dispatch; anything else that differs
+                    // is a mismatch.
+                    let self_only = (mentions_self(f) || mentions_self(g))
+                        && compatible(f, "Self", g, "Self", &is_sub);
+                    if derived || self_only {
                         continue;
                     }
                     return Err(err(
@@ -1048,7 +1107,9 @@ pub fn dispatch(items: &mut Vec<Decl>, h: &Hierarchy) -> Result<(), RavenError> 
                 }
                 over.push(d.clone());
             }
-            if !over.is_empty() {
+            // A method shared by a trait impl and its synthesized supertrait
+            // impls is planned once.
+            if !over.is_empty() && !plans.iter().any(|(pc, pm, _)| pc == c && *pm == m) {
                 plans.push((c.to_string(), m, over));
             }
         }
@@ -1062,73 +1123,93 @@ pub fn dispatch(items: &mut Vec<Decl>, h: &Hierarchy) -> Result<(), RavenError> 
         .collect();
 
     for (c, m, over) in plans {
-        let (i, p, _) = find_method(items, &ix, &c, &m).expect("planned method exists");
-        let f = &mut impl_of_mut(&mut items[i]).items[p];
-        let mut own = f.clone();
+        let sites: Vec<(usize, usize)> = ix
+            .all(&c)
+            .into_iter()
+            .flat_map(|i| {
+                impl_of(&items[i])
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| f.name == m && has_self(f))
+                    .map(move |(p, _)| (i, p))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let (i0, p0) = *sites.first().expect("planned method exists");
+        let mut own = impl_of(&items[i0]).items[p0].clone();
         own.name = own_name(&m);
-        let mut disp = Function {
-            body: FunctionBody::None,
-            ..f.clone()
-        };
-        Respan::new(crate::span::next_copy_id(), &HashMap::new()).function(&mut disp);
-        let mk = Mk {
-            base: disp.span.clone(),
-        };
-        let unit = disp
-            .ret
-            .as_ref()
-            .is_none_or(|t| matches!(t.kind, TypeKind::Unit));
-        let args = |mk: &Mk| -> Vec<Expr> {
-            disp.params
-                .iter()
-                .skip(1)
-                .map(|p| mk.ident(&p.name))
-                .collect()
-        };
-        let mut stmts = Vec::new();
-        for d in &over {
-            let target = if dispatched.contains(&(d.clone(), m.clone())) {
-                own_name(&m)
-            } else {
-                m.clone()
+        let mut mk_base = None;
+        for (i, p) in sites {
+            let f = &mut impl_of_mut(&mut items[i]).items[p];
+            let mut disp = Function {
+                body: FunctionBody::None,
+                ..f.clone()
             };
-            let cond = mk.e(ExprKind::Call {
-                callee: Box::new(mk.ident("isinstance")),
-                args: vec![mk.e(ExprKind::SelfLower), mk.ident(d)],
-            });
-            let recv = mk.e(ExprKind::Call {
-                callee: Box::new(mk.e(ExprKind::Ident {
-                    name: "__downcast".into(),
-                    generics: vec![mk.class_ty(d)],
-                })),
-                args: vec![mk.e(ExprKind::SelfLower)],
-            });
+            Respan::new(crate::span::next_copy_id(), &HashMap::new()).function(&mut disp);
+            let mk = Mk {
+                base: disp.span.clone(),
+            };
+            let unit = disp
+                .ret
+                .as_ref()
+                .is_none_or(|t| matches!(t.kind, TypeKind::Unit));
+            let args = |mk: &Mk| -> Vec<Expr> {
+                disp.params
+                    .iter()
+                    .skip(1)
+                    .map(|p| mk.ident(&p.name))
+                    .collect()
+            };
+            let mut stmts = Vec::new();
+            for d in &over {
+                let target = if dispatched.contains(&(d.clone(), m.clone())) {
+                    own_name(&m)
+                } else {
+                    m.clone()
+                };
+                let cond = mk.e(ExprKind::Call {
+                    callee: Box::new(mk.ident("isinstance")),
+                    args: vec![mk.e(ExprKind::SelfLower), mk.ident(d)],
+                });
+                let recv = mk.e(ExprKind::Call {
+                    callee: Box::new(mk.e(ExprKind::Ident {
+                        name: "__downcast".into(),
+                        generics: vec![mk.class_ty(d)],
+                    })),
+                    args: vec![mk.e(ExprKind::SelfLower)],
+                });
+                let call = mk.e(ExprKind::MethodCall {
+                    receiver: Box::new(recv),
+                    name: target,
+                    generics: Vec::new(),
+                    args: args(&mk),
+                });
+                let then = mk.block(mk.ret(call, unit));
+                stmts.push(mk.stmt(StmtKind::Expr(mk.e(ExprKind::If {
+                    cond: Box::new(cond),
+                    then_branch: then,
+                    else_branch: None::<Box<ElseBranch>>,
+                }))));
+            }
             let call = mk.e(ExprKind::MethodCall {
-                receiver: Box::new(recv),
-                name: target,
+                receiver: Box::new(mk.e(ExprKind::SelfLower)),
+                name: own_name(&m),
                 generics: Vec::new(),
                 args: args(&mk),
             });
-            let then = mk.block(mk.ret(call, unit));
-            stmts.push(mk.stmt(StmtKind::Expr(mk.e(ExprKind::If {
-                cond: Box::new(cond),
-                then_branch: then,
-                else_branch: None::<Box<ElseBranch>>,
-            }))));
+            stmts.extend(mk.ret(call, unit));
+            disp.body = FunctionBody::Block(Block {
+                stmts,
+                trailing: None,
+                span: mk.sp(),
+            });
+            mk_base = Some(disp.span.clone());
+            *f = disp;
         }
-        let call = mk.e(ExprKind::MethodCall {
-            receiver: Box::new(mk.e(ExprKind::SelfLower)),
-            name: own_name(&m),
-            generics: Vec::new(),
-            args: args(&mk),
-        });
-        stmts.extend(mk.ret(call, unit));
-        disp.body = FunctionBody::Block(Block {
-            stmts,
-            trailing: None,
-            span: mk.sp(),
-        });
-        *f = disp;
+        let mk = Mk {
+            base: mk_base.expect("one site at least"),
+        };
 
         let target = match ix.inherent.get(&c).and_then(|v| v.first().copied()) {
             Some(t) => t,
@@ -1187,6 +1268,34 @@ fn compatible(
     if f.params.len() != g.params.len() || f.generics.len() != g.generics.len() {
         return false;
     }
+    // Compare method type parameters by position, so `f[T]` matches `f[U]`.
+    let renamed;
+    let g = if f
+        .generics
+        .iter()
+        .zip(&g.generics)
+        .any(|(a, b)| a.name != b.name)
+    {
+        let subst: HashMap<String, Type> = g
+            .generics
+            .iter()
+            .zip(&f.generics)
+            .map(|(b, a)| {
+                let sp = g.span.clone();
+                let ty = Type {
+                    kind: TypeKind::Path(class_path(&a.name, &sp)),
+                    span: sp,
+                };
+                (b.name.clone(), ty)
+            })
+            .collect();
+        let mut h = g.clone();
+        Respan::new(crate::span::next_copy_id(), &subst).function(&mut h);
+        renamed = h;
+        &renamed
+    } else {
+        g
+    };
     let same_params = f
         .params
         .iter()
@@ -1274,6 +1383,25 @@ pub fn maybe_subclasses(items: &[Decl], std_traits: &HashSet<String>) -> HashSet
             _ => None,
         })
         .collect();
+    // Names imported from local modules may be classes, whatever they are
+    // called.
+    let mut imported: HashSet<&str> = HashSet::new();
+    let mut local_modules: HashSet<&str> = HashSet::new();
+    for d in items {
+        let DeclKind::Import(im) = &d.kind else {
+            continue;
+        };
+        let crate::ast::ImportSource::Quoted(path) = &im.source else {
+            continue;
+        };
+        if im.selectors.is_empty() {
+            let stem = path.trim_end_matches(".rv").rsplit(['/', '\\']).next();
+            if let Some(a) = im.alias.as_deref().or(stem) {
+                local_modules.insert(a);
+            }
+        }
+        imported.extend(im.selectors.iter().map(|s| s.local()));
+    }
     let mut seen = HashSet::new();
     let mut out = HashSet::new();
     for d in items {
@@ -1290,10 +1418,14 @@ pub fn maybe_subclasses(items: &[Decl], std_traits: &HashSet<String>) -> HashSet
             continue;
         }
         let listed = render_path(&im.trait_or_type);
-        let last = im.trait_or_type.segments.last().map(|s| s.name.as_str());
-        let is_trait = traits.contains(listed.as_str())
-            || std_traits.contains(&listed)
-            || last.is_some_and(|l| traits.contains(l) || std_traits.contains(l));
+        let is_trait = match im.trait_or_type.segments.as_slice() {
+            [one] if imported.contains(one.name.as_str()) => false,
+            [one] => traits.contains(one.name.as_str()) || std_traits.contains(&one.name),
+            [first, .., last] if !local_modules.contains(first.name.as_str()) => {
+                std_traits.contains(&listed) || std_traits.contains(&last.name)
+            }
+            _ => false,
+        };
         if !is_trait {
             out.insert(c.name.clone());
         }

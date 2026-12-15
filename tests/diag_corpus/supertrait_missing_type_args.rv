@@ -1,0 +1,3 @@
+trait Parent[T] {}
+trait Child: Parent {}
+fun main() {}

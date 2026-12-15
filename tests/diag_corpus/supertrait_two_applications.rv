@@ -1,0 +1,12 @@
+trait Parent[T] {
+    fun get(self) -> T
+}
+trait Child: Parent[bool] + Parent[int] {}
+class C: Child {
+    fun get(self) -> bool {
+        return true
+    }
+}
+fun main() {
+    print(C().get())
+}

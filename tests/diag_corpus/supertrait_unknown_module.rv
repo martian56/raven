@@ -1,0 +1,5 @@
+trait A {
+    fun f(self) -> int
+}
+trait B: nonexistent.A {}
+fun main() {}

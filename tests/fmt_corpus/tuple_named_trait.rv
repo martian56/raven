@@ -1,0 +1,15 @@
+trait Tuple0 {
+    fun a(self) -> int
+}
+
+trait Child: Tuple0 {}
+
+class C: Tuple0 {
+    fun a(self) -> int = 1
+}
+
+fun take[T: Tuple0](x: T) -> int = x.a()
+
+fun use_dyn(x: dyn Tuple0) -> int = x.a()
+
+fun pair() -> (int, str) = (1, "a")

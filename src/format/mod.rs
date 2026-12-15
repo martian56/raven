@@ -649,7 +649,7 @@ impl Printer<'_> {
         head.push_str(&s.name);
         head.push_str(&render_generics(&s.generics));
         if !s.implements.is_empty() {
-            let traits: Vec<String> = s.implements.iter().map(render_type_path).collect();
+            let traits: Vec<String> = s.implements.iter().map(render_named_path).collect();
             head.push_str(": ");
             head.push_str(&traits.join(", "));
         }
@@ -772,7 +772,7 @@ impl Printer<'_> {
         head.push_str(&t.name);
         head.push_str(&render_generics(&t.generics));
         if !t.supertraits.is_empty() {
-            let supers: Vec<String> = t.supertraits.iter().map(render_type_path).collect();
+            let supers: Vec<String> = t.supertraits.iter().map(render_named_path).collect();
             head.push_str(": ");
             head.push_str(&supers.join(" + "));
         }
@@ -801,7 +801,11 @@ impl Printer<'_> {
         let mut head = String::from("impl");
         head.push_str(&render_generics(&im.generics));
         head.push(' ');
-        head.push_str(&render_type_path(&im.trait_or_type));
+        head.push_str(&if im.for_type.is_some() {
+            render_named_path(&im.trait_or_type)
+        } else {
+            render_type_path(&im.trait_or_type)
+        });
         if let Some(for_ty) = &im.for_type {
             head.push_str(" for ");
             head.push_str(&render_type_path(for_ty));
@@ -2357,7 +2361,7 @@ fn render_generics(gens: &[GenericParam]) -> String {
             if g.bounds.is_empty() {
                 g.name.clone()
             } else {
-                let bounds: Vec<String> = g.bounds.iter().map(render_type_path).collect();
+                let bounds: Vec<String> = g.bounds.iter().map(render_named_path).collect();
                 format!("{}: {}", g.name, bounds.join(" + "))
             }
         })
@@ -2539,7 +2543,7 @@ fn render_type(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::Path(p) => render_type_path(p),
         TypeKind::Optional(inner) => format!("{}?", render_type(inner)),
-        TypeKind::Dyn(p) => format!("dyn {}", render_type_path(p)),
+        TypeKind::Dyn(p) => format!("dyn {}", render_named_path(p)),
         TypeKind::Unit => "()".to_string(),
         TypeKind::Function { params, ret } => {
             let parts: Vec<String> = params.iter().map(render_type).collect();
@@ -2560,6 +2564,12 @@ fn render_type_path(p: &TypePath) -> String {
             return format!("({})", parts.join(", "));
         }
     }
+    render_named_path(p)
+}
+
+/// A path in trait position (a supertrait, bound, `dyn` or impl head), which
+/// stays a name even when it is spelled like a tuple type.
+fn render_named_path(p: &TypePath) -> String {
     let mut out = String::new();
     for (i, seg) in p.segments.iter().enumerate() {
         if i > 0 {

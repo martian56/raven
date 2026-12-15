@@ -1,0 +1,5 @@
+error: `B.f` has a different signature from the supertrait method it redeclares
+  ┌─ supertrait_redeclared_signature.rv:5:5
+  │
+5 │     fun f(self) -> bool
+  │     ^^^^^^^^^^^^^^^^^^^

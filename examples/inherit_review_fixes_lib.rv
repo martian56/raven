@@ -1,0 +1,13 @@
+// golden:skip (a module of inherit_review_fixes.rv)
+
+class Base {
+    x: int
+}
+
+class Animal {
+    name: str
+}
+
+class Dog: Animal {
+    age: int
+}
