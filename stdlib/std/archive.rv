@@ -67,10 +67,14 @@ fun safe_path(name: str) -> Result[str, Error] {
     return Ok("/".join(parts))
 }
 
-// Whether `name` names only the archive root (`./`, `.`), which tar writes
-// for `tar -cf x.tar -C dir .`.
-fun _is_root(name: str) -> bool {
-    for part in name.replace("\\", "/").split("/") {
+// Whether `name` is the archive root directory entry (`./`, `.`), which
+// tar writes for `tar -cf x.tar -C dir .`. Absolute names never are.
+fun _is_root(name: str, is_dir: bool) -> bool {
+    let p = name.replace("\\", "/")
+    if not is_dir or p.starts_with("/") or p == "" {
+        return false
+    }
+    for part in p.split("/") {
         if part != "" and part != "." {
             return false
         }
@@ -78,9 +82,9 @@ fun _is_root(name: str) -> bool {
     return true
 }
 
-// Checks a member path before extraction; the archive root is allowed.
-fun _check_member(name: str) -> Result[bool, Error] {
-    if _is_root(name) {
+// Checks a member path before extraction; the root directory entry is allowed.
+fun _check_member(name: str, is_dir: bool) -> Result[bool, Error] {
+    if _is_root(name, is_dir) {
         return Ok(true)
     }
     safe_path(name)?
@@ -88,7 +92,7 @@ fun _check_member(name: str) -> Result[bool, Error] {
 }
 
 fun _extract_one(dest: str, name: str, is_dir: bool, data: str) -> Result[bool, Error] {
-    if _is_root(name) {
+    if _is_root(name, is_dir) {
         return Ok(true)
     }
     let rel = safe_path(name)?
@@ -265,7 +269,7 @@ class ZipReader {
     // climbs out with `..`.
     fun extract_all(self, dest: str) -> Result[int, Error] {
         for e in self._entries {
-            _check_member(e.name)?
+            _check_member(e.name, e.is_dir)?
         }
         create_dir_all(dest)?
         for e in self._entries {
@@ -549,7 +553,7 @@ class TarReader {
     // fails the whole call before anything is written.
     fun extract_all(self, dest: str) -> Result[int, Error] {
         for e in self._entries {
-            _check_member(e.name)?
+            _check_member(e.name, e.kind == "dir")?
         }
         create_dir_all(dest)?
         var count = 0
