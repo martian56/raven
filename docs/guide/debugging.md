@@ -98,6 +98,7 @@ Studio debugger show machine code without Raven source lines.
 | --- | --- | --- |
 | `RAVEN_BACKTRACE=1` | your program | Print the Raven call stack on a panic. |
 | `RAVEN_GC_THRESHOLD=<bytes>` | your program | The heap size that triggers a collection (16 MiB by default). A small value such as `1` collects at almost every allocation, which makes a memory bug in FFI code show up quickly. |
+| `RAVEN_GC_TRACE=1` | your program | Print each garbage collection's pause time and live heap size on stderr. |
 | `RAVEN_TIMINGS=1` | the compiler | Print how long each compiler phase and the link took. |
 | `RAVEN_NO_INLINE=1` | the compiler | Turn off inlining, for complete backtraces. |
 | `RAVEN_OPT=none` | the compiler | Compile without Cranelift optimizations (`speed` is the default). |

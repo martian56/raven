@@ -64,6 +64,21 @@ thread exits, its pages and large objects move to an orphan list, and the next
 collection adopts them into the collector's heap. A sweep returns every page
 that ends up empty (except the page currently being filled) to the allocator.
 
+### Parallel mark and sweep
+
+Each collection copies the struct and enum pointer masks out of their locked
+registries once, so tracing an object takes no lock. Marking starts on the
+collecting thread; once it has traced 65536 objects and work remains, helper
+threads (up to 8) join. Each keeps its own work stack, hands chunks to a shared
+pool when another thread is idle, and claims an object with one atomic swap of
+its mark word. A long list is queued as slices of 4096 slots, so one big list
+does not keep a single thread busy. The page sweep is split the same way: each
+page is swept by one thread into a page-local free list, and the lists are
+joined afterwards.
+
+`RAVEN_GC_TRACE=1` prints each collection's pause, its mark share, the longest
+pause so far, and the live heap on stderr.
+
 ### Mark epoch
 
 The current mark epoch lives in `ObjectHeader.gc_bits`, the field reserved for
