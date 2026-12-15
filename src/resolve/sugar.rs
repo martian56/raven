@@ -865,21 +865,38 @@ fn rewrite(
                     *args = ordered;
                     return Ok(());
                 }
-                if let Some(choices) = per_class_args(scope, name, args, &e.span)? {
+                let named = args
+                    .iter()
+                    .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
+                let trait_needs = scope
+                    .trait_methods
+                    .get(name.as_str())
+                    .is_some_and(|ts| ts.iter().any(|(_, p)| needs_ordering(p, args)));
+                let layouts = if named || shared || trait_needs {
+                    per_class_args(scope, name, args, &e.span)?
+                } else {
+                    None
+                };
+                if let Some(choices) = layouts {
                     let ExprKind::MethodCall {
                         receiver,
                         name,
                         generics,
-                        ..
+                        args,
                     } = std::mem::replace(&mut e.kind, ExprKind::Bool(false))
                     else {
                         unreachable!("matched a method call above")
                     };
+                    let positional = !args
+                        .iter()
+                        .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
                     e.kind = ExprKind::MethodChoice {
                         receiver,
                         name,
                         generics,
+                        args,
                         choices,
+                        positional,
                     };
                     return Ok(());
                 }
@@ -947,6 +964,15 @@ fn rewrite(
 
 type ClassArgs = (String, Vec<Expr>);
 
+fn mentions_self(e: &Expr) -> bool {
+    let mut found = false;
+    let mut copy = e.clone();
+    visit::expr(&mut copy, &mut |x: &mut Expr| {
+        found |= matches!(x.kind, ExprKind::SelfUpper | ExprKind::SelfLower);
+    });
+    found
+}
+
 /// For a method call whose classes disagree on the parameters of `name`,
 /// the arguments laid out for each class whose method needs them reordered
 /// or filled in. The type checker picks the layout of the receiver's class.
@@ -969,11 +995,6 @@ fn per_class_args(
         .get(name)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let needed = sigs.iter().any(|s| needs_ordering(&s.params, args))
-        || traits.iter().any(|(_, p)| needs_ordering(p, args));
-    if !named && !needed {
-        return Ok(None);
-    }
     // One layout per class, its own method winning over a trait's.
     let mut layouts: Vec<(&str, &Vec<Param>, bool)> = Vec::new();
     let mut slot: HashMap<&str, usize> = HashMap::new();
@@ -996,11 +1017,36 @@ fn per_class_args(
         .chain(traits.iter().map(|(t, p)| (t.as_str(), p)));
     let mut choices: Vec<ClassArgs> = Vec::new();
     let mut first_err: Option<RavenError> = None;
+    // Layouts name the arguments by index, so each argument is written once
+    // however many classes there are.
+    let stand_ins: Vec<Expr> = args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| match &a.kind {
+            ExprKind::NamedArg { name, value } => Expr {
+                kind: ExprKind::NamedArg {
+                    name: name.clone(),
+                    value: Box::new(Expr::choice_arg(i, value.span.clone())),
+                },
+                span: a.span.clone(),
+            },
+            _ => Expr::choice_arg(i, a.span.clone()),
+        })
+        .collect();
     for (owner, params) in layouts {
         if !needs_ordering(params, args) {
             continue;
         }
-        let mut copy: Vec<Expr> = args.iter().map(fresh).collect();
+        // A default that names `Self` or `self` only means something in its
+        // own class, not at this call.
+        if params
+            .iter()
+            .filter_map(|p| p.default.as_ref())
+            .any(mentions_self)
+        {
+            continue;
+        }
+        let mut copy = stand_ins.clone();
         match order_args(name, &mut copy, params, span, true) {
             Ok(ordered) => choices.push((owner.to_string(), ordered)),
             Err(e) => {
@@ -1013,9 +1059,6 @@ fn per_class_args(
             Some(e) if named => Err(e),
             _ => Ok(None),
         };
-    }
-    if !named {
-        choices.push((String::new(), args.to_vec()));
     }
     Ok(Some(choices))
 }

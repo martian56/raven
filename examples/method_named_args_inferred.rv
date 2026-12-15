@@ -29,6 +29,7 @@ fun main() {
     let d = {"a": 1}
     print(d.get("a"))
     traits()
+    review_cases()
 }
 
 trait Grower {
@@ -50,4 +51,64 @@ fun dg(x: Grower) -> int = x.grow(by: 100)
 
 fun traits() {
     print(g(A(1)), dg(A(1)), B().grow(amount: 3, twice: true))
+}
+
+enum Event {
+    Hit(int),
+    Miss,
+}
+
+class Cx {
+    fun Hit(self, value: int) -> int = value
+}
+
+class Dx {
+    fun Hit(self, value: int, extra: int = 0) -> int = value + extra
+}
+
+class Ax {
+    fun scale(self, k: int = 1) -> int = k
+    fun helper() -> int = 9
+}
+
+class Bx {
+    fun scale(self, k: int = 2) -> int = k * 100
+}
+
+impl Bx {
+    fun pick(self, k: int = Self.helper2()) -> int = k
+    fun helper2() -> int = 4
+}
+
+class E {
+    fun pick(self) -> int = 1
+}
+
+trait W {
+    fun m(self, x: int = 1) -> int
+    fun d(self) -> int = self.m()
+}
+
+class F {}
+
+impl F {
+    fun m(self, y: int = 2) -> int = y * 10
+}
+
+impl W for F {
+    fun m(self, x: int = 1) -> int = x
+}
+
+fun make_ax() -> Ax = Ax()
+
+
+fun review_cases() {
+    let e = Event.Hit(1)
+    match e {
+        case Event.Hit(v) { print("hit", v) }
+        case _ { print("miss") }
+    }
+    print(make_ax().scale(k: make_ax().scale(k: make_ax().scale(k: 3))))
+    print(E().pick())
+    print(F().d(), F().m())
 }

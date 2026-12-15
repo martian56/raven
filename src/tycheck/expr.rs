@@ -1733,8 +1733,18 @@ impl<'a, 'b> Checker<'a, 'b> {
                 receiver,
                 name,
                 generics,
+                args,
                 choices,
-            } => self.check_method_choice(receiver, name, generics, choices, &expr.span),
+                positional,
+            } => self.check_method_choice(
+                receiver,
+                name,
+                generics,
+                args,
+                choices,
+                *positional,
+                &expr.span,
+            ),
             ExprKind::MethodCall {
                 receiver,
                 name,
@@ -3312,71 +3322,118 @@ impl<'a, 'b> Checker<'a, 'b> {
 
         let on_self = is_self(receiver);
         let recv_ty = self.check_expr(receiver)?;
-        self.check_method_on(recv_ty, name, generics, args, span)
+        self.check_method_on(recv_ty, on_self, name, generics, args, span)
     }
 
     /// `receiver.name(...)` where classes disagree on the parameters of
-    /// `name`: take the argument list laid out for the receiver's class.
+    /// `name`: take the argument layout of the receiver's class, or of the
+    /// trait the call goes through.
+    #[allow(clippy::too_many_arguments)]
     fn check_method_choice(
         &mut self,
         receiver: &Expr,
         name: &str,
         generics: &[crate::ast::Type],
+        args: &[Expr],
         choices: &[(String, Vec<Expr>)],
+        positional: bool,
         span: &Span,
     ) -> Result<Ty, RavenError> {
+        // `Enum.Variant(x)`, `Type.f(x)`, `module.f(x)`: not a method of a
+        // value, so the arguments go as written.
+        let names_value = match &receiver.kind {
+            ExprKind::Ident { .. } => matches!(
+                self.resolved.map.lookup(&receiver.span),
+                Some(
+                    Binding::Local(_)
+                        | Binding::Param(_)
+                        | Binding::PatternBinding(_)
+                        | Binding::Static(_)
+                        | Binding::Const(_)
+                        | Binding::SelfValue
+                ) | None
+            ),
+            _ => true,
+        };
+        if !names_value && positional {
+            self.types.record_method_choice(span, usize::MAX);
+            return self.check_method_call(receiver, name, generics, args, span);
+        }
+        let on_self = matches!(receiver.kind, ExprKind::SelfLower);
         let recv_ty = self.check_expr(receiver)?;
         let resolved = self.infer.resolve(&recv_ty);
-        let owners: Vec<String> = match resolved.strip_self() {
+        let trait_has = |t: &str| {
+            self.env
+                .traits
+                .values()
+                .any(|s| s.name == t && s.methods.contains_key(name))
+        };
+        let mut owners: Vec<String> = match resolved.strip_self() {
             Ty::Struct { name, .. } | Ty::Enum { name, .. } | Ty::Dyn { name, .. } => {
                 vec![name.clone()]
             }
+            // The first bound that declares the method is the one the call
+            // dispatches through.
             Ty::Param(p) => self
                 .param_bounds
                 .get(p)
-                .map(|b| b.iter().map(|(t, _)| t.clone()).collect())
-                .unwrap_or_default(),
+                .and_then(|b| b.iter().map(|(t, _)| t).find(|t| trait_has(t)))
+                .cloned()
+                .into_iter()
+                .collect(),
             _ => Vec::new(),
         };
-        let short = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
-        let pick = owners
-            .iter()
-            .find_map(|o| {
-                choices
-                    .iter()
-                    .position(|(c, _)| c == o)
-                    .or_else(|| choices.iter().position(|(c, _)| short(c) == short(o)))
-            })
-            .or_else(|| choices.iter().position(|(c, _)| c.is_empty()));
-        let Some(i) = pick else {
-            if matches!(resolved.strip_self(), Ty::Error) {
-                return Ok(Ty::Error);
+        // `self.m()` in a trait default copied into an impl calls the trait's
+        // method, so it takes the trait's layout.
+        if let (true, Some(t), Some(own)) = (on_self, &self.default_of, &self.self_ty) {
+            if super::env::tys_equal(own, &resolved) && trait_has(t) {
+                owners.insert(0, t.clone());
             }
-            let mut classes: Vec<String> = choices
+        }
+        let short = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
+        let pick = owners.iter().find_map(|o| {
+            choices
                 .iter()
-                .filter(|(c, _)| !c.is_empty())
-                .map(|(c, _)| short(c))
-                .collect();
-            classes.sort();
-            return Err(RavenError::ty(
-                TypeError::Custom(format!(
-                    "named or default arguments on `.{name}()` need the receiver's class, but this receiver is `{}`",
-                    resolved.strip_self()
-                )),
-                span.clone(),
-            )
-            .with_hint(format!(
-                "`{name}` takes named arguments on {}; pass the arguments by position here",
-                classes.join(", ")
-            )));
+                .position(|(c, _)| c == o)
+                .or_else(|| choices.iter().position(|(c, _)| short(c) == short(o)))
+        });
+        let filled;
+        let chosen = match pick {
+            Some(i) => {
+                self.types.record_method_choice(span, i);
+                filled = Expr::fill_choice(&choices[i].1, args);
+                &filled[..]
+            }
+            None if positional => {
+                self.types.record_method_choice(span, usize::MAX);
+                args
+            }
+            None => {
+                if matches!(resolved.strip_self(), Ty::Error) {
+                    return Ok(Ty::Error);
+                }
+                let mut classes: Vec<String> = choices.iter().map(|(c, _)| short(c)).collect();
+                classes.sort();
+                return Err(RavenError::ty(
+                    TypeError::Custom(format!(
+                        "named or default arguments on `.{name}()` need the receiver's class, but this receiver is `{}`",
+                        resolved.strip_self()
+                    )),
+                    span.clone(),
+                )
+                .with_hint(format!(
+                    "`{name}` takes named arguments on {}; pass the arguments by position here",
+                    classes.join(", ")
+                )));
+            }
         };
-        self.types.record_method_choice(span, i);
-        self.check_method_on(recv_ty, name, generics, &choices[i].1, span)
+        self.check_method_on(recv_ty, on_self, name, generics, chosen, span)
     }
 
     fn check_method_on(
         &mut self,
         recv_ty: Ty,
+        on_self: bool,
         name: &str,
         generics: &[crate::ast::Type],
         args: &[Expr],

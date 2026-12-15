@@ -1299,14 +1299,15 @@ impl Printer<'_> {
                 receiver,
                 name,
                 generics,
-                choices,
+                args,
+                ..
             } => {
                 let call = Expr {
                     kind: ExprKind::MethodCall {
                         receiver: receiver.clone(),
                         name: name.clone(),
                         generics: generics.clone(),
-                        args: choices.last().map(|c| c.1.clone()).unwrap_or_default(),
+                        args: args.clone(),
                     },
                     span: e.span.clone(),
                 };

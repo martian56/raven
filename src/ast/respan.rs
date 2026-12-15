@@ -358,11 +358,13 @@ impl<'a> Respan<'a> {
             ExprKind::MethodChoice {
                 receiver,
                 generics,
+                args,
                 choices,
                 ..
             } => {
                 self.expr(receiver);
                 self.tys(generics);
+                self.exprs(args);
                 for (_, a) in choices {
                     self.exprs(a);
                 }

@@ -43,6 +43,45 @@ impl Expr {
         std::mem::replace(&mut self.kind, ExprKind::Bool(false))
     }
 
+    /// A stand-in for argument `i` in a [`ExprKind::MethodChoice`] layout.
+    pub fn choice_arg(i: usize, span: Span) -> Expr {
+        Expr {
+            kind: ExprKind::Ident {
+                name: format!("\0{i}"),
+                generics: Vec::new(),
+            },
+            span,
+        }
+    }
+
+    /// The argument index this stand-in names.
+    pub fn as_choice_arg(&self) -> Option<usize> {
+        match &self.kind {
+            ExprKind::Ident { name, .. } => name.strip_prefix('\0')?.parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// The arguments of a method choice laid out by `layout`.
+    pub fn fill_choice(layout: &[Expr], args: &[Expr]) -> Vec<Expr> {
+        let value = |a: &Expr| match &a.kind {
+            ExprKind::NamedArg { value, .. } => (**value).clone(),
+            _ => a.clone(),
+        };
+        layout
+            .iter()
+            .map(|e| {
+                let mut e = e.clone();
+                super::visit::expr(&mut e, &mut |x: &mut Expr| {
+                    if let Some(i) = x.as_choice_arg() {
+                        *x = value(&args[i]);
+                    }
+                });
+                e
+            })
+            .collect()
+    }
+
     /// This expression as a call argument.
     pub fn into_arg(self) -> Arg {
         if !matches!(self.kind, ExprKind::NamedArg { .. }) {
@@ -198,14 +237,19 @@ pub enum ExprKind {
         args: Vec<Expr>,
     },
     /// A method call with named or default arguments whose classes disagree
-    /// on the parameters of `name`: the arguments in order for each class
-    /// that has the method. The type checker picks one once it knows the
-    /// receiver's type. Only the whole-program call expansion makes these.
+    /// on the parameters of `name`. `args` are the arguments as written;
+    /// each choice lays them out for one class or trait, naming argument `i`
+    /// with [`Expr::choice_arg`] placeholders. The type checker picks a
+    /// layout once it knows the receiver's type, or the arguments as written
+    /// when `positional` and no layout fits. Only the whole-program call
+    /// expansion makes these.
     MethodChoice {
         receiver: Box<Expr>,
         name: String,
         generics: Vec<Type>,
+        args: Vec<Expr>,
         choices: Vec<(String, Vec<Expr>)>,
+        positional: bool,
     },
     /// Field access: `receiver.name`. No call parens.
     Field { receiver: Box<Expr>, name: String },

@@ -205,16 +205,21 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
         receiver,
         name,
         generics,
+        args,
         choices,
+        ..
     } = &expr.kind
     {
-        let i = cx.typed.types.method_choice(&expr.span).unwrap_or(0);
+        let args = match cx.typed.types.method_choice(&expr.span) {
+            Some(i) if i < choices.len() => Expr::fill_choice(&choices[i].1, args),
+            _ => args.clone(),
+        };
         let call = Expr {
             kind: ExprKind::MethodCall {
                 receiver: receiver.clone(),
                 name: name.clone(),
                 generics: generics.clone(),
-                args: choices[i].1.clone(),
+                args,
             },
             span: expr.span.clone(),
         };
