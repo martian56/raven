@@ -882,6 +882,31 @@ fn rewrite(
                 } else {
                     None
                 };
+                // The defaults a layout copies in are expanded like the call
+                // itself; one that cannot be is left out.
+                let layouts = layouts
+                    .map(|cs| {
+                        let none = std::collections::HashSet::new();
+                        let plain = Receivers::default();
+                        cs.into_iter()
+                            .filter_map(|(owner, mut layout)| {
+                                let mut ok = true;
+                                for x in &mut layout {
+                                    visit::expr(x, &mut |y: &mut Expr| {
+                                        if ok
+                                            && rewrite(y, scope, file, &none, &plain, strict)
+                                                .is_err()
+                                        {
+                                            ok = false;
+                                        }
+                                    });
+                                }
+                                (ok && !layout.iter().any(unusable_default))
+                                    .then_some((owner, layout))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|cs| !cs.is_empty());
                 if let Some(choices) = layouts {
                     let ExprKind::MethodCall {
                         receiver,
@@ -969,6 +994,15 @@ fn rewrite(
 
 type ClassArgs = (String, Vec<Expr>);
 
+fn names_self(e: &Expr) -> bool {
+    let mut found = false;
+    let mut copy = e.clone();
+    visit::expr(&mut copy, &mut |x: &mut Expr| {
+        found |= matches!(x.kind, ExprKind::SelfUpper | ExprKind::SelfLower);
+    });
+    found
+}
+
 fn unusable_default(e: &Expr) -> bool {
     let mut found = false;
     let mut copy = e.clone();
@@ -1001,12 +1035,12 @@ fn per_class_args(
         .get(name)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    // One layout per class, its own method winning over a trait's.
+    // One layout per class.
     let mut layouts: Vec<(&str, &Vec<Param>, bool)> = Vec::new();
     let mut slot: HashMap<&str, usize> = HashMap::new();
-    // Two impls of one generic class (`Box[int]`, `Box[str]`) whose own
-    // methods take different parameters get no layout: the class name alone
-    // cannot tell them apart.
+    // A class whose impls (`Box[int]` and `Box[str]`, or its own method and
+    // a trait's) take different parameters for the method gets no layout:
+    // the class name alone cannot tell which one a call reaches.
     let mut split: std::collections::HashSet<&str> = Default::default();
     let same = |a: &[Param], b: &[Param]| {
         a.len() == b.len()
@@ -1019,8 +1053,7 @@ fn per_class_args(
             continue;
         };
         match slot.get(o) {
-            Some(&i) if s.inherent && !layouts[i].2 => layouts[i] = (o, &s.params, true),
-            Some(&i) if s.inherent && !same(layouts[i].1, &s.params) => {
+            Some(&i) if !same(layouts[i].1, &s.params) => {
                 split.insert(o);
             }
             Some(_) => {}
@@ -1061,9 +1094,9 @@ fn per_class_args(
         }
         let mut copy = stand_ins.clone();
         match order_args(name, &mut copy, params, span, true) {
-            // A default that names `Self` or `self`, or still holds named
-            // arguments, only means something in its own class.
-            Ok(ordered) if ordered.iter().any(unusable_default) => {}
+            // A default that names `Self` or `self` only means something in
+            // its own class.
+            Ok(ordered) if ordered.iter().any(names_self) => {}
             Ok(ordered) => choices.push((owner.to_string(), ordered)),
             Err(e) => {
                 first_err.get_or_insert(e);

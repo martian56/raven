@@ -1736,15 +1736,21 @@ impl<'a, 'b> Checker<'a, 'b> {
                 args,
                 choices,
                 positional,
-            } => self.check_method_choice(
-                receiver,
-                name,
-                generics,
-                args,
-                choices,
-                *positional,
-                &expr.span,
-            ),
+            } => {
+                let t = self.check_method_choice(
+                    receiver,
+                    name,
+                    generics,
+                    args,
+                    choices,
+                    *positional,
+                    &expr.span,
+                )?;
+                if name == "to_string" && args.is_empty() {
+                    self.warn_int_div_as_text(receiver);
+                }
+                Ok(t)
+            }
             ExprKind::MethodCall {
                 receiver,
                 name,
@@ -3383,6 +3389,21 @@ impl<'a, 'b> Checker<'a, 'b> {
                 .collect(),
             _ => Vec::new(),
         };
+        // A method the class has from a trait (a default copied in later)
+        // takes that trait's layout.
+        if let Ty::Struct { .. } | Ty::Enum { .. } = resolved.strip_self() {
+            for imp in &self.env.impls {
+                if let Some(t) = &imp.trait_name {
+                    if imp.methods.contains_key(name)
+                        && trait_has(t)
+                        && super::env::types_overlap(&imp.self_ty, &resolved)
+                        && !owners.contains(t)
+                    {
+                        owners.push(t.clone());
+                    }
+                }
+            }
+        }
         // `self.m()` in a trait default copied into an impl calls the trait's
         // method, so only the trait's layout applies.
         if let (true, Some(t), Some(own)) = (on_self, &self.default_of, &self.self_ty) {
