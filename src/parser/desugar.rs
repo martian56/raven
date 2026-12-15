@@ -16,6 +16,8 @@ use super::merge_spans;
 pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     super::flow::script_main(file)?;
     let mut items = Vec::with_capacity(file.items.len());
+    let defines_iterator = !file.span.file.to_string_lossy().starts_with('<')
+        && file.items.iter().any(defines_iterator);
     for mut decl in super::nested::hoist(std::mem::take(&mut file.items)) {
         if let DeclKind::MacroCall(m) = &decl.kind {
             return Err(RavenError::parse(
@@ -165,6 +167,22 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
             },
         );
     }
+    if defines_iterator {
+        // `it.map(f)`, `it.to_list()`, ... on these iterators reach the
+        // method forms in `std.iter`.
+        items.insert(
+            0,
+            Decl {
+                kind: DeclKind::Import(crate::ast::Import {
+                    source: crate::ast::ImportSource::Std(vec!["iter".into()]),
+                    alias: Some("__iter".into()),
+                    selectors: Vec::new(),
+                    span: file.span.clone(),
+                }),
+                span: file.span.clone(),
+            },
+        );
+    }
     crate::resolve::sugar::expand_calls(&mut items, false)?;
     if std::env::var_os("RAVEN_NO_TAILREC").is_none() {
         for decl in &mut items {
@@ -173,6 +191,29 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     }
     file.items = items;
     Ok(())
+}
+
+/// Whether `d` declares an iterator: a class or impl of `Iterator`, or a
+/// function returning one (a generator).
+fn defines_iterator(d: &Decl) -> bool {
+    let is_iter = |p: &TypePath| p.segments.last().is_some_and(|s| s.name == "Iterator");
+    let returns_iter = |f: &crate::ast::Function| {
+        f.ret
+            .as_ref()
+            .is_some_and(|t| matches!(&t.kind, TypeKind::Path(p) | TypeKind::Dyn(p) if is_iter(p)))
+    };
+    match &d.kind {
+        DeclKind::Struct(s) => {
+            s.implements.iter().any(is_iter)
+                || s.methods.iter().any(returns_iter)
+                || s.nested.iter().any(defines_iterator)
+        }
+        DeclKind::Impl(i) => {
+            (i.for_type.is_some() && is_iter(&i.trait_or_type)) || i.items.iter().any(returns_iter)
+        }
+        DeclKind::Function(f) => returns_iter(f),
+        _ => false,
+    }
 }
 
 /// A copy of `t` with fresh spans, for generated code that names a type the

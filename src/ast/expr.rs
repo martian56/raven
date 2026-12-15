@@ -352,6 +352,8 @@ pub enum UnaryOp {
     Not,
     /// `&x` reference. Semantics deferred to the type checker.
     Ref,
+    /// `~x` bitwise not; `bitnot` on a class.
+    BitNot,
 }
 
 /// A macro invocation, kept as raw argument tokens for the formatter.

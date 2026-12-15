@@ -2373,11 +2373,16 @@ impl<'a, 'b> Checker<'a, 'b> {
     fn check_unary(&mut self, op: UnaryOp, operand: &Expr, span: &Span) -> Result<Ty, RavenError> {
         let t = self.check_expr(operand)?;
         let t = self.infer.resolve(&t);
-        if op == UnaryOp::Neg
+        let method = if op == UnaryOp::BitNot {
+            "bitnot"
+        } else {
+            "neg"
+        };
+        if matches!(op, UnaryOp::Neg | UnaryOp::BitNot)
             && matches!(t.strip_self(), Ty::Struct { .. } | Ty::Enum { .. })
-            && self.type_has_method(t.strip_self(), "neg")
+            && self.type_has_method(t.strip_self(), method)
         {
-            let r = self.check_method_call(operand, "neg", &[], &[], span)?;
+            let r = self.check_method_call(operand, method, &[], &[], span)?;
             self.types.record_operator(span);
             return Ok(r);
         }
@@ -2398,6 +2403,17 @@ impl<'a, 'b> Checker<'a, 'b> {
                 self.unify(&Ty::Bool, &t, &operand.span)?;
                 Ok(Ty::Bool)
             }
+            UnaryOp::BitNot => match t.strip_self() {
+                Ty::Int => Ok(Ty::Int),
+                Ty::Error => Ok(Ty::Error),
+                other => Err(RavenError::ty(
+                    TypeError::TypeMismatch {
+                        expected: "int, or a class with `bitnot`".into(),
+                        actual: format!("{}", other),
+                    },
+                    operand.span.clone(),
+                )),
+            },
             // Raven has no reference or pointer type, so there is nothing for an
             // address-of to produce. Accepting it silently (returning the operand
             // unchanged) made `&x` a misleading no-op, so reject it instead.
@@ -3656,6 +3672,9 @@ impl<'a, 'b> Checker<'a, 'b> {
                 );
                 return Ok(*ret);
             }
+            if let Some(t) = self.iter_adapter_call(&recv_stripped, name, args, span)? {
+                return Ok(t);
+            }
             return Err(RavenError::ty(
                 TypeError::UndefinedMethod {
                     receiver_ty: format!("{}", recv_stripped),
@@ -4185,6 +4204,60 @@ impl<'a, 'b> Checker<'a, 'b> {
         None
     }
 
+    /// `it.map(f)`, `it.to_list()`, ... on an iterator whose class has no
+    /// such method: a call of the `std.iter` function for it, with the
+    /// receiver first. `None` when that does not apply.
+    fn iter_adapter_call(
+        &mut self,
+        recv: &Ty,
+        name: &str,
+        args: &[Expr],
+        span: &Span,
+    ) -> Result<Option<Ty>, RavenError> {
+        let func = match name {
+            "map" | "filter" | "take" | "skip" | "enumerate" | "zip" | "chain" | "take_while"
+            | "flat_map" => format!("__{name}"),
+            "to_list" | "collect" => "collect".to_string(),
+            "count" | "fold" | "any" | "all" | "find" | "for_each" | "sum" | "product" | "min"
+            | "max" | "position" | "nth" | "last" => name.to_string(),
+            _ => return Ok(None),
+        };
+        let mangled = crate::resolve::stdlib::mangle_stdlib_fn("iter", &func);
+        let Some(decl) = self
+            .env
+            .functions
+            .iter()
+            .find(|(_, s)| s.name == mangled)
+            .map(|(d, _)| *d)
+        else {
+            return Ok(None);
+        };
+        if self.iterator_elem_ty(recv, span).is_none() {
+            return Ok(None);
+        }
+        let Ty::Function { params, ret } =
+            self.type_of_binding(&Binding::Function(decl), span, &[])?
+        else {
+            return Ok(None);
+        };
+        if params.len() != args.len() + 1 {
+            return Err(RavenError::ty(
+                TypeError::WrongArity {
+                    func: name.to_string(),
+                    expected: params.len() - 1,
+                    actual: args.len(),
+                },
+                span.clone(),
+            ));
+        }
+        self.unify(&params[0], recv, span)?;
+        self.check_fixed_args(&params[1..], args, false)?;
+        self.types
+            .members
+            .insert(UseKey::from_span(span), super::Member::IterAdapter(mangled));
+        Ok(Some(*ret))
+    }
+
     /// Element type for a generic parameter bounded by `Iterator<T>`.
     /// Reads the parameter's recorded bounds and returns the type argument
     /// of an `Iterator` bound, which is the element type the `for` loop and
@@ -4255,6 +4328,9 @@ impl<'a, 'b> Checker<'a, 'b> {
             })
         });
         let Some(sig) = sig else {
+            if let Some(t) = self.iter_adapter_call(recv, method, args, span)? {
+                return Ok(t);
+            }
             return Err(RavenError::ty(
                 TypeError::UndefinedMethod {
                     receiver_ty: format!("dyn {}", trait_name),

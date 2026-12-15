@@ -391,11 +391,16 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
             HirExprKind::Paren(Box::new(lowered))
         }
         ExprKind::Block(b) => HirExprKind::Block(lower_block_to_block(b, &ty, cx)?),
-        ExprKind::Unary { operand, .. } if cx.typed.types.is_operator(&span) => {
+        ExprKind::Unary { op, operand } if cx.typed.types.is_operator(&span) => {
+            let name = if *op == UnaryOp::BitNot {
+                "bitnot"
+            } else {
+                "neg"
+            };
             let call = Expr {
                 kind: ExprKind::MethodCall {
                     receiver: operand.clone(),
-                    name: "neg".into(),
+                    name: name.into(),
                     generics: Vec::new(),
                     args: Vec::new(),
                 },
@@ -474,6 +479,18 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                 span: span.clone(),
             };
             return lower_expr(&call, _hint, cx);
+        }
+        ExprKind::Unary {
+            op: UnaryOp::BitNot,
+            operand,
+        } => {
+            let lowered = lower_expr(operand, &Ty::Error, cx)?;
+            let ones = make_expr(HirExprKind::Int(-1), Ty::Int, span.clone());
+            HirExprKind::Binary {
+                op: HirBinaryOp::BitXor,
+                lhs: Box::new(lowered),
+                rhs: Box::new(ones),
+            }
         }
         ExprKind::Unary { op, operand } => {
             let lowered = lower_expr(operand, &Ty::Error, cx)?;
@@ -853,6 +870,28 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                     Some(alt) => alt.to_string(),
                     None => name.clone(),
                 };
+                if let Some(crate::tycheck::Member::IterAdapter(func)) = cx
+                    .typed
+                    .types
+                    .members
+                    .get(&crate::resolve::UseKey::from_span(&span))
+                {
+                    let callee = make_expr(
+                        HirExprKind::Ident(func.clone()),
+                        Ty::Error,
+                        receiver.span.clone(),
+                    );
+                    lowered.insert(0, r);
+                    return Ok(make_expr(
+                        HirExprKind::Call {
+                            callee: Box::new(callee),
+                            args: lowered,
+                            type_args: Vec::new(),
+                        },
+                        ty,
+                        span,
+                    ));
+                }
                 if let Some(crate::tycheck::Member::FieldCall(fty)) = cx
                     .typed
                     .types
@@ -1373,6 +1412,7 @@ fn lower_unop(op: UnaryOp) -> HirUnaryOp {
         UnaryOp::Neg => HirUnaryOp::Neg,
         UnaryOp::Not => HirUnaryOp::Not,
         UnaryOp::Ref => HirUnaryOp::Ref,
+        UnaryOp::BitNot => unreachable!("`~` lowers to `^ -1`"),
     }
 }
 
@@ -2910,6 +2950,7 @@ fn literal_hir_kind(e: &Expr) -> Option<HirExprKind> {
                 (UnaryOp::Neg, HirExprKind::Int(i)) => Some(HirExprKind::Int(i.wrapping_neg())),
                 (UnaryOp::Neg, HirExprKind::Float(f)) => Some(HirExprKind::Float(-f)),
                 (UnaryOp::Not, HirExprKind::Bool(b)) => Some(HirExprKind::Bool(!b)),
+                (UnaryOp::BitNot, HirExprKind::Int(i)) => Some(HirExprKind::Int(!i)),
                 _ => None,
             }
         }

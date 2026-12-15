@@ -142,6 +142,9 @@ pub enum Member {
     Reflected(String),
     /// `obj(args)` calling the class's `call` method.
     CallOp,
+    /// `it.map(f)` on an iterator without its own `map`: a call of this
+    /// `std.iter` function with the receiver first.
+    IterAdapter(String),
     /// `Type.method` as a value; `has_self` when it takes the receiver as
     /// its first argument.
     MethodRef {

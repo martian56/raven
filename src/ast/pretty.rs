@@ -850,6 +850,7 @@ fn unary_op(op: UnaryOp) -> &'static str {
         UnaryOp::Neg => "neg",
         UnaryOp::Not => "not",
         UnaryOp::Ref => "ref",
+        UnaryOp::BitNot => "bitnot",
     }
 }
 
