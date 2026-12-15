@@ -57,4 +57,27 @@ fun main() {
     let f = Forest(Forest.Node(4))
     let fnode: Forest.Node = f.root
     print(fnode.twice(), forest.Tree.Node(6).twice())
+    let o = Outer(5)
+    print(o.id("generic"), o.apply(), Outer.Mode.On == Outer.Mode.On)
 }
+
+class Outer {
+    // the inner one
+    class Inner {
+        // Inner's field
+        x: int
+    }
+
+    y: int
+
+    @derive(Eq)
+    enum Mode {
+        On,
+        Off,
+    }
+
+    fun id[Inner](self, v: Inner) -> Inner = v
+
+    fun apply(self, f: fun(Inner) -> int = (v: Inner) => v.x) -> int = f(Inner(self.y))
+}
+

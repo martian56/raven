@@ -809,13 +809,26 @@ impl Parser {
             if self.peek_word("pub") {
                 self.skip_pub();
             }
-            if self.peek_word("class") && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) {
-                nested.push(self.parse_class_decl(Vec::new(), false)?);
-                self.skip_separators();
-                continue;
-            }
-            if matches!(self.peek_kind(), TokenKind::Enum) {
-                nested.push(self.parse_enum_decl(Vec::new())?);
+            let item_attr = matches!(self.peek_kind(), TokenKind::At)
+                && matches!(self.peek_kind_at(1), TokenKind::Identifier(n) if n == "derive" || n == "repr");
+            if item_attr
+                || (self.peek_word("class")
+                    && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)))
+                || matches!(self.peek_kind(), TokenKind::Enum)
+            {
+                let mut derives = Vec::new();
+                let mut repr_c = false;
+                while matches!(self.peek_kind(), TokenKind::At) {
+                    self.parse_item_attr(&mut derives, &mut repr_c)?;
+                    self.skip_separators();
+                }
+                if matches!(self.peek_kind(), TokenKind::Enum) && !repr_c {
+                    nested.push(self.parse_enum_decl(derives)?);
+                } else if self.peek_word("class") {
+                    nested.push(self.parse_class_decl(derives, repr_c)?);
+                } else {
+                    return Err(self.unexpected("`class` or `enum` after the attribute"));
+                }
                 self.skip_separators();
                 continue;
             }

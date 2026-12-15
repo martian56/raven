@@ -161,7 +161,25 @@ fn rename_expr(e: &mut Expr, scope: &Scope, all: &HashSet<String>, locals: &Hash
 }
 
 fn rename_fn(f: &mut Function, scope: &Scope, all: &HashSet<String>, types: &Respan<'_>) {
+    // A generic parameter named like a nested type hides it in this function.
+    if f.generics.iter().any(|g| scope.contains_key(&g.name)) {
+        let mut inner = scope.clone();
+        for g in &f.generics {
+            inner.remove(&g.name);
+        }
+        let subst = HashMap::new();
+        let hook = |n: &str| lookup(n, &inner, all);
+        let types = Respan::rename_types(&subst, &hook);
+        return rename_fn_in(f, &inner, all, &types);
+    }
+    rename_fn_in(f, scope, all, types)
+}
+
+fn rename_fn_in(f: &mut Function, scope: &Scope, all: &HashSet<String>, types: &Respan<'_>) {
     types.function(f);
+    for d in f.params.iter_mut().filter_map(|p| p.default.as_mut()) {
+        types.expr(d);
+    }
     let locals = crate::resolve::sugar::local_names(f);
     visit::exprs_in_fn(f, &mut |e| rename_expr(e, scope, all, &locals));
 }
@@ -201,6 +219,9 @@ pub fn rename_in(d: &mut Decl, scope: &Scope, all: &HashSet<String>) {
             }
         }
         DeclKind::Enum(e) => {
+            for g in &mut e.generics {
+                g.bounds.iter_mut().for_each(|b| types.path(b));
+            }
             for v in &mut e.variants {
                 match &mut v.payload {
                     VariantPayload::Unit => {}
@@ -227,6 +248,16 @@ pub fn rename_in(d: &mut Decl, scope: &Scope, all: &HashSet<String>) {
             }
         }
         DeclKind::Function(f) => rename_fn(f, scope, all, &types),
+        DeclKind::Extern(x) => {
+            for f in &mut x.items {
+                for p in &mut f.params {
+                    types.ty(&mut p.ty);
+                }
+                if let Some(t) = &mut f.ret {
+                    types.ty(t);
+                }
+            }
+        }
         DeclKind::Const(c) => {
             if let Some(t) = &mut c.ty {
                 types.ty(t);
