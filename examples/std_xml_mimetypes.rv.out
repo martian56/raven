@@ -1,0 +1,17 @@
+rss 2.0 Some("News & more")
+Some("1") First
+Some("2") <b>Second</b>
+http://a 3 Some("<b>Second</b>")
+true 2
+<note lang="en"><to>Ada</to><body>x &lt; y &amp; "q"</body><empty /></note>
+<note lang="en">
+  <to>Ada</to>
+  <body>x &lt; y &amp; "q"</body>
+  <empty />
+</note>
+x < y & "q" Adax < y & "q"
+true missing </a> at byte 3
+Hello   world Hello big world
+Some("image/jpeg") Some("application/gzip") None Some(".jpg") Some("text/css")
+Some("application/x-raven-pkg") Some(".txt") true
+x {"a": "1", "b": "é<"} true true

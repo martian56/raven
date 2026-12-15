@@ -1,0 +1,47 @@
+// std.archive: zip and tar.gz round trips, path checks, extraction.
+from std.archive import ZipReader, ZipWriter, TarReader, TarWriter, safe_path, crc32, make_archive, unpack_archive
+import std.fs
+
+fun main() {
+    let dir = fs.make_temp_dir("arc").unwrap()
+    let w = ZipWriter.new()
+    w.add_dir("docs").unwrap()
+    w.add_file("docs/readme.md", "# Hello\n" * 20).unwrap()
+    w.add_file("data.json", "{}").unwrap()
+    let zpath = fs.join(dir, "out.zip")
+    w.save(zpath).unwrap()
+    let z = ZipReader.open(zpath).unwrap()
+    for e in z.entries() {
+        print(e.name, e.size, e.is_dir, e.method, len(e.modified))
+    }
+    print(z.read("data.json").unwrap(), len(z.read("docs/readme.md").unwrap()), z.read("nope").is_err())
+    print(z.extract_all(fs.join(dir, "x")).unwrap(), fs.read(fs.join(dir, "x/docs/readme.md")).unwrap().starts_with("# Hello"))
+
+    let bad = ZipWriter.new()
+    print(bad.add_file("../evil.txt", "x").is_err(), safe_path("/etc/passwd").is_err(), safe_path("a/./b//c").unwrap(), safe_path("C:/x").is_err())
+
+    let t = TarWriter.new()
+    t.add_dir("pkg").unwrap()
+    t.add_file("pkg/main.rv", "fun main() {}\n").unwrap()
+    let long = "deep/" * 30 + "file.txt"
+    t.add_file(long, "long name").unwrap()
+    let tpath = fs.join(dir, "pkg.tar.gz")
+    t.save(tpath).unwrap()
+    let tr = TarReader.open(tpath).unwrap()
+    for e in tr.entries() {
+        print(e.name.byte_len(), e.kind, e.size, e.mode)
+    }
+    print(tr.read("pkg/main.rv").unwrap().strip(), tr.read(long).unwrap())
+    print(tr.extract_all(fs.join(dir, "t")).unwrap(), fs.exists(fs.join(dir, "t/pkg/main.rv")))
+    print(crc32("The quick brown fox jumps over the lazy dog"))
+    fs.create_dir_all(fs.join(dir, "site/css")).unwrap()
+    fs.write(fs.join(dir, "site/index.html"), "<h1>hi</h1>").unwrap()
+    fs.write(fs.join(dir, "site/css/a.css"), "p {}").unwrap()
+    for fmt in ["zip", "tar", "gztar"] {
+        let made = make_archive(fs.join(dir, "pack-" + fmt), fmt, fs.join(dir, "site")).unwrap()
+        let n = unpack_archive(made, fs.join(dir, "copy-" + fmt)).unwrap()
+        print(fmt, n, fs.read(fs.join(dir, "copy-" + fmt + "/css/a.css")).unwrap())
+    }
+    print(make_archive(fs.join(dir, "x"), "rar", dir).is_err())
+    fs.remove_tree(dir).unwrap()
+}

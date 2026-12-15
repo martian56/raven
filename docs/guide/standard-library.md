@@ -129,12 +129,14 @@ methods as free functions for older code; call the methods.
 
 | Module | What it is for |
 |--------|----------------|
-| [std.collections](stdlib/collections.md) | hash-backed `dict` and `set`, `Deque`, `PriorityQueue`, `Counter`, `DefaultDict` |
+| [std.collections](stdlib/collections.md) | hash-backed `dict` and `set`, `Deque`, `PriorityQueue`, `Counter`, `DefaultDict`, `ChainMap` |
 | [std.list](stdlib/list.md) | utility functions over the built-in `list` |
 | [std.option](stdlib/option.md) | combinators over the built-in `Option` |
 | [std.iter](stdlib/iter.md) | lazy iterator adapters and consumers |
 | [std.itertools](stdlib/itertools.md) | Python's itertools over lists: product, permutations, combinations, groupby, ... |
 | [std.functools](stdlib/functools.md) | reduce, partial, memoize, and a result cache |
+| [std.heapq](stdlib/heapq.md) | heap functions over a list: push, pop, nlargest, merge |
+| [std.bisect](stdlib/bisect.md) | binary search and sorted insertion |
 | [std.cmp](stdlib/cmp.md) | sorting and comparison helpers |
 | [std.hash](stdlib/hash.md) | non-cryptographic hashing |
 
@@ -168,6 +170,10 @@ methods as free functions for older code; call the methods.
 | [std.csv](stdlib/csv.md) | CSV readers and writers, like Python's `csv` |
 | [std.toml](stdlib/toml.md) | TOML parsing, decoding into classes, and writing |
 | [std.ini](stdlib/ini.md) | INI files, like Python's `configparser` |
+| [std.xml](stdlib/xml.md) | parse, search, build, and write XML, like `xml.etree.ElementTree` |
+| [std.mail](stdlib/mail.md) | build MIME email messages and send them over SMTP |
+| [std.mimetypes](stdlib/mimetypes.md) | MIME types from file names and back |
+| [std.archive](stdlib/archive.md) | read and write zip and tar (`.tar.gz`) archives |
 
 ### Networking
 

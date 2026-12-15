@@ -1,0 +1,64 @@
+// std.mail: building a MIME message and sending it to an in-process SMTP server.
+from std.mail import Message, SmtpClient, parseaddr, formataddr
+import std.net
+from std.net import TcpListener
+
+fun serve(l: TcpListener) {
+    let c = l.accept().unwrap()
+    c.write("220 fake ESMTP\r\n").unwrap()
+    var buf = ""
+    var in_data = false
+    while true {
+        let chunk = c.read(4096).unwrap()
+        if chunk == "" {
+            break
+        }
+        buf += chunk
+        while buf.contains("\r\n") {
+            let at = buf.byte_index_of("\r\n")
+            let line = buf.byte_slice(0, at)
+            buf = buf.byte_slice(at + 2, buf.byte_len())
+            if in_data {
+                if line == "." {
+                    in_data = false
+                    c.write("250 queued\r\n").unwrap()
+                } else if line.starts_with("Subject") or line.starts_with("To:") or line.starts_with("..") {
+                    print("S: " + line)
+                }
+                continue
+            }
+            print("C: " + line)
+            if line.starts_with("EHLO") {
+                c.write("250-fake\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n").unwrap()
+            } else if line.starts_with("AUTH") {
+                c.write("235 ok\r\n").unwrap()
+            } else if line == "DATA" {
+                in_data = true
+                c.write("354 go\r\n").unwrap()
+            } else if line == "QUIT" {
+                c.write("221 bye\r\n").unwrap()
+            } else {
+                c.write("250 ok\r\n").unwrap()
+            }
+        }
+    }
+    c.close()
+}
+
+fun main() {
+    print(parseaddr("Ada Lovelace <ada@example.com>"), parseaddr("bob@x.org"), parseaddr("\"Lovelace, Ada\" <ada@x>"))
+    print(formataddr("Ada", "ada@x"), formataddr("Lovelace, Ada", "ada@x"), formataddr("Zoë", "z@x"))
+    let msg = Message.new().from_addr("Bot <bot@example.com>").to("ada@example.com").cc("Bob <bob@example.com>").bcc("audit@example.com").subject("Reset your password").text("Click the link\n.hidden dot line").html("<p>Click</p>").attach("notes.txt", "hello").header("Date", "Mon, 14 Dec 2026 10:00:00 +0000").header("Message-ID", "<1@example.com>")
+    print(msg.recipients())
+    print(msg.to_string().replace("\r\n", "\n"))
+    let l = net.listen("127.0.0.1:0").unwrap()
+    let addr = l.local_addr().unwrap()
+    spawn {
+        serve(l)
+    }
+    let smtp = SmtpClient.connect(addr).unwrap()
+    print(smtp.has_extension("AUTH"), smtp.has_extension("STARTTLS"))
+    smtp.login("user", "pass").unwrap()
+    smtp.send(msg).unwrap()
+    smtp.quit().unwrap()
+}
