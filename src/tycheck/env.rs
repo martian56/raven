@@ -240,6 +240,7 @@ pub struct TypeEnv {
     impl_by_span: std::cell::OnceCell<HashMap<(usize, usize), Vec<usize>>>,
     trait_impl_index: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
     equals_heads: std::cell::OnceCell<HashSet<String>>,
+    subclassed: std::cell::OnceCell<HashSet<DeclId>>,
 }
 
 /// The head identity used to match a type against an `Eq` impl's self type,
@@ -377,6 +378,13 @@ impl TypeEnv {
             .get(trait_name)
             .map(|v| v.as_slice())
             .unwrap_or(&[])
+    }
+
+    /// Whether some class extends the class `id`.
+    pub fn is_subclassed(&self, id: DeclId) -> bool {
+        self.subclassed
+            .get_or_init(|| self.structs.values().filter_map(|s| s.base).collect())
+            .contains(&id)
     }
 
     /// Whether an impl on a type with this [`eq_head`] defines `equals`.

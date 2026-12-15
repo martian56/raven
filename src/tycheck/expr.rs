@@ -506,7 +506,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         if let ExprKind::Array(_) = &arg.kind {
             if let Ty::List(elem) = self.infer.resolve(expected) {
                 let base_class = matches!(&*elem, Ty::Struct { id, .. }
-                    if self.env.structs.values().any(|s| s.base == Some(*id)));
+                    if self.env.is_subclassed(*id));
                 if matches!(*elem, Ty::Dyn { .. }) || base_class {
                     self.array_hint = Some(*elem);
                 }
@@ -927,10 +927,8 @@ impl<'a, 'b> Checker<'a, 'b> {
             return true;
         }
         let args: Vec<Ty> = args.iter().map(|a| self.infer.resolve(a)).collect();
-        self.env.impls.iter().any(|imp| {
-            if imp.trait_name.as_deref() != Some(trait_name) {
-                return false;
-            }
+        self.env.impls_of_trait(trait_name).iter().any(|&idx| {
+            let imp = &self.env.impls[idx];
             let params: Vec<&ParamId> = imp.generics.iter().map(|g| &g.id).collect();
             let mut subst: HashMap<ParamId, Ty> = HashMap::new();
             if !match_impl_ty(imp.self_ty.strip_self(), concrete, &params, &mut subst) {
@@ -1582,7 +1580,8 @@ impl<'a, 'b> Checker<'a, 'b> {
         let truthy = match r.strip_self() {
             Ty::List(_) | Ty::Str | Ty::Option(_) | Ty::Int | Ty::Float => true,
             Ty::Struct { name, .. } if name == "Map" || name == "Set" => true,
-            Ty::Struct { id, .. } => self.env.impls.iter().any(|i| {
+            Ty::Struct { id, .. } => self.env.impls_with_method("__bool__").iter().any(|&k| {
+                let i = &self.env.impls[k];
                 matches!(i.self_ty.strip_self(), Ty::Struct { id: j, .. } if j == id)
                     && i.methods.get("__bool__").is_some_and(|m| {
                         m.params.len() == 1 && m.generics.is_empty() && m.ret == Ty::Bool
@@ -2321,7 +2320,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         }
         if let Some(hint @ Ty::Struct { .. }) = &hint {
             if let Ty::Struct { id, .. } = hint {
-                if self.env.structs.values().any(|s| s.base == Some(*id)) {
+                if self.env.is_subclassed(*id) {
                     for it in items {
                         let t = self.check_expr(it)?;
                         self.unify(hint, &t, &it.span)?;

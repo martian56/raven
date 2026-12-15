@@ -3101,7 +3101,7 @@ fn module_qualified_fn(receiver: &Expr, name: &str, cx: &LowerCtx<'_>) -> Option
         crate::resolve::stdlib::NAMESPACE_SEP,
         name
     );
-    if cx.env.functions.values().any(|s| s.name == mangled) {
+    if cx.env.function_named(&mangled).is_some() {
         return Some(mangled);
     }
     // A C function declared in the module's `extern "C"` block keeps its own
