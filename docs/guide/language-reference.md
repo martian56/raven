@@ -244,7 +244,7 @@ from the start. String methods (`len`, `split`, `strip`, `upper`, `lower`,
 - Membership: `x in xs` and `x not in xs` (lists, sets, dict keys, substrings)
 - Identity: `a is b` and `a is not b` (the same object; classes and lists), and `x is None` / `x is not None` for options
 - Conversion: `x as int`, `x as float`, `x as str`
-- Bitwise: `& | ^ << >>`; on sets, `|`, `&`, `-` and `^` are union,
+- Bitwise: `& | ^ << >>` and unary `~` (`~x` is `-x - 1` on an int); on sets, `|`, `&`, `-` and `^` are union,
   intersection, difference and symmetric difference, and `d | e` merges two
   dicts into a new one (`e` wins on a shared key)
 - Compound assignment: `+= -= *= /= %= **= &= |= ^= <<= >>=`
@@ -261,7 +261,8 @@ are not covered by this: one supports `==` only where its module implements
 
 A class supports an operator by defining its method: `add`, `sub`, `mul`,
 `div` (for `/`), `floordiv` (for `div`), `mod`, and `neg` for arithmetic,
-`bitor`, `bitand`, `bitxor`, `shl` and `shr` for `|`, `&`, `^`, `<<` and `>>`, `index` and `set_index` for `x[i]`
+`bitor`, `bitand`, `bitxor`, `shl`, `shr` and `bitnot` for `|`, `&`, `^`, `<<`,
+`>>` and unary `~`, `index` and `set_index` for `x[i]`
 and `x[i] = v`. `lt`, `le`, `gt` and `ge` give the comparisons, and
 `equals` (or `eq`, Python's `__eq__`) gives `==` and `!=`. Implementing `Ord`
 (its `compare` method) gives `<`, `<=`, `>`, and `>=`. A compound assignment
@@ -1509,6 +1510,34 @@ fun drain(it: Iterator[int]) -> list[int] {
 
 fun main() {
     print(drain(Countdown(3)))
+}
+```
+
+Every iterator, whether a class like `Countdown`, a generator, or a
+`dyn Iterator[T]`, has the lazy adapters `map`, `filter`, `take`, `skip`,
+`enumerate`, `zip`, `chain`, `take_while` and `flat_map`, and the consumers
+`to_list`, `count`, `sum`, `product`, `min`, `max`, `fold`, `any`, `all`,
+`find`, `for_each`, `position`, `nth` and `last`, from
+[std.iter](stdlib/iter.md). A class that defines one of these itself keeps
+its own. They are plain generic functions specialized for each iterator, not
+trait methods, so `dyn Iterator[T]` stays a trait object.
+
+```rust
+class Countdown: Iterator[int] {
+    n: int
+
+    fun next(self) -> Option[int] {
+        if self.n == 0 {
+            return None
+        }
+        self.n -= 1
+        return Some(self.n + 1)
+    }
+}
+
+fun main() {
+    print(Countdown(5).filter(x => x % 2 == 1).map(x => x * 10).to_list()) // [50, 30, 10]
+    print(Countdown(4).sum(), Countdown(3).max()) // 10 Some(3)
 }
 ```
 

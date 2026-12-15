@@ -325,6 +325,15 @@ impl fmt::Display for Ty {
     }
 }
 
+/// Whether a trait object meets the bound `trait_name`: every trait object
+/// prints, compares, and hashes, and `dyn Tr` is a `Tr`.
+pub fn dyn_satisfies(ty: &Ty, trait_name: &str) -> bool {
+    let Ty::Dyn { name, .. } = ty else {
+        return false;
+    };
+    matches!(trait_name, "ToString" | "Eq" | "Hash") || name == trait_name
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

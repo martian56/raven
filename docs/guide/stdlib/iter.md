@@ -32,6 +32,12 @@ You can list any of `collect`, `count`, `fold`, `any`, `all`, `find`, and
 `for_each` inside the `{ ... }`. The bridge (`iter()` on `list[T]`) and the
 adapter methods come along with the module.
 
+Every consumer also works as a method on any iterator, with `to_list()` for
+`collect`: `xs.iter().map(f).to_list()`, `it.count()`, `it.sum()`. A class
+that implements `Iterator`, a generator, and a `dyn Iterator[T]` get the
+adapters as methods too (`Countdown(3).map(f)`), and a program that declares
+one of those needs no import for them.
+
 ## Lazy vs eager
 
 The adapters are **lazy**: building a chain like

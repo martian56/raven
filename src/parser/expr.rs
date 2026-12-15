@@ -537,6 +537,7 @@ impl Parser {
             TokenKind::Minus => Some(UnaryOp::Neg),
             TokenKind::Bang => return Err(self.legacy("`!`", "write `not`")),
             TokenKind::Amp => Some(UnaryOp::Ref),
+            TokenKind::Tilde => Some(UnaryOp::BitNot),
             _ => None,
         };
         if let Some(op) = op {

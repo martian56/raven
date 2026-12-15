@@ -2744,6 +2744,7 @@ fn unary_op(op: UnaryOp) -> &'static str {
         UnaryOp::Neg => "-",
         UnaryOp::Not => "!",
         UnaryOp::Ref => "&",
+        UnaryOp::BitNot => "~",
     }
 }
 

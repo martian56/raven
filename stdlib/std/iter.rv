@@ -818,3 +818,47 @@ fun last[T, S: Iterator[T]](it: S) -> Option[T] {
     }
     return result
 }
+
+// ----- Method forms on any iterator -----
+//
+// `it.map(f)` on an iterator whose class has no `map` of its own (a user
+// class implementing `Iterator`, a generator, a `dyn Iterator`) calls the
+// matching function here; `it.to_list()`, `it.count()`, `it.sum()` and the
+// other consumers call the consumer above of the same name.
+
+fun __map[T, U, S: Iterator[T]](it: S, f: fun(T) -> U) -> MapIter[T, U, S] {
+    return MapIter(f: f, src: it)
+}
+
+fun __filter[T, S: Iterator[T]](it: S, pred: fun(T) -> bool) -> Filter[T, S] {
+    return Filter(pred: pred, src: it)
+}
+
+fun __take[T, S: Iterator[T]](it: S, n: int) -> Take[T, S] {
+    return Take(left: n, src: it)
+}
+
+fun __skip[T, S: Iterator[T]](it: S, n: int) -> Skip[T, S] {
+    return Skip(left: n, src: it)
+}
+
+fun __enumerate[T, S: Iterator[T]](it: S) -> Enumerate[T, S] {
+    return Enumerate(idx: 0, src: it)
+}
+
+fun __zip[T, W, S: Iterator[T]](it: S, other: list[W]) -> Zip[T, W, S, ListIter[W]] {
+    return Zip(a: it, b: other.iter())
+}
+
+fun __chain[T, S: Iterator[T], Q: Iterator[T]](it: S, other: Q) -> Chain[T, S, Q] {
+    return Chain(first: it, second: other, first_done: false)
+}
+
+fun __take_while[T, S: Iterator[T]](it: S, pred: fun(T) -> bool) -> TakeWhile[T, S] {
+    return TakeWhile(pred: pred, src: it, done: false)
+}
+
+fun __flat_map[T, V, S: Iterator[T]](it: S, f: fun(T) -> list[V]) -> FlatMap[T, V, S] {
+    let buf: list[V] = []
+    return FlatMap(f: f, src: it, buf: buf, pos: 0)
+}

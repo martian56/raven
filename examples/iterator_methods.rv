@@ -1,0 +1,58 @@
+// Unary `~` (and `bitnot` on a class), and the std.iter adapters and
+// consumers as methods on user iterators, generators, and dyn Iterator.
+import std.iter
+
+class Up: Iterator[int] {
+    n: int = 0
+    limit: int = 4
+
+    fun next(self) -> Option[int] {
+        self.n += 1
+        if self.n > self.limit {
+            return None
+        }
+        return Some(self.n)
+    }
+}
+
+class Flags {
+    bits: int
+
+    fun bitnot(self) -> Flags = Flags(~self.bits & 7)
+}
+
+fun evens() -> Iterator[int] {
+    for i in 0..10 {
+        if i % 2 == 0 {
+            yield i
+        }
+    }
+}
+
+fun total(it: Iterator[int]) -> int = it.sum()
+
+fun echo(it: Iterator[int]) {
+    let xs = it.to_list()
+    print(xs)
+}
+
+fun main() {
+    print(~5, ~0, ~-1, (~Flags(5)).bits)
+    let K = ~3
+    print(K)
+    print(Up().map(x => x * 10).to_list())
+    print(Up().filter(x => x % 2 == 0).to_list(), Up().count(), Up().sum())
+    print(Up().take(2).to_list(), Up().skip(3).to_list())
+    for p in Up().enumerate() {
+        print(p.index, p.value)
+    }
+    print(Up().zip(["a", "b"]).to_list())
+    print(Up().chain(Up(limit: 2)).to_list())
+    print(Up().fold(0, (a, x) => a + x), Up().any(x => x > 3), Up().max())
+    print(Up().map(x => x + 1).filter(x => x > 2).to_list())
+    print(evens().map(x => x * x).to_list(), total(evens()))
+    print(list(Up()), Up().to_list())
+    print([1, 2, 3].iter().map(x => x + 1).to_list(), [4, 5].iter().count())
+    print(iter.collect(Up().map(x => x * 10)))
+    echo(Up())
+}

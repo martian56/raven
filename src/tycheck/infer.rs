@@ -543,9 +543,7 @@ fn check_bound_eager(
         }
         // A trait object prints, compares, and hashes through its class; any
         // other bound needs an impl like every other type.
-        Ty::Dyn { .. } if matches!(bound.trait_name.as_str(), "ToString" | "Eq" | "Hash") => {
-            return Ok(())
-        }
+        Ty::Dyn { .. } if super::ty::dyn_satisfies(ty, &bound.trait_name) => return Ok(()),
         _ => true,
     };
     if !simple {

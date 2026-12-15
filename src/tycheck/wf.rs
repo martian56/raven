@@ -144,7 +144,7 @@ fn check_arg_bound(env: &TypeEnv, arg: &Ty, bound: &str, span: &Span) -> Result<
             type_constructor_has_impl(env, arg, bound)
         }
         Ty::Struct { .. } | Ty::Enum { .. } => type_constructor_has_impl(env, arg, bound),
-        Ty::Dyn { .. } if matches!(bound, "ToString" | "Eq" | "Hash") => true,
+        Ty::Dyn { .. } if super::ty::dyn_satisfies(arg, bound) => true,
         // Primitives: Int, Float, Bool, Char, Str, ...
         _ => type_satisfies(env, arg, bound),
     };
