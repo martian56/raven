@@ -21,6 +21,14 @@ class A {
         return n
     }
 
+    fun g(
+        self,
+        cb: fun() -> int = () => {
+    let total = (x: int) => x
+    return total(7)
+},
+    ) -> int = cb()
+
     fun scale(self, k: int = 2) -> int {
         return k
     }
@@ -31,15 +39,22 @@ class B {
         return other
     }
 
+    fun g(self, k: int = 1) -> int = k
+
     fun scale(self, factor: int = 3) -> int {
         return factor
     }
 }
 
+fun make_a() -> A = A()
+
 fun main() {
     print(counted())
     print(A().f())
     print(B().f())
+    print(make_a().f())
+    print(A().g())
+    print(make_a().g())
     let x = A()
     print(x.scale(k: 4))
     if true {

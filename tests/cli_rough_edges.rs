@@ -414,7 +414,7 @@ fn log_file_handler_reports_failed_writes() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("cannot write to \"missing/dir/app.log\"")
+        stderr.contains("--- Logging error ---\ncannot write to \"missing/dir/app.log\"")
             && stderr.contains("WARN app: kept"),
         "{}",
         text(&out)

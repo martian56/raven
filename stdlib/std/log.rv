@@ -101,7 +101,7 @@ class Handler {
 // a note saying why, like Python's handleError.
 fun _append(path: str, text: str) {
     if not raven_fs_append(path, text) {
-        raven_io_eprint("--- Logging error: cannot write to ${repr(path)} ---\n" + text)
+        raven_io_eprint("--- Logging error ---\ncannot write to ${repr(path)}\n" + text)
     }
 }
 
