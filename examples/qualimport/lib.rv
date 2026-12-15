@@ -9,3 +9,15 @@ fun banner(text: str) -> str {
     let bar = fmt.repeat("=", 3)
     return bar.concat(text).concat(bar)
 }
+
+import std.math
+
+fun root(x: float) -> float = math.sqrt(x)
+
+// A parameter or local named like the module hides it.
+fun shout(math: str) -> str = math.upper()
+
+fun twice() -> str {
+    let math = "ab"
+    return math.upper() + math.upper()
+}

@@ -2,7 +2,8 @@
 // floats, as Python's `statistics`. Functions panic on data that is too short,
 // as Python raises StatisticsError. See docs/guide/stdlib/statistics.md.
 
-from std.math import fsum, sqrt, log, exp
+import std.math
+from std.math import log, exp
 
 fun _need(xs: list[float], n: int, what: str) {
     if len(xs) < n {
@@ -13,7 +14,7 @@ fun _need(xs: list[float], n: int, what: str) {
     }
 }
 
-fun _sum(xs: list[float]) -> float = fsum(xs)
+fun _sum(xs: list[float]) -> float = math.fsum(xs)
 
 // The arithmetic mean.
 fun mean(xs: list[float]) -> float {
@@ -136,10 +137,10 @@ fun variance(xs: list[float]) -> float {
 }
 
 // The population standard deviation.
-fun pstdev(xs: list[float]) -> float = sqrt(pvariance(xs))
+fun pstdev(xs: list[float]) -> float = math.sqrt(pvariance(xs))
 
 // The sample standard deviation.
-fun stdev(xs: list[float]) -> float = sqrt(variance(xs))
+fun stdev(xs: list[float]) -> float = math.sqrt(variance(xs))
 
 // `n - 1` cut points that split the data into `n` groups of equal
 // probability. `method` is "exclusive" (Python's default) or "inclusive".
@@ -212,7 +213,7 @@ fun correlation(xs: list[float], ys: list[float]) -> float {
     for i in range(len(xs)) {
         prods.push((xs[i] - mx) * (ys[i] - my))
     }
-    return _sum(prods) / sqrt(sxx * syy)
+    return _sum(prods) / math.sqrt(sxx * syy)
 }
 
 // The least squares line `y = slope * x + intercept`.

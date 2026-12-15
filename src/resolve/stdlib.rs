@@ -455,6 +455,7 @@ pub fn expand_with_stdlib_ctx(
         // module imports other modules without selectors, so the import
         // part is normally empty, but the same code path serves both.
         let mut rename = import_rename_map(&module_file, &bundled_path, &mut loader, &clash);
+        rename.extend(whole_module_stdlib_alias_renames(&module_file));
         for name in top_level_fn_names(&module_file) {
             rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
         }
@@ -1723,10 +1724,13 @@ fn rename_without_shadowed(
     rename: &HashMap<String, String>,
     bound: &[String],
 ) -> Option<HashMap<String, String>> {
-    if bound.iter().any(|n| rename.contains_key(n)) {
+    // A local also hides a whole-module alias of the same name.
+    let hides = |n: &String| rename.contains_key(n) || rename.contains_key(&alias_rename_key(n));
+    if bound.iter().any(hides) {
         let mut m = rename.clone();
         for n in bound {
             m.remove(n);
+            m.remove(&alias_rename_key(n));
         }
         Some(m)
     } else {
@@ -1970,9 +1974,8 @@ fn rewrite_block(block: &mut Block, rename: &HashMap<String, String>) {
     for stmt in &mut block.stmts {
         rewrite_stmt(stmt, shadowed.as_ref().unwrap_or(rename));
         if let StmtKind::Let { name, .. } = &stmt.kind {
-            if shadowed.as_ref().unwrap_or(rename).contains_key(name) {
-                let mut m = shadowed.as_ref().unwrap_or(rename).clone();
-                m.remove(name);
+            let bound = std::slice::from_ref(name);
+            if let Some(m) = rename_without_shadowed(shadowed.as_ref().unwrap_or(rename), bound) {
                 shadowed = Some(m);
             }
         }
@@ -2055,7 +2058,15 @@ fn rewrite_module_alias_access(expr: &mut Expr, rename: &HashMap<String, String>
         }
         _ => return false,
     };
-    let symbol = mangle_local_fn(&target_key, &member);
+    // A C function a stdlib module declares keeps its own name.
+    let is_extern = target_key
+        .strip_prefix(&format!("std{NAMESPACE_SEP}"))
+        .is_some_and(|m| module_extern_names(m).contains(&member));
+    let symbol = if is_extern {
+        member.clone()
+    } else {
+        mangle_local_fn(&target_key, &member)
+    };
     let span = expr.span.clone();
     if is_call {
         let ExprKind::MethodCall { generics, args, .. } = &mut expr.kind else {
