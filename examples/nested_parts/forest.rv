@@ -1,0 +1,8 @@
+class Tree {
+    root: Tree.Node
+
+    class Node {
+        value: int
+        fun twice(self) -> int = self.value * 2
+    }
+}

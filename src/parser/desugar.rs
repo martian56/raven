@@ -16,7 +16,7 @@ use super::merge_spans;
 pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     super::flow::script_main(file)?;
     let mut items = Vec::with_capacity(file.items.len());
-    for mut decl in std::mem::take(&mut file.items) {
+    for mut decl in super::nested::hoist(std::mem::take(&mut file.items)) {
         if let DeclKind::MacroCall(m) = &decl.kind {
             return Err(RavenError::parse(
                 ParseError::Custom(format!("cannot find macro `{}`", m.name)),

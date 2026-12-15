@@ -11,12 +11,18 @@ use super::pattern::{Pattern, PatternKind};
 use super::stmt::{Stmt, StmtKind};
 use super::ty::{Type, TypeKind, TypePath};
 
+/// Maps a type's dotted name to its replacement.
+pub type TypeRename<'a> = dyn Fn(&str) -> Option<String> + 'a;
+
 pub struct Respan<'a> {
     copy: usize,
     subst: &'a HashMap<String, Type>,
     /// Spans that were already copies keep apart from each other and from
     /// the originals: each earlier copy id maps to its own fresh id.
     nested: std::cell::RefCell<HashMap<usize, usize>>,
+    /// Set by [`Respan::rename_types`]: spans stay as they are, and each
+    /// type path or class pattern name the function maps is replaced.
+    rename: Option<&'a TypeRename<'a>>,
 }
 
 impl<'a> Respan<'a> {
@@ -25,10 +31,25 @@ impl<'a> Respan<'a> {
             copy,
             subst,
             nested: Default::default(),
+            rename: None,
+        }
+    }
+
+    /// A walker that only renames types: `rename` gets a type path's dotted
+    /// name (or a class pattern's name) and returns its replacement.
+    pub fn rename_types(subst: &'a HashMap<String, Type>, rename: &'a TypeRename) -> Self {
+        Respan {
+            copy: 0,
+            subst,
+            nested: Default::default(),
+            rename: Some(rename),
         }
     }
 
     fn span(&self, s: &mut Span) {
+        if self.rename.is_some() {
+            return;
+        }
         let earlier = s.copy_id();
         let id = if earlier == 0 {
             self.copy
@@ -99,6 +120,14 @@ impl<'a> Respan<'a> {
     }
 
     pub fn path(&self, p: &mut TypePath) {
+        if let Some(rename) = self.rename {
+            let full: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
+            if let Some(new) = rename(&full.join(".")) {
+                let mut last = p.segments.pop().expect("a path has a segment");
+                last.name = new;
+                p.segments = vec![last];
+            }
+        }
         self.span(&mut p.span);
         for seg in &mut p.segments {
             self.span(&mut seg.span);
@@ -204,7 +233,10 @@ impl<'a> Respan<'a> {
                     self.pattern(e);
                 }
             }
-            PatternKind::Struct { fields, .. } => {
+            PatternKind::Struct { fields, name } => {
+                if let Some(new) = self.rename.and_then(|r| r(name)) {
+                    *name = new;
+                }
                 for f in fields {
                     self.span(&mut f.span);
                     if let Some(p) = &mut f.pattern {

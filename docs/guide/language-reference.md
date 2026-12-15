@@ -932,6 +932,37 @@ fun main() {
 }
 ```
 
+A class body can declare classes and enums of its own. Outside the class they
+are `Outer.Inner`, in types and expressions alike, also through an import of
+`Outer`; inside it, and inside its other nested types, the bare name works.
+They are separate types: an `Inner` holds no reference to an `Outer`.
+
+```rust
+class Tree {
+    root: Tree.Node
+
+    class Node {
+        value: int
+        kind: Kind = Kind.Leaf
+
+        fun leaf(v: int) -> Node = Node(v)
+    }
+
+    enum Kind {
+        Leaf,
+        Branch,
+    }
+
+    fun first(self) -> Node = self.root
+}
+
+fun main() {
+    let t = Tree(Tree.Node(1, Tree.Kind.Branch))
+    let n: Tree.Node = Tree.Node.leaf(2)
+    print(t.first().kind, n.value, n.kind) // Branch 2 Leaf
+}
+```
+
 A class value is a reference: assigning it shares the object. Classes print
 and compare by value automatically when their fields allow it. A class
 that can hold itself (a tree node with a `parent: Option[Node]`) prints

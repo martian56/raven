@@ -80,6 +80,7 @@ pub fn expand(items: &mut Vec<Decl>) -> Result<(), crate::error::RavenError> {
             _ => None,
         })
         .collect();
+    qualify_nested(items, &names);
     let mut wants_copy = false;
     for d in items.iter_mut() {
         let file = d.span.file.clone();
@@ -113,6 +114,60 @@ pub fn expand(items: &mut Vec<Decl>) -> Result<(), crate::error::RavenError> {
         add_copy(items, &names);
     }
     Ok(())
+}
+
+/// `Outer.Inner` through an import of `Outer`, in another module than the
+/// one declaring it.
+fn qualify_nested(items: &mut [Decl], names: &Names) {
+    let types: HashSet<&str> = items
+        .iter()
+        .filter_map(|d| match &d.kind {
+            DeclKind::Struct(s) => Some(s.name.as_str()),
+            DeclKind::Enum(e) => Some(e.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let nested: HashSet<String> = types
+        .iter()
+        .filter(|n| {
+            n.rsplit_once('.')
+                .is_some_and(|(owner, _)| names.structs.contains_key(owner))
+        })
+        .map(|n| n.to_string())
+        .collect();
+    if nested.is_empty() {
+        return;
+    }
+    let outers: HashSet<&str> = nested
+        .iter()
+        .filter_map(|n| n.rsplit_once('.').map(|(o, _)| o))
+        .collect();
+    let mut scopes: std::collections::HashMap<
+        std::sync::Arc<std::path::PathBuf>,
+        crate::parser::nested::Scope,
+    > = Default::default();
+    for d in items.iter_mut() {
+        let file = d.span.file.clone();
+        let scope = scopes.entry(file.clone()).or_insert_with(|| {
+            let mut scope: crate::parser::nested::Scope = outers
+                .iter()
+                .filter_map(|o| {
+                    let short = o.rsplit('.').next()?;
+                    let class = names.class(&path(short, &d.span), &file)?;
+                    (class == *o).then(|| (short.to_string(), o.to_string()))
+                })
+                .collect();
+            scope.extend(
+                names
+                    .local_imports(&file)
+                    .into_iter()
+                    .filter(|(_, full)| outers.contains(full.as_str())),
+            );
+            scope.extend(names.module_namespaces(&file));
+            scope
+        });
+        crate::parser::nested::rename_in(d, scope, &nested);
+    }
 }
 
 /// `fun copy(self) -> Self = Class(..self)` for each program class that

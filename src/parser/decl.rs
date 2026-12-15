@@ -804,9 +804,34 @@ impl Parser {
         let mut fields: Vec<StructField> = Vec::new();
         let mut methods = Vec::new();
         let mut consts = Vec::new();
+        let mut nested = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace) {
             if self.peek_word("pub") {
                 self.skip_pub();
+            }
+            let item_attr = matches!(self.peek_kind(), TokenKind::At)
+                && matches!(self.peek_kind_at(1), TokenKind::Identifier(n) if n == "derive" || n == "repr")
+                && matches!(self.peek_kind_at(2), TokenKind::LParen);
+            if item_attr
+                || (self.peek_word("class")
+                    && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)))
+                || matches!(self.peek_kind(), TokenKind::Enum)
+            {
+                let mut derives = Vec::new();
+                let mut repr_c = false;
+                while matches!(self.peek_kind(), TokenKind::At) {
+                    self.parse_item_attr(&mut derives, &mut repr_c)?;
+                    self.skip_separators();
+                }
+                if matches!(self.peek_kind(), TokenKind::Enum) && !repr_c {
+                    nested.push(self.parse_enum_decl(derives)?);
+                } else if self.peek_word("class") {
+                    nested.push(self.parse_class_decl(derives, repr_c)?);
+                } else {
+                    return Err(self.unexpected("`class` or `enum` after the attribute"));
+                }
+                self.skip_separators();
+                continue;
             }
             // `get name(self) -> T { ... }`, `set name(self, v: T) { ... }`,
             // and Python's `@property` / `@name.setter` before a `fun`.
@@ -927,6 +952,7 @@ impl Parser {
                 implements: traits,
                 base: None,
                 abstract_methods: Vec::new(),
+                nested,
                 name_span,
                 span: span.clone(),
             }),

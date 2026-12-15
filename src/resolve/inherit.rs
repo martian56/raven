@@ -139,6 +139,31 @@ impl Names {
 
     /// The class `path` names from `file`, or `None` for a trait or an
     /// unknown name.
+    /// Names imported into `file` from local modules, with their merged names.
+    pub(crate) fn local_imports(&self, file: &FileKey) -> Vec<(String, String)> {
+        self.local_names
+            .get(file)
+            .into_iter()
+            .flatten()
+            .map(|(a, b)| (a.clone(), b.clone()))
+            .collect()
+    }
+
+    /// Whole-module aliases in `file`, each with the namespace its names
+    /// are merged under.
+    pub(crate) fn module_namespaces(&self, file: &FileKey) -> Vec<(String, String)> {
+        let sep = crate::resolve::stdlib::NAMESPACE_SEP;
+        self.local_modules
+            .get(file)
+            .into_iter()
+            .flatten()
+            .map(|(alias, key)| {
+                let ns = crate::resolve::stdlib::mangle_local_fn(key, "");
+                (alias.clone(), ns.trim_end_matches(sep).to_string())
+            })
+            .collect()
+    }
+
     pub(crate) fn class(&self, path: &TypePath, file: &FileKey) -> Option<String> {
         let full = path
             .segments

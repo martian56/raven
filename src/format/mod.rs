@@ -656,6 +656,7 @@ impl Printer<'_> {
         if s.fields.is_empty()
             && s.methods.is_empty()
             && s.consts.is_empty()
+            && s.nested.is_empty()
             && !self.has_comment_in(&s.span)
         {
             head.push_str(" {}");
@@ -665,19 +666,13 @@ impl Printer<'_> {
         head.push_str(" {");
         self.line(&head);
         self.indent += 1;
+        if !s.nested.is_empty() {
+            self.class_members_in_order(s);
+            self.close_body(s.span.end);
+            return None;
+        }
         for c in &s.consts {
-            self.emit_comments_before(c.span.start);
-            let mut text = match &c.ty {
-                Some(t) => format!("let {}: {}", c.name, render_type(t)),
-                None => c.name.clone(),
-            };
-            let v = self.render_expr_col(&c.value, text.chars().count() + 3);
-            text.push_str(" = ");
-            text.push_str(&v);
-            self.line(&text);
-            if let Some(t) = self.take_trailing_comment(self.line_of(c.span.end)) {
-                self.attach_trailing(&t);
-            }
+            self.class_const_line(c);
         }
         if !s.consts.is_empty() && !s.fields.is_empty() {
             self.blank();
@@ -696,6 +691,66 @@ impl Printer<'_> {
         }
         self.close_body(s.span.end);
         None
+    }
+
+    fn class_const_line(&mut self, c: &crate::ast::ClassConst) {
+        self.emit_comments_before(c.span.start);
+        let mut text = match &c.ty {
+            Some(t) => format!("let {}: {}", c.name, render_type(t)),
+            None => c.name.clone(),
+        };
+        let v = self.render_expr_col(&c.value, text.chars().count() + 3);
+        text.push_str(" = ");
+        text.push_str(&v);
+        self.line(&text);
+        if let Some(t) = self.take_trailing_comment(self.line_of(c.span.end)) {
+            self.attach_trailing(&t);
+        }
+    }
+
+    /// A class body with nested types keeps its members in source order, so
+    /// each comment stays with the member it is written in.
+    fn class_members_in_order(&mut self, s: &Struct) {
+        enum Member<'a> {
+            Const(&'a crate::ast::ClassConst),
+            Field(&'a StructField),
+            Nested(&'a Decl),
+            Method(&'a Function),
+        }
+        let mut members: Vec<(usize, Member<'_>)> = Vec::new();
+        members.extend(s.consts.iter().map(|c| (c.span.start, Member::Const(c))));
+        members.extend(s.fields.iter().map(|f| (f.span.start, Member::Field(f))));
+        members.extend(s.nested.iter().map(|d| (d.span.start, Member::Nested(d))));
+        members.extend(s.methods.iter().map(|m| (m.span.start, Member::Method(m))));
+        members.sort_by_key(|(start, _)| *start);
+        let mut prev: Option<u8> = None;
+        for (_, m) in &members {
+            let kind = match m {
+                Member::Const(_) => 0,
+                Member::Field(_) => 1,
+                Member::Nested(_) | Member::Method(_) => 2,
+            };
+            if prev.is_some_and(|p| p != kind || kind == 2) {
+                self.blank();
+            }
+            prev = Some(kind);
+            match m {
+                Member::Const(c) => self.class_const_line(c),
+                Member::Field(f) => self.struct_field_line(f),
+                Member::Nested(d) => {
+                    self.emit_comments_before(d.span.start);
+                    if let Some(tr) = self.decl(d) {
+                        self.attach_trailing(&tr);
+                    }
+                }
+                Member::Method(f) => {
+                    self.emit_comments_before(f.span.start);
+                    if let Some(tr) = self.function(f, "") {
+                        self.attach_trailing(&tr);
+                    }
+                }
+            }
+        }
     }
 
     fn struct_field_line(&mut self, field: &StructField) {
