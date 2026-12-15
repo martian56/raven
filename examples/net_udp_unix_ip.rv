@@ -72,6 +72,7 @@ fun half_close() {
     }
     let c = connect(addr).unwrap()
     c.set_nodelay(true).unwrap()
+    c.set_keepalive(true).unwrap()
     let _ = c.write("request body")
     c.shutdown_write().unwrap()
     print(c.read_all().unwrap(), done.recv())

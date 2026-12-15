@@ -59,6 +59,7 @@ extern "C" {
     fun raven_udp_set_broadcast(id: int, on: bool) -> int
     fun raven_net_set_nodelay(id: int, on: bool) -> int
     fun raven_net_shutdown(id: int, how: int) -> int
+    fun raven_net_set_keepalive(id: int, on: bool) -> int
     fun raven_unix_connect(path: str) -> int
     fun raven_unix_listen(path: str) -> int
     fun raven_ip_parse(s: str) -> str
@@ -194,6 +195,13 @@ impl TcpStream {
     fun set_nodelay(self, on: bool) -> Result[bool, Error] = _ok_or(
         raven_net_set_nodelay(self.id, on),
         "set_nodelay",
+    )
+
+    // Turn TCP keepalive probes on or off, so a dead peer on an idle
+    // connection is eventually noticed. The probe timing is the system's.
+    fun set_keepalive(self, on: bool) -> Result[bool, Error] = _ok_or(
+        raven_net_set_keepalive(self.id, on),
+        "set_keepalive",
     )
 
     // Close the write side: the peer reads EOF while this end can still read

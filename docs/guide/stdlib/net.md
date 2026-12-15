@@ -150,6 +150,11 @@ host is bracketed, as in `"[::1]:51000"`.
 Turn Nagle's algorithm off (`true`) so small writes go out at once, or back
 on. Streams from `accept` start with it off.
 
+### `set_keepalive(self, on: bool) -> Result[bool, Error]`
+
+Turn TCP keepalive probes on or off, so a peer that vanished from an idle
+connection is eventually noticed. The probe timing is the operating system's.
+
 ### `shutdown_write(self)` and `shutdown_read(self)`
 
 Half-close the stream. After `shutdown_write` the peer reads end of file while

@@ -196,6 +196,66 @@ pub extern "C" fn raven_net_set_nodelay(id: i64, on: bool) -> i64 {
     finish_int(r).max(0)
 }
 
+#[cfg(unix)]
+fn set_keepalive(s: &mio::net::TcpStream, on: bool) -> io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let v: libc::c_int = on.into();
+    // SAFETY: a valid socket and a correctly sized option value.
+    let rc = unsafe {
+        libc::setsockopt(
+            s.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_KEEPALIVE,
+            &v as *const libc::c_int as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn set_keepalive(s: &mio::net::TcpStream, on: bool) -> io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(s: usize, level: i32, name: i32, value: *const u8, len: i32) -> i32;
+    }
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_KEEPALIVE: i32 = 8;
+    let v: i32 = on.into();
+    // SAFETY: a valid socket and a correctly sized option value.
+    let rc = unsafe {
+        setsockopt(
+            s.as_raw_socket() as usize,
+            SOL_SOCKET,
+            SO_KEEPALIVE,
+            &v as *const i32 as *const u8,
+            4,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Turn TCP keepalive probes on or off for a stream, with the system's
+/// default timing.
+#[no_mangle]
+pub extern "C" fn raven_net_set_keepalive(id: i64, on: bool) -> i64 {
+    let r = net_get_stream(id).and_then(|s| match &s.io {
+        crate::StreamIo::Tcp(t) => set_keepalive(t, on).map(|()| 1),
+        #[cfg(unix)]
+        crate::StreamIo::Unix(_) => Ok(1),
+    });
+    finish_int(r).max(0)
+}
+
 /// Shut down the read side (0), the write side (1), or both (2) of a stream.
 #[no_mangle]
 pub extern "C" fn raven_net_shutdown(id: i64, how: i64) -> i64 {
