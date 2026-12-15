@@ -1038,9 +1038,9 @@ fn per_class_args(
     // One layout per class.
     let mut layouts: Vec<(&str, &Vec<Param>, bool)> = Vec::new();
     let mut slot: HashMap<&str, usize> = HashMap::new();
-    // A class whose impls (`Box[int]` and `Box[str]`, or its own method and
-    // a trait's) take different parameters for the method gets no layout:
-    // the class name alone cannot tell which one a call reaches.
+    // A class takes its own method's parameters. Two of its impls
+    // (`Box[int]`, `Box[str]`) whose own methods differ give it no layout:
+    // the class name alone cannot tell them apart.
     let mut split: std::collections::HashSet<&str> = Default::default();
     let same = |a: &[Param], b: &[Param]| {
         a.len() == b.len()
@@ -1053,7 +1053,8 @@ fn per_class_args(
             continue;
         };
         match slot.get(o) {
-            Some(&i) if !same(layouts[i].1, &s.params) => {
+            Some(&i) if s.inherent && !layouts[i].2 => layouts[i] = (o, &s.params, true),
+            Some(&i) if s.inherent && !same(layouts[i].1, &s.params) => {
                 split.insert(o);
             }
             Some(_) => {}

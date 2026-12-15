@@ -34,6 +34,8 @@ fun main() {
     print(make_pa().paint(x: 1, y: 2))
     print(make_c().m(), make_c().m(x: 4))
     print(make_a().k())
+    print(make_f().m(), make_f().m(y: 4))
+    print(make_s().m(), make_s().m(x: 3))
 }
 
 trait Grower {
@@ -168,4 +170,39 @@ class Bm {
 fun make_c() -> Cw = Cw()
 
 fun make_a() -> Am = Am()
+
+
+trait Wt {
+    fun m(self, x: int = 1) -> int
+}
+
+class Ft {}
+
+impl Ft {
+    fun m(self, y: int = 2) -> int = y * 10
+}
+
+impl Wt for Ft {
+    fun m(self, x: int = 1) -> int = x
+}
+
+class Gt {
+    fun m(self, z: int, q: int = 0) -> int = z + q
+}
+
+class Bxs[T] {
+    v: T
+}
+
+impl Bxs[int] {
+    fun m(self, k: int = 1) -> int = k
+}
+
+impl Wt for Bxs[str] {
+    fun m(self, x: int = 2) -> int = x * 100
+}
+
+fun make_f() -> Ft = Ft()
+
+fun make_s() -> Bxs[str] = Bxs("s")
 

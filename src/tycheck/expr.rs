@@ -3389,17 +3389,27 @@ impl<'a, 'b> Checker<'a, 'b> {
                 .collect(),
             _ => Vec::new(),
         };
-        // A method the class has from a trait (a default copied in later)
-        // takes that trait's layout.
+        // A class without its own method of this name for this receiver
+        // (one from a trait, maybe a default copied in later) dispatches to
+        // the trait's, so it takes that trait's layout.
         if let Ty::Struct { .. } | Ty::Enum { .. } = resolved.strip_self() {
-            for imp in &self.env.impls {
-                if let Some(t) = &imp.trait_name {
-                    if imp.methods.contains_key(name)
-                        && trait_has(t)
-                        && super::env::types_overlap(&imp.self_ty, &resolved)
-                        && !owners.contains(t)
-                    {
-                        owners.push(t.clone());
+            let impls = &self.env.impls;
+            let own = impls.iter().any(|i| {
+                i.trait_name.is_none()
+                    && i.methods.contains_key(name)
+                    && super::env::types_overlap(&i.self_ty, &resolved)
+            });
+            if !own {
+                owners.clear();
+                for imp in impls {
+                    if let Some(t) = &imp.trait_name {
+                        if imp.methods.contains_key(name)
+                            && trait_has(t)
+                            && super::env::types_overlap(&imp.self_ty, &resolved)
+                            && !owners.contains(t)
+                        {
+                            owners.push(t.clone());
+                        }
                     }
                 }
             }

@@ -68,16 +68,28 @@ impl Expr {
             ExprKind::NamedArg { value, .. } => (**value).clone(),
             _ => a.clone(),
         };
+        // Stand-ins sit at the top of a layout or as the items of a `*` list
+        // or `**` dict; anything deeper, such as a nested call in a copied
+        // default, holds its own.
+        let fill = |e: &Expr| match e.as_choice_arg() {
+            Some(i) => value(&args[i]),
+            None => e.clone(),
+        };
         layout
             .iter()
-            .map(|e| {
-                let mut e = e.clone();
-                super::visit::expr(&mut e, &mut |x: &mut Expr| {
-                    if let Some(i) = x.as_choice_arg() {
-                        *x = value(&args[i]);
-                    }
-                });
-                e
+            .map(|e| match &e.kind {
+                _ if e.as_choice_arg().is_some() => fill(e),
+                ExprKind::Array(xs) => Expr {
+                    kind: ExprKind::Array(xs.iter().map(fill).collect()),
+                    span: e.span.clone(),
+                },
+                ExprKind::MapLit(pairs) => Expr {
+                    kind: ExprKind::MapLit(
+                        pairs.iter().map(|(k, v)| (k.clone(), fill(v))).collect(),
+                    ),
+                    span: e.span.clone(),
+                },
+                _ => e.clone(),
             })
             .collect()
     }
