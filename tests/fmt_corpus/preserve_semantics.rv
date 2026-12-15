@@ -1,0 +1,50 @@
+// The formatter keeps statement ifs as statements and never changes let/var.
+let limit = 10
+
+fun pick(flag: bool) -> int {
+    if flag {
+        return 1
+    } else {
+        return 2
+    }
+}
+
+fun report(flag: bool) {
+    if flag {
+        print("yes")
+    } else {
+        print("no")
+    }
+}
+
+fun shadow() {
+    var limit = 0
+    limit = 3
+    let total = limit + 1
+    print(total)
+    if total > 2 {
+        let total = 5
+        print(total)
+    }
+}
+
+fun counter() -> int {
+    var total = 0
+    total += 1
+    return total
+}
+
+fun choose(flag: bool) -> int {
+    let n = 1 if flag else 2
+    return n
+}
+
+fun text() -> str {
+    if true {
+        let s = """line one
+    indented line
+line three"""
+        return s
+    }
+    return ""
+}

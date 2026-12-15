@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use raven::ast::pretty_file;
 use raven::format::format_source;
 use raven::lexer::Lexer;
-use raven::parser::parse;
+use raven::parser::{parse, parse_syntax};
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -28,6 +28,69 @@ fn ast_dump(src: &str) -> String {
     let tokens = Lexer::new(src, "<t>").tokenize().expect("lex");
     let file = parse(&tokens).expect("parse");
     strip_gensym_ids(&pretty_file(&file))
+}
+
+// The undesugared tree with spans removed. Unlike `pretty_file` this keeps
+// every field, so `let` vs `var` and statement vs expression positions count.
+fn syntax_dump(src: &str) -> String {
+    let tokens = Lexer::new(src, "<t>").tokenize().expect("lex");
+    let mut file = parse_syntax(&tokens).expect("parse");
+    for d in &mut file.items {
+        raven::ast::visit::exprs_in_decl(d, &mut normalize_lambda);
+    }
+    strip_gensym_ids(&strip_spans(&format!("{:?}", file)))
+}
+
+// `() => { x }` prints as `() => x`, which types the same.
+fn normalize_lambda(e: &mut raven::ast::Expr) {
+    use raven::ast::{ExprKind, LambdaBody};
+    if let ExprKind::Lambda { body, .. } = &mut e.kind {
+        if let LambdaBody::Block(b) = body {
+            if b.stmts.is_empty() {
+                if let Some(t) = b.trailing.take() {
+                    *body = LambdaBody::Expr(t);
+                }
+            }
+        }
+    }
+}
+
+fn strip_spans(dump: &str) -> String {
+    let mut out = String::with_capacity(dump.len());
+    let mut rest = dump;
+    while let Some(at) = rest.find("Span { file: ") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let end = tail.find(" }").expect("span end");
+        rest = &tail[end + 2..];
+    }
+    out.push_str(rest);
+    // Import selectors carry their own byte offsets.
+    let mut clean = String::with_capacity(out.len());
+    let mut rest = out.as_str();
+    while let Some(at) = rest.find(", start: ") {
+        clean.push_str(&rest[..at]);
+        let tail = &rest[at + 2..];
+        let end = tail.find(" }").unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+    clean.push_str(rest);
+    clean
+}
+
+fn first_difference(a: &str, b: &str) -> String {
+    let at = a
+        .bytes()
+        .zip(b.bytes())
+        .position(|(x, y)| x != y)
+        .unwrap_or(a.len().min(b.len()));
+    let from = at.saturating_sub(120);
+    let near = |s: &str| {
+        s.get(from..(at + 120).min(s.len()))
+            .unwrap_or("")
+            .to_string()
+    };
+    format!("before: ...{}...\n after: ...{}...", near(a), near(b))
 }
 
 // Desugaring numbers its temporaries (`__item$3`, `__tuple$7`) from a global
@@ -166,6 +229,46 @@ fn stdlib_idempotent_and_semantics_preserving() {
         "stdlib failures:\n{}",
         failures.join("\n")
     );
+}
+
+fn rv_files(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(dir)
+        .expect("read dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("rv"))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Formatting the corpus, the stdlib, and every example must keep the parse
+/// tree (spans aside) and be idempotent.
+#[test]
+fn syntax_tree_preserved() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = rv_files(&corpus_dir());
+    files.extend(rv_files(&root.join("stdlib").join("std")));
+    files.extend(rv_files(&root.join("examples")));
+    let mut failures = Vec::new();
+    for path in &files {
+        let src = fs::read_to_string(path).expect("read");
+        let Ok(formatted) = format_source(&src) else {
+            continue;
+        };
+        if format_source(&formatted).ok().as_deref() != Some(formatted.as_str()) {
+            failures.push(format!("{}: not idempotent", path.display()));
+        }
+        let (a, b) = (syntax_dump(&src), syntax_dump(&formatted));
+        if a != b {
+            failures.push(format!(
+                "{}: parse tree changed\n{}",
+                path.display(),
+                first_difference(&a, &b)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 fn diff(expected: &str, actual: &str) -> String {

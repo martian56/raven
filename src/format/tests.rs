@@ -184,7 +184,21 @@ fn match_with_guard() {
 #[test]
 fn if_expression() {
     let out = fmt("fun f()->int{let y=if true{1}else{2}\nreturn y}");
+    assert!(
+        out.contains("let y = if true {\n        1\n    } else {"),
+        "got: {out}"
+    );
+    let out = fmt("fun f()->int{let y=1 if true else 2\nreturn y}");
     assert!(out.contains("let y = 1 if true else 2"), "got: {out}");
+}
+
+#[test]
+fn statement_if_stays_a_statement() {
+    let out = fmt("fun f(c:bool){if c{print(1)}else{print(2)}}");
+    assert!(
+        out.contains("    if c {\n        print(1)\n    } else {"),
+        "got: {out}"
+    );
 }
 
 #[test]
