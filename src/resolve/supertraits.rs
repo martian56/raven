@@ -82,14 +82,23 @@ impl Traits {
         if self.index.contains_key(&full) {
             return Some(full);
         }
-        // `m.A` needs `m` to be a module this file imports.
-        if let [module, _, ..] = path.segments.as_slice() {
+        // `m.A` with no `m` imported here (a merged module's imports are
+        // gone) can only name a trait merged from another module, never a
+        // plain one of this file.
+        if let [module, .., last] = path.segments.as_slice() {
             if !self
                 .modules
                 .get(file)
                 .is_some_and(|m| m.contains(&module.name))
             {
-                return None;
+                let mut found = self
+                    .index
+                    .keys()
+                    .filter(|k| k.contains('.') && short(k) == last.name);
+                return match (found.next(), found.next()) {
+                    (Some(k), None) => Some(k.clone()),
+                    _ => None,
+                };
             }
         }
         let last = &path.segments.last()?.name;
@@ -411,7 +420,7 @@ fn same_signature(a: &Function, b: &Function) -> bool {
 fn ty_key(t: &Type, gs: &[GenericParam]) -> String {
     match &t.kind {
         TypeKind::Path(p) => type_key(p, gs),
-        TypeKind::Optional(i) => format!("{}?", ty_key(i, gs)),
+        TypeKind::Optional(i) => format!("Option[{}]", ty_key(i, gs)),
         TypeKind::Dyn(p) => format!("dyn {}", type_key(p, gs)),
         TypeKind::Unit => "()".into(),
         TypeKind::Function { params, ret } => {

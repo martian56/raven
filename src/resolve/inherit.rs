@@ -439,6 +439,13 @@ pub fn expand(items: &mut Vec<Decl>, split: &mut usize) -> Result<Hierarchy, Rav
 
     // `super()` in a class that extends nothing reaches its traits' defaults.
     let mut ix = ImplIndex::build(items, &names);
+    // Before any helper is generated, so only user methods are checked.
+    let mut members: Vec<&String> = h.base.keys().chain(h.base.values()).collect();
+    members.sort();
+    members.dedup();
+    for class in members {
+        check_reserved(items, &ix, class)?;
+    }
     let mut plain: Vec<String> = ix
         .inherent
         .keys()
@@ -501,11 +508,6 @@ pub fn expand(items: &mut Vec<Decl>, split: &mut usize) -> Result<Hierarchy, Rav
     let names = Names::build(items);
     ix = ImplIndex::build(items, &names);
 
-    let mut members: Vec<&String> = depth.keys().collect();
-    members.sort();
-    for class in members {
-        check_reserved(items, &ix, class)?;
-    }
     for class in depth.keys() {
         let mut own = HashSet::new();
         for i in ix.all(class) {

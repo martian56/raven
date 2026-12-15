@@ -1,7 +1,7 @@
 // Regressions for review findings on inheritance and supertraits.
 
 import "./inherit_review_fixes_lib" as dep
-from "./inherit_review_fixes_lib" import Animal, Dog
+from "./inherit_review_fixes_lib" import Animal, Dog, Kid
 
 // A local trait that shares a name with the imported base class.
 trait Base {}
@@ -137,6 +137,38 @@ class Num: Derived {
     }
 }
 
+class Toy: Kid {
+    fun p(self) -> int = 1
+
+    fun c(self) -> int = 2
+}
+
+trait Base2 {
+    fun f(self) -> int {
+        return 1
+    }
+}
+
+class Root2: Base2 {
+    fun f(self) -> int {
+        return super().f() + 1
+    }
+}
+
+class Leaf2: Root2 {}
+
+class Point {
+    x: int
+}
+
+trait PointSource: Source[Point] {}
+
+class Origin: PointSource {
+    fun read(self) -> Point = Point(0)
+}
+
+fun pass_on[T](s: dyn Source[T], value: T) -> T = value
+
 fun total(s: dyn Shape) -> int = s.area()
 
 fun main() {
@@ -169,6 +201,12 @@ fun main() {
     let d: dyn Derived = Num()
     let s: dyn Source[int] = d
     print(s.read())
+    print(pass_on(d, 9))
+    let ps: dyn PointSource = Origin()
+    let pt: dyn Source[Point] = ps
+    print(pt.read().x)
+    print(Toy().p() + Toy().c())
+    print(Leaf2().f())
 
     let a: Animal = Dog("rex", 3)
     match a {

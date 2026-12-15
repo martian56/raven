@@ -728,7 +728,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 ..
             } = &concrete
             {
-                if self.dyn_upcasts(sub, sub_args, name, args) {
+                if self.dyn_upcasts(sub, sub_args, name, args, span) {
                     return Ok(());
                 }
             }
@@ -874,14 +874,22 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// Whether a `dyn sub[sub_args]` converts to `dyn want[want_args]`:
     /// `want` must be on `sub`'s chain of first supertraits, applied to the
     /// same type arguments.
-    fn dyn_upcasts(&self, sub: &str, sub_args: &[Ty], want: &str, want_args: &[Ty]) -> bool {
-        let find = |n: &str| self.env.traits.values().find(|t| t.name == n);
+    fn dyn_upcasts(
+        &mut self,
+        sub: &str,
+        sub_args: &[Ty],
+        want: &str,
+        want_args: &[Ty],
+        span: &Span,
+    ) -> bool {
+        let env = self.env;
+        let find = |n: &str| env.traits.values().find(|t| t.name == n);
         let Some(target) = find(want) else {
             return false;
         };
         let mut cur = sub.to_string();
         let mut cur_args = sub_args.to_vec();
-        for _ in 0..self.env.traits.len() {
+        for _ in 0..env.traits.len() {
             let Some(have) = find(&cur) else {
                 return false;
             };
@@ -900,12 +908,13 @@ impl<'a, 'b> Checker<'a, 'b> {
                 .map(|a| a.iter().map(|t| substitute(t, &subst)).collect())
                 .unwrap_or_default();
             if first == want {
+                // Unify, so a target argument still being inferred binds.
                 return have.method_order.starts_with(&target.method_order)
                     && next.len() == want_args.len()
-                    && next.iter().zip(want_args).all(|(a, b)| {
-                        let (a, b) = (self.infer.resolve(a), self.infer.resolve(b));
-                        a.is_error() || a == b
-                    });
+                    && next
+                        .iter()
+                        .zip(want_args)
+                        .all(|(a, b)| self.infer.unify(b, a, span).is_ok());
             }
             cur = first.clone();
             cur_args = next;

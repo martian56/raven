@@ -272,7 +272,16 @@ pub fn bind(
                         .collect();
                     // A class from another module keeps its namespaced name;
                     // the pattern spells it as imported.
-                    let short = sig.name.rsplit('.').next() == Some(name.as_str());
+                    // Only when no class has the pattern's exact name and
+                    // the short name picks one class.
+                    let short = sig.name.rsplit('.').next() == Some(name.as_str())
+                        && !env.structs.values().any(|s| s.name == *name)
+                        && env
+                            .structs
+                            .values()
+                            .filter(|s| s.name.rsplit('.').next() == Some(name.as_str()))
+                            .count()
+                            == 1;
                     if sig.name != *name && !short {
                         return Err(RavenError::ty(
                             TypeError::TypeMismatch {

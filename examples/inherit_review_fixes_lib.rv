@@ -1,5 +1,7 @@
 // golden:skip (a module of inherit_review_fixes.rv)
 
+import "./inherit_review_fixes_traits" as par
+
 class Base {
     x: int
 }
@@ -10,4 +12,8 @@ class Animal {
 
 class Dog: Animal {
     age: int
+}
+
+trait Kid: par.Parent {
+    fun c(self) -> int
 }
