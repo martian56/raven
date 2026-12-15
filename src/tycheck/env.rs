@@ -499,12 +499,27 @@ fn shallow_head(ty: &Ty) -> Option<ShallowHead> {
 }
 
 /// Whether some type is both an `a` and a `b`, a type parameter standing
-/// for any type.
+/// for any type (the same one at each of its uses).
 pub fn types_overlap(a: &Ty, b: &Ty) -> bool {
-    match (a.strip_self(), b.strip_self()) {
-        (Ty::Param(_) | Ty::Var(_) | Ty::Error, _) | (_, Ty::Param(_) | Ty::Var(_) | Ty::Error) => {
-            true
+    overlap_in(a, b, &mut HashMap::new())
+}
+
+fn overlap_in(a: &Ty, b: &Ty, bound: &mut HashMap<crate::tycheck::ty::ParamId, Ty>) -> bool {
+    let (a, b) = (a.strip_self(), b.strip_self());
+    if let Ty::Param(p) = a {
+        if let Some(t) = bound.get(p).cloned() {
+            return overlap_in(&t, b, bound);
         }
+        if !matches!(b, Ty::Param(q) if q == p) {
+            bound.insert(p.clone(), b.clone());
+        }
+        return true;
+    }
+    if let Ty::Param(_) = b {
+        return overlap_in(b, a, bound);
+    }
+    match (a, b) {
+        (Ty::Var(_) | Ty::Error, _) | (_, Ty::Var(_) | Ty::Error) => true,
         (
             Ty::Struct {
                 id: x, args: xa, ..
@@ -520,9 +535,15 @@ pub fn types_overlap(a: &Ty, b: &Ty) -> bool {
             Ty::Enum {
                 id: y, args: ya, ..
             },
-        ) => x == y && xa.len() == ya.len() && xa.iter().zip(ya).all(|(p, q)| types_overlap(p, q)),
-        (Ty::List(p), Ty::List(q)) | (Ty::Option(p), Ty::Option(q)) => types_overlap(p, q),
-        (Ty::Result(p1, p2), Ty::Result(q1, q2)) => types_overlap(p1, q1) && types_overlap(p2, q2),
+        ) => {
+            x == y
+                && xa.len() == ya.len()
+                && xa.iter().zip(ya).all(|(p, q)| overlap_in(p, q, bound))
+        }
+        (Ty::List(p), Ty::List(q)) | (Ty::Option(p), Ty::Option(q)) => overlap_in(p, q, bound),
+        (Ty::Result(p1, p2), Ty::Result(q1, q2)) => {
+            overlap_in(p1, q1, bound) && overlap_in(p2, q2, bound)
+        }
         (x, y) => x == y,
     }
 }

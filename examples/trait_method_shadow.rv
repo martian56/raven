@@ -89,7 +89,7 @@ impl Maker for Cell[str] {
 
 trait Relay {
     fun m(self) -> int
-    fun relay(self, other: Plain) -> int = other.m() * 10 + self.m()
+    fun relay(self, other: Plain) -> int = other.m() * 10 + self.m() + (self).m() * 100
 }
 
 class Plain {}
@@ -100,6 +100,23 @@ impl Plain {
 
 impl Relay for Plain {
     fun m(self) -> int = 2
+}
+
+trait Same {
+    fun pick() -> int
+}
+
+class Pair[A, B] {
+    a: A
+    b: B
+}
+
+impl Pair[int, str] {
+    fun pick() -> int = 1
+}
+
+impl[T] Same for Pair[T, T] {
+    fun pick() -> int = 2
 }
 
 fun write_all[W: Writer](w: W, parts: list[str]) -> int {
@@ -139,4 +156,5 @@ fun main() {
 
     print(Cell(3).make(), Cell[str].make())
     print(Plain().relay(Plain()))
+    print(Pair[int, str].pick(), Pair[int, int].pick())
 }

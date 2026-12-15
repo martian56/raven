@@ -3304,7 +3304,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             return self.check_assoc_fn_call(&type_ref, name, args, span);
         }
 
-        let on_self = matches!(receiver.kind, ExprKind::SelfLower);
+        let on_self = is_self(receiver);
         let recv_ty = self.check_expr(receiver)?;
         let recv_resolved = self.infer.resolve(&recv_ty);
         let recv_stripped = recv_resolved.strip_self().clone();
@@ -5038,6 +5038,15 @@ impl<'a, 'b> Checker<'a, 'b> {
 /// True when a value of type `ty` can be interpolated into a string via
 /// a known per-type conversion. The set is kept in sync with the runtime
 /// `raven_*_to_string` conversions wired up in codegen.
+/// `self`, maybe in parentheses.
+fn is_self(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::SelfLower => true,
+        ExprKind::Paren(inner) => is_self(inner),
+        _ => false,
+    }
+}
+
 fn is_interpolatable(ty: &Ty) -> bool {
     matches!(ty, Ty::Str | Ty::Int | Ty::Bool | Ty::Float | Ty::Char)
 }
