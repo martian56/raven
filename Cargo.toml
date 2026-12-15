@@ -81,6 +81,8 @@ fs2 = "0.4"
 target-lexicon = "0.13"
 # rv.toml manifest parsing for the rvpm package manager.
 serde = { version = "1", features = ["derive"] }
+# JSON-RPC messages for the language server (`raven lsp`).
+serde_json = "1"
 toml = "1.2"
 # Format-preserving rv.toml edits for `rvpm add`.
 toml_edit = "0.25"

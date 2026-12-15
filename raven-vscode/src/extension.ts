@@ -1,5 +1,10 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
+import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
+
+let client: LanguageClient | undefined;
+// The table-driven hover and completion, used when the language server is off.
+let fallback: vscode.Disposable[] = [];
 
 const builtinDocs = new Map<string, string>([
     ['print', 'Prints its arguments separated by spaces, then a newline. Usage: `print(value)`'],
@@ -96,7 +101,7 @@ const types = [
     'CInt', 'CLong', 'CSize', 'CStr', 'CPtr', 'CFloat', 'CDouble', 'CFnPtr'
 ];
 
-export function activate(context: vscode.ExtensionContext) {
+export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(vscode.commands.registerCommand('raven.runFile', async (uri?: vscode.Uri) => {
         let file: string;
         let document: vscode.TextDocument | undefined;
@@ -119,7 +124,75 @@ export function activate(context: vscode.ExtensionContext) {
         runRavenFile(file);
     }));
 
-    context.subscriptions.push(vscode.languages.registerHoverProvider('raven', {
+    context.subscriptions.push(vscode.commands.registerCommand('raven.restartLanguageServer', async () => {
+        await stopServer();
+        await startServer();
+    }));
+
+    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(async event => {
+        if (event.affectsConfiguration('raven.languageServer') || event.affectsConfiguration('raven.path')) {
+            await stopServer();
+            await startServer();
+        }
+    }));
+
+    context.subscriptions.push({ dispose: () => disableFallback() });
+    await startServer();
+}
+
+async function startServer() {
+    const config = vscode.workspace.getConfiguration('raven');
+    if (!config.get<boolean>('languageServer.enabled', true)) {
+        enableFallback();
+        return;
+    }
+    const command = config.get<string>('path') || 'raven';
+    const serverOptions: ServerOptions = { command, args: ['lsp'] };
+    const clientOptions: LanguageClientOptions = {
+        documentSelector: [
+            { scheme: 'file', language: 'raven' },
+            { scheme: 'untitled', language: 'raven' },
+        ],
+    };
+    const started = new LanguageClient('raven', 'Raven Language Server', serverOptions, clientOptions);
+    try {
+        await started.start();
+        client = started;
+        disableFallback();
+    } catch (err) {
+        started.dispose().catch(() => undefined);
+        enableFallback();
+        vscode.window.showWarningMessage(
+            `Could not start the Raven language server (${command} lsp): ${err}. ` +
+            'Set raven.path to a raven that has the lsp command, or turn off raven.languageServer.enabled.'
+        );
+    }
+}
+
+async function stopServer() {
+    const running = client;
+    client = undefined;
+    if (running) {
+        try {
+            await running.stop();
+        } catch {
+            // Already stopped.
+        }
+    }
+}
+
+function disableFallback() {
+    for (const d of fallback) {
+        d.dispose();
+    }
+    fallback = [];
+}
+
+function enableFallback() {
+    if (fallback.length > 0) {
+        return;
+    }
+    fallback.push(vscode.languages.registerHoverProvider('raven', {
         provideHover(document, position) {
             const range = document.getWordRangeAtPosition(position);
             if (!range) {
@@ -130,7 +203,7 @@ export function activate(context: vscode.ExtensionContext) {
         }
     }));
 
-    context.subscriptions.push(vscode.languages.registerCompletionItemProvider('raven', {
+    fallback.push(vscode.languages.registerCompletionItemProvider('raven', {
         provideCompletionItems(document, position) {
             if (inStringOrComment(document.getText(), document.offsetAt(position))) {
                 return [];
@@ -215,4 +288,7 @@ function runRavenFile(filePath: string) {
     });
 }
 
-export function deactivate() {}
+export function deactivate(): Thenable<void> | undefined {
+    disableFallback();
+    return client?.stop();
+}
