@@ -1432,6 +1432,13 @@ fun main() {
 `trait Shape: ToString` makes every shape printable, so a `dyn Shape` prints
 through its class.
 
+A trait can extend a generic trait at one type only: `trait Child:
+Parent[int]` works, `Parent[bool] + Parent[int]` is an error, and so is a
+class that implements `Parent[str]` and `Child`. A method a trait redeclares
+from a supertrait keeps the supertrait's signature. The conversion to a
+supertrait follows the first one listed, and its first, and so on, with the
+same type arguments: a `dyn Child` passes as a `dyn Parent[int]`.
+
 A trait used as a type holds a value of any class implementing it, and its
 methods are dispatched at run time. `dyn Shape` is the same type, spelled out:
 
