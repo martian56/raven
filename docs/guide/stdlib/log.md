@@ -63,6 +63,10 @@ handlers; add a `StreamHandler` to keep stderr.
 | `MemoryHandler()` | its `lines` list, for tests |
 | `CallbackHandler(callback: f)` | a function |
 
+When a file handler cannot write (a missing folder, a read-only file), the
+line goes to stderr after a `--- Logging error ---` line and the reason, so
+it is not lost.
+
 A custom sink is a subclass of `Handler` that overrides `emit(self, line)`:
 
 ```rust

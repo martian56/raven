@@ -97,6 +97,14 @@ class Handler {
     }
 }
 
+// A record that cannot be written to its file goes to stderr instead, with
+// a note saying why, like Python's handleError.
+fun _append(path: str, text: str) {
+    if not raven_fs_append(path, text) {
+        raven_io_eprint("--- Logging error ---\ncannot write to ${repr(path)}\n" + text)
+    }
+}
+
 // Writes lines to stderr.
 class StreamHandler: Handler {
     fun emit(self, line: str) {
@@ -109,7 +117,7 @@ class FileHandler: Handler {
     path: str = ""
 
     fun emit(self, line: str) {
-        raven_fs_append(self.path, line + "\n")
+        _append(self.path, line + "\n")
     }
 
     // A handler that starts a new file once `path` would grow past
@@ -132,7 +140,7 @@ class RotatingFileHandler: Handler {
         if self.max_bytes > 0 and raven_fs_exists(self.path) and raven_fs_size(self.path) + __str_len(text) > self.max_bytes {
             self.rotate()
         }
-        raven_fs_append(self.path, text)
+        _append(self.path, text)
     }
 
     fun rotate(self) {

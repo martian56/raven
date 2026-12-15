@@ -1,0 +1,5 @@
+error: `f` takes 0 positional argument(s), but more were given
+  ┌─ keyword_only_method.rv:9:17
+  │
+9 │     print(A().f(1))
+  │                 ^

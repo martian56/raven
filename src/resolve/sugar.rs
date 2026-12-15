@@ -21,7 +21,10 @@ pub fn expand(items: &mut [Decl]) -> Result<(), RavenError> {
 /// single module before merging), calls it cannot resolve are left for the
 /// whole-program pass.
 pub fn expand_calls(items: &mut [Decl], strict: bool) -> Result<(), RavenError> {
-    let scope = Visible::build(items);
+    let mut scope = Visible::build(items);
+    if strict {
+        scope.expand_defaults();
+    }
     let mut error: Option<RavenError> = None;
     for decl in items.iter_mut() {
         let file = decl.span.file.clone();
@@ -119,9 +122,110 @@ struct Visible {
     /// It may be a base class, whose fields are added once modules merge, so
     /// a single-module pass leaves their constructor calls alone.
     pending: std::collections::HashSet<String>,
+    /// Defaults that [`Visible::expand_defaults`] could not expand, which a
+    /// call still expands where it copies them in.
+    raw_defaults: std::collections::HashSet<(FileKey, usize, usize)>,
+}
+
+/// Whether `e` holds anything [`rewrite`] may change.
+fn needs_rewrite(e: &Expr) -> bool {
+    let mut found = false;
+    let mut copy = e.clone();
+    visit::expr(&mut copy, &mut |x: &mut Expr| {
+        found |= matches!(
+            x.kind,
+            ExprKind::Call { .. }
+                | ExprKind::MethodCall { .. }
+                | ExprKind::Field { .. }
+                | ExprKind::StructLit { .. }
+        );
+    });
+    found
+}
+
+/// A span with its copy id cleared, so a copy of a default matches it.
+fn span_key(s: &crate::span::Span) -> (FileKey, usize, usize) {
+    let o = s.in_copy(0);
+    (o.file, o.start, o.end)
 }
 
 impl Visible {
+    /// Expand the calls inside cached parameter and field defaults, since a
+    /// default copied into a call is not visited again.
+    fn expand_defaults(&mut self) {
+        let raw = std::cell::RefCell::new(Vec::new());
+        let expand = |scope: &Visible, d: &Expr| -> Option<Expr> {
+            if !needs_rewrite(d) {
+                return None;
+            }
+            let file = d.span.file.clone();
+            let locals = init_locals(d);
+            let plain = Receivers::default();
+            let mut copy = d.clone();
+            let mut ok = true;
+            visit::expr(&mut copy, &mut |y: &mut Expr| {
+                ok = ok && rewrite(y, scope, &file, &locals, &plain, true).is_ok();
+            });
+            if !ok {
+                raw.borrow_mut().push(span_key(&d.span));
+            }
+            ok.then_some(copy)
+        };
+        let params = |scope: &Visible, ps: &[Param]| -> Vec<(usize, Expr)> {
+            ps.iter()
+                .enumerate()
+                .filter_map(|(i, p)| Some((i, expand(scope, p.default.as_ref()?)?)))
+                .collect()
+        };
+        let mut funcs = Vec::new();
+        for (k, v) in &self.funcs {
+            for (j, (_, ps)) in v.iter().enumerate() {
+                for (i, e) in params(self, ps) {
+                    funcs.push((k.clone(), j, i, e));
+                }
+            }
+        }
+        let mut methods = Vec::new();
+        for (k, v) in &self.methods {
+            for (j, sig) in v.iter().enumerate() {
+                for (i, e) in params(self, &sig.params) {
+                    methods.push((k.clone(), j, i, e));
+                }
+            }
+        }
+        let mut traits = Vec::new();
+        for (k, v) in &self.trait_methods {
+            for (j, (_, ps)) in v.iter().enumerate() {
+                for (i, e) in params(self, ps) {
+                    traits.push((k.clone(), j, i, e));
+                }
+            }
+        }
+        let mut fields = Vec::new();
+        for (k, v) in &self.structs {
+            for (j, (_, fs)) in v.iter().enumerate() {
+                for (i, f) in fs.iter().enumerate() {
+                    if let Some(e) = f.default.as_ref().and_then(|d| expand(self, d)) {
+                        fields.push((k.clone(), j, i, e));
+                    }
+                }
+            }
+        }
+        for (k, j, i, e) in funcs {
+            self.funcs.get_mut(&k).unwrap()[j].1[i].default = Some(e);
+        }
+        for (k, j, i, e) in methods {
+            self.methods.get_mut(&k).unwrap()[j].params[i].default = Some(e);
+        }
+        for (k, j, i, e) in traits {
+            self.trait_methods.get_mut(&k).unwrap()[j].1[i].default = Some(e);
+        }
+        for (k, j, i, e) in fields {
+            self.structs.get_mut(&k).unwrap()[j].1[i].default = Some(e);
+        }
+        self.raw_defaults.extend(raw.into_inner());
+    }
+
     fn build(items: &[Decl]) -> Self {
         let mut v = Visible {
             structs: HashMap::new(),
@@ -135,6 +239,7 @@ impl Visible {
             module_aliases: HashMap::new(),
             module_sources: HashMap::new(),
             pending: Default::default(),
+            raw_defaults: Default::default(),
         };
         let traits: std::collections::HashSet<&str> = items
             .iter()
@@ -855,7 +960,14 @@ fn rewrite(
                 let shared = scope.methods.get(name.as_str()).is_some_and(|sigs| {
                     sigs.len() > 1 && sigs.iter().any(|s| needs_ordering(&s.params, args))
                 });
-                if shared {
+                let keyword_only = scope.methods.get(name.as_str()).is_some_and(|sigs| {
+                    sigs.iter().any(|s| {
+                        s.params
+                            .iter()
+                            .any(|p| p.kind == crate::ast::ParamKind::KeywordOnly)
+                    })
+                });
+                if shared || keyword_only {
                     let class = types.class_of(receiver, locals, scope);
                     if let Some(params) = class.and_then(|c| scope.class_method(&c, name)) {
                         if needs_ordering(params, args) {
@@ -882,8 +994,9 @@ fn rewrite(
                 } else {
                     None
                 };
-                // The defaults a layout copies in are expanded like the call
-                // itself; one that cannot be is left out.
+                // A default that was not expanded with the others is
+                // expanded like the call itself; one that cannot be is left
+                // out.
                 let layouts = layouts
                     .map(|cs| {
                         let none = std::collections::HashSet::new();
@@ -892,6 +1005,9 @@ fn rewrite(
                             .filter_map(|(owner, mut layout)| {
                                 let mut ok = true;
                                 for x in &mut layout {
+                                    if !scope.raw_defaults.contains(&span_key(&x.span)) {
+                                        continue;
+                                    }
                                     visit::expr(x, &mut |y: &mut Expr| {
                                         if ok
                                             && rewrite(y, scope, file, &none, &plain, strict)

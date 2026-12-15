@@ -1,0 +1,10 @@
+class A {
+    fun f(self, *, x: int) -> int {
+        return x
+    }
+}
+
+fun main() {
+    print(A().f(x: 1))
+    print(A().f(1))
+}

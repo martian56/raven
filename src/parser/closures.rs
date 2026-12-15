@@ -161,21 +161,22 @@ fn lower_fn(
     taken: &mut HashSet<String>,
     out: &mut Vec<Function>,
 ) -> Result<bool, RavenError> {
+    let mut defaults = false;
     for p in &mut f.params {
         if let Some(d) = &mut p.default {
-            lower_expr_owner(&f.name, d, taken, out)?;
+            defaults |= lower_expr_owner(&f.name, d, taken, out)?;
         }
     }
     if !needs_work(f) {
-        return Ok(false);
+        return Ok(defaults);
     }
     let mut w = Walk::new(None);
     w.function(f);
     let plan = w.plan(f, can_hoist, taken)?;
     if plan.boxed.is_empty() && plan.hoisted.is_empty() && w.nested.is_empty() {
-        return Ok(false);
+        return Ok(defaults);
     }
-    let cells = !plan.boxed.is_empty();
+    let cells = defaults || !plan.boxed.is_empty();
     let mut w = Walk::new(Some(&plan));
     w.function(f);
     out.extend(w.hoisted);
