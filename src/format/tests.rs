@@ -669,3 +669,11 @@ fn byte_order_mark_keeps_spans_aligned() {
     let out = fmt("\u{feff}fun f() -> int = if true { 1 } else { 2 }\n");
     assert!(out.contains("if true {"), "got: {out}");
 }
+
+#[test]
+fn block_string_survives_every_mark_candidate_in_a_comment() {
+    let marks: String = ('\u{fdd0}'..='\u{fdef}').collect();
+    let src = format!("// {marks} \u{fdd0}0\u{fdd1}\nfun f() {{\n    if true {{\n        let s = \"\"\"x\ny\"\"\"\n    }}\n}}\n");
+    let out = fmt(&src);
+    assert!(out.contains("\"\"\"x\ny\"\"\""), "got: {out}");
+}

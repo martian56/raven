@@ -24,11 +24,12 @@ mod comments;
 
 use comments::Comment;
 
-/// Candidates for the character that stands in for a newline inside a block
-/// string while printing, so re-indenting a multi-line render does not shift
-/// the string's lines. The first one the output does not otherwise contain
-/// is used.
-const BLOCK_STR_NEWLINES: std::ops::RangeInclusive<char> = '\u{FDD0}'..='\u{FDEF}';
+/// A text that stands in for a newline inside a block string while printing,
+/// so re-indenting a multi-line render does not shift the string's lines. The
+/// first `k` whose mark the output does not otherwise contain is used.
+fn block_str_newline(k: usize) -> String {
+    format!("\u{FDD0}{k}\u{FDD1}")
+}
 
 /// The indent width used when no manifest `[fmt].indent_width` applies.
 const DEFAULT_INDENT_WIDTH: u32 = 4;
@@ -104,7 +105,7 @@ pub fn format_source_with_opts(
     let file = parse(&tokens).map_err(|e| FormatError::Parse(Box::new(e)))?;
     let comments = comments::scan(src);
     let indent_unit = " ".repeat(indent_width as usize);
-    let run = |mark: Option<char>| {
+    let run = |mark: Option<String>| {
         let mut p = Printer::new(
             src,
             comments.clone(),
@@ -121,10 +122,11 @@ pub fn format_source_with_opts(
     // A mark must not occur anywhere else in the output (a comment, or a
     // literal that decodes to it).
     let plain = run(None);
-    match BLOCK_STR_NEWLINES.into_iter().find(|&c| !plain.contains(c)) {
-        Some(mark) => Ok(run(Some(mark))),
-        None => Ok(plain),
-    }
+    let mark = (0..)
+        .map(block_str_newline)
+        .find(|m| !plain.contains(m.as_str()))
+        .unwrap_or_default();
+    Ok(run(Some(mark)))
 }
 
 /// Accumulates the canonical output and tracks indentation, the current
@@ -144,7 +146,7 @@ struct Printer<'a> {
     /// is wrapped at when its single-line form would overflow.
     wrap_width: usize,
     /// What block string newlines print as until `finish`, if anything.
-    newline_mark: Option<char>,
+    newline_mark: Option<String>,
 }
 
 /// A type as `raven fmt` would print it.
@@ -212,8 +214,8 @@ impl<'a> Printer<'a> {
 
     fn finish(mut self) -> String {
         self.emit_comments_before(usize::MAX);
-        if let Some(mark) = self.newline_mark {
-            self.out = self.out.replace(mark, "\n");
+        if let Some(mark) = &self.newline_mark {
+            self.out = self.out.replace(mark.as_str(), "\n");
         }
         // Collapse trailing blank lines, ensure exactly one final newline.
         while self.out.ends_with('\n') {
@@ -1401,8 +1403,8 @@ impl Printer<'_> {
                 .unwrap_or_else(|| render_string_lit(s)),
             ExprKind::InterpolatedString(frags) => self.render_interpolated(frags),
             ExprKind::BlockStr(s) if self.newline_mark.is_some() => {
-                let mark = self.newline_mark.unwrap_or('\n');
-                format!("\"\"\"{}\"\"\"", s.replace('\n', &mark.to_string()))
+                let mark = self.newline_mark.as_deref().unwrap_or("\n");
+                format!("\"\"\"{}\"\"\"", s.replace('\n', mark))
             }
             ExprKind::BlockStr(s) => format!("\"\"\"{}\"\"\"", s),
             ExprKind::Char(c) => format!("'{}'", render_char(*c)),
