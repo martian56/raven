@@ -379,12 +379,17 @@ impl Visible {
         if !named && !short && !special {
             return None;
         }
-        let same = sigs.iter().map(|s| &s.params).all(|s| {
-            s.len() == first.len()
-                && s.iter()
-                    .zip(first)
-                    .all(|(a, b)| a.name == b.name && a.default == b.default && a.kind == b.kind)
-        });
+        let traits = self.trait_methods.get(name).into_iter().flatten();
+        let same = sigs
+            .iter()
+            .map(|s| &s.params)
+            .chain(traits.map(|(_, p)| p))
+            .all(|s| {
+                s.len() == first.len()
+                    && s.iter().zip(first).all(|(a, b)| {
+                        a.name == b.name && a.default == b.default && a.kind == b.kind
+                    })
+            });
         same.then_some(first)
     }
 
@@ -964,11 +969,14 @@ fn rewrite(
 
 type ClassArgs = (String, Vec<Expr>);
 
-fn mentions_self(e: &Expr) -> bool {
+fn unusable_default(e: &Expr) -> bool {
     let mut found = false;
     let mut copy = e.clone();
     visit::expr(&mut copy, &mut |x: &mut Expr| {
-        found |= matches!(x.kind, ExprKind::SelfUpper | ExprKind::SelfLower);
+        found |= matches!(
+            x.kind,
+            ExprKind::SelfUpper | ExprKind::SelfLower | ExprKind::NamedArg { .. }
+        );
     });
     found
 }
@@ -984,9 +992,7 @@ fn per_class_args(
     args: &[Expr],
     span: &crate::span::Span,
 ) -> Result<Option<Vec<ClassArgs>>, RavenError> {
-    let Some(sigs) = scope.methods.get(name) else {
-        return Ok(None);
-    };
+    let sigs = scope.methods.get(name).map(Vec::as_slice).unwrap_or(&[]);
     let named = args
         .iter()
         .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
@@ -1033,25 +1039,28 @@ fn per_class_args(
             _ => Expr::choice_arg(i, a.span.clone()),
         })
         .collect();
+    let mut as_written: Vec<&str> = Vec::new();
     for (owner, params) in layouts {
         if !needs_ordering(params, args) {
-            continue;
-        }
-        // A default that names `Self` or `self` only means something in its
-        // own class, not at this call.
-        if params
-            .iter()
-            .filter_map(|p| p.default.as_ref())
-            .any(mentions_self)
-        {
+            as_written.push(owner);
             continue;
         }
         let mut copy = stand_ins.clone();
         match order_args(name, &mut copy, params, span, true) {
+            // A default that names `Self` or `self`, or still holds named
+            // arguments, only means something in its own class.
+            Ok(ordered) if ordered.iter().any(unusable_default) => {}
             Ok(ordered) => choices.push((owner.to_string(), ordered)),
             Err(e) => {
                 first_err.get_or_insert(e);
             }
+        }
+    }
+    // A class whose method takes the arguments as written keeps its own
+    // entry, so it is never matched to a same-named class's layout.
+    if !choices.is_empty() {
+        for owner in as_written {
+            choices.push((owner.to_string(), stand_ins.clone()));
         }
     }
     if choices.is_empty() {

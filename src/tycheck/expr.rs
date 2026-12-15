@@ -3359,7 +3359,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             self.types.record_method_choice(span, usize::MAX);
             return self.check_method_call(receiver, name, generics, args, span);
         }
-        let on_self = matches!(receiver.kind, ExprKind::SelfLower);
+        let on_self = is_self(receiver);
         let recv_ty = self.check_expr(receiver)?;
         let resolved = self.infer.resolve(&recv_ty);
         let trait_has = |t: &str| {

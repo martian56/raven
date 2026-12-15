@@ -30,6 +30,8 @@ fun main() {
     print(d.get("a"))
     traits()
     review_cases()
+    print(go(Job(2)))
+    print(make_pa().paint(x: 1, y: 2))
 }
 
 trait Grower {
@@ -112,3 +114,29 @@ fun review_cases() {
     print(E().pick())
     print(F().d(), F().m())
 }
+
+trait Tasky {
+    fun run(self, times: int = 1) -> int
+}
+
+class Job {
+    n: int
+}
+
+impl Tasky for Job {
+    fun run(self, count: int = 1) -> int = self.n * count
+}
+
+fun go[T: Tasky](x: T) -> int = x.run(times: 3)
+
+class Pa {
+    LIMIT = 7
+    fun paint(self, x: int, y: int = Self.LIMIT) -> int = x + y
+}
+
+class Pb {
+    fun paint(self, z: int) -> int = z
+}
+
+fun make_pa() -> Pa = Pa()
+
