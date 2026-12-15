@@ -138,6 +138,13 @@ fn walk_trait(
     scope.push(ScopeKind::Impl);
     let _ = scope.insert("Self", Binding::SelfType, t.span.clone());
     push_generics(scope, &t.generics, &t.span, map)?;
+    for sup in &t.supertraits {
+        for seg in &sup.segments {
+            for arg in &seg.generics {
+                walk_type(arg, scope, map)?;
+            }
+        }
+    }
     for member in &t.members {
         scope.push(ScopeKind::Impl);
         push_generics(scope, &member.generics, &member.span, map)?;

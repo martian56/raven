@@ -99,6 +99,11 @@ impl<'a> Respan<'a> {
                 if let Some(rep) = self.subst.get(&p.segments[0].name) {
                     let span = t.span.clone();
                     *t = rep.clone();
+                    // Each copy of the replacement gets spans of its own.
+                    if self.rename.is_none() {
+                        let none = HashMap::new();
+                        Respan::new(crate::span::next_copy_id(), &none).ty(t);
+                    }
                     t.span = span;
                     self.span(&mut t.span);
                     return;

@@ -1,0 +1,5 @@
+error: trait `Parent` takes 1 type argument(s), but 0 were given
+  ┌─ supertrait_missing_type_args.rv:2:14
+  │
+2 │ trait Child: Parent {}
+  │              ^^^^^^

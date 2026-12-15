@@ -719,16 +719,17 @@ impl<'a, 'b> Checker<'a, 'b> {
                 );
                 return Ok(());
             }
-            // A `dyn Greeter` passes as a `dyn Named` when `Named` is a
-            // supertrait whose methods open the vtable.
-            if let Ty::Dyn { name: sub, .. } = &concrete {
-                let find = |n: &str| self.env.traits.values().find(|t| t.name == n);
-                if let (Some(want), Some(have)) = (find(name), find(sub)) {
-                    if have.supers.iter().any(|s| s == name)
-                        && have.method_order.starts_with(&want.method_order)
-                    {
-                        return Ok(());
-                    }
+            // A `dyn Greeter` passes as a `dyn Named` when `Named` is on
+            // its chain of first supertraits, whose methods open the vtable,
+            // applied to the same type arguments.
+            if let Ty::Dyn {
+                name: sub,
+                args: sub_args,
+                ..
+            } = &concrete
+            {
+                if self.dyn_upcasts(sub, sub_args, name, args, span) {
+                    return Ok(());
                 }
             }
             // A `dyn Trait` target with a concrete actual that does not
@@ -868,6 +869,57 @@ impl<'a, 'b> Checker<'a, 'b> {
             ));
         }
         Ok(())
+    }
+
+    /// Whether a `dyn sub[sub_args]` converts to `dyn want[want_args]`:
+    /// `want` must be on `sub`'s chain of first supertraits, applied to the
+    /// same type arguments.
+    fn dyn_upcasts(
+        &mut self,
+        sub: &str,
+        sub_args: &[Ty],
+        want: &str,
+        want_args: &[Ty],
+        span: &Span,
+    ) -> bool {
+        let env = self.env;
+        let find = |n: &str| env.traits.values().find(|t| t.name == n);
+        let Some(target) = find(want) else {
+            return false;
+        };
+        let mut cur = sub.to_string();
+        let mut cur_args = sub_args.to_vec();
+        for _ in 0..env.traits.len() {
+            let Some(have) = find(&cur) else {
+                return false;
+            };
+            let Some(first) = have.supers.first() else {
+                return false;
+            };
+            let subst: HashMap<ParamId, Ty> = have
+                .generics
+                .iter()
+                .map(|g| g.id.clone())
+                .zip(cur_args.iter().cloned())
+                .collect();
+            let next: Vec<Ty> = have
+                .super_args
+                .first()
+                .map(|a| a.iter().map(|t| substitute(t, &subst)).collect())
+                .unwrap_or_default();
+            if first == want {
+                // Unify, so a target argument still being inferred binds.
+                return have.method_order.starts_with(&target.method_order)
+                    && next.len() == want_args.len()
+                    && next
+                        .iter()
+                        .zip(want_args)
+                        .all(|(a, b)| self.infer.unify(b, a, span).is_ok());
+            }
+            cur = first.clone();
+            cur_args = next;
+        }
+        false
     }
 
     /// Whether the impl of `trait_name` for `concrete` names the type

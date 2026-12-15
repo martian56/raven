@@ -177,8 +177,12 @@ pub struct TraitSig {
     /// `dyn Trait` dispatch follows this list, so the slot index of a
     /// method is its position here.
     pub method_order: Vec<String>,
-    /// Every supertrait, direct or not, by name.
+    /// Every supertrait, direct or not, by name. The first is the first
+    /// direct supertrait, whose methods open the vtable.
     pub supers: Vec<String>,
+    /// The type arguments each entry of `supers` is applied to, in terms of
+    /// this trait's parameters; `Ty::Error` where they did not resolve.
+    pub super_args: Vec<Vec<Ty>>,
     pub span: Span,
 }
 

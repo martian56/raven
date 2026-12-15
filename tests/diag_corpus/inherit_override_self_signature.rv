@@ -1,0 +1,14 @@
+class A {
+    fun f(self, x: Self) -> int {
+        return 1
+    }
+}
+class B: A {
+    fun f(self, x: int) -> int {
+        return 2
+    }
+}
+fun main() {
+    let a: A = B()
+    print(a.f(A()))
+}

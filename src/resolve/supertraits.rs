@@ -9,7 +9,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::respan::Respan;
-use crate::ast::{Decl, DeclKind, Function, GenericParam, Impl, Trait, Type, TypePath};
+use crate::ast::{
+    Decl, DeclKind, Function, GenericParam, Impl, ImportSource, Trait, Type, TypeKind, TypePath,
+};
 use crate::error::{RavenError, ResolveError};
 
 type FileKey = std::sync::Arc<std::path::PathBuf>;
@@ -33,6 +35,8 @@ fn joined(p: &TypePath) -> String {
 struct Traits {
     index: HashMap<String, usize>,
     imports: HashMap<FileKey, HashMap<String, String>>,
+    /// Per file, the names whole-module imports bind.
+    modules: HashMap<FileKey, HashSet<String>>,
 }
 
 impl Traits {
@@ -40,6 +44,7 @@ impl Traits {
         let mut t = Traits {
             index: HashMap::new(),
             imports: HashMap::new(),
+            modules: HashMap::new(),
         };
         for (i, d) in items.iter().enumerate() {
             match &d.kind {
@@ -50,6 +55,19 @@ impl Traits {
                     let m = t.imports.entry(d.span.file.clone()).or_default();
                     for sel in &im.selectors {
                         m.insert(sel.local().to_string(), sel.name.clone());
+                    }
+                    if im.selectors.is_empty() {
+                        let bound = im.alias.clone().or_else(|| match &im.source {
+                            ImportSource::Std(segs) => segs.last().cloned(),
+                            ImportSource::Quoted(path) => path
+                                .trim_end_matches(".rv")
+                                .rsplit(['/', '\\'])
+                                .next()
+                                .map(str::to_string),
+                        });
+                        if let Some(b) = bound {
+                            t.modules.entry(d.span.file.clone()).or_default().insert(b);
+                        }
                     }
                 }
                 _ => {}
@@ -63,6 +81,25 @@ impl Traits {
         let full = joined(path);
         if self.index.contains_key(&full) {
             return Some(full);
+        }
+        // `m.A` with no `m` imported here (a merged module's imports are
+        // gone) can only name a trait merged from another module, never a
+        // plain one of this file.
+        if let [module, .., last] = path.segments.as_slice() {
+            if !self
+                .modules
+                .get(file)
+                .is_some_and(|m| m.contains(&module.name))
+            {
+                let mut found = self
+                    .index
+                    .keys()
+                    .filter(|k| k.contains('.') && short(k) == last.name);
+                return match (found.next(), found.next()) {
+                    (Some(k), None) => Some(k.clone()),
+                    _ => None,
+                };
+            }
         }
         let last = &path.segments.last()?.name;
         let want = if path.segments.len() == 1 {
@@ -128,6 +165,17 @@ pub fn fold(items: &mut [Decl]) -> Result<(), RavenError> {
             if name == t.name {
                 return Err(err(format!("trait `{}` lists itself", t.name), &p.span));
             }
+            let want = trait_of(&items[traits.index[&name]]).generics.len();
+            let given = p.segments.last().map_or(0, |s| s.generics.len());
+            if want != given {
+                return Err(err(
+                    format!(
+                        "trait `{}` takes {want} type argument(s), but {given} were given",
+                        short(&name)
+                    ),
+                    &p.span,
+                ));
+            }
             list.push((name, p.clone()));
         }
         if !list.is_empty() {
@@ -181,7 +229,28 @@ pub fn fold(items: &mut [Decl]) -> Result<(), RavenError> {
         let ti = traits.index[name];
         let mut members: Vec<Function> = Vec::new();
         let mut supers: Vec<TypePath> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
+        // Supertrait name to the application already listed.
+        let mut seen: HashMap<String, String> = HashMap::new();
+        let tname = short(name).to_string();
+        let mut add = |p: TypePath, supers: &mut Vec<TypePath>| -> Result<(), RavenError> {
+            let key = type_key(&p, &[]);
+            match seen.get(&joined(&p)) {
+                Some(k) if *k == key => Ok(()),
+                Some(k) => Err(err(
+                    format!(
+                        "trait `{tname}` extends both `{}` and `{}`; a trait can extend only one application of a generic trait",
+                        shown(k),
+                        shown(&key)
+                    ),
+                    &p.span,
+                )),
+                None => {
+                    seen.insert(joined(&p), key);
+                    supers.push(p);
+                    Ok(())
+                }
+            }
+        };
         for (sname, spath) in list {
             let st = trait_of(&items[traits.index[sname]]).clone();
             let args = spath
@@ -200,20 +269,16 @@ pub fn fold(items: &mut [Decl]) -> Result<(), RavenError> {
                 seg.name = sname.clone();
             }
             resolved.segments.drain(..resolved.segments.len() - 1);
-            if seen.insert(joined(&resolved)) {
-                supers.push(resolved);
-            }
+            add(resolved, &mut supers)?;
             for inner in all_supers.get(sname).cloned().unwrap_or_default() {
-                let p = instantiate(&inner, &st.generics, &args);
-                if seen.insert(joined(&p)) {
-                    supers.push(p);
-                }
+                add(instantiate(&inner, &st.generics, &args), &mut supers)?;
             }
             for m in &st.members {
                 if members.iter().any(|f| f.name == m.name) {
                     continue;
                 }
                 let mut f = m.clone();
+                let subst = unshadowed(&subst, m);
                 Respan::new(crate::span::next_copy_id(), &subst).function(&mut f);
                 members.push(f);
             }
@@ -224,6 +289,16 @@ pub fn fold(items: &mut [Decl]) -> Result<(), RavenError> {
             let mut rest = Vec::new();
             for m in own {
                 match members.iter().position(|f| f.name == m.name) {
+                    Some(p) if !same_signature(&members[p], &m) => {
+                        return Err(err(
+                            format!(
+                                "`{}.{}` has a different signature from the supertrait method it redeclares",
+                                short(&t.name),
+                                m.name
+                            ),
+                            &m.span,
+                        ));
+                    }
                     Some(p) => members[p] = m,
                     None => rest.push(m),
                 }
@@ -246,9 +321,10 @@ pub fn fold(items: &mut [Decl]) -> Result<(), RavenError> {
             )
         })
         .collect();
+    let mut error: Option<RavenError> = None;
     for d in items.iter_mut() {
         let file = d.span.file.clone();
-        let fix = |gs: &mut Vec<GenericParam>| {
+        let mut fix = |gs: &mut Vec<GenericParam>| {
             for g in gs {
                 let mut extra = Vec::new();
                 for b in &g.bounds {
@@ -268,8 +344,25 @@ pub fn fold(items: &mut [Decl]) -> Result<(), RavenError> {
                     }
                 }
                 for e in extra {
-                    if !g.bounds.iter().any(|b| joined(b) == joined(&e)) {
-                        g.bounds.push(e);
+                    let key = type_key(&e, &[]);
+                    match g
+                        .bounds
+                        .iter()
+                        .find(|b| short(&joined(b)) == short(&joined(&e)))
+                    {
+                        Some(b) if type_key(b, &[]) != key && error.is_none() => {
+                            error = Some(err(
+                                format!(
+                                    "`{}` is bounded by `{}` and, through a supertrait, by `{}`; a type parameter can have only one application of a generic trait",
+                                    g.name,
+                                    shown(&type_key(b, &[])),
+                                    shown(&key)
+                                ),
+                                &g.span,
+                            ));
+                        }
+                        Some(_) => {}
+                        None => g.bounds.push(e),
                     }
                 }
             }
@@ -293,43 +386,69 @@ pub fn fold(items: &mut [Decl]) -> Result<(), RavenError> {
             _ => {}
         }
     }
-    Ok(())
+    match error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// `subst` without the names `f` declares as its own type parameters.
+fn unshadowed(subst: &HashMap<String, Type>, f: &Function) -> HashMap<String, Type> {
+    let mut s = subst.clone();
+    for g in &f.generics {
+        s.remove(&g.name);
+    }
+    s
+}
+
+/// Whether two declarations of one trait method agree, comparing method
+/// type parameters by position.
+fn same_signature(a: &Function, b: &Function) -> bool {
+    let key = |t: &Option<Type>, gs: &[GenericParam]| match t {
+        None => "()".to_string(),
+        Some(t) => ty_key(t, gs),
+    };
+    a.params.len() == b.params.len()
+        && a.generics.len() == b.generics.len()
+        && a.params.iter().zip(&b.params).all(|(x, y)| {
+            (x.name == "self") == (y.name == "self")
+                && (x.name == "self" || ty_key(&x.ty, &a.generics) == ty_key(&y.ty, &b.generics))
+        })
+        && key(&a.ret, &a.generics) == key(&b.ret, &b.generics)
+}
+
+fn ty_key(t: &Type, gs: &[GenericParam]) -> String {
+    match &t.kind {
+        TypeKind::Path(p) => type_key(p, gs),
+        TypeKind::Optional(i) => format!("Option[{}]", ty_key(i, gs)),
+        TypeKind::Dyn(p) => format!("dyn {}", type_key(p, gs)),
+        TypeKind::Unit => "()".into(),
+        TypeKind::Function { params, ret } => {
+            let ps: Vec<String> = params.iter().map(|x| ty_key(x, gs)).collect();
+            format!("fun({})->{}", ps.join(","), ty_key(ret, gs))
+        }
+    }
 }
 
 /// A type path as text with the impl's own type parameters made anonymous,
 /// so `Box[T]` in one impl matches `Box[U]` in another.
 fn type_key(p: &TypePath, generics: &[GenericParam]) -> String {
-    fn ty(t: &Type, gs: &[GenericParam]) -> String {
-        match &t.kind {
-            crate::ast::TypeKind::Path(p) => path(p, gs),
-            crate::ast::TypeKind::Optional(i) => format!("{}?", ty(i, gs)),
-            crate::ast::TypeKind::Dyn(p) => format!("dyn {}", path(p, gs)),
-            crate::ast::TypeKind::Unit => "()".into(),
-            crate::ast::TypeKind::Function { params, ret } => {
-                let ps: Vec<String> = params.iter().map(|x| ty(x, gs)).collect();
-                format!("fun({})->{}", ps.join(","), ty(ret, gs))
+    p.segments
+        .iter()
+        .map(|s| {
+            let name = match generics.iter().position(|g| g.name == s.name) {
+                Some(i) if p.segments.len() == 1 => format!("?{i}"),
+                _ => s.name.clone(),
+            };
+            if s.generics.is_empty() {
+                name
+            } else {
+                let a: Vec<String> = s.generics.iter().map(|x| ty_key(x, generics)).collect();
+                format!("{name}[{}]", a.join(","))
             }
-        }
-    }
-    fn path(p: &TypePath, gs: &[GenericParam]) -> String {
-        p.segments
-            .iter()
-            .map(|s| {
-                let name = match gs.iter().position(|g| g.name == s.name) {
-                    Some(i) if p.segments.len() == 1 => format!("?{i}"),
-                    _ => s.name.clone(),
-                };
-                if s.generics.is_empty() {
-                    name
-                } else {
-                    let a: Vec<String> = s.generics.iter().map(|x| ty(x, gs)).collect();
-                    format!("{name}[{}]", a.join(","))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(".")
-    }
-    path(p, generics)
+        })
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn copy_fn(f: &Function) -> Function {
@@ -403,67 +522,161 @@ pub fn sync_impls(items: &mut Vec<Decl>) -> Result<(), RavenError> {
             .last()
             .map(|s| s.generics.clone())
             .unwrap_or_default();
-        for sp in list {
-            let sp = instantiate(sp, tgen, &args);
-            let sname = joined(&sp);
-            let smembers = members(items, &sname);
-            match by_key.get(&(sname.clone(), key.clone())).copied() {
-                None => {
-                    let fns: Vec<Function> = imp
-                        .items
-                        .iter()
-                        .filter(|f| smembers.contains(&f.name))
-                        .map(copy_fn)
-                        .collect();
-                    let mut path = sp.clone();
-                    let mut target = for_ty.clone();
-                    let none = HashMap::new();
-                    let r = Respan::new(crate::span::next_copy_id(), &none);
-                    r.path(&mut path);
-                    r.path(&mut target);
-                    let span = items[i].span.in_copy(crate::span::next_copy_id());
-                    items.push(Decl {
-                        kind: DeclKind::Impl(Impl {
-                            generics: imp.generics.clone(),
-                            trait_or_type: path,
-                            for_type: Some(target),
-                            items: fns,
-                            from_class: true,
-                            span: span.clone(),
-                        }),
-                        span,
-                    });
-                    by_key.insert((sname, key.clone()), items.len() - 1);
+        let list: Vec<TypePath> = list.iter().map(|sp| instantiate(sp, tgen, &args)).collect();
+        // Share with the supertrait impls that exist first, so a method one
+        // of them provides reaches the impls made below.
+        for sp in &list {
+            let sname = joined(sp);
+            let Some(j) = by_key.get(&(sname.clone(), key.clone())).copied() else {
+                continue;
+            };
+            let (jimp, jfile) = match &items[j].kind {
+                DeclKind::Impl(im) => (im.clone(), items[j].span.file.clone()),
+                _ => unreachable!(),
+            };
+            let have = type_key(sp, &imp.generics);
+            let mut written = jimp.trait_or_type.clone();
+            if let Some(n) = traits.resolve(&written, &jfile) {
+                if let Some(seg) = written.segments.last_mut() {
+                    seg.name = n;
                 }
-                Some(j) => {
-                    let have_i: Vec<Function> = match &items[i].kind {
-                        DeclKind::Impl(im) => im.items.clone(),
-                        _ => unreachable!(),
-                    };
-                    let have_j: Vec<Function> = match &items[j].kind {
-                        DeclKind::Impl(im) => im.items.clone(),
-                        _ => unreachable!(),
-                    };
-                    for m in &smembers {
-                        let in_i = have_i.iter().find(|f| &f.name == m);
-                        let in_j = have_j.iter().find(|f| &f.name == m);
-                        match (in_i, in_j) {
-                            (None, Some(f)) => {
-                                if let DeclKind::Impl(im) = &mut items[i].kind {
-                                    im.items.push(copy_fn(f));
-                                }
-                            }
-                            (Some(f), None) => {
-                                if let DeclKind::Impl(im) = &mut items[j].kind {
-                                    im.items.push(copy_fn(f));
-                                }
-                            }
-                            _ => {}
+                written.segments.drain(..written.segments.len() - 1);
+            }
+            if type_key(&written, &jimp.generics) != have {
+                return Err(err(
+                    format!(
+                        "`{}` implements `{}`, but `{}` needs `{}`; a type can implement only one application of a generic trait",
+                        shown(&type_key(&for_ty, &[])),
+                        shown(&type_key(&jimp.trait_or_type, &[])),
+                        short(&name),
+                        shown(&type_key(sp, &[])),
+                    ),
+                    &items[i].span,
+                ));
+            }
+            // The impls' own type parameters, matched by position.
+            let to_i = rename(&jimp.generics, &imp.generics);
+            let to_j = rename(&imp.generics, &jimp.generics);
+            let have_i = impl_items(&items[i]);
+            for m in members(items, &sname) {
+                let in_i = have_i.iter().find(|f| f.name == m);
+                let in_j = jimp.items.iter().find(|f| f.name == m);
+                match (in_i, in_j) {
+                    (None, Some(f)) => {
+                        let g = copy_renamed(f, &to_i);
+                        if let DeclKind::Impl(im) = &mut items[i].kind {
+                            im.items.push(g);
                         }
                     }
+                    (Some(f), None) => {
+                        let g = copy_renamed(f, &to_j);
+                        if let DeclKind::Impl(im) = &mut items[j].kind {
+                            im.items.push(g);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
+        for sp in &list {
+            let sname = joined(sp);
+            if by_key.contains_key(&(sname.clone(), key.clone())) {
+                continue;
+            }
+            let smembers = members(items, &sname);
+            let fns: Vec<Function> = impl_items(&items[i])
+                .iter()
+                .filter(|f| smembers.contains(&f.name))
+                .map(copy_fn)
+                .collect();
+            let mut path = sp.clone();
+            let mut target = for_ty.clone();
+            let none = HashMap::new();
+            let r = Respan::new(crate::span::next_copy_id(), &none);
+            r.path(&mut path);
+            r.path(&mut target);
+            let span = items[i].span.in_copy(crate::span::next_copy_id());
+            items.push(Decl {
+                kind: DeclKind::Impl(Impl {
+                    generics: imp.generics.clone(),
+                    trait_or_type: path,
+                    for_type: Some(target),
+                    items: fns,
+                    from_class: true,
+                    span: span.clone(),
+                }),
+                span,
+            });
+            by_key.insert((sname, key.clone()), items.len() - 1);
+        }
     }
     Ok(())
+}
+
+fn impl_items(d: &Decl) -> Vec<Function> {
+    match &d.kind {
+        DeclKind::Impl(im) => im.items.clone(),
+        _ => unreachable!("impl index points at an impl"),
+    }
+}
+
+/// Type parameter renames from one impl's parameters to another's, by
+/// position; empty when they are spelled the same.
+fn rename(from: &[GenericParam], to: &[GenericParam]) -> HashMap<String, Type> {
+    from.iter()
+        .zip(to)
+        .filter(|(a, b)| a.name != b.name)
+        .map(|(a, b)| {
+            let sp = b.span.clone();
+            let ty = Type {
+                kind: TypeKind::Path(TypePath {
+                    segments: vec![crate::ast::TypePathSegment {
+                        name: b.name.clone(),
+                        generics: Vec::new(),
+                        span: sp.clone(),
+                    }],
+                    span: sp.clone(),
+                }),
+                span: sp,
+            };
+            (a.name.clone(), ty)
+        })
+        .collect()
+}
+
+fn copy_renamed(f: &Function, subst: &HashMap<String, Type>) -> Function {
+    let mut g = f.clone();
+    let subst = unshadowed(subst, f);
+    Respan::new(crate::span::next_copy_id(), &subst).function(&mut g);
+    g
+}
+
+/// Builtin type names as they are written.
+fn shown(s: &str) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        out.push_str(match word.as_str() {
+            "Int" => "int",
+            "Float" => "float",
+            "Bool" => "bool",
+            "String" => "str",
+            "Char" => "char",
+            "List" => "list",
+            "Map" => "dict",
+            "Set" => "set",
+            w => w,
+        });
+        word.clear();
+    };
+    for c in s.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
 }

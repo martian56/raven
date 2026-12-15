@@ -1,0 +1,5 @@
+error: this should be `dyn A`, but it's `dyn B`
+   ┌─ dyn_upcast_later_supertrait.rv:13:20
+   │
+13 │     let a: dyn A = b
+   │                    ^ this is `dyn B`

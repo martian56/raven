@@ -1,0 +1,5 @@
+// golden:skip (a module of inherit_review_fixes.rv)
+
+trait Parent {
+    fun p(self) -> int
+}

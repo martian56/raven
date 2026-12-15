@@ -250,9 +250,14 @@ impl Visible {
             .collect();
         for d in items {
             if let DeclKind::Impl(im) = &d.kind {
-                let listed = im.trait_or_type.segments.last().map(|s| s.name.as_str());
-                if let (true, Some(t), Some(l)) = (im.from_class, &im.for_type, listed) {
-                    if !traits.contains(l) {
+                // Only a bare name can be a trait declared here; `dep.Base`
+                // waits for the merged program.
+                let local_trait = match im.trait_or_type.segments.as_slice() {
+                    [one] => traits.contains(one.name.as_str()),
+                    _ => false,
+                };
+                if let (true, Some(t)) = (im.from_class, &im.for_type) {
+                    if !local_trait {
                         if let Some(c) = t.segments.last() {
                             v.pending.insert(c.name.clone());
                         }

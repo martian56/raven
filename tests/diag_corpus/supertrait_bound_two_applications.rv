@@ -1,0 +1,8 @@
+trait Parent[T] {
+    fun get(self) -> T
+}
+trait Child: Parent[int] {}
+fun use_it[T: Parent[str] + Child](x: T) -> int {
+    return 1
+}
+fun main() {}

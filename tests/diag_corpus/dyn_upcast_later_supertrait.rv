@@ -1,0 +1,15 @@
+trait Marker {}
+trait A {
+    fun f(self) -> int
+}
+trait B: Marker + A {}
+class C: B {
+    fun f(self) -> int {
+        return 1
+    }
+}
+fun main() {
+    let b: dyn B = C()
+    let a: dyn A = b
+    print(a.f())
+}

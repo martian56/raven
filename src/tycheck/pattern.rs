@@ -270,7 +270,19 @@ pub fn bind(
                         .zip(args.iter())
                         .map(|(p, a)| (p.id.clone(), a.clone()))
                         .collect();
-                    if sig.name != *name {
+                    // A class from another module keeps its namespaced name;
+                    // the pattern spells it as imported.
+                    // Only when no class has the pattern's exact name and
+                    // the short name picks one class.
+                    let short = sig.name.rsplit('.').next() == Some(name.as_str())
+                        && !env.structs.values().any(|s| s.name == *name)
+                        && env
+                            .structs
+                            .values()
+                            .filter(|s| s.name.rsplit('.').next() == Some(name.as_str()))
+                            .count()
+                            == 1;
+                    if sig.name != *name && !short {
                         return Err(RavenError::ty(
                             TypeError::TypeMismatch {
                                 expected: sig.name.clone(),
