@@ -225,6 +225,10 @@ fn resolve_imports_walk(
 /// `std.<module>.<name>`. A whole-module import (`import std.csv`) still
 /// brings it in under its bare name, unless two imported modules declare it.
 fn bind_namespaced_std_types(file: &File, scope: &mut ScopeStack) -> Result<(), RavenError> {
+    let clash = super::stdlib::clashing_types();
+    if clash.is_empty() {
+        return Ok(());
+    }
     let mut found: HashMap<String, Vec<(Binding, Span)>> = HashMap::new();
     for decl in &file.items {
         let DeclKind::Import(import) = &decl.kind else {
@@ -239,11 +243,12 @@ fn bind_namespaced_std_types(file: &File, scope: &mut ScopeStack) -> Result<(), 
         if !import.selectors.is_empty() {
             continue;
         }
-        for name in super::stdlib::module_type_names(module) {
-            let mangled = super::stdlib::mangle_stdlib_fn(module, &name);
+        let declared = super::stdlib::module_type_names(module);
+        for name in clash.iter().filter(|n| declared.contains(*n)) {
+            let mangled = super::stdlib::mangle_stdlib_fn(module, name);
             if let Some(entry) = scope.lookup(&mangled) {
                 found
-                    .entry(name)
+                    .entry(name.clone())
                     .or_default()
                     .push((entry.binding.clone(), import.span.clone()));
             }
