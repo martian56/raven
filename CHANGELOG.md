@@ -2,6 +2,45 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.14.0] - 2026-12-16
+
+Networking (WebSockets, streaming responses, UDP, a TLS server), another round of standard library modules, a parallel garbage collector, and a formatter that never changes what code means.
+
+### Breaking changes
+
+- `std.test.skip()` prints its reason and exits the test with code 77, so `rvpm test` reports it as skipped. A program run with `raven run` that calls `skip()` exits with 77 too.
+- `str.is_alpha`, `is_digit`, `is_alnum`, `isspace` and `strip` follow Unicode. The classes are close to Python's but not identical: `is_digit` also accepts numeric characters such as `½`. Use `is_ascii_alpha` and `is_ascii_digit` for the old ASCII-only checks.
+
+### Networking
+
+- `std.http` responses have `is_success`, `header`, `header_map`, `text`, `json` and `error_for_status`; requests take headers as a dict and `with_query` builds query strings.
+- Streaming server responses: `Response.stream`, `sse` for server-sent events, and `Response.file` streams large files.
+- New `std.websocket`: a `ws://` and `wss://` client, and `Server.websocket` on the server side.
+- Request contexts: `req.ctx()` is cancelled when the client hangs up, and `with_handler_timeout` sets a deadline on that context. Cancellation is cooperative: a handler stops early only if it checks its context.
+- `std.net` gains `UdpSocket`, Unix domain sockets (Linux), `IpAddr` with CIDR checks, and `TcpStream` options. `std.tls` can accept TLS connections as a server.
+
+### Standard library
+
+- New modules: `std.statistics`, `std.bigint`, `std.decimal`, `std.fractions`, `std.unicodedata`, `std.xml`, `std.mail` (messages and SMTP), `std.mimetypes`, `std.archive` (zip and tar), `std.heapq` and `std.bisect`.
+- `std.math` gains `comb`, `perm`, `isqrt`, `prod`, `fsum`, `dist` and more, plus `PI`, `E`, `TAU`, `INF` and `NAN`.
+- `std.test` gains `assert_panics`, `assert_approx`, `assert_contains` and `skip`; `rvpm test` runs `setup_each` and `teardown_each` around each test.
+- `Deque` gets `maxlen`, `rotate` and indexing; `ChainMap` and `KeyedPriorityQueue` are new.
+
+### Performance
+
+- The garbage collector marks and sweeps in parallel on large heaps. On a heap of 2 million live objects the worst pause dropped from 178 ms to 85 ms. `RAVEN_GC_TRACE=1` prints each pause.
+- Type checker lookups use indexes: a program with 1500 classes compared with `==` checks about 7 times faster.
+- Implicit `==`, hash and print support for classes is built directly instead of being parsed from generated source.
+
+### Fixes
+
+- `raven fmt` keeps `if`/`else` statements as statements and never turns `let` into `var`. Block strings keep their content when formatted again. A new test formats every example and stdlib module and checks that the syntax tree is unchanged.
+- `std.csv` and `std.io` both define `Reader`, and importing them together no longer fails.
+- `raven run file.rv -- args` passes the arguments to the program.
+- Explicit type arguments on a class constructor (`DefaultDict[str, int](...)`) are used.
+- Stdlib modules can use qualified calls such as `math.sqrt`.
+- rustls and rcgen updated.
+
 ## [3.13.0] - 2026-12-16
 
 A large standard library release: csv, toml, ini, a command-line parser, logging handlers, pathlib, subprocess, io buffers and more, plus nested classes and iterator methods on every iterator.
