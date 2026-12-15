@@ -1,0 +1,88 @@
+// std.bisect: binary search on sorted lists, as Python's bisect. See
+// docs/guide/stdlib/bisect.md.
+
+fun _hi[T](xs: list[T], hi: int) -> int = len(xs) if hi < 0 else hi
+
+// The first index where `x` could go in sorted `xs` keeping it sorted: before
+// any equal items. `lo` and `hi` bound the search; `hi` of -1 means the end.
+fun bisect_left[T: Ord](xs: list[T], x: T, lo: int = 0, hi: int = -1) -> int {
+    var a = lo
+    var b = _hi(xs, hi)
+    while a < b {
+        let mid = (a + b) div 2
+        if xs[mid].compare(x) < 0 {
+            a = mid + 1
+        } else {
+            b = mid
+        }
+    }
+    return a
+}
+
+// The last index where `x` could go: after any equal items.
+fun bisect_right[T: Ord](xs: list[T], x: T, lo: int = 0, hi: int = -1) -> int {
+    var a = lo
+    var b = _hi(xs, hi)
+    while a < b {
+        let mid = (a + b) div 2
+        if x.compare(xs[mid]) < 0 {
+            b = mid
+        } else {
+            a = mid + 1
+        }
+    }
+    return a
+}
+
+// The same as `bisect_right`.
+fun bisect[T: Ord](xs: list[T], x: T, lo: int = 0, hi: int = -1) -> int = bisect_right(
+    xs,
+    x,
+    lo,
+    hi,
+)
+
+// Insert `x` into sorted `xs`, before any equal items.
+fun insort_left[T: Ord](xs: list[T], x: T) {
+    xs.insert(bisect_left(xs, x), x)
+}
+
+// Insert `x` into sorted `xs`, after any equal items.
+fun insort_right[T: Ord](xs: list[T], x: T) {
+    xs.insert(bisect_right(xs, x), x)
+}
+
+// The same as `insort_right`.
+fun insort[T: Ord](xs: list[T], x: T) {
+    insort_right(xs, x)
+}
+
+// `bisect_left` comparing `key(item)` against `k`, for lists sorted by key.
+fun bisect_left_by[T, K: Ord](xs: list[T], k: K, key: fun(T) -> K) -> int {
+    var a = 0
+    var b = len(xs)
+    while a < b {
+        let mid = (a + b) div 2
+        if key(xs[mid]).compare(k) < 0 {
+            a = mid + 1
+        } else {
+            b = mid
+        }
+    }
+    return a
+}
+
+// `bisect_right` comparing `key(item)` against `k`.
+fun bisect_right_by[T, K: Ord](xs: list[T], k: K, key: fun(T) -> K) -> int {
+    var a = 0
+    var b = len(xs)
+    while a < b {
+        let mid = (a + b) div 2
+        if k.compare(key(xs[mid])) < 0 {
+            b = mid
+        } else {
+            a = mid + 1
+        }
+    }
+    return a
+}

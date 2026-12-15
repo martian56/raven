@@ -694,9 +694,11 @@ impl[T: Eq + Hash + ToString] ToString for set[T] {
 
 // A double-ended queue: push and pop at both ends in amortized constant time.
 // Two stacks hold the halves; when one runs dry, half of the other moves over.
+// With a `maxlen`, pushing onto a full deque drops an item from the other end.
 class Deque[T] {
     front: list[T]
     back: list[T]
+    maxlen: int = -1
 }
 
 impl[T] Deque[T] {
@@ -706,17 +708,105 @@ impl[T] Deque[T] {
         return Deque(front: front, back: back)
     }
 
+    // A deque that holds at most `n` items, like `deque(maxlen=n)`.
+    fun with_maxlen(n: int) -> Deque[T] {
+        if n < 0 {
+            panic("Deque.with_maxlen needs a non-negative size")
+        }
+        let front: list[T] = []
+        let back: list[T] = []
+        return Deque(front: front, back: back, maxlen: n)
+    }
+
     fun len(self) -> int = self.front.len() + self.back.len()
 
     fun is_empty(self) -> bool = self.len() == 0
 
     fun push_back(self, value: T) {
+        if self.maxlen == 0 {
+            return
+        }
+        if self.maxlen > 0 and self.len() >= self.maxlen {
+            self.pop_front()
+        }
         self.back.push(value)
     }
 
     fun push_front(self, value: T) {
+        if self.maxlen == 0 {
+            return
+        }
+        if self.maxlen > 0 and self.len() >= self.maxlen {
+            self.pop_back()
+        }
         self.front.push(value)
     }
+
+    // Python's names for `push_back` and `push_front`.
+    fun append(self, value: T) {
+        self.push_back(value)
+    }
+
+    fun appendleft(self, value: T) {
+        self.push_front(value)
+    }
+
+    // Push every item of `xs` at the back.
+    fun extend(self, xs: list[T]) {
+        for x in xs {
+            self.push_back(x)
+        }
+    }
+
+    fun clear(self) {
+        self.front = []
+        self.back = []
+    }
+
+    // Rotate `n` steps to the right (the last `n` items move to the front);
+    // a negative `n` rotates left.
+    fun rotate(self, n: int = 1) {
+        let size = self.len()
+        if size < 2 {
+            return
+        }
+        var k = n % size
+        while k > 0 {
+            let item = self.pop_back().unwrap()
+            self.front.push(item)
+            k -= 1
+        }
+    }
+
+    // The item at position `i` from the front; negative counts from the back.
+    fun index(self, i: int) -> T {
+        let n = self.len()
+        let j = i + n if i < 0 else i
+        if j < 0 or j >= n {
+            panic("Deque index ${i} out of range for length ${n}")
+        }
+        let f = self.front.len()
+        if j < f {
+            return self.front[f - 1 - j]
+        }
+        return self.back[j - f]
+    }
+
+    fun set_index(self, i: int, value: T) {
+        let n = self.len()
+        let j = i + n if i < 0 else i
+        if j < 0 or j >= n {
+            panic("Deque index ${i} out of range for length ${n}")
+        }
+        let f = self.front.len()
+        if j < f {
+            self.front[f - 1 - j] = value
+        } else {
+            self.back[j - f] = value
+        }
+    }
+
+    fun iter(self) -> list[T] = self.to_list()
 
     // Move half of `from` (its oldest end) onto the empty `to`, reversed.
     fun _refill_front(self) {

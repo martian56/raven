@@ -1,5 +1,6 @@
 // The parts of std.collections that only programs importing it pay for:
-// Counter and DefaultDict, after Python's collections module. See
+// Counter, DefaultDict, ChainMap and KeyedPriorityQueue, after Python's
+// collections and heapq modules. See
 // docs/guide/stdlib/collections.md.
 
 // Counts of hashable items. A missing item counts 0.
@@ -222,4 +223,173 @@ class DefaultDict[K: Eq + Hash, V] {
 
 impl[K: Eq + Hash + ToString, V: ToString] ToString for DefaultDict[K, V] {
     fun to_string(self) -> str = "DefaultDict(" + self._data.to_string() + ")"
+}
+
+// Several dicts searched in order as one view, like Python's ChainMap. Reads
+// take the first dict holding the key; writes and deletes go to the first
+// dict only.
+class ChainMap[K: Eq + Hash, V] {
+    maps: list[dict[K, V]]
+
+    // A view over `maps`, searched front to back. An empty list gets one
+    // empty dict to write to.
+    fun of(maps: list[dict[K, V]]) -> ChainMap[K, V] {
+        if len(maps) == 0 {
+            let first: dict[K, V] = {}
+            return ChainMap(maps: [first])
+        }
+        return ChainMap(maps: maps)
+    }
+
+    fun index(self, k: K) -> V {
+        for m in self.maps {
+            if let Some(v) = m.get(k) {
+                return v
+            }
+        }
+        panic("key not found in ChainMap")
+    }
+
+    fun set_index(self, k: K, v: V) {
+        self.maps[0][k] = v
+    }
+
+    fun get(self, k: K) -> Option[V] {
+        for m in self.maps {
+            if let Some(v) = m.get(k) {
+                return Some(v)
+            }
+        }
+        return None
+    }
+
+    fun contains(self, k: K) -> bool = self.get(k).is_some()
+
+    // Remove `k` from the first dict; true when it was there.
+    fun remove(self, k: K) -> bool = self.maps[0].remove(k)
+
+    // The distinct keys, in the order the last dict to the first lists them.
+    fun keys(self) -> list[K] = self.to_dict().keys()
+
+    fun values(self) -> list[V] = self.to_dict().values()
+
+    fun items(self) -> list[(K, V)] = self.to_dict().items()
+
+    fun iter(self) -> list[K] = self.keys()
+
+    fun len(self) -> int = len(self.to_dict())
+
+    // One dict with every key's visible value.
+    fun to_dict(self) -> dict[K, V] {
+        let out: dict[K, V] = {}
+        var i = len(self.maps) - 1
+        while i >= 0 {
+            for (k, v) in self.maps[i].items() {
+                out[k] = v
+            }
+            i -= 1
+        }
+        return out
+    }
+
+    // A new view with `m` searched first, then these dicts.
+    fun new_child(self, m: dict[K, V]) -> ChainMap[K, V] {
+        let maps: list[dict[K, V]] = [m]
+        for x in self.maps {
+            maps.push(x)
+        }
+        return ChainMap(maps: maps)
+    }
+
+    // The view without its first dict.
+    fun parents(self) -> ChainMap[K, V] = ChainMap.of(self.maps[1..len(self.maps)])
+}
+
+// A priority queue ordered by `key(item)`, smallest key first; items with
+// equal keys come out in the order they went in. Negate the key for a
+// max-heap: `KeyedPriorityQueue.by_key((j: Job) => -j.priority)`.
+class KeyedPriorityQueue[T, K: Ord] {
+    key: fun(T) -> K
+    _keys: list[K] = []
+    _seqs: list[int] = []
+    _items: list[T] = []
+    _next: int = 0
+
+    fun by_key(key: fun(T) -> K) -> KeyedPriorityQueue[T, K] = KeyedPriorityQueue(key: key)
+
+    fun len(self) -> int = len(self._items)
+
+    fun is_empty(self) -> bool = len(self._items) == 0
+
+    fun _less(self, i: int, j: int) -> bool {
+        let c = self._keys[i].compare(self._keys[j])
+        return c < 0 or (c == 0 and self._seqs[i] < self._seqs[j])
+    }
+
+    fun _swap(self, i: int, j: int) {
+        let k = self._keys[i]
+        self._keys[i] = self._keys[j]
+        self._keys[j] = k
+        let s = self._seqs[i]
+        self._seqs[i] = self._seqs[j]
+        self._seqs[j] = s
+        let t = self._items[i]
+        self._items[i] = self._items[j]
+        self._items[j] = t
+    }
+
+    fun push(self, item: T) {
+        let f = self.key
+        self._keys.push(f(item))
+        self._seqs.push(self._next)
+        self._items.push(item)
+        self._next += 1
+        var i = len(self._items) - 1
+        while i > 0 {
+            let parent = (i - 1) div 2
+            if not self._less(i, parent) {
+                break
+            }
+            self._swap(i, parent)
+            i = parent
+        }
+    }
+
+    fun peek(self) -> Option[T] {
+        if len(self._items) == 0 {
+            return None
+        }
+        return Some(self._items[0])
+    }
+
+    fun pop(self) -> Option[T] {
+        let n = len(self._items)
+        if n == 0 {
+            return None
+        }
+        let top = self._items[0]
+        self._swap(0, n - 1)
+        self._keys.remove_at(n - 1)
+        self._seqs.remove_at(n - 1)
+        self._items.remove_at(n - 1)
+        let m = n - 1
+        var i = 0
+        while true {
+            let l = 2 * i + 1
+            let r = l + 1
+            var best = i
+            if l < m and self._less(l, best) {
+                best = l
+            }
+            if r < m and self._less(r, best) {
+                best = r
+            }
+            if best == i {
+                break
+            }
+            self._swap(i, best)
+            i = best
+        }
+        return Some(top)
+    }
 }

@@ -1,0 +1,33 @@
+// std.xml parsing, paths, building, and writing; std.mimetypes.
+import std.xml
+import std.mimetypes
+from std.xml import Element
+
+fun main() {
+    let feed = "<?xml version=\"1.0\"?>\n<!-- c -->\n<rss version=\"2.0\"><channel><title>News &amp; more</title>\n<item id=\"1\"><title>First</title><link rel=\"alternate\">http://a</link></item>\n<item id=\"2\"><title><![CDATA[<b>Second</b>]]></title></item></channel></rss>"
+    let root = Element.parse(feed).unwrap()
+    print(root.tag, root.get("version"), root.find_text("channel/title"))
+    for item in root.find_all("channel/item") {
+        print(item.attr("id"), item.find_text("title").unwrap_or(""))
+    }
+    print(root.find(".//link[@rel='alternate']").unwrap().text, len(root.find_all(".//title")), root.find("channel/item[@id='2']").unwrap().find_text("title"))
+    print(root.find("nope").is_none(), root.walk("item").len())
+    let doc = xml.element("note").set("lang", "en")
+    doc.add("to", "Ada")
+    doc.add("body", "x < y & \"q\"")
+    doc.add("empty")
+    print(doc.to_string())
+    print(doc.to_pretty())
+    let back = xml.parse(doc.to_string()).unwrap()
+    print(back.find_text("body").unwrap(), back.text_content())
+    print(xml.parse("<a><b></a>").is_err(), xml.parse("<a>").unwrap_err().message)
+    print(xml.parse("<p><b/>tail<i>x</i></p>").unwrap().to_pretty())
+    print(xml.parse("<r><a><b/></a></r>").unwrap().to_pretty())
+    let mixed = xml.parse("<p>Hello <b>big</b> world</p>").unwrap()
+    print(mixed.text, mixed.children[0].tail, mixed.text_content())
+    print(mimetypes.guess_type("photo.JPG"), mimetypes.guess_type("a/b.tar.gz"), mimetypes.guess_type("noext"), mimetypes.guess_extension("image/jpeg"), mimetypes.guess_type("https://x.org/a.css?v=1"))
+    mimetypes.add_type("application/x-raven-pkg", ".rvpkg")
+    print(mimetypes.guess_type("lib.rvpkg"), mimetypes.guess_extension("text/plain; charset=utf-8"), mimetypes.is_text("image/svg+xml"))
+    let ns = xml.parse("<feed xmlns:atom=\"http://www.w3.org/2005/Atom\"><atom:link href=\"x\"/><e a='1' b=\"&#233;&lt;\"/></feed>").unwrap()
+    print(ns.find("atom:link").unwrap().get("href"), ns.find("e").unwrap().attrs, ns.find("e[@a]").is_some(), ns.find("e[@a='2']").is_none())
+}

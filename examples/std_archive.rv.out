@@ -1,0 +1,16 @@
+docs/ 0 true 0 19
+docs/readme.md 160 false 8 19
+data.json 2 false 0 19
+{} 160 true
+3 true
+true true a/b/c true
+4 dir 0 493
+11 file 14 420
+158 file 9 420
+fun main() {} long name
+3 true
+1095738169
+zip 3 p {}
+tar 3 p {}
+gztar 3 p {}
+true

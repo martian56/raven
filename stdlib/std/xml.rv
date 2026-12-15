@@ -1,0 +1,477 @@
+// std.xml: read, search, build, and write XML documents, after Python's
+// xml.etree.ElementTree. See docs/guide/stdlib/xml.md.
+
+import std.error
+from std.html import escape, unescape
+
+fun _xml_error(msg: str, at: int) -> Error = Error(kind: "xml", message: msg + " at byte ${at}")
+
+// One XML element: its tag, attributes, children, the text before its first
+// child (`text`), and the text after its end tag up to the next sibling
+// (`tail`), as in ElementTree. Namespace prefixes stay part of the names
+// (`atom:link`).
+class Element {
+    tag: str
+    attrs: dict[str, str] = {}
+    children: list[Element] = []
+    text: str = ""
+    tail: str = ""
+
+    // Parse a whole document and return its root element.
+    fun parse(source: str) -> Result[Element, Error] = parse(source)
+
+    // The attribute `name`, or None.
+    fun attr(self, name: str) -> Option[str] = self.attrs.get(name)
+
+    // The attribute `name`, or `default`.
+    fun get(self, name: str, default: str = "") -> str = self.attrs.get(name) or default
+
+    // Set the attribute `name`; returns the element, so calls chain.
+    fun set(self, name: str, value: str) -> Element {
+        self.attrs[name] = value
+        return self
+    }
+
+    // Add `child` as the last child.
+    fun append(self, child: Element) -> Element {
+        self.children.push(child)
+        return self
+    }
+
+    // A new child element named `tag`, added last and returned, like
+    // ElementTree's SubElement.
+    fun add(self, tag: str, text: str = "") -> Element {
+        let child = Element(tag: tag, text: text)
+        self.children.push(child)
+        return child
+    }
+
+    // Remove `child`; true when it was a child.
+    fun remove(self, child: Element) -> bool {
+        for i in range(len(self.children)) {
+            if self.children[i] is child {
+                self.children.remove_at(i)
+                return true
+            }
+        }
+        return false
+    }
+
+    fun len(self) -> int = len(self.children)
+
+    fun index(self, i: int) -> Element = self.children[i]
+
+    fun iter(self) -> list[Element] = self.children
+
+    // This element and every descendant in document order, or only those
+    // named `tag` when it is not empty.
+    fun walk(self, tag: str = "") -> list[Element] {
+        let out: list[Element] = []
+        _walk(self, tag, out)
+        return out
+    }
+
+    // The first element matching `path`, or None. A path is tag names
+    // separated by `/`, where `*` matches any tag, `.` is this element,
+    // `//` searches all descendants, and a step may end in `[@name]` or
+    // `[@name='value']`: `channel/item`, `.//link[@rel='alternate']`.
+    fun find(self, path: str) -> Option[Element] {
+        let found = _select(self, path)
+        if len(found) == 0 {
+            return None
+        }
+        return Some(found[0])
+    }
+
+    // Every element matching `path`, in document order.
+    fun find_all(self, path: str) -> list[Element] = _select(self, path)
+
+    // The text of the first element matching `path`, or None.
+    fun find_text(self, path: str) -> Option[str] = self.find(path).map(e => e.text)
+
+    // All text inside this element, children included, in document order.
+    fun text_content(self) -> str {
+        let parts: list[str] = []
+        _itertext(self, parts, true)
+        return "".join(parts)
+    }
+
+    // The element as XML text, without a declaration.
+    fun to_string(self) -> str {
+        let parts: list[str] = []
+        _write(self, parts, "", -1)
+        return "".join(parts)
+    }
+
+    // The element as XML text with each child on its own line, indented by
+    // `indent` per level. Elements that hold text keep it inline.
+    fun to_pretty(self, indent: str = "  ") -> str {
+        let parts: list[str] = []
+        _write(self, parts, indent, 0)
+        return "".join(parts)
+    }
+}
+
+fun _walk(e: Element, tag: str, out: list[Element]) {
+    if tag == "" or e.tag == tag {
+        out.push(e)
+    }
+    for c in e.children {
+        _walk(c, tag, out)
+    }
+}
+
+fun _itertext(e: Element, parts: list[str], top: bool) {
+    parts.push(e.text)
+    for c in e.children {
+        _itertext(c, parts, false)
+    }
+    if not top {
+        parts.push(e.tail)
+    }
+}
+
+fun _attr_text(v: str) -> str = escape(v, true).replace("\n", "&#10;")
+
+fun _write(e: Element, parts: list[str], indent: str, depth: int) {
+    parts.push("<" + e.tag)
+    for (k, v) in e.attrs.items() {
+        parts.push(" " + k + "=\"" + _attr_text(v) + "\"")
+    }
+    if len(e.children) == 0 and e.text == "" {
+        parts.push(" />")
+    } else {
+        parts.push(">")
+        parts.push(escape(e.text, false))
+        var pretty = depth >= 0 and len(e.children) > 0 and e.text.strip() == ""
+        for c in e.children {
+            if c.tail.strip() != "" {
+                pretty = false
+            }
+        }
+        for c in e.children {
+            if pretty {
+                parts.push("\n" + indent * (depth + 1))
+            }
+            _write(c, parts, indent, depth + 1 if pretty else -1)
+            if not pretty {
+                parts.push(escape(c.tail, false))
+            }
+        }
+        if pretty {
+            parts.push("\n" + indent * depth)
+        }
+        parts.push("</" + e.tag + ">")
+    }
+}
+
+// ----- path search -----
+
+class _Step {
+    tag: str
+    deep: bool
+    attr: str
+    value: str
+    has_value: bool
+}
+
+fun _parse_steps(path: str) -> list[_Step] {
+    let steps: list[_Step] = []
+    var p = path
+    if p.starts_with("./") {
+        p = p.slice(2, len(p))
+    }
+    var deep = false
+    if p.starts_with(".//") {
+        deep = true
+        p = p.slice(3, len(p))
+    } else if p.starts_with("//") {
+        deep = true
+        p = p.slice(2, len(p))
+    }
+    for raw in p.split("/") {
+        if raw == "" {
+            deep = true
+            continue
+        }
+        var tag = raw
+        var attr = ""
+        var value = ""
+        var has_value = false
+        let open = raw.index_of("[@")
+        if open >= 0 and raw.ends_with("]") {
+            tag = raw.slice(0, open)
+            let pred = raw.slice(open + 2, len(raw) - 1)
+            let eq = pred.index_of("=")
+            if eq >= 0 {
+                attr = pred.slice(0, eq).strip()
+                value = pred.slice(eq + 1, len(pred)).strip()
+                if len(value) >= 2 and (value.starts_with("'") or value.starts_with("\"")) {
+                    value = value.slice(1, len(value) - 1)
+                }
+                has_value = true
+            } else {
+                attr = pred.strip()
+            }
+        }
+        steps.push(_Step(tag: tag, deep: deep, attr: attr, value: value, has_value: has_value))
+        deep = false
+    }
+    return steps
+}
+
+fun _step_matches(e: Element, s: _Step) -> bool {
+    if s.tag != "" and s.tag != "*" and s.tag != "." and e.tag != s.tag {
+        return false
+    }
+    if s.attr != "" {
+        match e.attrs.get(s.attr) {
+            case Some(v) {
+                if s.has_value and v != s.value {
+                    return false
+                }
+            }
+            case None {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+fun _select(root: Element, path: str) -> list[Element] {
+    var current: list[Element] = [root]
+    for s in _parse_steps(path) {
+        let next: list[Element] = []
+        for e in current {
+            if s.tag == "." {
+                if _step_matches(e, s) {
+                    next.push(e)
+                }
+                continue
+            }
+            let pool: list[Element] = []
+            if s.deep {
+                for c in e.children {
+                    _walk(c, "", pool)
+                }
+            } else {
+                for c in e.children {
+                    pool.push(c)
+                }
+            }
+            for c in pool {
+                if _step_matches(c, s) {
+                    var seen = false
+                    for x in next {
+                        if x is c {
+                            seen = true
+                        }
+                    }
+                    if not seen {
+                        next.push(c)
+                    }
+                }
+            }
+        }
+        current = next
+    }
+    return current
+}
+
+// ----- parsing -----
+
+class _Parser {
+    src: str
+    pos: int = 0
+}
+
+fun _is_name_byte(b: int) -> bool {
+    return (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 95 or b == 45 or b == 46 or b == 58 or b >= 128
+}
+
+fun _is_ws(b: int) -> bool = b == 32 or b == 9 or b == 10 or b == 13
+
+fun _skip_ws(p: _Parser) {
+    let n = __str_len(p.src)
+    while p.pos < n and _is_ws(__str_byte_at(p.src, p.pos)) {
+        p.pos += 1
+    }
+}
+
+fun _starts(p: _Parser, s: str) -> bool = p.src.byte_slice(
+    p.pos,
+    min(p.pos + __str_len(s), __str_len(p.src)),
+) == s
+
+// Skip past the next `end`, or fail when it never comes.
+fun _skip_past(p: _Parser, end: str, what: str) -> Result[bool, Error] {
+    let at = raven_str_find(p.src, end, p.pos)
+    if at < 0 {
+        return Err(_xml_error("unterminated " + what, p.pos))
+    }
+    p.pos = at + __str_len(end)
+    return Ok(true)
+}
+
+fun _name(p: _Parser) -> Result[str, Error] {
+    let start = p.pos
+    let n = __str_len(p.src)
+    while p.pos < n and _is_name_byte(__str_byte_at(p.src, p.pos)) {
+        p.pos += 1
+    }
+    if p.pos == start {
+        return Err(_xml_error("expected a name", start))
+    }
+    return Ok(__str_substring(p.src, start, p.pos))
+}
+
+// Skip the prolog, comments, processing instructions, and a DOCTYPE.
+fun _skip_misc(p: _Parser) -> Result[bool, Error] {
+    while true {
+        _skip_ws(p)
+        if _starts(p, "<?") {
+            _skip_past(p, "?>", "processing instruction")?
+        } else if _starts(p, "<!--") {
+            _skip_past(p, "-->", "comment")?
+        } else if _starts(p, "<!DOCTYPE") or _starts(p, "<!doctype") {
+            var depth = 0
+            let n = __str_len(p.src)
+            while p.pos < n {
+                let b = __str_byte_at(p.src, p.pos)
+                p.pos += 1
+                if b == 91 {
+                    depth += 1
+                } else if b == 93 {
+                    depth -= 1
+                } else if b == 62 and depth <= 0 {
+                    break
+                }
+            }
+        } else {
+            return Ok(true)
+        }
+    }
+    return Ok(true)
+}
+
+fun _element(p: _Parser) -> Result[Element, Error] {
+    let n = __str_len(p.src)
+    if p.pos >= n or __str_byte_at(p.src, p.pos) != 60 {
+        return Err(_xml_error("expected an element", p.pos))
+    }
+    p.pos += 1
+    let tag = _name(p)?
+    let e = Element(tag: tag)
+    while true {
+        _skip_ws(p)
+        if p.pos >= n {
+            return Err(_xml_error("unterminated start tag <" + tag + ">", p.pos))
+        }
+        let b = __str_byte_at(p.src, p.pos)
+        if b == 47 {
+            if not _starts(p, "/>") {
+                return Err(_xml_error("expected />", p.pos))
+            }
+            p.pos += 2
+            return Ok(e)
+        }
+        if b == 62 {
+            p.pos += 1
+            break
+        }
+        let key = _name(p)?
+        _skip_ws(p)
+        if p.pos >= n or __str_byte_at(p.src, p.pos) != 61 {
+            return Err(_xml_error("expected = after attribute " + key, p.pos))
+        }
+        p.pos += 1
+        _skip_ws(p)
+        let q = __str_byte_at(p.src, p.pos)
+        if q != 34 and q != 39 {
+            return Err(_xml_error("expected a quoted value for attribute " + key, p.pos))
+        }
+        let close = raven_str_find(p.src, __str_substring(p.src, p.pos, p.pos + 1), p.pos + 1)
+        if close < 0 {
+            return Err(_xml_error("unterminated attribute value", p.pos))
+        }
+        e.attrs[key] = unescape(__str_substring(p.src, p.pos + 1, close))
+        p.pos = close + 1
+    }
+    var into_text = true
+    while true {
+        let start = p.pos
+        let lt = raven_str_find(p.src, "<", p.pos)
+        if lt < 0 {
+            return Err(_xml_error("missing </" + tag + ">", p.pos))
+        }
+        let chunk = unescape(__str_substring(p.src, start, lt))
+        if into_text {
+            e.text += chunk
+        } else {
+            let last = e.children[len(e.children) - 1]
+            last.tail += chunk
+        }
+        p.pos = lt
+        if _starts(p, "</") {
+            p.pos += 2
+            let end = _name(p)?
+            if end != tag {
+                return Err(_xml_error("expected </" + tag + "> but found </" + end + ">", p.pos))
+            }
+            _skip_ws(p)
+            if p.pos >= n or __str_byte_at(p.src, p.pos) != 62 {
+                return Err(_xml_error("expected > after </" + end, p.pos))
+            }
+            p.pos += 1
+            return Ok(e)
+        }
+        if _starts(p, "<!--") {
+            _skip_past(p, "-->", "comment")?
+            continue
+        }
+        if _starts(p, "<![CDATA[") {
+            let body_start = p.pos + 9
+            _skip_past(p, "]]>", "CDATA section")?
+            let data = __str_substring(p.src, body_start, p.pos - 3)
+            if into_text {
+                e.text += data
+            } else {
+                let last = e.children[len(e.children) - 1]
+                last.tail += data
+            }
+            continue
+        }
+        if _starts(p, "<?") {
+            _skip_past(p, "?>", "processing instruction")?
+            continue
+        }
+        let child = _element(p)?
+        e.children.push(child)
+        into_text = false
+    }
+    return Ok(e)
+}
+
+// Parse an XML document and return its root element. Entity references
+// (`&lt;`, `&#233;`) are decoded; comments, processing instructions, and the
+// DOCTYPE are skipped; CDATA becomes text. External entities are never read.
+fun parse(source: str) -> Result[Element, Error] {
+    let p = _Parser(src: source)
+    if source.starts_with("\u{feff}") {
+        p.pos = 3
+    }
+    _skip_misc(p)?
+    let root = _element(p)?
+    _skip_misc(p)?
+    if p.pos < __str_len(source) {
+        return Err(_xml_error("text after the root element", p.pos))
+    }
+    return Ok(root)
+}
+
+// A new element named `tag`, optionally with text, ready to build on.
+fun element(tag: str, text: str = "") -> Element = Element(tag: tag, text: text)
+
+// The XML declaration line plus `root` as text.
+fun to_document(root: Element) -> str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + root.to_string()

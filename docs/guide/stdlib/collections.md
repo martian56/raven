@@ -424,6 +424,27 @@ fun main() {
 
 Two deques are `==` when they hold equal items in the same order.
 
+Python's deque methods are there too: `append`, `appendleft`, `extend`,
+`clear`, indexing with `d[i]` (negative counts from the back), and
+`for x in d`. `Deque.with_maxlen(n)` makes a bounded deque: pushing onto a
+full one drops an item from the other end, as `deque(maxlen=n)` does.
+`rotate(n)` moves the last `n` items to the front (a negative `n` rotates
+left).
+
+```rust
+from std.collections import Deque
+
+fun main() {
+    let recent: Deque[int] = Deque.with_maxlen(3)
+    for i in range(5) {
+        recent.append(i)
+    }
+    print(recent, recent[0], recent[-1]) // Deque([2, 3, 4]) 2 4
+    recent.rotate(1)
+    print(recent) // Deque([4, 2, 3])
+}
+```
+
 ## PriorityQueue[T: Ord]
 
 A binary heap that pops its smallest item first by `Ord.compare`. `push` and
@@ -451,6 +472,29 @@ fun main() {
     q.push(Job(priority: 5, name: "report"))
     q.push(Job(priority: 1, name: "email"))
     print(q.pop().unwrap().name) // email
+}
+```
+
+## KeyedPriorityQueue[T, K: Ord]
+
+A priority queue ordered by a key function instead of the items' own `Ord`,
+like pushing `(key, item)` pairs onto a `heapq`. The smallest key comes out
+first, and items with equal keys come out in the order they were pushed.
+Negate the key for a max-heap.
+
+```rust
+from std.collections import KeyedPriorityQueue
+
+class Job {
+    name: str
+    priority: int
+}
+
+fun main() {
+    let q = KeyedPriorityQueue.by_key((j: Job) => -j.priority)
+    q.push(Job("low", 1))
+    q.push(Job("high", 9))
+    print(q.pop().unwrap().name, q.len()) // high 1
 }
 ```
 
@@ -513,8 +557,35 @@ fun main() {
 `get(k)` reads without inserting. `keys`, `values`, `items`, `pop`, `clear`,
 `len`, `in`, `for k in d`, and `to_dict()` work as on a dict.
 
-`Counter` and `DefaultDict` are merged only into programs that import
-`std.collections` themselves, so other programs do not pay to compile them.
+## ChainMap[K: Eq + Hash, V]
+
+Python's `ChainMap`: several dicts searched in order as one view. Reading
+takes the first dict that has the key; writing and `remove` touch only the
+first dict. `new_child(m)` puts a dict in front and `parents()` drops the
+first one, which suits nested scopes and layered settings.
+
+```rust
+from std.collections import ChainMap
+
+fun main() {
+    let defaults = {"color": "red", "size": "M"}
+    let user = {"color": "blue"}
+    let settings = ChainMap.of([user, defaults])
+    print(settings["color"], settings["size"]) // blue M
+    settings["size"] = "L"
+    print(user) // {"color": "blue", "size": "L"}
+}
+```
+
+`get`, `contains` (`in`), `keys`, `values`, `items`, `len`, `for k in m`,
+and `to_dict()` see the merged view.
+
+`Counter`, `DefaultDict`, `ChainMap`, and `KeyedPriorityQueue` are merged
+only into programs that import `std.collections` themselves, so other
+programs do not pay to compile them.
+
+For heap functions over a plain list see [std.heapq](heapq.md), and for
+binary search on sorted lists see [std.bisect](bisect.md).
 
 ## See also
 

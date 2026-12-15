@@ -1,0 +1,518 @@
+// std.mail: build email messages (plain text, HTML alternative, attachments)
+// and send them over SMTP with STARTTLS or TLS and AUTH, after Python's
+// email.message, email.utils, and smtplib. See docs/guide/stdlib/mail.md.
+
+import std.error
+from std.encoding import base64_encode
+from std.hash import crc32
+from std.mimetypes import guess_type_or_default
+from std.net import TcpStream
+from std.io import Reader, Writer
+from std.time import DateTime
+from std.secrets import token_hex
+from std.net import connect as tcp_connect
+from std.tls import TlsStream, connect as tls_connect, upgrade as tls_upgrade
+
+fun _mail_error(msg: str) -> Error = Error(kind: "mail", message: msg)
+
+fun _is_ascii_text(s: str) -> bool = raven_str_is_ascii(s)
+
+// Line breaks in a header field would start a new header, so they become
+// spaces.
+fun _one_line(s: str) -> str = s.replace("\r", " ").replace("\n", " ")
+
+// A header value, as an RFC 2047 encoded word when it is not ASCII.
+fun _header_text(raw: str) -> str {
+    let s = _one_line(raw)
+    if _is_ascii_text(s) {
+        return s
+    }
+    return "=?utf-8?b?" + base64_encode(s) + "?="
+}
+
+// Split `name <addr>` (or a bare address) into its display name and address,
+// as Python's `email.utils.parseaddr`. Returns ("", "") for empty text.
+fun parseaddr(s: str) -> (str, str) {
+    let t = s.strip()
+    let lt = t.last_index_of("<")
+    if lt >= 0 and t.ends_with(">") {
+        var name = t.slice(0, lt).strip()
+        if len(name) >= 2 and name.starts_with("\"") and name.ends_with("\"") {
+            name = name.slice(1, len(name) - 1).replace("\\\"", "\"")
+        }
+        return (name, t.slice(lt + 1, len(t) - 1).strip())
+    }
+    return ("", t)
+}
+
+// `name <addr>`, quoting or encoding the name when needed, as Python's
+// `email.utils.formataddr`.
+fun formataddr(name: str, addr: str) -> str {
+    if name == "" {
+        return addr
+    }
+    if not _is_ascii_text(name) {
+        return _header_text(name) + " <" + addr + ">"
+    }
+    var special = false
+    for c in "()<>@,;:\\\".[]".chars() {
+        if name.contains(c) {
+            special = true
+        }
+    }
+    if special {
+        return "\"" + name.replace("\\", "\\\\").replace("\"", "\\\"") + "\" <" + addr + ">"
+    }
+    return name + " <" + addr + ">"
+}
+
+// The current time as an RFC 5322 date, for the Date header.
+fun format_date_now() -> str = DateTime.now().format("%a, %d %b %Y %H:%M:%S +0000")
+
+// One file attached to a Message.
+class Attachment {
+    filename: str
+    data: str
+    content_type: str
+}
+
+// An email message. Build it with chained calls, then `to_string()` gives
+// the RFC 5322 text with MIME parts, ready for `SmtpClient.send`.
+class Message {
+    _from: str = ""
+    _to: list[str] = []
+    _cc: list[str] = []
+    _bcc: list[str] = []
+    _reply_to: str = ""
+    _subject: str = ""
+    _text: str = ""
+    _html: str = ""
+    _headers: list[(str, str)] = []
+    _attachments: list[Attachment] = []
+
+    fun new() -> Message = Message()
+
+    // The sender, as an address or `Name <address>`.
+    fun from_addr(self, addr: str) -> Message {
+        self._from = addr
+        return self
+    }
+
+    // Add a recipient; call again for more.
+    fun to(self, addr: str) -> Message {
+        self._to.push(addr)
+        return self
+    }
+
+    fun cc(self, addr: str) -> Message {
+        self._cc.push(addr)
+        return self
+    }
+
+    // A recipient that gets the message but is not listed in its headers.
+    fun bcc(self, addr: str) -> Message {
+        self._bcc.push(addr)
+        return self
+    }
+
+    fun reply_to(self, addr: str) -> Message {
+        self._reply_to = addr
+        return self
+    }
+
+    fun subject(self, s: str) -> Message {
+        self._subject = s
+        return self
+    }
+
+    // The plain text body.
+    fun text(self, body: str) -> Message {
+        self._text = body
+        return self
+    }
+
+    // An HTML body. With a text body too, mail clients pick one of the two.
+    fun html(self, body: str) -> Message {
+        self._html = body
+        return self
+    }
+
+    // Attach a file's bytes. The type is guessed from the name when not given.
+    fun attach(self, filename: str, data: str, content_type: str = "") -> Message {
+        let ct = guess_type_or_default(filename) if content_type == "" else content_type
+        self._attachments.push(Attachment(filename: filename, data: data, content_type: ct))
+        return self
+    }
+
+    // Set any other header, such as Date, Message-ID, or X-Priority. A header
+    // set twice is sent twice.
+    fun header(self, name: str, value: str) -> Message {
+        self._headers.push((name, value))
+        return self
+    }
+
+    // The value of a header set with `header`, or None.
+    fun get_header(self, name: str) -> Option[str] {
+        for (k, v) in self._headers {
+            if k.to_lower() == name.to_lower() {
+                return Some(v)
+            }
+        }
+        return None
+    }
+
+    // The bare address of the sender.
+    fun sender_address(self) -> str = parseaddr(self._from).1
+
+    // The bare addresses of every To, Cc, and Bcc recipient.
+    fun recipients(self) -> list[str] {
+        let out: list[str] = []
+        for group in [self._to, self._cc, self._bcc] {
+            for a in group {
+                out.push(parseaddr(a).1)
+            }
+        }
+        return out
+    }
+
+    // The full message text, with CRLF line ends.
+    fun to_string(self) -> str {
+        let lines: list[str] = []
+        if self._from != "" {
+            lines.push("From: " + _addr_header(self._from))
+        }
+        if len(self._to) > 0 {
+            lines.push("To: " + _addr_list(self._to))
+        }
+        if len(self._cc) > 0 {
+            lines.push("Cc: " + _addr_list(self._cc))
+        }
+        if self._reply_to != "" {
+            lines.push("Reply-To: " + _addr_header(self._reply_to))
+        }
+        lines.push("Subject: " + _header_text(self._subject))
+        for (k, v) in self._headers {
+            lines.push(_one_line(k) + ": " + _header_text(v))
+        }
+        lines.push("MIME-Version: 1.0")
+        let seed = crc32(self._subject + self._text + self._html + "${len(self._attachments)}")
+        let body = _body_part(self, seed)
+        return "\r\n".join(lines) + "\r\n" + body
+    }
+}
+
+fun _addr_header(a: str) -> str {
+    let (name, addr) = parseaddr(_one_line(a))
+    return formataddr(name, addr)
+}
+
+fun _addr_list(xs: list[str]) -> str {
+    let out: list[str] = []
+    for a in xs {
+        out.push(_addr_header(a))
+    }
+    return ", ".join(out)
+}
+
+fun _crlf(s: str) -> str = s.replace("\r\n", "\n").replace("\n", "\r\n")
+
+fun _b64_lines(data: str) -> str {
+    let enc = base64_encode(data)
+    let out: list[str] = []
+    var i = 0
+    let n = len(enc)
+    while i < n {
+        out.push(enc.slice(i, min(i + 76, n)))
+        i += 76
+    }
+    return "\r\n".join(out)
+}
+
+// A text part's headers and body.
+fun _text_part(body: str, subtype: str) -> str {
+    let ct = "Content-Type: text/" + subtype + "; charset=utf-8\r\n"
+    var long_line = false
+    for line in body.split("\n") {
+        if len(line) > 900 {
+            long_line = true
+        }
+    }
+    if _is_ascii_text(body) and not long_line {
+        return ct + "Content-Transfer-Encoding: 7bit\r\n\r\n" + _crlf(body)
+    }
+    return ct + "Content-Transfer-Encoding: base64\r\n\r\n" + _b64_lines(body)
+}
+
+fun _multipart(kind: str, parts: list[str], boundary: str) -> str {
+    var out = "Content-Type: multipart/" + kind + "; boundary=\"" + boundary + "\"\r\n\r\n"
+    for p in parts {
+        out += "--" + boundary + "\r\n" + p + "\r\n"
+    }
+    return out + "--" + boundary + "--\r\n"
+}
+
+fun _body_part(m: Message, seed: int) -> str {
+    var main = ""
+    if m._html != "" and m._text != "" {
+        main = _multipart(
+            "alternative",
+            [_text_part(m._text, "plain"), _text_part(m._html, "html")],
+            "=_raven_alt_${seed}",
+        )
+    } else if m._html != "" {
+        main = _text_part(m._html, "html")
+    } else {
+        main = _text_part(m._text, "plain")
+    }
+    if len(m._attachments) == 0 {
+        return main
+    }
+    let parts: list[str] = [main]
+    for a in m._attachments {
+        let name = _one_line(a.filename).replace("\"", "")
+        var part = "Content-Type: " + _one_line(a.content_type) + "; name=\"" + name + "\"\r\n"
+        part += "Content-Disposition: attachment; filename=\"" + name + "\"\r\n"
+        part += "Content-Transfer-Encoding: base64\r\n\r\n" + _b64_lines(a.data)
+        parts.push(part)
+    }
+    return _multipart("mixed", parts, "=_raven_mix_${seed}")
+}
+
+// ----- SMTP -----
+
+// A connection to an SMTP server. `connect_starttls` (port 587) and
+// `connect_tls` (port 465) encrypt the session; `connect` stays plain, for
+// local relays and tests.
+class SmtpClient {
+    _r: Reader
+    _w: Writer
+    _tcp: Option[TcpStream] = None
+    _tls: Option[TlsStream] = None
+    _buf: str = ""
+    // The extensions the server listed after EHLO, upper case: "AUTH PLAIN LOGIN", "STARTTLS", ...
+    extensions: list[str] = []
+
+    // Connect without encryption and greet the server as `helo`.
+    fun connect(addr: str, helo: str = "localhost") -> Result[SmtpClient, Error] {
+        let s = tcp_connect(addr)?
+        let c = SmtpClient(_r: s, _w: s, _tcp: Some(s))
+        return c._started(c._greet(helo))
+    }
+
+    // Connect over TLS from the first byte (SMTPS, usually port 465).
+    fun connect_tls(
+        addr: str,
+        server_name: str,
+        helo: str = "localhost",
+    ) -> Result[SmtpClient, Error] {
+        let s = tls_connect(addr, server_name)?
+        let c = SmtpClient(_r: s, _w: s, _tls: Some(s))
+        return c._started(c._greet(helo))
+    }
+
+    // Connect plain, then switch to TLS with STARTTLS (usually port 587).
+    fun connect_starttls(
+        addr: str,
+        server_name: str,
+        helo: str = "localhost",
+    ) -> Result[SmtpClient, Error] {
+        let s = tcp_connect(addr)?
+        let c = SmtpClient(_r: s, _w: s, _tcp: Some(s))
+        return c._started(c._starttls(s, server_name, helo))
+    }
+
+    fun _greet(self, helo: str) -> Result[bool, Error] {
+        self._expect(220)?
+        return self.ehlo(helo)
+    }
+
+    fun _starttls(self, s: TcpStream, server_name: str, helo: str) -> Result[bool, Error] {
+        self._greet(helo)?
+        self.command("STARTTLS", 220)?
+        if self._buf != "" {
+            return Err(_mail_error("server sent data before the TLS handshake"))
+        }
+        let secure = tls_upgrade(s, server_name)?
+        self._r = secure
+        self._w = secure
+        self._tls = Some(secure)
+        return self.ehlo(helo)
+    }
+
+    // The client once setup succeeded; on failure the connection is closed.
+    fun _started(self, setup: Result[bool, Error]) -> Result[SmtpClient, Error] {
+        match setup {
+            case Ok(_) {
+                return Ok(self)
+            }
+            case Err(e) {
+                self.close()
+                return Err(e)
+            }
+        }
+    }
+
+    // Close the connection without saying QUIT.
+    fun close(self) {
+        if let Some(t) = self._tls {
+            t.close()
+        } else if let Some(s) = self._tcp {
+            s.close()
+        }
+        self._tls = None
+        self._tcp = None
+    }
+
+    // Send EHLO and record the server's extensions.
+    fun ehlo(self, helo: str) -> Result[bool, Error] {
+        let (_, text) = self.command("EHLO " + helo, 250)?
+        let ext: list[str] = []
+        let lines = text.split("\n")
+        for i in range(1, len(lines)) {
+            ext.push(lines[i].strip().to_upper())
+        }
+        self.extensions = ext
+        return Ok(true)
+    }
+
+    // Whether the server listed extension `name` (such as "STARTTLS").
+    fun has_extension(self, name: str) -> bool {
+        let want = name.to_upper()
+        for e in self.extensions {
+            if e == want or e.starts_with(want + " ") {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Log in with AUTH PLAIN, or AUTH LOGIN when that is all the server offers.
+    fun login(self, user: str, password: str) -> Result[bool, Error] {
+        var methods = ""
+        for e in self.extensions {
+            if e.starts_with("AUTH ") or e.starts_with("AUTH=") {
+                methods = methods + " " + e.slice(5, len(e)) + " "
+            }
+        }
+        if methods.contains(" LOGIN ") and not methods.contains(" PLAIN ") {
+            self.command("AUTH LOGIN", 334)?
+            self.command(base64_encode(user), 334)?
+            self.command(base64_encode(password), 235)?
+            return Ok(true)
+        }
+        self.command("AUTH PLAIN " + base64_encode("\u{0}" + user + "\u{0}" + password), 235)?
+        return Ok(true)
+    }
+
+    // Send `msg` to all of its To, Cc, and Bcc recipients. Adds Date and
+    // Message-ID headers when the message has none.
+    fun send(self, msg: Message) -> Result[bool, Error] {
+        let rcpts = msg.recipients()
+        if len(rcpts) == 0 {
+            return Err(_mail_error("the message has no recipients"))
+        }
+        if msg.get_header("Date").is_none() {
+            msg.header("Date", format_date_now())
+        }
+        if msg.get_header("Message-ID").is_none() {
+            let domain = msg.sender_address().split("@")[1] if msg.sender_address().contains("@") else "localhost"
+            msg.header("Message-ID", "<" + token_hex(16) + "@" + domain + ">")
+        }
+        return self.send_raw(msg.sender_address(), rcpts, msg.to_string())
+    }
+
+    // Send already formatted message text from `sender` to `rcpts`.
+    fun send_raw(self, sender: str, rcpts: list[str], data: str) -> Result[bool, Error] {
+        self.command("MAIL FROM:<" + sender + ">", 250)?
+        for r in rcpts {
+            let (code, text) = self.command("RCPT TO:<" + r + ">", -1)?
+            if code != 250 and code != 251 {
+                return Err(_mail_error("recipient " + r + " refused: ${code} " + text))
+            }
+        }
+        self.command("DATA", 354)?
+        let lines: list[str] = []
+        for line in _crlf(data).split("\r\n") {
+            lines.push("." + line if line.starts_with(".") else line)
+        }
+        var body = "\r\n".join(lines)
+        if not body.ends_with("\r\n") {
+            body += "\r\n"
+        }
+        self._send(body + ".\r\n")?
+        self._expect(250)?
+        return Ok(true)
+    }
+
+    // End the session.
+    fun quit(self) -> Result[bool, Error] {
+        let reply = self.command("QUIT", 221)
+        self.close()
+        match reply {
+            case Ok(_) {
+                return Ok(true)
+            }
+            case Err(e) {
+                return Err(e)
+            }
+        }
+    }
+
+    // Send one command line and read the reply. With `expect` other than -1,
+    // a different reply code is an error. Returns the code and the reply
+    // text (lines joined with "\n").
+    fun command(self, line: str, expect: int = -1) -> Result[(int, str), Error] {
+        if line.contains("\r") or line.contains("\n") {
+            return Err(_mail_error("an SMTP command cannot contain a line break"))
+        }
+        self._send(line + "\r\n")?
+        return self._expect(expect)
+    }
+
+    fun _send(self, data: str) -> Result[bool, Error] {
+        var rest = data
+        while len(rest) > 0 {
+            let n = self._w.write(rest)?
+            if n <= 0 {
+                return Err(_mail_error("connection closed while writing"))
+            }
+            rest = rest.byte_slice(n, rest.byte_len())
+        }
+        return Ok(true)
+    }
+
+    fun _line(self) -> Result[str, Error] {
+        while not self._buf.contains("\n") {
+            let chunk = self._r.read(4096)?
+            if chunk == "" {
+                return Err(_mail_error("connection closed by the server"))
+            }
+            self._buf += chunk
+        }
+        let at = self._buf.byte_index_of("\n")
+        let line = self._buf.byte_slice(0, at).remove_suffix("\r")
+        self._buf = self._buf.byte_slice(at + 1, self._buf.byte_len())
+        return Ok(line)
+    }
+
+    fun _expect(self, want: int) -> Result[(int, str), Error] {
+        let texts: list[str] = []
+        var code = 0
+        while true {
+            let line = self._line()?
+            if len(line) < 3 {
+                return Err(_mail_error("bad reply: " + line))
+            }
+            code = line.slice(0, 3).parse_int() or 0
+            texts.push(line.slice(4, len(line)) if len(line) > 4 else "")
+            if len(line) == 3 or line.slice(3, 4) != "-" {
+                break
+            }
+        }
+        let text = "\n".join(texts)
+        if want >= 0 and code != want {
+            return Err(_mail_error("expected ${want}, got ${code} " + text))
+        }
+        return Ok((code, text))
+    }
+}
