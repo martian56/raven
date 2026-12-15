@@ -344,6 +344,44 @@ fun main() {
 }
 ```
 
+The same values are module constants too: `math.PI`, `math.E`, `math.TAU`,
+`math.INF`, and `math.NAN`.
+
+```rust
+import std.math
+
+fun main() {
+    print(math.PI, math.INF) // 3.141592653589793 inf
+}
+```
+
+## Counting, products, and sums
+
+| Function | Returns |
+|----------|---------|
+| `comb(n, k)` | ways to choose `k` of `n` items, order ignored |
+| `perm(n, k = n)` | ways to arrange `k` of `n` items |
+| `isqrt(n)` | the largest `r` with `r * r <= n` |
+| `prod(xs: list[int])`, `prod_float(xs: list[float])` | the product, 1 for an empty list |
+| `fsum(xs: list[float])` | the sum without the rounding error a plain loop collects |
+| `dist(p, q)` | the Euclidean distance between two points given as `list[float]` |
+| `expm1(x)`, `log1p(x)` | `exp(x) - 1` and `log(1 + x)`, accurate near 0 |
+| `copysign(x, y)` | `x` with the sign of `y` |
+| `ldexp(x, e)` | `x * 2 ** e` |
+| `nextafter(x, y)` | the next float after `x` toward `y` |
+
+```rust
+import std.math
+
+fun main() {
+    print(math.comb(5, 2), math.perm(5, 2), math.isqrt(17)) // 10 20 4
+    print(math.prod([1, 2, 3, 4]), math.dist([0.0, 0.0], [3.0, 4.0])) // 24 5.0
+}
+```
+
+Integers here are 64-bit. For exact results past that range, see
+[std.bigint](bigint.md).
+
 ## Worked example: distance between two points
 
 `sqrt` plus `pow` gives the Euclidean distance between two points.

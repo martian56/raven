@@ -1,0 +1,26 @@
+// The std.test helpers: panics, approximate floats, membership.
+from std.test import assert_panics, assert_approx, assert_contains, assert_in, assert_ok, assert_err
+
+fun parse_positive(n: int) -> int {
+    if n <= 0 {
+        panic("expected a positive number, got ${n}")
+    }
+    return n
+}
+
+fun main() {
+    print(assert_panics(() => parse_positive(-1), "positive"))
+    assert_approx(0.1 + 0.2, 0.3)
+    assert_approx(1000.0, 1000.4, rel: 0.001)
+    assert_contains("hello world", "world")
+    assert_in("b", ["a", "b"])
+    let good: Result[int, Error] = Ok(1)
+    assert_ok(good)
+    let bad: Result[int, Error] = Err(Error(kind: "io", message: "disk full"))
+    assert_err(bad)
+    print(assert_panics(() => assert_ok(bad)))
+    print(assert_panics(() => assert_approx(1.0, 1.1)))
+    print(assert_panics(() => assert_in(9, [1, 2])))
+    print(assert_panics(() => assert_panics(() => 1)))
+    print(assert_panics(() => assert_panics(() => parse_positive(0), "nope")))
+}

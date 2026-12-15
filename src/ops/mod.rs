@@ -1076,6 +1076,7 @@ impl Default for TestOptions {
 pub struct TestReport {
     pub passed: usize,
     pub failed: usize,
+    pub skipped: usize,
     pub outcome_lines: Vec<String>,
 }
 
@@ -1098,19 +1099,19 @@ pub fn test_in(
     let (_outcome, _report, lock) = ensure_lock(project_dir, cache_root)?;
     let ctx = PackageContext::new(cache_root.to_path_buf(), &lock);
 
-    // Each suite is (relative import path of the test file, test function names).
-    let mut suites: Vec<(String, Vec<String>)> = Vec::new();
+    // Each suite is (relative import path of the test file, its tests).
+    let mut suites: Vec<(String, TestFile)> = Vec::new();
     for file in discover_test_files(project_dir)? {
-        let mut names = test_functions_in(&file)?;
+        let mut found = test_functions_in(&file)?;
         if let Some(f) = &opts.filter {
-            names.retain(|n| n.contains(f.as_str()));
+            found.tests.retain(|n| n.contains(f.as_str()));
         }
-        if !names.is_empty() {
-            suites.push((test_import_path(project_dir, &file), names));
+        if !found.tests.is_empty() {
+            suites.push((test_import_path(project_dir, &file), found));
         }
     }
 
-    let total: usize = suites.iter().map(|s| s.1.len()).sum();
+    let total: usize = suites.iter().map(|s| s.1.tests.len()).sum();
     let mut lines = vec![format!(
         "running {} test{}",
         total,
@@ -1121,6 +1122,7 @@ pub fn test_in(
         return Ok(TestReport {
             passed: 0,
             failed: 0,
+            skipped: 0,
             outcome_lines: lines,
         });
     }
@@ -1152,12 +1154,13 @@ pub fn test_in(
 
     let mut passed = 0usize;
     let mut failed = 0usize;
+    let mut skipped = 0usize;
     // Compile one dispatcher per file, then run each of its tests in isolation.
     // The closure lets the generated entry be removed whether the run succeeds
     // or fails.
     let run = (|| -> Result<(), OpError> {
-        for (import, names) in &suites {
-            std::fs::write(&main_path, generate_test_dispatcher(import, names)).map_err(|e| {
+        for (import, found) in &suites {
+            std::fs::write(&main_path, generate_test_dispatcher(import, found)).map_err(|e| {
                 OpError::Io {
                     action: "write".to_string(),
                     path: main_path.clone(),
@@ -1165,9 +1168,15 @@ pub fn test_in(
                 }
             })?;
             driver::build_binary_native(&main_path, &binary, Some(&ctx), &native)?;
-            for name in names {
+            for name in &found.tests {
                 let outcome = run_one_test(&binary, name, opts.timeout)?;
                 let ok = !outcome.timed_out && outcome.status.is_some_and(|s| s.success());
+                let skip = skip_reason(outcome.status.as_ref(), &outcome.stdout);
+                if let Some(reason) = skip {
+                    skipped += 1;
+                    lines.push(format!("  skip {} ({})", name, reason));
+                    continue;
+                }
                 if ok {
                     passed += 1;
                     lines.push(format!("  ok   {}", name));
@@ -1201,17 +1210,42 @@ pub fn test_in(
     let _ = std::fs::remove_file(&main_path);
     run?;
 
-    lines.push(format!(
+    let mut summary = format!(
         "test result: {}. {} passed; {} failed",
         if failed == 0 { "ok" } else { "FAILED" },
         passed,
         failed
-    ));
+    );
+    if skipped > 0 {
+        summary.push_str(&format!("; {} skipped", skipped));
+    }
+    lines.push(summary);
     Ok(TestReport {
         passed,
         failed,
+        skipped,
         outcome_lines: lines,
     })
+}
+
+/// The panic message `std.test.skip(reason)` raises, before the reason.
+const SKIP_PANIC: &str = "raven-test-skip: ";
+/// The line the dispatcher prints, followed by the reason, when the test
+/// itself ended on that panic.
+const SKIP_LINE: &str = "rvpm-skip: ";
+/// The dispatcher's exit code for a skipped test.
+const SKIP_EXIT: i32 = 77;
+
+/// The reason a test was skipped: the dispatcher exited with SKIP_EXIT after
+/// catching the test's skip panic. A test that only prints or quotes the
+/// marker text still fails.
+fn skip_reason(status: Option<&std::process::ExitStatus>, stdout: &[u8]) -> Option<String> {
+    if status.and_then(|s| s.code()) != Some(SKIP_EXIT) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(stdout);
+    let line = text.lines().rev().find_map(|l| l.strip_prefix(SKIP_LINE))?;
+    Some(line.trim().to_string())
 }
 
 struct TestOutcome {
@@ -1354,8 +1388,17 @@ fn collect_test_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), OpError>
     Ok(())
 }
 
-/// Parse `file` and return the names of its zero-argument `test_*` functions.
-fn test_functions_in(file: &Path) -> Result<Vec<String>, OpError> {
+/// The tests in one `*_test.rv` file, and whether it defines the per-test
+/// `setup_each` and `teardown_each` hooks.
+#[derive(Debug, Default)]
+struct TestFile {
+    tests: Vec<String>,
+    setup: bool,
+    teardown: bool,
+}
+
+/// Parse `file` and return its zero-argument `test_*` functions and hooks.
+fn test_functions_in(file: &Path) -> Result<TestFile, OpError> {
     let source = std::fs::read_to_string(file).map_err(|e| OpError::Io {
         action: "read".to_string(),
         path: file.to_path_buf(),
@@ -1371,15 +1414,20 @@ fn test_functions_in(file: &Path) -> Result<Vec<String>, OpError> {
         file: file.to_path_buf(),
         message: format!("{}", e),
     })?;
-    let mut names = Vec::new();
+    let mut found = TestFile::default();
     for item in &parsed.items {
         if let crate::ast::DeclKind::Function(func) = &item.kind {
-            if func.name.starts_with("test_") && func.params.is_empty() {
-                names.push(func.name.clone());
+            if !func.params.is_empty() {
+                continue;
             }
+            if func.name.starts_with("test_") {
+                found.tests.push(func.name.clone());
+            }
+            found.setup |= func.name == "setup_each";
+            found.teardown |= func.name == "teardown_each";
         }
     }
-    Ok(names)
+    Ok(found)
 }
 
 /// The `import` path the generated dispatcher uses to reach `file` from the
@@ -1398,14 +1446,27 @@ fn test_import_path(project_dir: &Path, file: &Path) -> String {
 
 /// Render a runner that imports a test file's functions and calls the one named
 /// by the first process argument. Running it per test name isolates panics.
-fn generate_test_dispatcher(import: &str, names: &[String]) -> String {
-    let mut src = String::from("from std.env import arg_at\n");
+/// `setup_each` runs before the test and `teardown_each` after it, also when
+/// the test fails.
+fn generate_test_dispatcher(import: &str, found: &TestFile) -> String {
+    let names = &found.tests;
+    let mut imported = names.clone();
+    if found.setup {
+        imported.push("setup_each".to_string());
+    }
+    if found.teardown {
+        imported.push("teardown_each".to_string());
+    }
+    let mut src = String::from("from std.env import arg_at, exit\n");
+    if found.teardown {
+        src.push_str("from std.sync import catch_panic\nfrom std.test import skip_raises\n");
+    }
     src.push_str(&format!(
         "from \"{}\" import {}\n\n",
         import,
-        names.join(", ")
+        imported.join(", ")
     ));
-    src.push_str("fun main() {\n    let name = arg_at(1)\n");
+    src.push_str("fun __rvpm_run(name: str) {\n");
     for (i, name) in names.iter().enumerate() {
         let kw = if i == 0 { "if" } else { "} else if" };
         src.push_str(&format!(
@@ -1413,7 +1474,35 @@ fn generate_test_dispatcher(import: &str, names: &[String]) -> String {
             kw, name, name
         ));
     }
-    src.push_str("    }\n}\n");
+    src.push_str("    }\n}\n\nfun main() {\n    let name = arg_at(1)\n");
+    if found.setup {
+        src.push_str("    setup_each()\n");
+    }
+    if !found.teardown {
+        // A skip ends the process itself (std.test.skip exits with SKIP_EXIT),
+        // and a failure panics at its own line.
+        src.push_str("    __rvpm_run(name)\n");
+    } else {
+        // Run teardown whatever the test did: skip panics here instead of
+        // exiting, and only the test's own panic decides the outcome.
+        src.push_str("    skip_raises(true)\n");
+        src.push_str("    let failure = catch_panic(() => __rvpm_run(name))\n");
+        src.push_str("    let cleanup = catch_panic(() => teardown_each())\n");
+        src.push_str("    var skipped = \"\"\n");
+        src.push_str("    var skip_hit = false\n");
+        src.push_str("    if let Some(msg) = failure {\n");
+        src.push_str(&format!(
+            "        if not msg.starts_with(\"{SKIP_PANIC}\") {{\n            panic(msg)\n        }}\n"
+        ));
+        src.push_str(&format!(
+            "        skipped = msg.remove_prefix(\"{SKIP_PANIC}\")\n        skip_hit = true\n    }}\n"
+        ));
+        src.push_str("    if let Some(msg) = cleanup {\n        panic(\"teardown_each failed: \" + msg)\n    }\n");
+        src.push_str(&format!(
+            "    if skip_hit {{\n        print(\"{SKIP_LINE}\" + skipped)\n        exit({SKIP_EXIT})\n    }}\n"
+        ));
+    }
+    src.push_str("}\n");
     src
 }
 
@@ -2294,21 +2383,62 @@ mod tests {
             "fun test_a() {}\nfun test_b(x: int) {}\nfun helper() {}\nfun test_c() {}\n",
         )
         .unwrap();
-        let names = test_functions_in(&f).unwrap();
-        assert_eq!(names, vec!["test_a".to_string(), "test_c".to_string()]);
+        let found = test_functions_in(&f).unwrap();
+        assert_eq!(
+            found.tests,
+            vec!["test_a".to_string(), "test_c".to_string()]
+        );
+        assert!(!found.setup && !found.teardown);
     }
 
     #[test]
     fn dispatcher_imports_and_calls_by_name() {
-        let src = generate_test_dispatcher(
-            "./src/a_test",
-            &["test_a".to_string(), "test_b".to_string()],
-        );
+        let mut found = TestFile {
+            tests: vec!["test_a".to_string(), "test_b".to_string()],
+            ..Default::default()
+        };
+        let src = generate_test_dispatcher("./src/a_test", &found);
         assert!(src.contains("from \"./src/a_test\" import test_a, test_b"));
         assert!(src.contains("if name.equals(\"test_a\") {"));
         assert!(src.contains("} else if name.equals(\"test_b\") {"));
         assert!(src.contains("test_a()"));
         assert!(src.contains("test_b()"));
+        assert!(src.contains("    __rvpm_run(name)\n"));
+        assert!(!src.contains("catch_panic"));
+
+        found.setup = true;
+        found.teardown = true;
+        let src = generate_test_dispatcher("./src/a_test", &found);
+        assert!(src.contains("import test_a, test_b, setup_each, teardown_each"));
+        assert!(src.contains("    setup_each()\n"));
+        assert!(src.contains("catch_panic(() => __rvpm_run(name))"));
+    }
+
+    #[test]
+    fn skip_reason_needs_the_skip_exit() {
+        let out = b"hello\nrvpm-skip: windows only\n";
+        let skipped = exit_with(SKIP_EXIT);
+        assert_eq!(
+            skip_reason(Some(&skipped), out).as_deref(),
+            Some("windows only")
+        );
+        // A failing test whose output quotes the marker is still a failure.
+        let failed = exit_with(101);
+        assert_eq!(skip_reason(Some(&failed), out), None);
+        assert_eq!(skip_reason(None, out), None);
+    }
+
+    fn exit_with(code: i32) -> std::process::ExitStatus {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code << 8)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code as u32)
+        }
     }
 
     #[test]

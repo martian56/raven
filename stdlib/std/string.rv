@@ -23,6 +23,8 @@ extern "C" {
     fun raven_str_byte_to_char(s: str, byte: int) -> int
     fun raven_str_char_to_byte(s: str, i: int) -> int
     fun raven_str_reverse(s: str) -> str
+    fun raven_str_all_kind(s: str, kind: int) -> bool
+    fun raven_str_trim_unicode(s: str, ends: int) -> str
     fun raven_fmt_int(x: int, spec: str) -> str
     fun raven_fmt_float(x: float, spec: str) -> str
     fun raven_fmt_str(s: str, spec: str) -> str
@@ -288,14 +290,16 @@ impl str {
 
     fun remove_suffix(self, suffix: str) -> str = self.strip_suffix(suffix).unwrap_or(self)
 
-    // True when the string is non-empty and every character is an ASCII digit.
-    fun is_digit(self) -> bool = self._all_bytes(48, 57, 48, 57)
+    // True when the string is non-empty and every character is a digit
+    // (`"123"`, `"\u{663}"`).
+    fun is_digit(self) -> bool = self._all_bytes(48, 57, 48, 57, 4)
 
-    // True when the string is non-empty and every character is an ASCII letter.
-    fun is_alpha(self) -> bool = self._all_bytes(65, 90, 97, 122)
+    // True when the string is non-empty and every character is a letter
+    // (`"abc"`, `"é"`).
+    fun is_alpha(self) -> bool = self._all_bytes(65, 90, 97, 122, 0)
 
-    // True when the string is non-empty and every character is an ASCII
-    // letter or digit.
+    // True when the string is non-empty and every character is a letter or
+    // digit.
     fun is_alnum(self) -> bool {
         let n = __str_len(self)
         if n == 0 {
@@ -304,6 +308,9 @@ impl str {
         var i = 0
         while i < n {
             let b = __str_byte_at(self, i)
+            if b >= 128 {
+                return raven_str_all_kind(self, 2)
+            }
             if not ((b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)) {
                 return false
             }
@@ -312,7 +319,14 @@ impl str {
         return true
     }
 
-    fun _all_bytes(self, lo1: int, hi1: int, lo2: int, hi2: int) -> bool {
+    // Like `is_digit` and `is_alpha`, but ASCII only.
+    fun is_ascii_digit(self) -> bool = self._all_bytes(48, 57, 48, 57, -1)
+
+    fun is_ascii_alpha(self) -> bool = self._all_bytes(65, 90, 97, 122, -1)
+
+    // ASCII byte ranges first; a non-ASCII byte hands the whole check to the
+    // runtime's Unicode tables for `kind`, or fails when `kind` is -1.
+    fun _all_bytes(self, lo1: int, hi1: int, lo2: int, hi2: int, kind: int) -> bool {
         let n = __str_len(self)
         if n == 0 {
             return false
@@ -320,6 +334,9 @@ impl str {
         var i = 0
         while i < n {
             let b = __str_byte_at(self, i)
+            if b >= 128 and kind >= 0 {
+                return raven_str_all_kind(self, kind)
+            }
             if not ((b >= lo1 and b <= hi1) or (b >= lo2 and b <= hi2)) {
                 return false
             }
@@ -355,8 +372,8 @@ impl str {
         return "".join(out)
     }
 
-    // Remove leading and trailing ASCII whitespace; interior whitespace is
-    // kept.
+    // Remove leading and trailing whitespace, Unicode spaces such as U+00A0
+    // included; interior whitespace is kept.
     fun trim(self) -> str {
         let n = __str_len(self)
         var start = 0
@@ -385,7 +402,11 @@ impl str {
                 }
             }
         }
-        return __str_substring(self, start, end)
+        let out = __str_substring(self, start, end)
+        if start < end and (__str_byte_at(self, start) >= 128 or __str_byte_at(self, end - 1) >= 128) {
+            return raven_str_trim_unicode(out, 3)
+        }
+        return out
     }
 
     fun is_blank(self) -> bool {
@@ -472,13 +493,16 @@ impl str {
     // The characters in reverse order.
     fun reverse(self) -> str = raven_str_reverse(self)
 
-    // Remove leading ASCII whitespace only.
+    // Remove leading whitespace only.
     fun trim_start(self) -> str {
         let n = __str_len(self)
         var start = 0
         while start < n {
-            if _is_space_byte(__str_byte_at(self, start)) {
+            let b = __str_byte_at(self, start)
+            if _is_space_byte(b) {
                 start = start + 1
+            } else if b >= 128 {
+                return raven_str_trim_unicode(__str_substring(self, start, n), 1)
             } else {
                 return __str_substring(self, start, n)
             }
@@ -486,13 +510,16 @@ impl str {
         return ""
     }
 
-    // Remove trailing ASCII whitespace only.
+    // Remove trailing whitespace only.
     fun trim_end(self) -> str {
         let n = __str_len(self)
         var end = n
         while end > 0 {
-            if _is_space_byte(__str_byte_at(self, end - 1)) {
+            let b = __str_byte_at(self, end - 1)
+            if _is_space_byte(b) {
                 end = end - 1
+            } else if b >= 128 {
+                return raven_str_trim_unicode(__str_substring(self, 0, end), 2)
             } else {
                 return __str_substring(self, 0, end)
             }

@@ -1,8 +1,13 @@
-// std.test: assertions for writing test programs in Raven. A test is a
-// Raven program whose `main` calls these assertions; a failed assertion
-// calls the runtime panic, aborting with a message and a nonzero exit.
-// There is no discovery or registration framework. See
-// docs/guide/stdlib/test.md.
+// std.test: assertions for tests. `rvpm test` runs every `fun test_*()` in
+// `*_test.rv` files, each in its own process; a failed assertion panics, which
+// fails that test. See docs/guide/stdlib/test.md.
+
+from std.sync import catch_panic
+from std.env import exit
+
+// How many catches (assert_panics, or rvpm's teardown dispatcher) are
+// running; inside one, `skip` panics instead of ending the process.
+let _skip_catchers: list[int] = [0]
 
 fun assert_msg(cond: bool, msg: str) {
     if not cond {
@@ -83,18 +88,95 @@ fun assert_none[T](o: Option[T]) {
     }
 }
 
-// Assert a result is `Ok`.
-fun assert_ok[T, E](r: Result[T, E]) {
+// Assert a result is `Ok`; the failure shows the error.
+fun assert_ok[T, E: ToString](r: Result[T, E]) {
     match r {
         case Ok(v) {}
-        case Err(e) { __panic("assertion failed: expected Ok, got Err") }
+        case Err(e) { __panic("assertion failed: expected Ok, got Err(${e})") }
     }
 }
 
-// Assert a result is `Err`.
-fun assert_err[T, E](r: Result[T, E]) {
+// Assert a result is `Err`; the failure shows the value.
+fun assert_err[T: ToString, E](r: Result[T, E]) {
     match r {
-        case Ok(v) { __panic("assertion failed: expected Err, got Ok") }
+        case Ok(v) { __panic("assertion failed: expected Err, got Ok(${v})") }
         case Err(e) {}
     }
+}
+
+// Assert that calling `f` panics. When `contains` is not empty, the panic message must
+// include it. Returns the message.
+fun assert_panics[T](f: fun() -> T, contains: str = "") -> str {
+    let run = () => {
+        let _ = f()
+    }
+    _skip_catchers[0] = _skip_catchers[0] + 1
+    let caught = catch_panic(run)
+    _skip_catchers[0] = _skip_catchers[0] - 1
+    match caught {
+        case Some(msg) {
+            if contains != "" and not msg.contains(contains) {
+                __panic("assertion failed: panic message \"${msg}\" does not contain \"${contains}\"")
+            }
+            return msg
+        }
+        case None {
+            __panic("assertion failed: expected a panic")
+            return ""
+        }
+    }
+}
+
+// Assert `a` is close to `b`: within `rel` of the larger magnitude or within
+// `abs`, as `pytest.approx` and `math.isclose`.
+fun assert_approx(a: float, b: float, rel: float = 0.000001, abs: float = 0.000000000001) {
+    if a == b {
+        return
+    }
+    var d = a - b
+    if d < 0.0 {
+        d = 0.0 - d
+    }
+    var ma = a if a >= 0.0 else 0.0 - a
+    let mb = b if b >= 0.0 else 0.0 - b
+    if mb > ma {
+        ma = mb
+    }
+    if a != a or b != b or not (d <= rel * ma or d <= abs) {
+        __panic("assertion failed: ${a} is not approximately ${b}")
+    }
+}
+
+// Assert the string `haystack` contains `needle`.
+fun assert_contains(haystack: str, needle: str) {
+    if not haystack.contains(needle) {
+        __panic("assertion failed: \"${haystack}\" does not contain \"${needle}\"")
+    }
+}
+
+// Assert the list `xs` holds `x`.
+fun assert_in[T: Eq + ToString](x: T, xs: list[T]) {
+    for v in xs {
+        if v.equals(x) {
+            return
+        }
+    }
+    __panic("assertion failed: ${x} not in the list")
+}
+
+// Stop the current test and report it as skipped, not failed: the process
+// prints `rvpm-skip: <reason>` and exits with code 77, which `rvpm test`
+// reads as a skip.
+fun skip(reason: str) {
+    if _skip_catchers[0] > 0 {
+        __panic("raven-test-skip: " + reason)
+    }
+    print("rvpm-skip: " + reason)
+    exit(77)
+}
+
+// Make `skip` panic (true) or end the process (false). `rvpm test` turns
+// this on while a test runs under `teardown_each`, so teardown still runs.
+fun skip_raises(on: bool) {
+    _skip_catchers[0] = _skip_catchers[0] + (1 if on else -1)
 }

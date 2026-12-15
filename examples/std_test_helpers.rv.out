@@ -1,0 +1,6 @@
+expected a positive number, got -1
+assertion failed: expected Ok, got Err(io: disk full)
+assertion failed: 1.0 is not approximately 1.1
+assertion failed: 9 not in the list
+assertion failed: expected a panic
+assertion failed: panic message "expected a positive number, got 0" does not contain "nope"

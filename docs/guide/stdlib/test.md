@@ -1,9 +1,9 @@
 # std.test
 
-Assertions for writing test programs in Raven. A test is an ordinary Raven
-program whose `main` calls these assertions: if every assertion holds, the
-program runs to completion and exits zero; if one fails, it panics with a
-message and aborts with a nonzero exit code.
+Assertions for tests. `rvpm test` finds every zero-argument `fun test_*()` in
+the package's `*_test.rv` files and runs each one in its own process: a test
+passes when it returns and fails when an assertion panics. A plain program can
+use the same assertions in its `main`; a failed one panics and exits nonzero.
 
 ```rust
 from std.test import assert_eq_int
@@ -27,15 +27,14 @@ from std.test import assert_msg, assert_true, assert_false, assert_eq_int, asser
 
 ## The test model
 
-Raven has no attributes or reflection, so there is no test discovery or
-registration framework. A test is just a normal program. Build and run it:
-exit zero means every assertion held, and a nonzero exit means one failed.
-The panic message naming the failure goes to stderr.
+`rvpm test` discovers the tests, so there is nothing to register. Each test
+runs in a fresh process, so a failure stops only that test, and its output is
+shown under its `FAIL` line. A test that calls `skip(reason)` is reported as
+`skip` and counts as neither passed nor failed. See
+[Running tests in a project](#running-tests-in-a-project).
 
-A test runner is whatever invokes the compiled program and checks its exit
-code (a shell loop, a CI step, or `rvpm run`). Because a failing assertion
-aborts the whole process, the first failure stops the program; assertions
-after it do not run.
+Within one test, a failing assertion ends the test; assertions after it do not
+run.
 
 ## Assertions
 
@@ -164,7 +163,9 @@ fun main() {
 
 ### `assert_ok[T, E](r: Result[T, E])` and `assert_err[T, E](r: Result[T, E])`
 
-`assert_ok` fails on `Err`, `assert_err` fails on `Ok`.
+`assert_ok` fails on `Err`, `assert_err` fails on `Ok`. The failure message
+shows the unexpected error or value, so the error type of `assert_ok` and the
+value type of `assert_err` must implement `ToString`.
 
 ```rust
 from std.test import assert_ok, assert_err
@@ -178,6 +179,95 @@ fun main() {
     assert_ok(parse("7"))
     let bad: Result[int, Error] = Err(error("bad input"))
     assert_err(bad)
+}
+```
+
+### `assert_panics(f, contains = "") -> str`
+
+Fails unless calling `f` panics. When `contains` is not empty, the panic
+message must include it. Returns the message, like `pytest.raises`.
+
+```rust
+from std.test import assert_panics
+
+fun parse_positive(n: int) -> int {
+    if n <= 0 {
+        panic("expected a positive number, got ${n}")
+    }
+    return n
+}
+
+fun main() {
+    let msg = assert_panics(() => parse_positive(-1), "positive")
+    print(msg) // expected a positive number, got -1
+}
+```
+
+### `assert_approx(a: float, b: float, rel = 1e-6, abs = 1e-12)`
+
+Fails unless `a` is within `rel` of the larger magnitude, or within `abs`, of
+`b`, like `pytest.approx`. Use it instead of `==` for computed floats.
+
+```rust
+from std.test import assert_approx
+
+fun main() {
+    assert_approx(0.1 + 0.2, 0.3)
+    assert_approx(1000.0, 1000.4, rel: 0.001)
+}
+```
+
+### `assert_contains(haystack: str, needle: str)` and `assert_in(x, xs)`
+
+`assert_contains` fails unless the string contains `needle`; `assert_in`
+fails unless the list `xs` holds `x`.
+
+```rust
+from std.test import assert_contains, assert_in
+
+fun main() {
+    assert_contains("hello world", "world")
+    assert_in(3, [1, 2, 3])
+}
+```
+
+### `skip(reason: str)`
+
+Stops the test and reports it as skipped with `reason`: the test process
+prints `rvpm-skip: <reason>` and exits with code 77, which `rvpm test` counts
+as a skip. Inside `assert_panics` it panics instead, so it can be asserted on.
+
+```rust
+from std.test import skip
+import std.env
+
+fun test_windows_only() {
+    if env.os_name() != "windows" {
+        skip("windows only")
+    }
+}
+```
+
+## Setup and teardown
+
+A test file may define `fun setup_each()` and `fun teardown_each()`.
+`rvpm test` calls `setup_each` before every test in that file and
+`teardown_each` after it, also when the test fails. `fs.TempDir` gives each test
+a scratch directory that cleans up after itself.
+
+```rust
+import std.fs
+
+fun setup_each() {
+    fs.write("fixture.txt", "data").unwrap()
+}
+
+fun teardown_each() {
+    fs.remove_file("fixture.txt").unwrap()
+}
+
+fun test_reads_fixture() {
+    assert fs.read("fixture.txt").unwrap() == "data"
 }
 ```
 
@@ -225,18 +315,21 @@ the interpolated mismatch to stderr and exit nonzero instead of printing
 
 ## Running tests in a project
 
-A test is a normal Raven program, so you run it the same way you run any
-other:
+Put tests in files named `*_test.rv` anywhere in the package and run
+`rvpm test`:
 
-- `raven build path/to/test.rv -o test_bin` compiles it to a binary you
-  can invoke (handy for CI, where the exit code is the pass/fail signal).
-- Inside an `rvpm` project, point `main.rv` (or a dedicated entry) at your
-  assertions and use `rvpm run`. See the
-  [rvpm guide](../rvpm.md) for project layout and how `rvpm run` builds and
-  executes the package entry.
+```text
+running 3 tests
+  ok   test_parse
+  skip test_windows_only (windows only)
+  FAIL test_round (exit code 101)
+       | raven panic: assertion failed: 2 != 3
+test result: FAILED. 1 passed; 1 failed; 1 skipped
+```
 
-To run several test files, drive them from a shell loop or CI step and check
-each exit code; the first nonzero exit marks a failure.
+`rvpm test name` runs only tests whose name contains `name`. See the
+[rvpm guide](../rvpm.md) for the options. A single test program can also be
+built and run directly with `raven run tests/math_test.rv`.
 
 ## See also
 

@@ -128,6 +128,7 @@ methods as free functions for older code; call the methods.
 | [std.regex](stdlib/regex.md) | regular expressions |
 | [std.textwrap](stdlib/textwrap.md) | wrapping, filling, dedenting, and indenting text |
 | [std.html](stdlib/html.md) | HTML escaping and unescaping |
+| [std.unicodedata](stdlib/unicodedata.md) | Unicode normal forms (NFC, NFD, NFKC, NFKD) |
 | [std.encoding](stdlib/encoding.md) | hex and base64 |
 
 ### Data structures and iteration
@@ -149,6 +150,10 @@ methods as free functions for older code; call the methods.
 |--------|----------------|
 | [std.math](stdlib/math.md) | float and integer math, constants |
 | [std.random](stdlib/random.md) | a seeded random number generator |
+| [std.statistics](stdlib/statistics.md) | mean, median, stdev, quantiles, correlation, regression |
+| [std.bigint](stdlib/bigint.md) | integers of any size |
+| [std.decimal](stdlib/decimal.md) | exact decimal arithmetic for money |
+| [std.fractions](stdlib/fractions.md) | exact rational numbers |
 | [std.secrets](stdlib/secrets.md) | secure tokens and random choices, like Python's `secrets` |
 
 ### Input, output, and the system

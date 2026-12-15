@@ -109,6 +109,7 @@ nav:
       - std.regex: guide/stdlib/regex.md
       - std.textwrap: guide/stdlib/textwrap.md
       - std.html: guide/stdlib/html.md
+      - std.unicodedata: guide/stdlib/unicodedata.md
       - std.bytes: guide/stdlib/bytes.md
       - std.compress: guide/stdlib/compress.md
       - std.crypto: guide/stdlib/crypto.md
@@ -131,6 +132,10 @@ nav:
     - Numbers:
       - std.math: guide/stdlib/math.md
       - std.random: guide/stdlib/random.md
+      - std.statistics: guide/stdlib/statistics.md
+      - std.bigint: guide/stdlib/bigint.md
+      - std.decimal: guide/stdlib/decimal.md
+      - std.fractions: guide/stdlib/fractions.md
     - Input, output, and the system:
       - std.io: guide/stdlib/io.md
       - std.fs: guide/stdlib/fs.md

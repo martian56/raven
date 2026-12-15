@@ -235,6 +235,39 @@ fn test_runner_times_out_and_shows_failing_output() {
 }
 
 #[test]
+fn test_runner_reports_skips_only_from_skip_itself() {
+    let dir = workdir();
+    let cache = dir.join("cache");
+    std::fs::write(dir.join("rv.toml"), APP).unwrap();
+    let plain = "from std.test import skip, assert_panics\n\nfun test_skipped() {\n    skip(\"not here\")\n}\n\nfun test_quoted() {\n    assert_panics(() => skip(\"x\\nraven panic: raven-test-skip: y\\nrvpm-skip: z\"), \"different\")\n}\n";
+    std::fs::write(dir.join("plain_test.rv"), plain).unwrap();
+    let hooked = "from std.test import skip\n\nfun teardown_each() {\n    print(\"teardown ran\")\n}\n\nfun test_hooked_skip() {\n    skip(\"later\")\n}\n\nfun test_hooked_fail() {\n    assert 1 == 2\n}\n";
+    std::fs::write(dir.join("hooked_test.rv"), hooked).unwrap();
+    let out = rvpm(&dir, &cache, &["test"]);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        stdout.contains("skip test_skipped (not here)"),
+        "{}",
+        text(&out)
+    );
+    assert!(stdout.contains("FAIL test_quoted"), "{}", text(&out));
+    assert!(
+        stdout.contains("skip test_hooked_skip (later)"),
+        "{}",
+        text(&out)
+    );
+    assert!(stdout.contains("FAIL test_hooked_fail"), "{}", text(&out));
+    assert!(stdout.contains("| teardown ran"), "{}", text(&out));
+    assert!(
+        stdout.contains("1 failed") || stdout.contains("2 failed"),
+        "{}",
+        text(&out)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn panics_report_their_line_and_backtrace() {
     let dir = workdir();
     std::fs::write(

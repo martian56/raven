@@ -14,6 +14,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 #![allow(clippy::missing_safety_doc)]
 
+pub mod bignum;
 pub mod chan;
 pub mod crypto;
 pub mod debug;
@@ -33,6 +34,7 @@ pub mod sys;
 pub mod text;
 pub mod tls;
 pub mod tz;
+pub mod unicode;
 pub mod ws;
 
 pub use gc::{

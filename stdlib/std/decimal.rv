@@ -1,0 +1,294 @@
+// std.decimal: exact decimal arithmetic for money and other base-10 values,
+// as Python's `decimal.Decimal`. A Decimal is an integer coefficient times a
+// power of ten, so 0.1 + 0.2 is exactly 0.3. See docs/guide/stdlib/decimal.md.
+
+import std.error
+from std.bigint import BigInt, big
+
+fun _ten_pow(n: int) -> BigInt = big(10).pow(n)
+
+fun _digits(c: BigInt) -> int = len(c.abs().to_string())
+
+fun _dec_error(msg: str) -> Error = Error(kind: "decimal", message: msg)
+
+// `coef` (at exponent `exp`) rescaled to exponent `to`, rounding by `mode`
+// when digits are dropped.
+fun _rescale(coef: BigInt, exp: int, to: int, mode: str) -> BigInt {
+    if to <= exp {
+        return coef * _ten_pow(exp - to)
+    }
+    let divisor = _ten_pow(to - exp)
+    let mag = coef.abs()
+    let q = mag div divisor
+    let r = mag - q * divisor
+    let neg = coef.sign() < 0
+    var up = false
+    if not r.is_zero() {
+        let twice = r * big(2)
+        let half = twice.compare(divisor)
+        if mode == Decimal.HALF_EVEN {
+            up = half > 0 or (half == 0 and (q % big(2)).sign() != 0)
+        } else if mode == Decimal.HALF_UP {
+            up = half >= 0
+        } else if mode == Decimal.HALF_DOWN {
+            up = half > 0
+        } else if mode == Decimal.UP {
+            up = true
+        } else if mode == Decimal.DOWN {
+            up = false
+        } else if mode == Decimal.CEILING {
+            up = not neg
+        } else if mode == Decimal.FLOOR {
+            up = neg
+        } else {
+            panic("std.decimal: unknown rounding mode " + mode)
+        }
+    }
+    let out = q + big(1) if up else q
+    return out.neg() if neg else out
+}
+
+// A decimal number: an integer coefficient times ten to an exponent. It keeps
+// the exponent it was written with, so `Decimal.of("1.10")` prints as 1.10,
+// while comparison and hashing go by value (1.1 == 1.10).
+class Decimal {
+    // Rounding modes, as Python's ROUND_* names.
+    HALF_EVEN = "ROUND_HALF_EVEN"
+    HALF_UP = "ROUND_HALF_UP"
+    HALF_DOWN = "ROUND_HALF_DOWN"
+    UP = "ROUND_UP"
+    DOWN = "ROUND_DOWN"
+    CEILING = "ROUND_CEILING"
+    FLOOR = "ROUND_FLOOR"
+    // Significant digits kept by `/` when the quotient does not end.
+    PRECISION = 28
+
+    coef: BigInt
+    exp: int
+
+    fun from_int(x: int) -> Decimal = Decimal(coef: big(x), exp: 0)
+
+    fun from_bigint(x: BigInt) -> Decimal = Decimal(coef: x, exp: 0)
+
+    // The float's shortest decimal text, so `from_float(0.1)` is 0.1.
+    fun from_float(x: float) -> Result[Decimal, Error] = Decimal.parse("${x}")
+
+    // Parse text such as "19.99", "-0.5", "1e3", or "2.5E-4". Spaces around
+    // the number and `_` between digits are allowed.
+    fun parse(text: str) -> Result[Decimal, Error] {
+        let s = text.strip().replace("_", "")
+        var mant = s
+        var e = 0
+        let lower = s.to_lower()
+        let at = lower.index_of("e")
+        if at >= 0 {
+            mant = s.slice(0, at)
+            let exp_text = s.slice(at + 1, len(s))
+            match exp_text.parse_int() {
+                case Some(v) {
+                    e = v
+                }
+                case None {
+                    return Err(_dec_error("invalid decimal: \"" + text + "\""))
+                }
+            }
+        }
+        var sign = ""
+        if mant.starts_with("-") or mant.starts_with("+") {
+            sign = mant.slice(0, 1)
+            mant = mant.slice(1, len(mant))
+        }
+        let dot = mant.index_of(".")
+        var digits = mant
+        if dot >= 0 {
+            digits = mant.slice(0, dot) + mant.slice(dot + 1, len(mant))
+            e -= len(mant) - dot - 1
+        }
+        if len(digits) == 0 or not digits.is_ascii_digit() {
+            return Err(_dec_error("invalid decimal: \"" + text + "\""))
+        }
+        let c = BigInt.parse(digits).unwrap()
+        return Ok(Decimal(coef: c.neg() if sign == "-" else c, exp: e))
+    }
+
+    // Like `parse`, but panics on invalid text; handy for literals.
+    fun of(text: str) -> Decimal {
+        match Decimal.parse(text) {
+            case Ok(d) {
+                return d
+            }
+            case Err(e) { panic(e.message) }
+        }
+    }
+
+    fun _aligned(self, o: Decimal) -> (BigInt, BigInt, int) {
+        let e = self.exp if self.exp < o.exp else o.exp
+        return (self.coef * _ten_pow(self.exp - e), o.coef * _ten_pow(o.exp - e), e)
+    }
+
+    fun add(self, o: Decimal) -> Decimal {
+        let (a, b, e) = self._aligned(o)
+        return Decimal(coef: a + b, exp: e)
+    }
+
+    fun sub(self, o: Decimal) -> Decimal {
+        let (a, b, e) = self._aligned(o)
+        return Decimal(coef: a - b, exp: e)
+    }
+
+    fun mul(self, o: Decimal) -> Decimal = Decimal(coef: self.coef * o.coef, exp: self.exp + o.exp)
+
+    // `a / b`: exact when the quotient ends, otherwise rounded half-even to
+    // `Decimal.PRECISION` significant digits.
+    fun div(self, o: Decimal) -> Decimal {
+        if o.coef.is_zero() {
+            panic("decimal division by zero")
+        }
+        let ideal = self.exp - o.exp
+        if self.coef.is_zero() {
+            return Decimal(coef: big(0), exp: ideal)
+        }
+        let prec = Decimal.PRECISION
+        var k = prec + _digits(o.coef) - _digits(self.coef) + 1
+        if k < 0 {
+            k = 0
+        }
+        let num = self.coef.abs() * _ten_pow(k)
+        let den = o.coef.abs()
+        var q = num div den
+        let r = num - q * den
+        var e = ideal - k
+        let neg = self.coef.sign() * o.coef.sign() < 0
+        if r.is_zero() {
+            while e < ideal and (q % big(10)).is_zero() {
+                q = q div big(10)
+                e += 1
+            }
+        } else {
+            let extra = _digits(q) - prec
+            if extra > 0 {
+                // A non-zero remainder means the dropped tail is never exactly
+                // half, so append a sticky digit before rounding.
+                let sticky = q * big(10) + big(1)
+                q = _rescale(sticky, e - 1, e + extra, Decimal.HALF_EVEN)
+                e += extra
+            }
+        }
+        return Decimal(coef: q.neg() if neg else q, exp: e)
+    }
+
+    // `a div b`: the quotient truncated toward zero, as Python's `//` on
+    // Decimals.
+    fun floordiv(self, o: Decimal) -> Decimal {
+        if o.coef.is_zero() {
+            panic("decimal division by zero")
+        }
+        let (a, b, _) = self._aligned(o)
+        let q = a.abs() div b.abs()
+        let neg = a.sign() * b.sign() < 0
+        return Decimal(coef: q.neg() if neg else q, exp: 0)
+    }
+
+    // `a % b`: the remainder with the dividend's sign, as Python's `%` on
+    // Decimals.
+    fun mod(self, o: Decimal) -> Decimal = self - self.floordiv(o) * o
+
+    fun neg(self) -> Decimal = Decimal(coef: self.coef.neg(), exp: self.exp)
+
+    fun abs(self) -> Decimal = Decimal(coef: self.coef.abs(), exp: self.exp)
+
+    // `self ** n` for an int `n` (a negative `n` divides).
+    fun pow(self, n: int) -> Decimal {
+        if n >= 0 {
+            return Decimal(coef: self.coef.pow(n), exp: self.exp * n)
+        }
+        return Decimal.from_int(1) / Decimal(coef: self.coef.pow(0 - n), exp: self.exp * (0 - n))
+    }
+
+    // Rounded to `places` digits after the point (negative rounds to tens,
+    // hundreds, ...), half-even unless `mode` says otherwise.
+    fun round(self, places: int = 0, mode: str = Decimal.HALF_EVEN) -> Decimal {
+        return Decimal(coef: _rescale(self.coef, self.exp, 0 - places, mode), exp: 0 - places)
+    }
+
+    // Rounded to the exponent of `exp`, as Python's `quantize`:
+    // `d.quantize(Decimal.of("0.01"))` keeps two places.
+    fun quantize(self, exp: Decimal, mode: str = Decimal.HALF_EVEN) -> Decimal {
+        return Decimal(coef: _rescale(self.coef, self.exp, exp.exp, mode), exp: exp.exp)
+    }
+
+    // The same value with trailing zeros removed (Python's `normalize`).
+    fun normalize(self) -> Decimal {
+        if self.coef.is_zero() {
+            return Decimal(coef: big(0), exp: 0)
+        }
+        var c = self.coef
+        var e = self.exp
+        while (c % big(10)).is_zero() {
+            c = c div big(10)
+            e += 1
+        }
+        return Decimal(coef: c, exp: e)
+    }
+
+    // -1, 0, or 1.
+    fun sign(self) -> int = self.coef.sign()
+
+    fun is_zero(self) -> bool = self.coef.is_zero()
+
+    // The integer part, truncated toward zero.
+    fun to_bigint(self) -> BigInt = _rescale(self.coef, self.exp, 0, Decimal.DOWN)
+
+    // The integer part as an int, or None when it does not fit.
+    fun to_int(self) -> Option[int] = self.to_bigint().to_int()
+
+    fun to_float(self) -> float = float(self.to_string())
+
+    // The digits after the point as an exponent: 2 for 19.99.
+    fun places(self) -> int = 0 if self.exp >= 0 else 0 - self.exp
+}
+
+impl ToString for Decimal {
+    // Python's `str(Decimal)`: plain notation unless the exponent is positive
+    // or the number is very small.
+    fun to_string(self) -> str {
+        let d = self.coef.abs().to_string()
+        let sign = "-" if self.coef.sign() < 0 else ""
+        let n = len(d)
+        let adjusted = self.exp + n - 1
+        if self.exp <= 0 and adjusted >= -6 {
+            if self.exp == 0 {
+                return sign + d
+            }
+            let point = n + self.exp
+            if point > 0 {
+                return sign + d.slice(0, point) + "." + d.slice(point, n)
+            }
+            return sign + "0." + "0" * (0 - point) + d
+        }
+        var out = sign + d.slice(0, 1)
+        if n > 1 {
+            out = out + "." + d.slice(1, n)
+        }
+        let plus = "+" if adjusted >= 0 else ""
+        return out + "E" + plus + "${adjusted}"
+    }
+}
+
+impl Eq for Decimal {
+    fun equals(self, other: Decimal) -> bool = self.compare(other) == 0
+}
+
+impl Ord for Decimal {
+    fun compare(self, other: Decimal) -> int {
+        let (a, b, _) = self._aligned(other)
+        return a.compare(b)
+    }
+}
+
+impl Hash for Decimal {
+    fun hash(self) -> int {
+        let n = self.normalize()
+        return n.coef.hash() * 31 + n.exp
+    }
+}

@@ -1,0 +1,245 @@
+// std.statistics: averages, spread, and simple regression over lists of
+// floats, as Python's `statistics`. Functions panic on data that is too short,
+// as Python raises StatisticsError. See docs/guide/stdlib/statistics.md.
+
+from std.math import fsum, sqrt, log, exp
+
+fun _need(xs: list[float], n: int, what: str) {
+    if len(xs) < n {
+        if n == 1 {
+            panic("statistics." + what + " needs at least one data point")
+        }
+        panic("statistics." + what + " needs at least ${n} data points")
+    }
+}
+
+fun _sum(xs: list[float]) -> float = fsum(xs)
+
+// The arithmetic mean.
+fun mean(xs: list[float]) -> float {
+    _need(xs, 1, "mean")
+    return _sum(xs) / float(len(xs))
+}
+
+// The same as `mean`; Python keeps both names.
+fun fmean(xs: list[float]) -> float = mean(xs)
+
+// The geometric mean of positive data.
+fun geometric_mean(xs: list[float]) -> float {
+    _need(xs, 1, "geometric_mean")
+    var acc: list[float] = []
+    for x in xs {
+        if x <= 0.0 {
+            panic("statistics.geometric_mean needs positive data")
+        }
+        acc.push(log(x))
+    }
+    return exp(_sum(acc) / float(len(xs)))
+}
+
+// The harmonic mean; 0 when any value is 0.
+fun harmonic_mean(xs: list[float]) -> float {
+    _need(xs, 1, "harmonic_mean")
+    var acc: list[float] = []
+    for x in xs {
+        if x < 0.0 {
+            panic("statistics.harmonic_mean needs non-negative data")
+        }
+        if x == 0.0 {
+            return 0.0
+        }
+        acc.push(1.0 / x)
+    }
+    return float(len(xs)) / _sum(acc)
+}
+
+// The middle value, or the mean of the two middle values.
+fun median(xs: list[float]) -> float {
+    _need(xs, 1, "median")
+    let s = sorted(xs)
+    let n = len(s)
+    if n % 2 == 1 {
+        return s[n div 2]
+    }
+    return (s[n div 2 - 1] + s[n div 2]) / 2.0
+}
+
+// The smaller of the two middle values when the count is even.
+fun median_low(xs: list[float]) -> float {
+    _need(xs, 1, "median_low")
+    let s = sorted(xs)
+    let n = len(s)
+    return s[n div 2] if n % 2 == 1 else s[n div 2 - 1]
+}
+
+// The larger of the two middle values when the count is even.
+fun median_high(xs: list[float]) -> float {
+    _need(xs, 1, "median_high")
+    let s = sorted(xs)
+    return s[len(s) div 2]
+}
+
+// The most common value; the first one seen wins a tie.
+fun mode[T: Eq + Hash](xs: list[T]) -> T {
+    let modes = multimode(xs)
+    if len(modes) == 0 {
+        panic("statistics.mode needs at least one data point")
+    }
+    return modes[0]
+}
+
+// Every value that is most common, in first-seen order.
+fun multimode[T: Eq + Hash](xs: list[T]) -> list[T] {
+    let counts: dict[T, int] = {}
+    let order: list[T] = []
+    for x in xs {
+        if x in counts {
+            counts[x] = counts[x] + 1
+        } else {
+            counts[x] = 1
+            order.push(x)
+        }
+    }
+    var best = 0
+    for x in order {
+        if counts[x] > best {
+            best = counts[x]
+        }
+    }
+    let out: list[T] = []
+    for x in order {
+        if counts[x] == best {
+            out.push(x)
+        }
+    }
+    return out
+}
+
+fun _ss(xs: list[float], m: float) -> float {
+    let sq: list[float] = []
+    for x in xs {
+        sq.push((x - m) * (x - m))
+    }
+    return _sum(sq)
+}
+
+// The population variance.
+fun pvariance(xs: list[float]) -> float {
+    _need(xs, 1, "pvariance")
+    return _ss(xs, mean(xs)) / float(len(xs))
+}
+
+// The sample variance (divides by n - 1).
+fun variance(xs: list[float]) -> float {
+    _need(xs, 2, "variance")
+    return _ss(xs, mean(xs)) / float(len(xs) - 1)
+}
+
+// The population standard deviation.
+fun pstdev(xs: list[float]) -> float = sqrt(pvariance(xs))
+
+// The sample standard deviation.
+fun stdev(xs: list[float]) -> float = sqrt(variance(xs))
+
+// `n - 1` cut points that split the data into `n` groups of equal
+// probability. `method` is "exclusive" (Python's default) or "inclusive".
+fun quantiles(xs: list[float], n: int = 4, method: str = "exclusive") -> list[float] {
+    if n < 1 {
+        panic("statistics.quantiles needs n of at least 1")
+    }
+    _need(xs, 2, "quantiles")
+    let s = sorted(xs)
+    let m = len(s)
+    let out: list[float] = []
+    if method == "inclusive" {
+        for i in range(1, n) {
+            let lo = (i * (m - 1)) div n
+            let delta = i * (m - 1) - lo * n
+            var v = s[lo]
+            if lo + 1 < m {
+                v = (s[lo] * float(n - delta) + s[lo + 1] * float(delta)) / float(n)
+            }
+            out.push(v)
+        }
+        return out
+    }
+    if method != "exclusive" {
+        panic("statistics.quantiles: unknown method " + method)
+    }
+    for i in range(1, n) {
+        var j = (i * (m + 1)) div n
+        if j < 1 {
+            j = 1
+        }
+        if j > m - 1 {
+            j = m - 1
+        }
+        let delta = i * (m + 1) - j * n
+        out.push((s[j - 1] * float(n - delta) + s[j] * float(delta)) / float(n))
+    }
+    return out
+}
+
+// The sample covariance of two equally long lists.
+fun covariance(xs: list[float], ys: list[float]) -> float {
+    if len(xs) != len(ys) {
+        panic("statistics.covariance needs lists of the same length")
+    }
+    _need(xs, 2, "covariance")
+    let mx = mean(xs)
+    let my = mean(ys)
+    let prods: list[float] = []
+    for i in range(len(xs)) {
+        prods.push((xs[i] - mx) * (ys[i] - my))
+    }
+    return _sum(prods) / float(len(xs) - 1)
+}
+
+// Pearson's correlation coefficient, from -1 to 1.
+fun correlation(xs: list[float], ys: list[float]) -> float {
+    if len(xs) != len(ys) {
+        panic("statistics.correlation needs lists of the same length")
+    }
+    _need(xs, 2, "correlation")
+    let mx = mean(xs)
+    let my = mean(ys)
+    let sxx = _ss(xs, mx)
+    let syy = _ss(ys, my)
+    if sxx == 0.0 or syy == 0.0 {
+        panic("statistics.correlation needs inputs that are not constant")
+    }
+    let prods: list[float] = []
+    for i in range(len(xs)) {
+        prods.push((xs[i] - mx) * (ys[i] - my))
+    }
+    return _sum(prods) / sqrt(sxx * syy)
+}
+
+// The least squares line `y = slope * x + intercept`.
+class LinearRegression {
+    slope: float
+    intercept: float
+
+    // The fitted y at `x`.
+    fun predict(self, x: float) -> float = self.slope * x + self.intercept
+}
+
+// Fit `y = slope * x + intercept` by ordinary least squares.
+fun linear_regression(xs: list[float], ys: list[float]) -> LinearRegression {
+    if len(xs) != len(ys) {
+        panic("statistics.linear_regression needs lists of the same length")
+    }
+    _need(xs, 2, "linear_regression")
+    let mx = mean(xs)
+    let my = mean(ys)
+    let sxx = _ss(xs, mx)
+    if sxx == 0.0 {
+        panic("statistics.linear_regression needs x values that are not constant")
+    }
+    let prods: list[float] = []
+    for i in range(len(xs)) {
+        prods.push((xs[i] - mx) * (ys[i] - my))
+    }
+    let slope = _sum(prods) / sxx
+    return LinearRegression(slope: slope, intercept: my - slope * mx)
+}

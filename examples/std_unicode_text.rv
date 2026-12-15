@@ -1,0 +1,14 @@
+// Unicode-aware str predicates and strip, and std.unicodedata normal forms.
+import std.unicodedata
+
+fun main() {
+    print("é".is_alpha(), "\u{661}\u{662}\u{663}".is_digit(), "abc".is_alpha(), "a1".is_alpha(), "".is_digit())
+    print("é1".is_alnum(), "Ω".isalpha(), "\u{a0} \t".isspace(), "Straße".is_ascii_alpha(), "42".is_ascii_digit())
+    print("[" + "x\u{a0}".strip() + "]", "[" + "\u{2003}hi ".trim_start() + "]", "[" + " hi\u{3000}".trim_end() + "]")
+    print("[" + "  plain  ".strip() + "]")
+    let composed = "\u{e9}"
+    let decomposed = unicodedata.normalize("NFD", composed)
+    print(len(composed), len(decomposed), composed == "e\u{301}")
+    print(unicodedata.normalize("NFC", decomposed) == composed, unicodedata.is_normalized("NFD", composed))
+    print(unicodedata.normalize("NFKC", "\u{fb01}le \u{ff11}\u{ff12}"), unicodedata.normalize("NFC", "ascii"))
+}
