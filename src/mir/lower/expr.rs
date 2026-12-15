@@ -1944,6 +1944,10 @@ fn trait_method<'n>(cx: &LowerCx<'_>, recv: &crate::tycheck::Ty, name: &'n str) 
         return name;
     };
     let recv = super::substitute(recv, cx.subst);
+    // A trait object's vtable slots carry the trait's plain method names.
+    if matches!(recv.strip_self(), crate::tycheck::Ty::Dyn { .. }) {
+        return base;
+    }
     let renamed = cx.decls.methods.get(name).is_some_and(|b| {
         b.entries()
             .iter()
