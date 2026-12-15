@@ -8,7 +8,8 @@
 //! like a hand written impl.
 //!
 //! The generated impls are produced as Raven source text and re-parsed,
-//! mirroring how the stdlib itself is merged. The generated bodies call the
+//! mirroring how the stdlib itself is merged. The implicit `Eq`, `Hash`, and
+//! `ToString` impls every type gets are built as AST instead (`derive_ast.rs`). The generated bodies call the
 //! field and payload types' own trait methods (`equals`, `hash`,
 //! `to_string`, `debug`), so a field type must itself implement the derived
 //! trait, which the type checker verifies. For a generic type the synthesized
@@ -108,6 +109,16 @@ pub fn expand_derives(
 ) -> Result<bool, RavenError> {
     let mut generated = String::new();
     let mut implicit = String::new();
+    let implicit_label = format!(
+        "{IMPLICIT_LABEL}{}",
+        source_label.strip_prefix('<').unwrap_or(source_label)
+    );
+    // Implicit impls of plain (not nested) types are built as AST directly.
+    let mut builder = super::derive_ast::Builder::new(&implicit_label);
+    let mut built = Vec::new();
+    let direct = |name: &str, trait_name: &str, span: &Span| {
+        !name.contains('.') && IMPLICIT.contains(&trait_name) && is_implicit(span, trait_name)
+    };
     let mut needs_json_helpers = false;
     for decl in items {
         match &decl.kind {
@@ -116,6 +127,10 @@ pub fn expand_derives(
                     check_supported(trait_name, &decl.span)?;
                     if trait_name == "ToJson" || trait_name == "FromJson" {
                         needs_json_helpers = true;
+                    }
+                    if direct(&s.name, trait_name, &decl.span) {
+                        built.push(builder.struct_impl(s, trait_name));
+                        continue;
                     }
                     let out = if is_implicit(&decl.span, trait_name) {
                         &mut implicit
@@ -132,6 +147,10 @@ pub fn expand_derives(
                     if trait_name == "ToJson" || trait_name == "FromJson" {
                         needs_json_helpers = true;
                     }
+                    if direct(&e.name, trait_name, &decl.span) {
+                        built.push(builder.enum_impl(e, trait_name));
+                        continue;
+                    }
                     let out = if is_implicit(&decl.span, trait_name) {
                         &mut implicit
                     } else {
@@ -144,10 +163,11 @@ pub fn expand_derives(
             _ => {}
         }
     }
-    let implicit_label = format!(
-        "{IMPLICIT_LABEL}{}",
-        source_label.strip_prefix('<').unwrap_or(source_label)
-    );
+    // The source-built implicit impls share the label, so their spans start
+    // past the built ones.
+    if !implicit.is_empty() {
+        implicit.insert_str(0, &" ".repeat(builder.used()));
+    }
     for (text, label) in [
         (generated, source_label),
         (implicit, implicit_label.as_str()),
@@ -174,6 +194,7 @@ pub fn expand_derives(
         }
         combined.extend(parsed.items);
     }
+    combined.extend(built);
     Ok(needs_json_helpers)
 }
 
@@ -273,7 +294,7 @@ fn impl_head(name: &str, generics: &[GenericParam], trait_name: &str) -> (String
     )
 }
 
-fn struct_impl(s: &Struct, trait_name: &str) -> String {
+pub(super) fn struct_impl(s: &Struct, trait_name: &str) -> String {
     let (gen, self_ty) = impl_head(&s.name, &s.generics, trait_name);
     let body = match trait_name {
         "Eq" => struct_eq_body(s, &self_ty),
@@ -329,7 +350,7 @@ fn struct_ord_body(s: &Struct, self_ty: &str) -> String {
 
 /// Whether a field type names the class `name` itself, so a value can hold
 /// itself through it.
-fn type_mentions(ty: &Type, name: &str) -> bool {
+pub(super) fn type_mentions(ty: &Type, name: &str) -> bool {
     match &ty.kind {
         TypeKind::Path(p) | TypeKind::Dyn(p) => p
             .segments
@@ -394,7 +415,11 @@ fn struct_to_string_body(s: &Struct, method: &str) -> String {
     )
 }
 
-fn enum_impl(e: &Enum, trait_name: &str, span: &crate::span::Span) -> Result<String, RavenError> {
+pub(super) fn enum_impl(
+    e: &Enum,
+    trait_name: &str,
+    span: &crate::span::Span,
+) -> Result<String, RavenError> {
     // A struct enum variant (named-field payload) is out of scope here:
     // a readable derive for it needs field-by-field projection that the
     // tuple path does not cover, so reject it with a clear message rather
@@ -427,7 +452,7 @@ fn enum_impl(e: &Enum, trait_name: &str, span: &crate::span::Span) -> Result<Str
 }
 
 /// Number of positional payload slots a variant carries.
-fn variant_arity(v: &EnumVariant) -> usize {
+pub(super) fn variant_arity(v: &EnumVariant) -> usize {
     match &v.payload {
         VariantPayload::Unit => 0,
         VariantPayload::Tuple(tys) => tys.len(),

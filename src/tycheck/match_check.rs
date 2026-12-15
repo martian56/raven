@@ -170,7 +170,7 @@ impl<'e> Cx<'e> {
                     return Shape::Open;
                 };
                 // A class with subclasses is open, like a trait object.
-                if self.env.structs.values().any(|s| s.base == Some(*id)) {
+                if self.env.is_subclassed(*id) {
                     return Shape::Dyn;
                 }
                 let subst: HashMap<_, _> = sig

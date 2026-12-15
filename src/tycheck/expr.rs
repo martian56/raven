@@ -117,11 +117,8 @@ fn check_decl_body(
         DeclKind::Function(f) => check_function(f, None, None, &[], resolved, env, types),
         DeclKind::Impl(i) => {
             let mut errors: Vec<RavenError> = Vec::new();
-            let impl_sig = env
-                .impls
-                .iter()
-                .find(|s| s.span.start == i.span.start && s.span.end == i.span.end && s.span == i.span)
-                .cloned();
+            let impl_idx_at = env.impl_at(&i.span);
+            let impl_sig = impl_idx_at.map(|idx| env.impls[idx].clone());
             let impl_generics = impl_sig
                 .as_ref()
                 .map(|s| s.generics.clone())
@@ -150,7 +147,7 @@ fn check_decl_body(
             let trait_name = impl_sig.as_ref().and_then(|s| s.trait_name.as_deref());
             let impl_idx = trait_name
                 .filter(|_| env.has_shadowed())
-                .and_then(|_| env.impls.iter().position(|s| s.span == i.span));
+                .and(impl_idx_at);
             for f in &i.items {
                 if let Some(why) = impl_idx.and_then(|idx| env.shadow_conflict(idx, &f.name)) {
                     errors.push(
@@ -509,7 +506,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         if let ExprKind::Array(_) = &arg.kind {
             if let Ty::List(elem) = self.infer.resolve(expected) {
                 let base_class = matches!(&*elem, Ty::Struct { id, .. }
-                    if self.env.structs.values().any(|s| s.base == Some(*id)));
+                    if self.env.is_subclassed(*id));
                 if matches!(*elem, Ty::Dyn { .. }) || base_class {
                     self.array_hint = Some(*elem);
                 }
@@ -930,10 +927,8 @@ impl<'a, 'b> Checker<'a, 'b> {
             return true;
         }
         let args: Vec<Ty> = args.iter().map(|a| self.infer.resolve(a)).collect();
-        self.env.impls.iter().any(|imp| {
-            if imp.trait_name.as_deref() != Some(trait_name) {
-                return false;
-            }
+        self.env.impls_of_trait(trait_name).iter().any(|&idx| {
+            let imp = &self.env.impls[idx];
             let params: Vec<&ParamId> = imp.generics.iter().map(|g| &g.id).collect();
             let mut subst: HashMap<ParamId, Ty> = HashMap::new();
             if !match_impl_ty(imp.self_ty.strip_self(), concrete, &params, &mut subst) {
@@ -1585,7 +1580,8 @@ impl<'a, 'b> Checker<'a, 'b> {
         let truthy = match r.strip_self() {
             Ty::List(_) | Ty::Str | Ty::Option(_) | Ty::Int | Ty::Float => true,
             Ty::Struct { name, .. } if name == "Map" || name == "Set" => true,
-            Ty::Struct { id, .. } => self.env.impls.iter().any(|i| {
+            Ty::Struct { id, .. } => self.env.impls_with_method("__bool__").iter().any(|&k| {
+                let i = &self.env.impls[k];
                 matches!(i.self_ty.strip_self(), Ty::Struct { id: j, .. } if j == id)
                     && i.methods.get("__bool__").is_some_and(|m| {
                         m.params.len() == 1 && m.generics.is_empty() && m.ret == Ty::Bool
@@ -2324,7 +2320,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         }
         if let Some(hint @ Ty::Struct { .. }) = &hint {
             if let Ty::Struct { id, .. } = hint {
-                if self.env.structs.values().any(|s| s.base == Some(*id)) {
+                if self.env.is_subclassed(*id) {
                     for it in items {
                         let t = self.check_expr(it)?;
                         self.unify(hint, &t, &it.span)?;
@@ -3888,12 +3884,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             crate::resolve::stdlib::NAMESPACE_SEP,
             name
         );
-        let decl = self
-            .env
-            .functions
-            .iter()
-            .find(|(_, s)| s.name == mangled)
-            .map(|(d, _)| *d);
+        let decl = self.env.function_named(&mangled);
         // A C function the module declares in `extern "C"` keeps its own
         // name: `import std.math` then `math.sqrt(x)`.
         let extern_ty = match decl {
@@ -5823,10 +5814,8 @@ pub(crate) fn implements_trait_in(
     if matches!(concrete, Ty::Dyn { .. }) && matches!(trait_name, "ToString" | "Eq" | "Hash") {
         return true;
     }
-    let found = env.impls.iter().position(|imp| {
-        if imp.trait_name.as_deref() != Some(trait_name) {
-            return false;
-        }
+    let found = env.impls_of_trait(trait_name).iter().copied().find(|&idx| {
+        let imp = &env.impls[idx];
         let params: Vec<&ParamId> = imp.generics.iter().map(|g| &g.id).collect();
         let mut subst: HashMap<ParamId, Ty> = HashMap::new();
         if !match_impl_ty(imp.self_ty.strip_self(), concrete, &params, &mut subst) {

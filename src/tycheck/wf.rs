@@ -190,9 +190,9 @@ pub(crate) fn missing_impl_hint(ty: &Ty, trait_name: &str) -> String {
 /// `concrete` (the same match the checker uses for `implements_trait`).
 fn type_satisfies(env: &TypeEnv, concrete: &Ty, trait_name: &str) -> bool {
     env.demand_trait(trait_name, concrete);
-    env.impls.iter().any(|imp| {
-        imp.trait_name.as_deref() == Some(trait_name) && tys_equal(&imp.self_ty, concrete)
-    })
+    env.impls_of_trait(trait_name)
+        .iter()
+        .any(|&i| tys_equal(&env.impls[i].self_ty, concrete))
 }
 
 /// Whether any impl of `trait_name` exists whose self type has the *same
@@ -205,9 +205,9 @@ fn type_satisfies(env: &TypeEnv, concrete: &Ty, trait_name: &str) -> bool {
 /// the details.
 pub fn type_constructor_has_impl(env: &TypeEnv, ty: &Ty, trait_name: &str) -> bool {
     env.demand_trait(trait_name, ty);
-    env.impls.iter().any(|imp| {
-        imp.trait_name.as_deref() == Some(trait_name) && same_constructor(&imp.self_ty, ty)
-    })
+    env.impls_of_trait(trait_name)
+        .iter()
+        .any(|&i| same_constructor(&env.impls[i].self_ty, ty))
 }
 
 /// Whether a type is still abstract: a generic parameter, an inference

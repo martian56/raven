@@ -236,6 +236,25 @@ pub struct TypeEnv {
     pub skipped_implicit: HashSet<SpanKey>,
     pub overloaded: std::cell::OnceCell<HashSet<String>>,
     shadowed: std::cell::OnceCell<HashSet<(usize, String)>>,
+    fn_by_name: std::cell::OnceCell<HashMap<String, DeclId>>,
+    impl_by_span: std::cell::OnceCell<HashMap<(usize, usize), Vec<usize>>>,
+    trait_impl_index: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
+    equals_heads: std::cell::OnceCell<HashSet<String>>,
+    subclassed: std::cell::OnceCell<HashSet<DeclId>>,
+}
+
+/// The head identity used to match a type against an `Eq` impl's self type,
+/// or `None` for a type whose `==` uses a native compare instead of `equals`
+/// (the primitives, and `String`, which has its own byte-equality path).
+/// `Set`/`Map` are ordinary structs, so they match through the `Struct` arm.
+pub(crate) fn eq_head(ty: &Ty) -> Option<&str> {
+    match ty {
+        Ty::Struct { name, .. } | Ty::Enum { name, .. } => Some(name),
+        Ty::Option(_) => Some("Option"),
+        Ty::Result(_, _) => Some("Result"),
+        Ty::List(_) => Some("List"),
+        _ => None,
+    }
 }
 
 /// The separator in the name of a trait method that an inherent method of
@@ -312,6 +331,72 @@ impl TypeEnv {
             }
             m
         })
+    }
+
+    /// The function declared under `name`, if any.
+    pub fn function_named(&self, name: &str) -> Option<DeclId> {
+        self.fn_by_name
+            .get_or_init(|| {
+                let mut m = HashMap::with_capacity(self.functions.len());
+                for (id, sig) in &self.functions {
+                    m.entry(sig.name.clone()).or_insert(*id);
+                }
+                m
+            })
+            .get(name)
+            .copied()
+    }
+
+    /// The index of the impl declared at `span`.
+    pub fn impl_at(&self, span: &Span) -> Option<usize> {
+        self.impl_by_span
+            .get_or_init(|| {
+                let mut m: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+                for (i, imp) in self.impls.iter().enumerate() {
+                    m.entry((imp.span.start, imp.span.end)).or_default().push(i);
+                }
+                m
+            })
+            .get(&(span.start, span.end))?
+            .iter()
+            .copied()
+            .find(|&i| self.impls[i].span == *span)
+    }
+
+    /// Indexes into `impls` of the impls of `trait_name`, in declaration order.
+    pub fn impls_of_trait(&self, trait_name: &str) -> &[usize] {
+        self.trait_impl_index
+            .get_or_init(|| {
+                let mut m: HashMap<String, Vec<usize>> = HashMap::new();
+                for (i, imp) in self.impls.iter().enumerate() {
+                    if let Some(t) = &imp.trait_name {
+                        m.entry(t.clone()).or_default().push(i);
+                    }
+                }
+                m
+            })
+            .get(trait_name)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Whether some class extends the class `id`.
+    pub fn is_subclassed(&self, id: DeclId) -> bool {
+        self.subclassed
+            .get_or_init(|| self.structs.values().filter_map(|s| s.base).collect())
+            .contains(&id)
+    }
+
+    /// Whether an impl on a type with this [`eq_head`] defines `equals`.
+    pub fn has_equals_on(&self, head: &str) -> bool {
+        self.equals_heads
+            .get_or_init(|| {
+                self.impls_with_method("equals")
+                    .iter()
+                    .filter_map(|&i| eq_head(&self.impls[i].self_ty).map(str::to_string))
+                    .collect()
+            })
+            .contains(head)
     }
 
     /// Indexes into `impls` of the impls that define a method `name`.

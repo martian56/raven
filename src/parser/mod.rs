@@ -36,6 +36,7 @@ mod scoped;
 mod stmt;
 mod tailrec;
 mod ty;
+pub(crate) use ty::canonical_type_name;
 
 #[cfg(test)]
 mod tests;

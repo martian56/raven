@@ -8,6 +8,7 @@
 pub mod bindings;
 pub(crate) mod classbody;
 pub mod derive;
+mod derive_ast;
 pub mod imports;
 pub(crate) mod inherit;
 pub mod items;
