@@ -2,6 +2,44 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.13.0] - 2026-12-16
+
+A large standard library release: csv, toml, ini, a command-line parser, logging handlers, pathlib, subprocess, io buffers and more, plus nested classes and iterator methods on every iterator.
+
+### Breaking changes
+
+- `fs.File.write` returns `Result[int, Error]` with the number of bytes written, instead of `Result[bool, Error]`. Code that matched `Ok(true)` should match `Ok(_)`.
+- The `_` privacy rule from 3.12.0 now applies in every module, not only the entry file. Library files and tests that import another module's `_name` must use a public name.
+- Two applications of the same generic trait on one type (`Parent[bool] + Parent[int]`, or `impl Parent[str]` next to a supertrait `Parent[int]`) are now a compile error instead of silently keeping one of them.
+
+### Standard library
+
+- `std.csv`: `reader`, `DictReader`, `writer`, `DictWriter`, with Python's delimiter, quoting and line terminator options.
+- `std.toml` (TOML 1.0, read and write) and `std.ini` (a configparser-style `ConfigParser`). `std.env` gains `load_dotenv`.
+- `std.cli`: an argparse-style `ArgumentParser` with flags, `nargs`, choices, typed values, generated help and subcommands.
+- `std.log`: handlers for stderr, files, rotating files, memory and callbacks, `Level` constants up to `CRITICAL`, custom formats, and a shared root logger with `basicConfig` and `getLogger`.
+- `Counter` and `DefaultDict` in `std.collections`, `std.textwrap`, `std.html`, Python's string constants in `std.string`, and `str.casefold()`.
+- `std.path.Path` gets pathlib's disk methods (`exists`, `read_text`, `iterdir`, `glob`, `mkdir`, `p / "x"` and more). New `std.glob`, `std.shutil` and `std.tempfile`, and `std.fs` gains metadata, permissions, symlinks, `copy_tree`, `move` and `which`.
+- `std.process.Command` runs programs with arguments, working directory, environment, input and a timeout.
+- `std.io` has `StringIO`, `BufReader`, stdin helpers, and `Reader`/`Writer` traits. `std.crypto` adds md5 and sha1, and `std.secrets` is new.
+- `std.env` gains `pid`, `cpu_count`, `hostname`, `user` and more.
+
+### Language
+
+- Classes and enums can be nested in a class body and named as `Outer.Inner`.
+- Unary `~`, and `bitnot` on classes.
+- `.map`, `.filter`, `.to_list`, `enumerate`, `zip` and the other iterator methods work on every iterator, including your own `Iterator` classes.
+- Named arguments on a method call work when the receiver's class is only known after type inference.
+- A module name reaches that module's constants and enums: `csv.QUOTE_ALL`, `json.JsonValue.Int(1)`.
+
+### Fixes
+
+- A class method and a trait method with the same name no longer replace each other.
+- Many fixes to inheritance and supertraits: `super()` through a supertrait default, generic overrides, overrides that mention `Self`, qualified base classes and supertraits, `dyn` conversions between related traits, class patterns on imported classes, and `cast` on generic classes.
+- Keyword-only parameters are checked on every method, and defaults that call variadic functions work.
+- `std.cli` finds subcommands after positionals with `nargs`, and `std.log` reports a failed file write instead of dropping the record.
+- An error inside a bundled std module shows that module's source line.
+
 ## [3.12.0] - 2026-12-15
 
 Classes get inheritance, and functions catch up with Python: nested functions, closures that share variables, `*args` and `**kwargs`, generators, `with`, and `try`/`except`. Two changes can break existing code; the migration notes come first.
