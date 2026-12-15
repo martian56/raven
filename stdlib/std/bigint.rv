@@ -68,10 +68,16 @@ class BigInt {
         return BigInt(_b: raven_bigint_binop(4, self._b, o._b))
     }
 
-    // `a / b`: the quotient as a float.
+    // `a / b`: the quotient as a float. Operands past the float range are
+    // scaled down together first, so `n / n` is 1.0 for any size.
     fun div(self, o: BigInt) -> float {
         o._nonzero()
-        return self.to_float() / o.to_float()
+        let bits = max(self.bit_length(), o.bit_length())
+        if bits <= 1000 {
+            return self.to_float() / o.to_float()
+        }
+        let shift = bits - 1000
+        return self.shr(shift).to_float() / o.shr(shift).to_float()
     }
 
     // The quotient and remainder of `div` and `%` together.

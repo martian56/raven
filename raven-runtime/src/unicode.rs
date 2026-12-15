@@ -5,8 +5,14 @@
 use crate::object::string::{raven_string_from_bytes, string_slice, String};
 use unicode_normalization::{is_nfc, is_nfd, is_nfkc, is_nfkd, UnicodeNormalization};
 
-fn utf8<'a>(s: *const String) -> &'a str {
-    std::str::from_utf8(string_slice(s)).unwrap_or("")
+fn utf8<'a>(s: *const String) -> Option<&'a str> {
+    std::str::from_utf8(string_slice(s)).ok()
+}
+
+/// A copy of `s`, for text that is not valid UTF-8 and so is left as it is.
+fn same(s: *const String) -> *mut String {
+    let b = string_slice(s);
+    raven_string_from_bytes(b.as_ptr(), b.len())
 }
 
 fn text(s: &str) -> *mut String {
@@ -18,7 +24,9 @@ fn text(s: &str) -> *mut String {
 /// numeric character with a decimal value), 5 upper case, 6 lower case.
 #[no_mangle]
 pub extern "C" fn raven_str_all_kind(s: *const String, kind: i64) -> bool {
-    let s = utf8(s);
+    let Some(s) = utf8(s) else {
+        return false;
+    };
     if s.is_empty() {
         return false;
     }
@@ -54,7 +62,10 @@ pub extern "C" fn raven_str_all_kind(s: *const String, kind: i64) -> bool {
 /// whitespace.
 #[no_mangle]
 pub extern "C" fn raven_str_trim_unicode(s: *const String, ends: i64) -> *mut String {
-    let s = utf8(s);
+    let Some(valid) = utf8(s) else {
+        return same(s);
+    };
+    let s = valid;
     let out = match ends {
         1 => s.trim_start(),
         2 => s.trim_end(),
@@ -67,8 +78,11 @@ pub extern "C" fn raven_str_trim_unicode(s: *const String, ends: i64) -> *mut St
 /// checks the form.
 #[no_mangle]
 pub extern "C" fn raven_unicode_normalize(form: *const String, s: *const String) -> *mut String {
-    let s = utf8(s);
-    let out: std::string::String = match utf8(form) {
+    let Some(valid) = utf8(s) else {
+        return same(s);
+    };
+    let s = valid;
+    let out: std::string::String = match utf8(form).unwrap_or("NFC") {
         "NFD" => s.nfd().collect(),
         "NFKC" => s.nfkc().collect(),
         "NFKD" => s.nfkd().collect(),
@@ -79,8 +93,10 @@ pub extern "C" fn raven_unicode_normalize(form: *const String, s: *const String)
 
 #[no_mangle]
 pub extern "C" fn raven_unicode_is_normalized(form: *const String, s: *const String) -> bool {
-    let s = utf8(s);
-    match utf8(form) {
+    let Some(s) = utf8(s) else {
+        return false;
+    };
+    match utf8(form).unwrap_or("NFC") {
         "NFD" => is_nfd(s),
         "NFKC" => is_nfkc(s),
         "NFKD" => is_nfkd(s),
@@ -103,5 +119,8 @@ mod tests {
         );
         let nfd = raven_unicode_normalize(text("NFD"), text("é"));
         assert_eq!(string_slice(nfd), "e\u{301}".as_bytes());
+        let bin = raven_string_from_bytes([0xff, 0x41].as_ptr(), 2);
+        assert_eq!(string_slice(raven_str_trim_unicode(bin, 3)), &[0xff, 0x41]);
+        assert!(!raven_str_all_kind(bin, 0));
     }
 }

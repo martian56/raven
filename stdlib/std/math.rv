@@ -328,10 +328,10 @@ fun isqrt(n: int) -> int {
         return n
     }
     var x = int(sqrt(float(n)))
-    while x * x > n {
+    while x > n div x {
         x -= 1
     }
-    while (x + 1) * (x + 1) <= n {
+    while x + 1 <= n div (x + 1) {
         x += 1
     }
     return x

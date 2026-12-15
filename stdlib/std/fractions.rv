@@ -143,7 +143,7 @@ class Fraction {
 
     fun is_integer(self) -> bool = self.den == big(1)
 
-    fun to_float(self) -> float = self.num.to_float() / self.den.to_float()
+    fun to_float(self) -> float = self.num / self.den
 
     // The closest fraction whose denominator is at most `max_den`, as
     // Python's `limit_denominator`.

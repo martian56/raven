@@ -1230,15 +1230,16 @@ pub fn test_in(
     })
 }
 
-/// The panic text `std.test.skip(reason)` starts with.
-const SKIP_MARKER: &str = "raven-test-skip: ";
+/// How the runtime reports the uncaught panic `std.test.skip(reason)` raises.
+const SKIP_MARKER: &str = "raven panic: raven-test-skip: ";
 
-/// The reason a test called `std.test.skip`, read from its stderr.
+/// The reason a test called `std.test.skip`: the test process ended on that
+/// panic itself, not on another message that merely quotes the marker.
 fn skip_reason(stderr: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(stderr);
-    let at = text.find(SKIP_MARKER)?;
-    let rest = &text[at + SKIP_MARKER.len()..];
-    Some(rest.lines().next().unwrap_or("").trim().to_string())
+    text.lines()
+        .find_map(|l| l.strip_prefix(SKIP_MARKER))
+        .map(|r| r.trim().to_string())
 }
 
 struct TestOutcome {
@@ -1473,8 +1474,9 @@ fn generate_test_dispatcher(import: &str, found: &TestFile) -> String {
     }
     if found.teardown {
         src.push_str("    let failure = catch_panic(() => __rvpm_run(name))\n");
-        src.push_str("    teardown_each()\n");
+        src.push_str("    let cleanup = catch_panic(() => teardown_each())\n");
         src.push_str("    if let Some(msg) = failure {\n        panic(msg)\n    }\n");
+        src.push_str("    if let Some(msg) = cleanup {\n        panic(\"teardown_each failed: \" + msg)\n    }\n");
     } else {
         src.push_str("    __rvpm_run(name)\n");
     }
@@ -2391,9 +2393,11 @@ mod tests {
 
     #[test]
     fn skip_reason_reads_the_marker() {
-        let err = b"panic: raven-test-skip: windows only\nmore\n";
+        let err = b"raven panic: raven-test-skip: windows only\nmore\n";
         assert_eq!(skip_reason(err).as_deref(), Some("windows only"));
-        assert_eq!(skip_reason(b"panic: boom"), None);
+        assert_eq!(skip_reason(b"raven panic: boom"), None);
+        let quoted = b"raven panic: assertion failed: panic message \"raven-test-skip: x\" does not contain \"y\"";
+        assert_eq!(skip_reason(quoted), None);
     }
 
     #[test]
