@@ -17,12 +17,14 @@ my_app/                  my_lib/
   rv.lock                  rv.lock
   .gitignore               .gitignore
   src/                     lib.rv         # the package API others import
-    main.rv
+    main.rv                lib_test.rv
+    main_test.rv
 ```
 
 `rvpm init` scaffolds an application; `rvpm init --lib` scaffolds a
 library. Both also write a `.gitignore` that ignores the generated
-`target/` directory. An application's binary is written to
+`target/` directory, and a first test (`src/main_test.rv` or `lib_test.rv`)
+that `rvpm test` runs. An application's binary is written to
 `target/raven-out/<name>` (with a `.exe` extension on Windows); a library
 has no `main`, so it is type-checked rather than compiled to a binary.
 
@@ -196,8 +198,10 @@ rvpm init [name] [--lib]
 ```
 
 Scaffolds a package in the current directory: `rv.toml`, a `.gitignore`,
-and an entry file. By default that is an application (`src/main.rv`); with
-`--lib` it is a library (`lib.rv` at the root). The name defaults to the
+an entry file and a test for it. By default that is an application
+(`src/main.rv` and `src/main_test.rv`); with `--lib` it is a library (`lib.rv`
+and `lib_test.rv` at the root). The test is written only along with a new
+entry file. The name defaults to the
 directory name. It will not overwrite an existing `rv.toml`, and it leaves
 an existing `.gitignore` or entry file untouched.
 
@@ -215,6 +219,7 @@ a library.
 
 ```bash
 rvpm add github.com/<user>/<repo>[@<version>]
+rvpm add <name>[@<version>]
 ```
 
 Records the dependency in `rv.toml`, then resolves and writes `rv.lock`,
@@ -225,10 +230,27 @@ pre-release). If no such tag exists, or resolution fails for any reason,
 neither `rv.toml` nor `rv.lock` is touched. The manifest edit preserves
 comments and formatting.
 
+A bare name is looked up in the [package index](libraries.md): `rvpm add
+nest-orm` adds `github.com/martian56/nest-orm`, and the `raven-` prefix may be
+left out (`rvpm add postgres`). A name the index does not have is an error
+that suggests close matches.
+
 The path must name a whole repository: `github.com/<user>/<repo>`. Import a
 subpath from source instead. GitHub paths ignore case, so adding
 `github.com/Acme/Lib` when `github.com/acme/lib` is already a dependency is
 rejected; keep one spelling.
+
+### rvpm search
+
+```bash
+rvpm search [words...]
+```
+
+Lists the packages in the [package index](libraries.md) whose name, tags or
+description contain every word (case does not matter), best matches first.
+With no words it lists them all. The index is compiled into rvpm; set
+`RVPM_INDEX` to the path of another index file (the same TOML format as
+`packages/index.toml`) to search that instead.
 
 ### rvpm remove
 
@@ -423,13 +445,15 @@ without writing (it lists unformatted files and exits non-zero).
 ### rvpm doc
 
 ```bash
-rvpm doc
+rvpm doc [--html] [--open]
+rvpm doc --std [--open]
 ```
 
-Generates Markdown API documentation from the package sources into
+Generates API documentation from the package sources into
 `target/doc/<name>.md`. For each `.rv` file (excluding `*_test.rv`) it lists
 the top-level `fun`, `class`, `enum`, `trait`, and constant `let` items with their
-signatures and the `//` comment block written directly above each. Raven has
+signatures and the `//` comment block written directly above each, and the
+methods of each class, enum and trait the same way. Raven has
 no separate doc-comment syntax, so any contiguous run of `//` lines above an
 item is its documentation; an attribute line such as `@derive(...)` between
 the comment and the item is skipped. Items whose name begins with `_` are
@@ -445,6 +469,16 @@ class Version {
 ```
 
 documents `Version` with that comment as its description.
+
+With `--html` it writes a static site instead: `target/doc/<name>/index.html`
+lists the files, and each file gets a page with its items, a sidebar and a
+filter box. The pages work offline and need no server. `--open` writes the
+site and opens it in the default browser.
+
+`rvpm doc --std` writes the same kind of site for the standard library, from
+the sources compiled into rvpm, under `~/.rvpm/doc/std-<version>/` (next to
+the package cache), so the stdlib reference is available offline. It works
+outside a package.
 
 ### rvpm cache
 

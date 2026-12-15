@@ -88,6 +88,7 @@ nav:
   - Language Reference: guide/language-reference.md
   - Raven for Python developers: guide/python.md
   - Editor setup: guide/editor.md
+  - Libraries: guide/libraries.md
   - Debugging: guide/debugging.md
   - Tutorials:
     - Word-frequency counter: guide/tutorials/word-frequency.md

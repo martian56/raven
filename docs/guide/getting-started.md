@@ -102,6 +102,7 @@ my_app/
   .gitignore     # ignores the generated target/ directory
   src/
     main.rv      # the entry point, defining fun main()
+    main_test.rv # a first test; run it with rvpm test
 ```
 
 To start a library instead (a package others import rather than run), use

@@ -34,7 +34,9 @@ fn rvpm_init_scaffolds_parseable_project() {
     assert!(m.dependencies.is_empty());
 
     let main_src = std::fs::read_to_string(&main_path).unwrap();
-    assert!(main_src.contains("hello from demo_pkg"));
+    assert!(main_src.contains("greeting(\"demo_pkg\")"));
+    let test_src = std::fs::read_to_string(dir.join("src").join("main_test.rv")).unwrap();
+    assert!(test_src.contains("fun test_greeting()"));
 
     maybe_compile_and_run(&dir, &main_path);
 
