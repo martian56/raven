@@ -24,6 +24,13 @@ mod comments;
 
 use comments::Comment;
 
+/// A text that stands in for a newline inside a block string while printing,
+/// so re-indenting a multi-line render does not shift the string's lines. The
+/// first `k` whose mark the output does not otherwise contain is used.
+fn block_str_newline(k: usize) -> String {
+    format!("\u{FDD0}{k}\u{FDD1}")
+}
+
 /// The indent width used when no manifest `[fmt].indent_width` applies.
 const DEFAULT_INDENT_WIDTH: u32 = 4;
 
@@ -85,6 +92,8 @@ pub fn format_source_with_opts(
     indent_width: u32,
     wrap_width: u32,
 ) -> Result<String, FormatError> {
+    // The lexer drops a leading byte order mark, so spans count from after it.
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let tokens = Lexer::new(src, "<fmt>")
         .tokenize()
         .map_err(|e| FormatError::Parse(Box::new(e)))?;
@@ -96,9 +105,28 @@ pub fn format_source_with_opts(
     let file = parse(&tokens).map_err(|e| FormatError::Parse(Box::new(e)))?;
     let comments = comments::scan(src);
     let indent_unit = " ".repeat(indent_width as usize);
-    let mut p = Printer::new(src, comments, indent_unit, wrap_width as usize);
-    p.file(&file);
-    Ok(p.finish())
+    let run = |mark: Option<String>| {
+        let mut p = Printer::new(
+            src,
+            comments.clone(),
+            indent_unit.clone(),
+            wrap_width as usize,
+        );
+        p.newline_mark = mark;
+        p.file(&file);
+        p.finish()
+    };
+    if !src.contains("\"\"\"") {
+        return Ok(run(None));
+    }
+    // A mark must not occur anywhere else in the output (a comment, or a
+    // literal that decodes to it).
+    let plain = run(None);
+    let mark = (0..)
+        .map(block_str_newline)
+        .find(|m| !plain.contains(m.as_str()))
+        .unwrap_or_default();
+    Ok(run(Some(mark)))
 }
 
 /// Accumulates the canonical output and tracks indentation, the current
@@ -117,10 +145,8 @@ struct Printer<'a> {
     /// The column an argument list, collection literal, or function signature
     /// is wrapped at when its single-line form would overflow.
     wrap_width: usize,
-    /// Names assigned after their declaration in the function being printed
-    /// (or anywhere in the file, for module-level bindings); these print as
-    /// `var`.
-    assigned: std::collections::HashSet<String>,
+    /// What block string newlines print as until `finish`, if anything.
+    newline_mark: Option<String>,
 }
 
 /// A type as `raven fmt` would print it.
@@ -147,7 +173,7 @@ impl<'a> Printer<'a> {
             comments,
             next_comment: 0,
             wrap_width,
-            assigned: Default::default(),
+            newline_mark: None,
         }
     }
 
@@ -188,6 +214,9 @@ impl<'a> Printer<'a> {
 
     fn finish(mut self) -> String {
         self.emit_comments_before(usize::MAX);
+        if let Some(mark) = &self.newline_mark {
+            self.out = self.out.replace(mark.as_str(), "\n");
+        }
         // Collapse trailing blank lines, ensure exactly one final newline.
         while self.out.ends_with('\n') {
             self.out.pop();
@@ -310,20 +339,6 @@ impl<'a> Printer<'a> {
         // a single blank between top level entities when the source had a
         // gap, and collapses larger gaps to one.
         let mut prev_end_line: Option<usize> = None;
-        let mut all = std::collections::HashSet::new();
-        for item in &file.items {
-            collect_assigned_decl(item, &mut all);
-        }
-        let globals: std::collections::HashSet<String> = file
-            .items
-            .iter()
-            .filter_map(|d| match &d.kind {
-                DeclKind::Let(l) => Some(l.name.clone()),
-                _ => None,
-            })
-            .collect();
-        all.retain(|n| globals.contains(n));
-        self.assigned = all;
         for item in &file.items {
             // Emit any own-line comments that precede this item, each with a
             // gap-preserving blank, then the item itself.
@@ -533,15 +548,6 @@ impl Printer<'_> {
     }
 
     fn function(&mut self, f: &Function, prefix: &str) -> Option<String> {
-        let mut local = self.assigned.clone();
-        collect_assigned_fn(f, &mut local);
-        let saved = std::mem::replace(&mut self.assigned, local);
-        let r = self.function_inner(f, prefix);
-        self.assigned = saved;
-        r
-    }
-
-    fn function_inner(&mut self, f: &Function, prefix: &str) -> Option<String> {
         let ret_suffix = match &f.ret {
             Some(ret) => format!(" -> {}", render_type(ret)),
             None => String::new(),
@@ -996,8 +1002,7 @@ impl Printer<'_> {
     }
 
     fn let_decl(&mut self, l: &LetDecl) -> Option<String> {
-        let mutable = l.mutable || self.assigned.contains(&l.name);
-        let text = self.render_let(&l.name, &l.ty, &l.init, mutable);
+        let text = self.render_let(&l.name, &l.ty, &l.init, l.mutable);
         self.line(&text);
         self.take_trailing_comment(self.line_of(l.span.end))
     }
@@ -1009,7 +1014,6 @@ impl Printer<'_> {
         init: &Option<Expr>,
         mutable: bool,
     ) -> String {
-        let mutable = mutable || self.assigned.contains(name);
         let mut text = String::from(if mutable { "var " } else { "let " });
         text.push_str(name);
         if let Some(t) = ty {
@@ -1398,6 +1402,10 @@ impl Printer<'_> {
                 .source_string_lit(e, s)
                 .unwrap_or_else(|| render_string_lit(s)),
             ExprKind::InterpolatedString(frags) => self.render_interpolated(frags),
+            ExprKind::BlockStr(s) if self.newline_mark.is_some() => {
+                let mark = self.newline_mark.as_deref().unwrap_or("\n");
+                format!("\"\"\"{}\"\"\"", s.replace('\n', mark))
+            }
             ExprKind::BlockStr(s) => format!("\"\"\"{}\"\"\"", s),
             ExprKind::Char(c) => format!("'{}'", render_char(*c)),
             ExprKind::CStr(s) => format!("c{}", render_string_lit(s)),
@@ -1737,7 +1745,8 @@ impl Printer<'_> {
                 else_branch,
             } => match (then_branch, else_branch.as_deref()) {
                 (t, Some(ElseBranch::Block(f)))
-                    if t.stmts.is_empty()
+                    if !self.written_as_if_block(e)
+                        && t.stmts.is_empty()
                         && f.stmts.is_empty()
                         && t.trailing.is_some()
                         && f.trailing.is_some() =>
@@ -2100,6 +2109,14 @@ impl Printer<'_> {
         }
         s.push('}');
         s
+    }
+
+    /// True when the source spells this `if` with braces rather than as
+    /// `a if c else b`; the two parse to the same node.
+    fn written_as_if_block(&self, e: &Expr) -> bool {
+        let rest = self.src.get(e.span.start..).unwrap_or("");
+        rest.strip_prefix("if")
+            .is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
     }
 
     fn render_if(
@@ -2599,33 +2616,6 @@ fn lowercase_type_name(name: &str) -> &str {
         "Map" => "dict",
         "Set" => "set",
         other => other,
-    }
-}
-
-fn collect_assigned_decl(d: &Decl, out: &mut std::collections::HashSet<String>) {
-    let mut d = d.clone();
-    crate::ast::visit::walk_decl(&mut d, &mut |_| {}, &mut |b: &mut Block| {
-        assigned_in_block(b, out)
-    });
-}
-
-fn collect_assigned_fn(f: &Function, out: &mut std::collections::HashSet<String>) {
-    let mut d = Decl {
-        span: f.span.clone(),
-        kind: DeclKind::Function(f.clone()),
-    };
-    crate::ast::visit::walk_decl(&mut d, &mut |_| {}, &mut |b: &mut Block| {
-        assigned_in_block(b, out)
-    });
-}
-
-fn assigned_in_block(b: &Block, out: &mut std::collections::HashSet<String>) {
-    for s in &b.stmts {
-        if let StmtKind::Assign { target, .. } = &s.kind {
-            if let ExprKind::Ident { name, .. } = &target.kind {
-                out.insert(name.clone());
-            }
-        }
     }
 }
 

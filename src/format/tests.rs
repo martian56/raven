@@ -184,7 +184,21 @@ fn match_with_guard() {
 #[test]
 fn if_expression() {
     let out = fmt("fun f()->int{let y=if true{1}else{2}\nreturn y}");
+    assert!(
+        out.contains("let y = if true {\n        1\n    } else {"),
+        "got: {out}"
+    );
+    let out = fmt("fun f()->int{let y=1 if true else 2\nreturn y}");
     assert!(out.contains("let y = 1 if true else 2"), "got: {out}");
+}
+
+#[test]
+fn statement_if_stays_a_statement() {
+    let out = fmt("fun f(c:bool){if c{print(1)}else{print(2)}}");
+    assert!(
+        out.contains("    if c {\n        print(1)\n    } else {"),
+        "got: {out}"
+    );
 }
 
 #[test]
@@ -639,4 +653,27 @@ fn a_parse_error_renders_against_the_file() {
 #[test]
 fn an_attribute_before_a_macro_call_is_an_error() {
     assert!(format_source("@derive(Eq)\nmake_type!()\n").is_err());
+}
+
+#[test]
+fn block_string_marks_never_touch_other_text() {
+    let src = "fun f() -> str {\n    // a \u{fdd0} b\n    let c = '\\u{fdd0}'\n    if true {\n        let s = \"\"\"x\n  y\"\"\"\n        return s\n    }\n    return \"\\u{fdd1}\"\n}\n";
+    let out = fmt(src);
+    assert!(out.contains("// a \u{fdd0} b"), "got: {out}");
+    assert!(out.contains("let s = \"\"\"x\n  y\"\"\""), "got: {out}");
+    assert_eq!(fmt(&out), out);
+}
+
+#[test]
+fn byte_order_mark_keeps_spans_aligned() {
+    let out = fmt("\u{feff}fun f() -> int = if true { 1 } else { 2 }\n");
+    assert!(out.contains("if true {"), "got: {out}");
+}
+
+#[test]
+fn block_string_survives_every_mark_candidate_in_a_comment() {
+    let marks: String = ('\u{fdd0}'..='\u{fdef}').collect();
+    let src = format!("// {marks} \u{fdd0}0\u{fdd1}\nfun f() {{\n    if true {{\n        let s = \"\"\"x\ny\"\"\"\n    }}\n}}\n");
+    let out = fmt(&src);
+    assert!(out.contains("\"\"\"x\ny\"\"\""), "got: {out}");
 }

@@ -19,7 +19,7 @@ use raven::hir::lower_file;
 use raven::lexer::Lexer;
 use raven::mir::lower_program;
 use raven::parser::parse_with_macros;
-use raven::resolve::{expand_with_stdlib, FsLoader};
+use raven::resolve::FsLoader;
 use raven::tycheck::check_file;
 
 #[test]
@@ -128,7 +128,11 @@ fn library_qualified_stdlib_import_compiles_and_run() {
     // (`import std/fmt` then `fmt.repeat`). The qualifier must resolve when the
     // file is merged in as a library, which previously failed with "cannot find
     // `fmt` in scope" (it only worked in a main file). Prints `=== hi ===`.
-    compile_link_run_and_check("qualimport/main.rv", "===hi===\n", &runtime);
+    compile_link_run_and_check(
+        "qualimport/main.rv",
+        "===hi===\n4.0 HI ABAB 5.0 5.0\n",
+        &runtime,
+    );
 }
 
 #[test]
@@ -2435,7 +2439,9 @@ fn build_object_inner(source: &str, path: &Path) -> Result<Vec<u8>, String> {
     macro_def_sites.extend(interp_def_sites);
     // Mirror the driver: merge any imported bundled stdlib modules before
     // resolving. A program with no `std/` imports is unchanged.
-    let file = expand_with_stdlib(&file).map_err(|e| format!("stdlib: {}", e))?;
+    let (file, module_def_sites) = raven::resolve::expand_with_stdlib_ctx(&file, None)
+        .map_err(|e| format!("stdlib: {}", e))?;
+    macro_def_sites.extend(module_def_sites);
     let mut loader = FsLoader;
     let resolved = raven::resolve::resolve_file_ctx(&file, &mut loader, None, macro_def_sites)
         .map_err(|e| format!("resolve: {}", e))?;

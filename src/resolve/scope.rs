@@ -94,7 +94,13 @@ impl ScopeStack {
     /// True when the identifier at `span` was introduced free by a macro
     /// template, so it resolves at the macro's definition (module) scope.
     pub fn is_def_site(&self, span: &Span) -> bool {
+        // A copied node (a trait default method in an impl) keeps the
+        // definition site of the node it copies.
         self.def_sites.contains(&(span.file.clone(), span.start))
+            || (span.copy_id() != 0
+                && self
+                    .def_sites
+                    .contains(&(span.file.clone(), span.source_start())))
     }
 
     /// Look up `name` in the module scope only (the outermost frame, which

@@ -74,6 +74,11 @@ impl Span {
         self.start >> COPY_SHIFT
     }
 
+    /// The start offset in the source the span was copied from.
+    pub fn source_start(&self) -> usize {
+        self.start & ((1usize << COPY_SHIFT) - 1)
+    }
+
     pub fn in_copy(&self, id: usize) -> Span {
         let low = (1usize << COPY_SHIFT) - 1;
         Span {
