@@ -2038,8 +2038,8 @@ impl<'a, 'b> Checker<'a, 'b> {
             ExprKind::StructLit {
                 name,
                 fields,
-                generics: _,
-            } => self.check_struct_lit(name, fields, &expr.span),
+                generics,
+            } => self.check_struct_lit(name, generics, fields, &expr.span),
         }
     }
 
@@ -5080,6 +5080,7 @@ impl<'a, 'b> Checker<'a, 'b> {
     fn check_struct_lit(
         &mut self,
         name: &str,
+        generics: &[crate::ast::Type],
         fields: &[FieldInit],
         span: &Span,
     ) -> Result<Ty, RavenError> {
@@ -5134,6 +5135,25 @@ impl<'a, 'b> Checker<'a, 'b> {
                 self.infer.add_bound(v, b.clone(), span.clone());
             }
             subst.insert(p.id.clone(), Ty::Var(v));
+        }
+        if !generics.is_empty() {
+            if generics.len() != sig.generics.len() {
+                return Err(ty_custom(
+                    &format!(
+                        "`{}` takes {} type argument(s), found {}",
+                        sig.name.rsplit('.').next().unwrap_or(&sig.name),
+                        sig.generics.len(),
+                        generics.len()
+                    ),
+                    span,
+                ));
+            }
+            for (p, g) in sig.generics.iter().zip(generics) {
+                let t = self.resolve_ast_ty(g)?;
+                if let Some(v) = subst.get(&p.id).cloned() {
+                    self.infer.unify(&t, &v, span)?;
+                }
+            }
         }
         // An expected `(dyn Shape, int)` fixes the type arguments up front,
         // so a field value converts to the trait object.

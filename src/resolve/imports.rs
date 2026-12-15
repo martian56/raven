@@ -217,6 +217,51 @@ fn resolve_imports_walk(
         bind_import(import, &resolved, id, scope, ctx)?;
         out_imports.push(resolved);
     }
+    bind_namespaced_std_types(file, scope)?;
+    Ok(())
+}
+
+/// A stdlib type whose name another merged module also declares is merged as
+/// `std.<module>.<name>`. A whole-module import (`import std.csv`) still
+/// brings it in under its bare name, unless two imported modules declare it.
+fn bind_namespaced_std_types(file: &File, scope: &mut ScopeStack) -> Result<(), RavenError> {
+    let clash = super::stdlib::clashing_types();
+    if clash.is_empty() {
+        return Ok(());
+    }
+    let mut found: HashMap<String, Vec<(Binding, Span)>> = HashMap::new();
+    for decl in &file.items {
+        let DeclKind::Import(import) = &decl.kind else {
+            continue;
+        };
+        let ImportSource::Std(segments) = &import.source else {
+            continue;
+        };
+        let Some(module) = segments.first() else {
+            continue;
+        };
+        if !import.selectors.is_empty() {
+            continue;
+        }
+        let declared = super::stdlib::module_type_names(module);
+        for name in clash.iter().filter(|n| declared.contains(*n)) {
+            let mangled = super::stdlib::mangle_stdlib_fn(module, name);
+            if let Some(entry) = scope.lookup(&mangled) {
+                found
+                    .entry(name.clone())
+                    .or_default()
+                    .push((entry.binding.clone(), import.span.clone()));
+            }
+        }
+    }
+    let mut names: Vec<_> = found.into_iter().collect();
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, mut hits) in names {
+        if hits.len() == 1 && scope.lookup(&name).is_none() {
+            let (binding, span) = hits.pop().expect("one hit");
+            scope.insert(&name, binding, span)?;
+        }
+    }
     Ok(())
 }
 

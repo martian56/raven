@@ -372,14 +372,18 @@ pub fn expand_with_stdlib_ctx(
     // unscanned modules are pushed.
     let t_std = std::time::Instant::now();
     let mut to_scan: Vec<String> = wanted.iter().cloned().collect();
+    let mut scanned: HashSet<String> = HashSet::new();
     while let Some(module) = to_scan.pop() {
+        if !scanned.insert(module.clone()) {
+            continue;
+        }
         let module_file = parse_bundled_module(&module)?;
         let before = wanted.len();
         collect_std_module_imports(&module_file, &mut wanted);
         if wanted.len() != before {
-            // New modules appeared; queue only the freshly added ones.
+            // New modules appeared; queue only the ones not scanned yet.
             for m in &wanted {
-                if !to_scan.contains(m) {
+                if !scanned.contains(m) && !to_scan.contains(m) {
                     to_scan.push(m.clone());
                 }
             }
@@ -404,6 +408,8 @@ pub fn expand_with_stdlib_ctx(
         })
         .filter(|n| !matches!(n.as_str(), "Map" | "Set") && !n.starts_with("Tuple"))
         .collect();
+    let clash = clashing_type_names(&wanted);
+    CLASHING.with(|c| *c.borrow_mut() = clash.clone());
     let mut shadowed: HashMap<String, String> = HashMap::new();
     if !user_types.is_empty() {
         for module in &wanted {
@@ -414,7 +420,7 @@ pub fn expand_with_stdlib_ctx(
                     DeclKind::Enum(e) => &e.name,
                     _ => continue,
                 };
-                if user_types.contains(name) {
+                if user_types.contains(name) && !clash.contains(name) {
                     shadowed.insert(name.clone(), mangle_stdlib_fn(module, name));
                 }
             }
@@ -434,9 +440,14 @@ pub fn expand_with_stdlib_ctx(
         // any names it selectively imports from another module. A bundled
         // module imports other modules without selectors, so the import
         // part is normally empty, but the same code path serves both.
-        let mut rename = import_rename_map(&module_file, &bundled_path, &mut loader);
+        let mut rename = import_rename_map(&module_file, &bundled_path, &mut loader, &clash);
         for name in top_level_fn_names(&module_file) {
             rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
+        }
+        for name in top_level_type_names(&module_file) {
+            if clash.contains(&name) {
+                rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
+            }
         }
         // Globals are namespaced too, so a module's public constant cannot
         // clash with a user's name. Class constants (`Level.INFO`) keep their
@@ -446,14 +457,18 @@ pub fn expand_with_stdlib_ctx(
                 rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
             }
         }
-        rename.extend(shadowed.iter().map(|(k, v)| (k.clone(), v.clone())));
+        for (k, v) in &shadowed {
+            rename.entry(k.clone()).or_insert_with(|| v.clone());
+        }
         renames.push(rename);
         let start = std_items.len();
         std_items.extend(module_file.items);
         ranges.push(start..std_items.len());
     }
     let mut known = super::derive::TraitTable::new();
-    add_stdlib_implicit_derives(&mut std_items, &shadowed);
+    let mut renamed_std = shadowed.clone();
+    renamed_std.extend(clash.iter().map(|n| (n.clone(), String::new())));
+    add_stdlib_implicit_derives(&mut std_items, &renamed_std);
     super::derive::extend_trait_table(&mut known, &std_items);
     let std_traits: HashSet<String> = std_items
         .iter()
@@ -495,7 +510,12 @@ pub fn expand_with_stdlib_ctx(
         let key = local_module_key(&importing);
         let t0 = std::time::Instant::now();
         let mut rename = shadowed.clone();
-        rename.extend(import_rename_map(&module_file, &importing, &mut loader));
+        rename.extend(import_rename_map(
+            &module_file,
+            &importing,
+            &mut loader,
+            &clash,
+        ));
         t_rename_sum += t0.elapsed();
         // A local module may itself import an external (github) package. Map
         // those selectors to their `ext.<...>` symbols too, the same as an
@@ -580,6 +600,7 @@ pub fn expand_with_stdlib_ctx(
             super::classbody::check_private_imports(&ext.file.items)?;
             let key = external_module_key(&ext.host, &ext.user, &ext.repo, &ext.source_path);
             let mut rename = shadowed.clone();
+            rename.extend(std_type_import_renames(&ext.file, &clash));
             rename.extend(external_import_rename_map(
                 &ext.file,
                 ctx,
@@ -1033,12 +1054,85 @@ fn load_local_module(
 /// rebind these names (the import decls were stripped from the merged
 /// file), so the call sites inside the module body must be rewritten here.
 /// A whole module import (no selectors) introduces no free name to rename.
+/// Type names declared by more than one of the bundled `modules`. Each such
+/// type is namespaced as `std.<module>.<name>`, and a file sees it only
+/// through its own declaration or a selector import.
+fn clashing_type_names(modules: &BTreeSet<String>) -> HashSet<String> {
+    let mut seen: HashMap<String, &str> = HashMap::new();
+    let mut clash = HashSet::new();
+    for module in modules {
+        for name in module_type_names(module).iter() {
+            match seen.get(name.as_str()) {
+                Some(other) if *other != module.as_str() => {
+                    clash.insert(name.clone());
+                }
+                _ => {
+                    seen.insert(name.clone(), module);
+                }
+            }
+        }
+    }
+    clash
+}
+
+/// The stdlib type names the last expansion merged as `std.<module>.<name>`
+/// because two merged modules declare them.
+pub(crate) fn clashing_types() -> Vec<String> {
+    CLASHING.with(|c| c.borrow().iter().cloned().collect())
+}
+
+/// The struct, enum and trait names a bundled module declares.
+pub(crate) fn module_type_names(module: &str) -> std::rc::Rc<BTreeSet<String>> {
+    if let Some(names) = TYPE_NAMES.with(|c| c.borrow().get(module).cloned()) {
+        return names;
+    }
+    if !BUNDLED.with(|c| c.borrow().contains_key(module)) && bundled_source(module).is_some() {
+        if let Ok(file) = parse_bundled_module_uncached(module) {
+            BUNDLED.with(|c| c.borrow_mut().insert(module.to_string(), file));
+        }
+    }
+    let names = std::rc::Rc::new(
+        BUNDLED
+            .with(|c| c.borrow().get(module).map(top_level_type_names))
+            .unwrap_or_default(),
+    );
+    TYPE_NAMES.with(|c| c.borrow_mut().insert(module.to_string(), names.clone()));
+    names
+}
+
+/// Selector imports of a clashing stdlib type (`from std.io import Reader`),
+/// mapped to the namespaced type.
+fn std_type_import_renames(file: &File, clash: &HashSet<String>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if clash.is_empty() {
+        return map;
+    }
+    for decl in &file.items {
+        let DeclKind::Import(import) = &decl.kind else {
+            continue;
+        };
+        let ImportSource::Std(segments) = &import.source else {
+            continue;
+        };
+        let Some(module) = segments.first() else {
+            continue;
+        };
+        for sel in &import.selectors {
+            if clash.contains(&sel.name) && module_type_names(module).contains(&sel.name) {
+                map.insert(sel.local().to_string(), mangle_stdlib_fn(module, &sel.name));
+            }
+        }
+    }
+    map
+}
+
 fn import_rename_map(
     file: &File,
     importing: &Path,
     loader: &mut dyn SourceLoader,
+    clash: &HashSet<String>,
 ) -> HashMap<String, String> {
-    let mut map = HashMap::new();
+    let mut map = std_type_import_renames(file, clash);
     for decl in &file.items {
         let DeclKind::Import(import) = &decl.kind else {
             continue;
@@ -1699,6 +1793,10 @@ type ParsedCache = HashMap<(PathBuf, u64), Option<std::rc::Rc<File>>>;
 thread_local! {
     static BUNDLED: std::cell::RefCell<HashMap<String, File>> =
         std::cell::RefCell::new(HashMap::new());
+    static CLASHING: std::cell::RefCell<HashSet<String>> =
+        std::cell::RefCell::new(HashSet::new());
+    static TYPE_NAMES: std::cell::RefCell<HashMap<String, std::rc::Rc<BTreeSet<String>>>> =
+        std::cell::RefCell::new(HashMap::new());
     static NAMES_CACHE: std::cell::RefCell<NamesCache> =
         std::cell::RefCell::new(HashMap::new());
     static PARSED_LOCAL: std::cell::RefCell<ParsedCache> =
@@ -1710,6 +1808,8 @@ thread_local! {
 /// copy id counter.
 pub fn clear_parse_caches() {
     BUNDLED.with(|c| c.borrow_mut().clear());
+    TYPE_NAMES.with(|c| c.borrow_mut().clear());
+    CLASHING.with(|c| c.borrow_mut().clear());
     NAMES_CACHE.with(|c| c.borrow_mut().clear());
     PARSED_LOCAL.with(|c| c.borrow_mut().clear());
     super::derive::clear_implicit();

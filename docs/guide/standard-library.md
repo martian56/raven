@@ -20,6 +20,11 @@ fun main() {
 }
 ```
 
+Two modules can declare a type of the same name (`std.csv` and `std.io` both
+have a `Reader`). Each stays in its own module: `import std.csv` makes `Reader`
+mean the CSV one, and when you import both modules, pick one by name with
+`from std.io import Reader` or rename with `from std.csv import Reader as CsvReader`.
+
 `str` methods (`split`, `strip`, `upper`, `replace`, ...), `dict` and `set`,
 and `Result`/`Option` helpers are part of the prelude, like the builtins
 `print`, `len`, `range`, and `sorted`, so they need no import:

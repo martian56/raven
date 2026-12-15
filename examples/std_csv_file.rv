@@ -1,0 +1,29 @@
+// std.csv and std.fs in one program: each module's Reader and Writer stay apart.
+import std.csv
+import std.fs
+from std.io import Reader as TextSource, StringIO
+
+fun first_bytes(src: TextSource, n: int) -> str = src.read(n).unwrap()
+
+fun row_count(r: Reader) -> int = len(r.rows().unwrap())
+
+fun main() {
+    let dir = fs.make_temp_dir("csvfile").unwrap()
+    let path = fs.join(dir, "people.csv")
+    let w = Writer()
+    w.write_row(["name", "age"])
+    w.write_row(["Ada", "36"])
+    w.write_row(["Linus, Jr.", "28"])
+    fs.write(path, w.finish()).unwrap()
+
+    let text = fs.read(path).unwrap()
+    for rec in csv.parse_records(text).unwrap() {
+        print(rec["name"], rec["age"])
+    }
+    print(row_count(Reader(text: text)))
+
+    let f = fs.open(path).unwrap()
+    print(first_bytes(f, 8))
+    print(first_bytes(StringIO.new("in memory"), 2))
+    fs.remove_tree(dir).unwrap()
+}

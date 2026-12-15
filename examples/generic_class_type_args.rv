@@ -1,0 +1,15 @@
+// Explicit type arguments on a class constructor fix its type parameters.
+from std.collections import DefaultDict
+
+class Box[K] {
+    count: int
+}
+
+fun main() {
+    let unused = DefaultDict[str, int](() => 0)
+    let b = Box[str](2)
+    print(b.count)
+    let d = DefaultDict[str, list[int]](() => [])
+    d["a"].append(1)
+    print(d.len())
+}

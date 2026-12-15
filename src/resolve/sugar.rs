@@ -521,6 +521,7 @@ impl Visible {
             let shadowed = self.declared.get(file).is_some_and(|d| d.contains(name));
             return match table.get(name).map(|v| v.as_slice()) {
                 Some([(_, t)]) if !shadowed => Some(t),
+                None if !shadowed => self.whole_std_import(table, name, file),
                 _ => None,
             };
         };
@@ -536,6 +537,36 @@ impl Visible {
             .flat_map(|(_, v)| v.iter());
         match (found.next(), found.next()) {
             (Some((_, t)), None) => Some(t),
+            _ => None,
+        }
+    }
+}
+
+/// A clashing stdlib type merged as `std.<module>.<name>`, reached by its bare
+/// name through exactly one whole-module import of `file`.
+impl Visible {
+    fn whole_std_import<'a, T>(
+        &self,
+        table: &'a HashMap<String, Vec<(FileKey, T)>>,
+        name: &str,
+        file: &FileKey,
+    ) -> Option<&'a T> {
+        let mut found = self
+            .module_sources
+            .get(file)?
+            .values()
+            .filter_map(|src| match src {
+                ImportSource::Std(segs) => {
+                    let key = super::stdlib::mangle_stdlib_fn(segs.first()?, name);
+                    match table.get(&key)?.as_slice() {
+                        [(_, t)] => Some(t),
+                        _ => None,
+                    }
+                }
+                ImportSource::Quoted(_) => None,
+            });
+        match (found.next(), found.next()) {
+            (Some(t), None) => Some(t),
             _ => None,
         }
     }
