@@ -224,6 +224,7 @@ trait Writer {
 | `io.stdin()` (`Stdin`) | yes | |
 | `io.stdout()`, `io.stderr()` (`Stdout`) | | yes |
 | `StringIO` | yes | yes |
+| `StringBuilder` | | yes |
 | `BufReader` | yes | |
 
 `BufReader.new(reader)` adds `read_line()` (`Ok(Some(line))` without its line
@@ -265,16 +266,19 @@ holds bytes, so it serves for `BytesIO` too.
 
 `StringBuilder` builds a string from many pieces without copying it each
 time. `write(s)` and `write_line(s = "")` return the builder, so calls chain,
-and `to_string()` joins the pieces. Because its `write` returns the builder,
-it is not a `Writer`; use `StringIO` where one is wanted.
+and `to_string()` joins the pieces. It is also a `Writer`: called through
+the trait (a `Writer` parameter or a `W: Writer` bound), `write` returns the
+byte count instead, like every other Writer.
 
 ```rust
-from std.io import StringBuilder, StringIO
+from std.io import StringBuilder, StringIO, Writer
 
 fun main() {
     let sb = StringBuilder.new()
     sb.write("a").write("b").write_line("c")
     print(sb.to_string(), sb.len()) // abc\n 4
+    let w: Writer = sb
+    print(w.write("d").unwrap(), sb.len()) // 1 5
 
     let f = StringIO.new("first\nsecond\n")
     print(f.readline()) // first\n

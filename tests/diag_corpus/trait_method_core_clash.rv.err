@@ -1,0 +1,7 @@
+error: `C` has its own `to_string` and one from `ToString`; the compiler calls `to_string` of `ToString` itself (to print, compare, hash, or iterate), so it cannot pick between the two
+   ┌─ trait_method_core_clash.rv:10:5
+   │
+10 │     fun to_string(self) -> str = "c"
+   │     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   │
+   help: rename the type's own method

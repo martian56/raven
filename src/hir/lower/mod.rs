@@ -322,15 +322,17 @@ fn lower_decl(decl: &Decl, cx: &LowerCtx<'_>) -> Result<Option<HirItem>, RavenEr
             } else {
                 None
             };
+            let impl_idx = trait_name
+                .as_ref()
+                .filter(|_| cx.env.has_shadowed())
+                .and_then(|_| cx.env.impls.iter().position(|s| s.span == i.span));
             let mut methods = Vec::with_capacity(i.items.len());
             for m in &i.items {
-                methods.push(lower_function(
-                    m,
-                    Some(&self_ty),
-                    &i.generics,
-                    Some(&i.span),
-                    cx,
-                )?);
+                let mut f = lower_function(m, Some(&self_ty), &i.generics, Some(&i.span), cx)?;
+                if let Some(alt) = impl_idx.and_then(|idx| cx.env.impl_method_name(idx, &m.name)) {
+                    f.name = alt;
+                }
+                methods.push(f);
             }
             Ok(Some(HirItem {
                 span: decl.span.clone(),

@@ -231,6 +231,15 @@ pub struct TypeEnv {
     /// leaves them out.
     pub skipped_implicit: HashSet<SpanKey>,
     pub overloaded: std::cell::OnceCell<HashSet<String>>,
+    shadowed: std::cell::OnceCell<HashSet<(usize, String)>>,
+}
+
+/// The separator in the name of a trait method that an inherent method of
+/// the same name shadows (`write$$Writer`).
+pub const TRAIT_METHOD_SEP: &str = "$$";
+
+pub fn trait_method_name(method: &str, trait_name: &str) -> String {
+    format!("{method}{TRAIT_METHOD_SEP}{trait_name}")
 }
 
 /// The suffix of an overload method name after `__{name}_`: an argument
@@ -333,6 +342,90 @@ impl TypeEnv {
             .contains(name)
     }
 
+    /// Trait impl methods, by impl index and name, that share their name
+    /// with an inherent method of the same type. They get their own symbol
+    /// so the two bodies do not collide.
+    fn shadowed(&self) -> &HashSet<(usize, String)> {
+        self.shadowed.get_or_init(|| {
+            let mut out = HashSet::new();
+            let mut inherent: HashMap<&str, Vec<&Ty>> = HashMap::new();
+            for imp in self.impls.iter().filter(|i| i.trait_name.is_none()) {
+                for m in imp.methods.keys() {
+                    inherent.entry(m).or_default().push(&imp.self_ty);
+                }
+            }
+            for (i, imp) in self.impls.iter().enumerate() {
+                if imp.trait_name.is_none() {
+                    continue;
+                }
+                for m in imp.methods.keys() {
+                    let clash = inherent
+                        .get(m.as_str())
+                        .is_some_and(|tys| tys.iter().any(|t| types_overlap(&imp.self_ty, t)));
+                    if clash {
+                        out.insert((i, m.clone()));
+                    }
+                }
+            }
+            out
+        })
+    }
+
+    /// Whether any trait method is shadowed at all.
+    pub fn has_shadowed(&self) -> bool {
+        !self.shadowed().is_empty()
+    }
+
+    /// The name the trait impl at `idx` gives `method` after lowering:
+    /// `method$$Trait` when an inherent method of the same name shadows it.
+    pub fn impl_method_name(&self, idx: usize, method: &str) -> Option<String> {
+        let imp = &self.impls[idx];
+        let t = imp.trait_name.as_ref()?;
+        self.shadowed()
+            .contains(&(idx, method.to_string()))
+            .then(|| trait_method_name(method, t))
+    }
+
+    /// Why the trait impl at `idx` cannot keep `method` beside an inherent
+    /// one of the same name, if it cannot: the compiler calls the methods of
+    /// the core traits itself, and a static function is called by type name.
+    pub fn shadow_conflict(&self, idx: usize, method: &str) -> Option<String> {
+        self.impl_method_name(idx, method)?;
+        let imp = &self.impls[idx];
+        let t = imp.trait_name.as_deref().unwrap_or_default();
+        let core = self.traits.values().any(|s| {
+            s.name == t
+                && s.span
+                    .file
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .ends_with("std/core.rv")
+        });
+        if core {
+            return Some(format!(
+                "the compiler calls `{method}` of `{t}` itself (to print, compare, hash, or iterate), so it cannot pick between the two"
+            ));
+        }
+        let inherent_static = self.impls_with_method(method).iter().any(|&j| {
+            let other = &self.impls[j];
+            other.trait_name.is_none()
+                && types_overlap(&imp.self_ty, &other.self_ty)
+                && other.methods.get(method).is_some_and(|m| !m.has_self)
+        });
+        let own_static = imp.methods.get(method).is_some_and(|m| !m.has_self);
+        (own_static || inherent_static).then(|| {
+            format!("`Type.{method}()` could not tell which one to call, since one of them has no `self`")
+        })
+    }
+
+    /// Whether some impl of `trait_name` has a shadowed `method`, so calls
+    /// through the trait must name it `method$$Trait`.
+    pub fn trait_method_shadowed(&self, trait_name: &str, method: &str) -> bool {
+        self.shadowed()
+            .iter()
+            .any(|(i, m)| m == method && self.impls[*i].trait_name.as_deref() == Some(trait_name))
+    }
+
     pub fn trait_impl_pairs(&self) -> std::rc::Rc<Vec<(String, Ty)>> {
         self.trait_impl_pairs
             .get_or_init(|| {
@@ -402,6 +495,139 @@ fn shallow_head(ty: &Ty) -> Option<ShallowHead> {
         Ty::Var(_) | Ty::Param(_) | Ty::Error => None,
         Ty::SelfTy(inner) => shallow_head(inner),
         other => Some(ShallowHead::Kind(std::mem::discriminant(other))),
+    }
+}
+
+/// Whether some type is both an `a` and a `b`, a type parameter standing
+/// for any type (the same one at each of its uses).
+pub fn types_overlap(a: &Ty, b: &Ty) -> bool {
+    overlap_in(a, b, &mut HashMap::new())
+}
+
+fn overlap_in(a: &Ty, b: &Ty, bound: &mut HashMap<crate::tycheck::ty::ParamId, Ty>) -> bool {
+    let a = follow(a.strip_self(), bound);
+    let b = follow(b.strip_self(), bound);
+    let (a, b) = (a.strip_self(), b.strip_self());
+    if let Ty::Param(p) = a {
+        if matches!(b, Ty::Param(q) if q == p) {
+            return true;
+        }
+        if mentions_param(p, b, bound, &mut Vec::new()) {
+            return false;
+        }
+        bound.insert(p.clone(), b.clone());
+        return true;
+    }
+    if let Ty::Param(_) = b {
+        return overlap_in(b, a, bound);
+    }
+    match (a, b) {
+        (Ty::Var(_) | Ty::Error, _) | (_, Ty::Var(_) | Ty::Error) => true,
+        (
+            Ty::Struct {
+                id: x, args: xa, ..
+            },
+            Ty::Struct {
+                id: y, args: ya, ..
+            },
+        )
+        | (
+            Ty::Enum {
+                id: x, args: xa, ..
+            },
+            Ty::Enum {
+                id: y, args: ya, ..
+            },
+        ) => {
+            x == y
+                && xa.len() == ya.len()
+                && xa.iter().zip(ya).all(|(p, q)| overlap_in(p, q, bound))
+        }
+        (Ty::List(p), Ty::List(q))
+        | (Ty::Option(p), Ty::Option(q))
+        | (
+            Ty::Ffi(crate::tycheck::ty::FfiTy::CPtr(p)),
+            Ty::Ffi(crate::tycheck::ty::FfiTy::CPtr(q)),
+        ) => overlap_in(p, q, bound),
+        (Ty::Result(p1, p2), Ty::Result(q1, q2)) => {
+            overlap_in(p1, q1, bound) && overlap_in(p2, q2, bound)
+        }
+        (
+            Ty::Function {
+                params: xp,
+                ret: xr,
+            },
+            Ty::Function {
+                params: yp,
+                ret: yr,
+            },
+        ) => {
+            xp.len() == yp.len()
+                && xp.iter().zip(yp).all(|(p, q)| overlap_in(p, q, bound))
+                && overlap_in(xr, yr, bound)
+        }
+        (
+            Ty::Dyn {
+                name: x, args: xa, ..
+            },
+            Ty::Dyn {
+                name: y, args: ya, ..
+            },
+        ) => {
+            x == y
+                && xa.len() == ya.len()
+                && xa.iter().zip(ya).all(|(p, q)| overlap_in(p, q, bound))
+        }
+        (x, y) => x == y,
+    }
+}
+
+/// `t` with the bindings of a parameter at its top followed.
+fn follow(t: &Ty, bound: &HashMap<crate::tycheck::ty::ParamId, Ty>) -> Ty {
+    let mut t = t.clone();
+    for _ in 0..=bound.len() {
+        match &t {
+            Ty::Param(p) => match bound.get(p) {
+                Some(next) => t = next.strip_self().clone(),
+                None => break,
+            },
+            _ => break,
+        }
+    }
+    t
+}
+
+/// Whether `t`, with the bindings followed, contains parameter `p`. Each
+/// bound parameter is followed once.
+fn mentions_param(
+    p: &crate::tycheck::ty::ParamId,
+    t: &Ty,
+    bound: &HashMap<crate::tycheck::ty::ParamId, Ty>,
+    seen: &mut Vec<crate::tycheck::ty::ParamId>,
+) -> bool {
+    match t.strip_self() {
+        Ty::Param(q) if q == p => true,
+        Ty::Param(q) => {
+            if seen.contains(q) {
+                return false;
+            }
+            seen.push(q.clone());
+            bound
+                .get(q)
+                .is_some_and(|b| mentions_param(p, b, bound, seen))
+        }
+        Ty::Struct { args, .. } | Ty::Enum { args, .. } | Ty::Dyn { args, .. } => {
+            args.iter().any(|a| mentions_param(p, a, bound, seen))
+        }
+        Ty::List(x) | Ty::Option(x) | Ty::Ffi(crate::tycheck::ty::FfiTy::CPtr(x)) => {
+            mentions_param(p, x, bound, seen)
+        }
+        Ty::Result(x, y) => mentions_param(p, x, bound, seen) || mentions_param(p, y, bound, seen),
+        Ty::Function { params, ret } => {
+            params.iter().any(|a| mentions_param(p, a, bound, seen))
+                || mentions_param(p, ret, bound, seen)
+        }
+        _ => false,
     }
 }
 
@@ -513,5 +739,54 @@ mod tests {
             "get",
         );
         assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn overlap_binds_each_parameter_once() {
+        let owner = span();
+        let t = Ty::Param(crate::tycheck::ty::ParamId::new(&owner, 0, "T"));
+        let u = Ty::Param(crate::tycheck::ty::ParamId::new(&owner, 1, "U"));
+        let s = |args: Vec<Ty>| Ty::Struct {
+            id: DeclId(7),
+            name: "S".into(),
+            args,
+        };
+        assert!(!types_overlap(
+            &s(vec![t.clone(), t.clone()]),
+            &s(vec![Ty::Int, Ty::Str])
+        ));
+        assert!(types_overlap(
+            &s(vec![t.clone(), t.clone()]),
+            &s(vec![Ty::Int, Ty::Int])
+        ));
+        let list = |x: &Ty| Ty::List(Box::new(x.clone()));
+        let a = s(vec![t.clone(), list(&t), t.clone()]);
+        let b = s(vec![list(&u), u.clone(), list(&u)]);
+        assert!(!types_overlap(&a, &b));
+        let f = |p: Ty| Ty::Function {
+            params: vec![p],
+            ret: Box::new(Ty::Int),
+        };
+        assert!(types_overlap(&f(u.clone()), &f(Ty::Int)));
+        let ptr = |x: Ty| Ty::Ffi(crate::tycheck::ty::FfiTy::CPtr(Box::new(x)));
+        assert!(types_overlap(
+            &s(vec![ptr(t.clone())]),
+            &s(vec![ptr(Ty::Int)])
+        ));
+        let mut deep = Ty::Int;
+        for _ in 0..100 {
+            deep = list(&deep);
+        }
+        assert!(types_overlap(&s(vec![t.clone()]), &s(vec![deep])));
+        let v = Ty::Param(crate::tycheck::ty::ParamId::new(&owner, 2, "V"));
+        let w = Ty::Param(crate::tycheck::ty::ParamId::new(&owner, 3, "W"));
+        assert!(types_overlap(
+            &s(vec![t.clone(), u.clone(), t.clone(), u.clone()]),
+            &s(vec![v.clone(), w.clone(), w.clone(), v.clone()])
+        ));
+        assert!(!types_overlap(
+            &s(vec![t.clone(), t.clone()]),
+            &s(vec![u.clone(), list(&u)])
+        ));
     }
 }

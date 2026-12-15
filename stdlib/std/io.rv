@@ -158,8 +158,8 @@ fun stderr() -> Stdout = Stdout(fd: 2)
 
 // Builds a string from many pieces without copying it each time, like
 // Java's StringBuilder: `sb.write("a").write_line("b").to_string()`. Its
-// `write` returns the builder for chaining, so it is not a Writer; use
-// StringIO where a Writer is wanted.
+// own `write` returns the builder for chaining; as a Writer it returns the
+// byte count like every other Writer.
 class StringBuilder {
     parts: list[str]
     size: int
@@ -204,6 +204,15 @@ impl ToString for StringBuilder {
         }
         return self.parts[0]
     }
+}
+
+impl Writer for StringBuilder {
+    fun write(self, data: str) -> Result[int, Error] {
+        self.write(data)
+        return Ok(__str_len(data))
+    }
+
+    fun flush(self) -> Result[bool, Error] = Ok(true)
 }
 
 // An in-memory text file, like Python's io.StringIO: write to it, then read

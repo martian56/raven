@@ -954,6 +954,34 @@ pub fn dispatch(items: &mut Vec<Decl>, h: &Hierarchy) -> Result<(), RavenError> 
     let mut parents: Vec<&str> = children.keys().copied().collect();
     parents.sort();
     for c in parents {
+        // Dispatch goes by method name, so a subclassed class cannot keep an
+        // inherent method and a trait method under one name.
+        for k in std::iter::once(c.to_string()).chain(descendants(c)) {
+            let own: HashSet<&str> = ix
+                .inherent
+                .get(&k)
+                .into_iter()
+                .flatten()
+                .flat_map(|&i| impl_of(&items[i]).items.iter())
+                .map(|f| f.name.as_str())
+                .collect();
+            for &i in ix.traits.get(&k).into_iter().flatten() {
+                let imp = impl_of(&items[i]);
+                if let Some(f) = imp.items.iter().find(|f| own.contains(f.name.as_str())) {
+                    let t = imp.trait_or_type.segments.last().map_or("", |s| &s.name);
+                    return Err(err(
+                        format!(
+                            "`{}` has its own `{}` and one from `{}`; a class in an inheritance chain cannot have both",
+                            short(&k),
+                            f.name,
+                            short(t)
+                        ),
+                        &f.span,
+                    )
+                    .with_hint("rename one of them"));
+                }
+            }
+        }
         let mut methods: Vec<(usize, usize)> = Vec::new();
         for i in ix.all(c) {
             for (p, f) in impl_of(&items[i]).items.iter().enumerate() {

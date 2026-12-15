@@ -1093,10 +1093,21 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                 }
             }
         }
+        let methods = c
+            .methods
+            .iter()
+            .map(|m| {
+                if cx.env.trait_method_shadowed(&c.trait_name, m) {
+                    crate::tycheck::env::trait_method_name(m, &c.trait_name)
+                } else {
+                    m.clone()
+                }
+            })
+            .collect();
         return Ok(HirExpr {
             kind: HirExprKind::DynCoerce {
                 trait_name: c.trait_name.clone(),
-                methods: c.methods.clone(),
+                methods,
                 concrete_ty: c.concrete_ty.clone(),
                 header: flags(&c.concrete_ty),
                 subclasses,

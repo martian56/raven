@@ -2267,6 +2267,7 @@ fn inject_default_methods(items: &mut [Decl]) {
             }
             let mut f = member.clone();
             Respan::new(crate::span::next_copy_id(), &subst).function(&mut f);
+            crate::span::mark_default_copy(f.span.copy_id());
             imp.items.push(f);
         }
     }

@@ -1,0 +1,7 @@
+error: `Animal` has its own `sound` and one from `Speaker`; a class in an inheritance chain cannot have both
+   ┌─ trait_method_in_class_chain.rv:14:5
+   │
+14 │     fun sound(self) -> str = "generic"
+   │     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   │
+   help: rename one of them
