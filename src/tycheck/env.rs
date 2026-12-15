@@ -348,15 +348,20 @@ impl TypeEnv {
     fn shadowed(&self) -> &HashSet<(usize, String)> {
         self.shadowed.get_or_init(|| {
             let mut out = HashSet::new();
+            let mut inherent: HashMap<&str, Vec<&Ty>> = HashMap::new();
+            for imp in self.impls.iter().filter(|i| i.trait_name.is_none()) {
+                for m in imp.methods.keys() {
+                    inherent.entry(m).or_default().push(&imp.self_ty);
+                }
+            }
             for (i, imp) in self.impls.iter().enumerate() {
                 if imp.trait_name.is_none() {
                     continue;
                 }
                 for m in imp.methods.keys() {
-                    let clash = self.impls_with_method(m).iter().any(|&j| {
-                        let other = &self.impls[j];
-                        other.trait_name.is_none() && types_overlap(&imp.self_ty, &other.self_ty)
-                    });
+                    let clash = inherent
+                        .get(m.as_str())
+                        .is_some_and(|tys| tys.iter().any(|t| types_overlap(&imp.self_ty, t)));
                     if clash {
                         out.insert((i, m.clone()));
                     }
@@ -364,6 +369,11 @@ impl TypeEnv {
             }
             out
         })
+    }
+
+    /// Whether any trait method is shadowed at all.
+    pub fn has_shadowed(&self) -> bool {
+        !self.shadowed().is_empty()
     }
 
     /// The name the trait impl at `idx` gives `method` after lowering:

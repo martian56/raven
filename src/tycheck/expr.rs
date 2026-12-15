@@ -148,7 +148,9 @@ fn check_decl_body(
                 }
             };
             let trait_name = impl_sig.as_ref().and_then(|s| s.trait_name.as_deref());
-            let impl_idx = trait_name.and_then(|_| env.impls.iter().position(|s| s.span == i.span));
+            let impl_idx = trait_name
+                .filter(|_| env.has_shadowed())
+                .and_then(|_| env.impls.iter().position(|s| s.span == i.span));
             for f in &i.items {
                 if let Some(why) = impl_idx.and_then(|idx| env.shadow_conflict(idx, &f.name)) {
                     errors.push(

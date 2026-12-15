@@ -324,6 +324,7 @@ fn lower_decl(decl: &Decl, cx: &LowerCtx<'_>) -> Result<Option<HirItem>, RavenEr
             };
             let impl_idx = trait_name
                 .as_ref()
+                .filter(|_| cx.env.has_shadowed())
                 .and_then(|_| cx.env.impls.iter().position(|s| s.span == i.span));
             let mut methods = Vec::with_capacity(i.items.len());
             for m in &i.items {
