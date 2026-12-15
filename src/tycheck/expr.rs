@@ -3672,7 +3672,13 @@ impl<'a, 'b> Checker<'a, 'b> {
                 );
                 return Ok(*ret);
             }
-            if let Some(t) = self.iter_adapter_call(&recv_stripped, name, args, span)? {
+            // The method forms take no explicit type arguments.
+            let adapter = if generics.is_empty() {
+                self.iter_adapter_call(&recv_stripped, name, args, span)?
+            } else {
+                None
+            };
+            if let Some(t) = adapter {
                 return Ok(t);
             }
             return Err(RavenError::ty(
@@ -5631,6 +5637,11 @@ pub(crate) fn ty_custom(msg: &str, span: &Span) -> RavenError {
 /// applied to `next`'s `Option<T>` return. Pure: it allocates no
 /// inference variables, so it is safe to call from `finalize`.
 fn iterator_elem_concrete(impls: &[super::env::ImplSig], ty: &Ty) -> Option<Ty> {
+    if let Ty::Dyn { name, args, .. } = ty.strip_self() {
+        if name.rsplit('.').next() == Some("Iterator") && args.len() == 1 && !args[0].has_var() {
+            return Some(args[0].clone());
+        }
+    }
     for imp in impls {
         let Some(msig) = imp.methods.get("next") else {
             continue;

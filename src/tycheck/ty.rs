@@ -331,8 +331,7 @@ pub fn dyn_satisfies(ty: &Ty, trait_name: &str) -> bool {
     let Ty::Dyn { name, .. } = ty else {
         return false;
     };
-    let short = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
-    matches!(trait_name, "ToString" | "Eq" | "Hash") || short(name) == short(trait_name)
+    matches!(trait_name, "ToString" | "Eq" | "Hash") || name == trait_name
 }
 
 #[cfg(test)]

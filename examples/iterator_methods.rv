@@ -31,6 +31,11 @@ fun evens() -> Iterator[int] {
 
 fun total(it: Iterator[int]) -> int = it.sum()
 
+fun echo(it: Iterator[int]) {
+    let xs = it.to_list()
+    print(xs)
+}
+
 fun main() {
     print(~5, ~0, ~-1, (~Flags(5)).bits)
     let K = ~3
@@ -49,4 +54,5 @@ fun main() {
     print(list(Up()), Up().to_list())
     print([1, 2, 3].iter().map(x => x + 1).to_list(), [4, 5].iter().count())
     print(iter.collect(Up().map(x => x * 10)))
+    echo(Up())
 }

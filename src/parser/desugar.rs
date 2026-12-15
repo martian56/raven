@@ -193,25 +193,27 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     Ok(())
 }
 
-/// Whether `d` declares an iterator: a class or impl of `Iterator`, or a
-/// function returning one (a generator).
+/// Whether `d` declares or takes an iterator: a class or impl of
+/// `Iterator`, or a function, method, or trait member whose parameter or
+/// return type is one (a generator returns one).
 fn defines_iterator(d: &Decl) -> bool {
     let is_iter = |p: &TypePath| p.segments.last().is_some_and(|s| s.name == "Iterator");
-    let returns_iter = |f: &crate::ast::Function| {
-        f.ret
-            .as_ref()
-            .is_some_and(|t| matches!(&t.kind, TypeKind::Path(p) | TypeKind::Dyn(p) if is_iter(p)))
+    let iter_ty = |t: &Type| matches!(&t.kind, TypeKind::Path(p) | TypeKind::Dyn(p) if is_iter(p));
+    let uses_iter = |f: &crate::ast::Function| {
+        f.ret.as_ref().is_some_and(iter_ty) || f.params.iter().any(|p| iter_ty(&p.ty))
     };
     match &d.kind {
         DeclKind::Struct(s) => {
             s.implements.iter().any(is_iter)
-                || s.methods.iter().any(returns_iter)
+                || s.methods.iter().any(uses_iter)
                 || s.nested.iter().any(defines_iterator)
         }
+        DeclKind::Enum(e) => e.methods.iter().any(uses_iter),
+        DeclKind::Trait(t) => t.members.iter().any(uses_iter),
         DeclKind::Impl(i) => {
-            (i.for_type.is_some() && is_iter(&i.trait_or_type)) || i.items.iter().any(returns_iter)
+            (i.for_type.is_some() && is_iter(&i.trait_or_type)) || i.items.iter().any(uses_iter)
         }
-        DeclKind::Function(f) => returns_iter(f),
+        DeclKind::Function(f) => uses_iter(f),
         _ => false,
     }
 }
