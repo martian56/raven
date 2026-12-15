@@ -296,7 +296,7 @@ fn skip_non_code(bytes: &[u8], i: usize) -> Option<usize> {
 /// The contiguous `//` comment block immediately above the item starting at
 /// `item_line` (1-based), with `//` markers stripped. Attribute lines (`@...`)
 /// between the comment and the item are skipped.
-fn doc_comment_above(lines: &[&str], item_line: u32) -> String {
+pub(crate) fn doc_comment_above(lines: &[&str], item_line: u32) -> String {
     if item_line < 2 {
         return String::new();
     }

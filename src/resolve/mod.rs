@@ -81,6 +81,23 @@ pub fn resolve_file_ctx_all<'a>(
     ctx: Option<&PackageContext>,
     macro_def_sites: crate::macros::DefSites,
 ) -> Result<ResolvedFile<'a>, Vec<RavenError>> {
+    let (resolved, errors) = resolve_file_partial(file, loader, ctx, macro_def_sites)?;
+    if errors.is_empty() {
+        Ok(resolved)
+    } else {
+        Err(errors)
+    }
+}
+
+/// Resolve `file` and return the resolution alongside the unresolved-name
+/// errors the body walk recovered from. Fails outright only when collecting
+/// items or resolving imports fails.
+pub fn resolve_file_partial<'a>(
+    file: &'a File,
+    loader: &mut dyn SourceLoader,
+    ctx: Option<&PackageContext>,
+    macro_def_sites: crate::macros::DefSites,
+) -> Result<(ResolvedFile<'a>, Vec<RavenError>), Vec<RavenError>> {
     let mut scope = ScopeStack::new();
     scope.set_def_sites(macro_def_sites);
     let mut map = ResolutionMap::new();
@@ -111,14 +128,13 @@ pub fn resolve_file_ctx_all<'a>(
     if let Err(e) = walked {
         errors.push(e);
     }
-    if !errors.is_empty() {
-        errors.sort_by_key(|e| e.span().start);
-        return Err(errors);
-    }
-
-    Ok(ResolvedFile {
-        file,
-        map,
-        module_scope: scope,
-    })
+    errors.sort_by_key(|e| e.span().start);
+    Ok((
+        ResolvedFile {
+            file,
+            map,
+            module_scope: scope,
+        },
+        errors,
+    ))
 }

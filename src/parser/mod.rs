@@ -160,6 +160,17 @@ impl Parser {
     /// discarded, since a damaged AST would only produce cascade errors
     /// downstream).
     pub fn parse_file_recover(&mut self) -> Result<File, Vec<RavenError>> {
+        let (file, errors) = self.parse_file_partial();
+        if errors.is_empty() {
+            Ok(file)
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Like [`Parser::parse_file_recover`], but keeps the items that parsed
+    /// alongside the errors, for tools that work on files being edited.
+    pub fn parse_file_partial(&mut self) -> (File, Vec<RavenError>) {
         self.recovering = true;
         let start_span = self.peek().span.clone();
         let mut items = Vec::new();
@@ -191,16 +202,13 @@ impl Parser {
                 keep
             });
         }
-        if errors.is_empty() {
-            let end_span = self.peek().span.clone();
-            Ok(File {
-                items,
-                span: merge_spans(&start_span, &end_span),
-                script: None,
-            })
-        } else {
-            Err(errors)
-        }
+        let end_span = self.peek().span.clone();
+        let file = File {
+            items,
+            span: merge_spans(&start_span, &end_span),
+            script: None,
+        };
+        (file, errors)
     }
 
     /// Skip tokens after a failed item parse until the next item-starting
@@ -218,6 +226,13 @@ impl Parser {
         while !self.is_at_end() {
             let k = self.peek_kind();
             if depth <= 0 && is_item_start(k) {
+                break;
+            }
+            // `class` is a contextual keyword.
+            if depth <= 0
+                && self.peek_word("class")
+                && matches!(self.peek_kind_at(1), TokenKind::Identifier(_))
+            {
                 break;
             }
             match k {
@@ -528,6 +543,32 @@ pub fn parse_with_macros_all(
     let mut file = p.parse_file_recover()?;
     desugar::desugar(&mut file).map_err(|e| vec![e])?;
     Ok((file, p.def_sites))
+}
+
+/// Parse with item-level recovery and keep what parsed: the desugared items
+/// that parsed cleanly, the macro def-sites, and every error. The file is
+/// `None` when desugaring the partial items fails. Used by the language
+/// server, which analyzes files while they are being edited.
+pub fn parse_with_macros_partial(
+    tokens: &[Token],
+    macros: crate::macros::MacroTable,
+) -> (Option<(File, crate::macros::DefSites)>, Vec<RavenError>) {
+    reset_seen();
+    let mut p = Parser::new_with_macros(tokens, macros);
+    let (mut file, mut errors) = p.parse_file_partial();
+    match desugar::desugar(&mut file) {
+        Ok(()) => (Some((file, p.def_sites)), errors),
+        Err(e) => {
+            errors.push(e);
+            (None, errors)
+        }
+    }
+}
+
+/// Parse without lowering surface syntax, keeping the items that parsed and
+/// the errors.
+pub fn parse_syntax_partial(tokens: &[Token]) -> (File, Vec<RavenError>) {
+    Parser::new(tokens).parse_file_partial()
 }
 
 /// Whether `k` begins an unambiguous top-level item, used as a parser
