@@ -553,6 +553,45 @@ fn walk_expr_inner(
             for a in args {
                 walk_expr(a, scope, map)?;
             }
+        }
+        ExprKind::MethodChoice {
+            receiver,
+            generics,
+            args,
+            choices,
+            ..
+        } => {
+            walk_expr(receiver, scope, map)?;
+            for g in generics {
+                walk_type(g, scope, map)?;
+            }
+            for a in args {
+                match &a.kind {
+                    ExprKind::NamedArg { value, .. } => walk_expr(value, scope, map)?,
+                    _ => walk_expr(a, scope, map)?,
+                }
+            }
+            // A layout holds stand-ins for the arguments, alone or as the
+            // items of a `*` list or `**` dict, and the defaults it fills.
+            for e in choices.iter().flat_map(|(_, a)| a) {
+                match &e.kind {
+                    _ if e.as_choice_arg().is_some() => {}
+                    ExprKind::Array(xs) => {
+                        for x in xs.iter().filter(|x| x.as_choice_arg().is_none()) {
+                            walk_expr(x, scope, map)?;
+                        }
+                    }
+                    ExprKind::MapLit(pairs) => {
+                        for (k, v) in pairs {
+                            walk_expr(k, scope, map)?;
+                            if v.as_choice_arg().is_none() {
+                                walk_expr(v, scope, map)?;
+                            }
+                        }
+                    }
+                    _ => walk_expr(e, scope, map)?,
+                }
+            }
             // The method name itself is resolved by the type checker
             // once the receiver type is known. We deliberately do not
             // bind it here.

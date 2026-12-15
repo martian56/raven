@@ -201,6 +201,30 @@ fn lower_or_default(
 }
 
 fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExpr, RavenError> {
+    if let ExprKind::MethodChoice {
+        receiver,
+        name,
+        generics,
+        args,
+        choices,
+        ..
+    } = &expr.kind
+    {
+        let args = match cx.typed.types.method_choice(&expr.span) {
+            Some(i) if i < choices.len() => Expr::fill_choice(&choices[i].1, args),
+            _ => args.clone(),
+        };
+        let call = Expr {
+            kind: ExprKind::MethodCall {
+                receiver: receiver.clone(),
+                name: name.clone(),
+                generics: generics.clone(),
+                args,
+            },
+            span: expr.span.clone(),
+        };
+        return lower_expr_inner(&call, _hint, cx);
+    }
     let ty = cx.ty_at(&expr.span);
     let span = expr.span.clone();
     // A closure passed where a `CFnPtr` is expected lowers to a trampoline
@@ -230,7 +254,8 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
         | ExprKind::LoopElse { .. }
         | ExprKind::Walrus { .. }
         | ExprKind::CompareChain { .. }
-        | ExprKind::StepSlice { .. } => {
+        | ExprKind::StepSlice { .. }
+        | ExprKind::MethodChoice { .. } => {
             unreachable!("surface syntax is desugared after parsing")
         }
         // A macro call should have been expanded before HIR lowering; reaching

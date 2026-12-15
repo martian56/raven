@@ -43,6 +43,57 @@ impl Expr {
         std::mem::replace(&mut self.kind, ExprKind::Bool(false))
     }
 
+    /// A stand-in for argument `i` in a [`ExprKind::MethodChoice`] layout.
+    pub fn choice_arg(i: usize, span: Span) -> Expr {
+        Expr {
+            kind: ExprKind::Ident {
+                name: format!("\0{i}"),
+                generics: Vec::new(),
+            },
+            span,
+        }
+    }
+
+    /// The argument index this stand-in names.
+    pub fn as_choice_arg(&self) -> Option<usize> {
+        match &self.kind {
+            ExprKind::Ident { name, .. } => name.strip_prefix('\0')?.parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// The arguments of a method choice laid out by `layout`.
+    pub fn fill_choice(layout: &[Expr], args: &[Expr]) -> Vec<Expr> {
+        let value = |a: &Expr| match &a.kind {
+            ExprKind::NamedArg { value, .. } => (**value).clone(),
+            _ => a.clone(),
+        };
+        // Stand-ins sit at the top of a layout or as the items of a `*` list
+        // or `**` dict; anything deeper, such as a nested call in a copied
+        // default, holds its own.
+        let fill = |e: &Expr| match e.as_choice_arg() {
+            Some(i) => value(&args[i]),
+            None => e.clone(),
+        };
+        layout
+            .iter()
+            .map(|e| match &e.kind {
+                _ if e.as_choice_arg().is_some() => fill(e),
+                ExprKind::Array(xs) => Expr {
+                    kind: ExprKind::Array(xs.iter().map(fill).collect()),
+                    span: e.span.clone(),
+                },
+                ExprKind::MapLit(pairs) => Expr {
+                    kind: ExprKind::MapLit(
+                        pairs.iter().map(|(k, v)| (k.clone(), fill(v))).collect(),
+                    ),
+                    span: e.span.clone(),
+                },
+                _ => e.clone(),
+            })
+            .collect()
+    }
+
     /// This expression as a call argument.
     pub fn into_arg(self) -> Arg {
         if !matches!(self.kind, ExprKind::NamedArg { .. }) {
@@ -196,6 +247,21 @@ pub enum ExprKind {
         name: String,
         generics: Vec<Type>,
         args: Vec<Expr>,
+    },
+    /// A method call with named or default arguments whose classes disagree
+    /// on the parameters of `name`. `args` are the arguments as written;
+    /// each choice lays them out for one class or trait, naming argument `i`
+    /// with [`Expr::choice_arg`] placeholders. The type checker picks a
+    /// layout once it knows the receiver's type, or the arguments as written
+    /// when `positional` and no layout fits. Only the whole-program call
+    /// expansion makes these.
+    MethodChoice {
+        receiver: Box<Expr>,
+        name: String,
+        generics: Vec<Type>,
+        args: Vec<Expr>,
+        choices: Vec<(String, Vec<Expr>)>,
+        positional: bool,
     },
     /// Field access: `receiver.name`. No call parens.
     Field { receiver: Box<Expr>, name: String },

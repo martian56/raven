@@ -246,6 +246,20 @@ impl Walker<'_> {
                     self.expr(a);
                 }
             }
+            ExprKind::MethodChoice {
+                receiver,
+                args,
+                choices,
+                ..
+            } => {
+                self.expr(receiver);
+                for a in args
+                    .iter_mut()
+                    .chain(choices.iter_mut().flat_map(|(_, a)| a))
+                {
+                    self.expr(a);
+                }
+            }
             ExprKind::Field { receiver, .. } => self.expr(receiver),
             ExprKind::Index { receiver, index } => {
                 self.expr(receiver);
@@ -409,6 +423,20 @@ pub fn each_child(e: &mut Expr, f: &mut dyn FnMut(Child<'_>)) {
         ExprKind::MethodCall { receiver, args, .. } => {
             f(Child::Expr(receiver));
             for a in args {
+                f(Child::Expr(a));
+            }
+        }
+        ExprKind::MethodChoice {
+            receiver,
+            args,
+            choices,
+            ..
+        } => {
+            f(Child::Expr(receiver));
+            for a in args
+                .iter_mut()
+                .chain(choices.iter_mut().flat_map(|(_, a)| a))
+            {
                 f(Child::Expr(a));
             }
         }

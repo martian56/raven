@@ -355,6 +355,20 @@ impl<'a> Respan<'a> {
                 self.tys(generics);
                 self.exprs(args);
             }
+            ExprKind::MethodChoice {
+                receiver,
+                generics,
+                args,
+                choices,
+                ..
+            } => {
+                self.expr(receiver);
+                self.tys(generics);
+                self.exprs(args);
+                for (_, a) in choices {
+                    self.exprs(a);
+                }
+            }
             ExprKind::Field { receiver, .. } => self.expr(receiver),
             ExprKind::Index { receiver, index } => {
                 self.expr(receiver);

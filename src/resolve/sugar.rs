@@ -106,6 +106,9 @@ struct Visible {
     /// here, so defaults and named arguments apply only when every method of
     /// that name agrees.
     methods: HashMap<String, Vec<MethodSig>>,
+    /// Trait method parameters (without `self`) by method name, with the
+    /// trait, for calls on a generic or trait-typed receiver.
+    trait_methods: HashMap<String, Vec<(String, Vec<Param>)>>,
     /// Per file, the names bound by whole-module imports (`import std.time`,
     /// `import "./geo" as g`). Only these can qualify a class as `g.Point`.
     module_aliases: HashMap<FileKey, std::collections::HashSet<String>>,
@@ -128,6 +131,7 @@ impl Visible {
             declared: HashMap::new(),
             members: HashMap::new(),
             methods: HashMap::new(),
+            trait_methods: HashMap::new(),
             module_aliases: HashMap::new(),
             module_sources: HashMap::new(),
             pending: Default::default(),
@@ -215,6 +219,15 @@ impl Visible {
                             .entry(e.name.clone())
                             .or_default()
                             .push((d.span.file.clone(), named));
+                    }
+                }
+                DeclKind::Trait(t) => {
+                    for f in &t.members {
+                        let params = f.params.iter().filter(|p| p.name != "self").cloned();
+                        v.trait_methods
+                            .entry(f.name.clone())
+                            .or_default()
+                            .push((t.name.clone(), params.collect()));
                     }
                 }
                 DeclKind::Impl(im) => {
@@ -366,12 +379,17 @@ impl Visible {
         if !named && !short && !special {
             return None;
         }
-        let same = sigs.iter().map(|s| &s.params).all(|s| {
-            s.len() == first.len()
-                && s.iter()
-                    .zip(first)
-                    .all(|(a, b)| a.name == b.name && a.default == b.default && a.kind == b.kind)
-        });
+        let traits = self.trait_methods.get(name).into_iter().flatten();
+        let same = sigs
+            .iter()
+            .map(|s| &s.params)
+            .chain(traits.map(|(_, p)| p))
+            .all(|s| {
+                s.len() == first.len()
+                    && s.iter().zip(first).all(|(a, b)| {
+                        a.name == b.name && a.default == b.default && a.kind == b.kind
+                    })
+            });
         same.then_some(first)
     }
 
@@ -852,16 +870,67 @@ fn rewrite(
                     *args = ordered;
                     return Ok(());
                 }
-                check_no_named(args).map_err(|err| match scope.methods.get(name.as_str()) {
-                    Some(sigs) if sigs.len() > 1 => bad(
-                        format!(
-                            "named arguments on `.{name}()` need one meaning, but {} methods are called `{name}`",
-                            sigs.len()
-                        ),
-                        err.span(),
-                    ),
-                    _ => err,
-                })
+                let named = args
+                    .iter()
+                    .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
+                let trait_needs = scope
+                    .trait_methods
+                    .get(name.as_str())
+                    .is_some_and(|ts| ts.iter().any(|(_, p)| needs_ordering(p, args)));
+                let layouts = if named || shared || trait_needs {
+                    per_class_args(scope, name, args, &e.span)?
+                } else {
+                    None
+                };
+                // The defaults a layout copies in are expanded like the call
+                // itself; one that cannot be is left out.
+                let layouts = layouts
+                    .map(|cs| {
+                        let none = std::collections::HashSet::new();
+                        let plain = Receivers::default();
+                        cs.into_iter()
+                            .filter_map(|(owner, mut layout)| {
+                                let mut ok = true;
+                                for x in &mut layout {
+                                    visit::expr(x, &mut |y: &mut Expr| {
+                                        if ok
+                                            && rewrite(y, scope, file, &none, &plain, strict)
+                                                .is_err()
+                                        {
+                                            ok = false;
+                                        }
+                                    });
+                                }
+                                (ok && !layout.iter().any(unusable_default))
+                                    .then_some((owner, layout))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|cs| !cs.is_empty());
+                if let Some(choices) = layouts {
+                    let ExprKind::MethodCall {
+                        receiver,
+                        name,
+                        generics,
+                        args,
+                    } = std::mem::replace(&mut e.kind, ExprKind::Bool(false))
+                    else {
+                        unreachable!("matched a method call above")
+                    };
+                    let positional = !args
+                        .iter()
+                        .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
+                    e.kind = ExprKind::MethodChoice {
+                        receiver,
+                        name,
+                        generics,
+                        args,
+                        choices,
+                        positional,
+                    };
+                    return Ok(());
+                }
+                check_no_named(args)
             } else {
                 Ok(())
             }
@@ -921,6 +990,134 @@ fn rewrite(
         }
         _ => Ok(()),
     }
+}
+
+type ClassArgs = (String, Vec<Expr>);
+
+fn names_self(e: &Expr) -> bool {
+    let mut found = false;
+    let mut copy = e.clone();
+    visit::expr(&mut copy, &mut |x: &mut Expr| {
+        found |= matches!(x.kind, ExprKind::SelfUpper | ExprKind::SelfLower);
+    });
+    found
+}
+
+fn unusable_default(e: &Expr) -> bool {
+    let mut found = false;
+    let mut copy = e.clone();
+    visit::expr(&mut copy, &mut |x: &mut Expr| {
+        found |= matches!(
+            x.kind,
+            ExprKind::SelfUpper | ExprKind::SelfLower | ExprKind::NamedArg { .. }
+        );
+    });
+    found
+}
+
+/// For a method call whose classes disagree on the parameters of `name`,
+/// the arguments laid out for each class whose method needs them reordered
+/// or filled in. The type checker picks the layout of the receiver's class.
+/// A call with only positional arguments keeps them as written, under the
+/// empty name, for a receiver of any other type.
+fn per_class_args(
+    scope: &Visible,
+    name: &str,
+    args: &[Expr],
+    span: &crate::span::Span,
+) -> Result<Option<Vec<ClassArgs>>, RavenError> {
+    let sigs = scope.methods.get(name).map(Vec::as_slice).unwrap_or(&[]);
+    let named = args
+        .iter()
+        .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
+    let traits = scope
+        .trait_methods
+        .get(name)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    // One layout per class.
+    let mut layouts: Vec<(&str, &Vec<Param>, bool)> = Vec::new();
+    let mut slot: HashMap<&str, usize> = HashMap::new();
+    // A class takes its own method's parameters. Two of its impls
+    // (`Box[int]`, `Box[str]`) whose own methods differ give it no layout:
+    // the class name alone cannot tell them apart.
+    let mut split: std::collections::HashSet<&str> = Default::default();
+    let same = |a: &[Param], b: &[Param]| {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(x, y)| x.name == y.name && x.default == y.default && x.kind == y.kind)
+    };
+    for s in sigs {
+        let Some(o) = s.owner.as_deref() else {
+            continue;
+        };
+        match slot.get(o) {
+            Some(&i) if s.inherent && !layouts[i].2 => layouts[i] = (o, &s.params, true),
+            Some(&i) if s.inherent && !same(layouts[i].1, &s.params) => {
+                split.insert(o);
+            }
+            Some(_) => {}
+            None => {
+                slot.insert(o, layouts.len());
+                layouts.push((o, &s.params, s.inherent));
+            }
+        }
+    }
+    let layouts = layouts
+        .into_iter()
+        .filter(|(o, _, _)| !split.contains(o))
+        .map(|(o, p, _)| (o, p))
+        .chain(traits.iter().map(|(t, p)| (t.as_str(), p)));
+    let mut choices: Vec<ClassArgs> = Vec::new();
+    let mut first_err: Option<RavenError> = None;
+    // Layouts name the arguments by index, so each argument is written once
+    // however many classes there are.
+    let stand_ins: Vec<Expr> = args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| match &a.kind {
+            ExprKind::NamedArg { name, value } => Expr {
+                kind: ExprKind::NamedArg {
+                    name: name.clone(),
+                    value: Box::new(Expr::choice_arg(i, value.span.clone())),
+                },
+                span: a.span.clone(),
+            },
+            _ => Expr::choice_arg(i, a.span.clone()),
+        })
+        .collect();
+    let mut as_written: Vec<&str> = Vec::new();
+    for (owner, params) in layouts {
+        if !needs_ordering(params, args) {
+            as_written.push(owner);
+            continue;
+        }
+        let mut copy = stand_ins.clone();
+        match order_args(name, &mut copy, params, span, true) {
+            // A default that names `Self` or `self` only means something in
+            // its own class.
+            Ok(ordered) if ordered.iter().any(names_self) => {}
+            Ok(ordered) => choices.push((owner.to_string(), ordered)),
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    // A class whose method takes the arguments as written keeps its own
+    // entry, so it is never matched to a same-named class's layout.
+    if !choices.is_empty() {
+        for owner in as_written {
+            choices.push((owner.to_string(), stand_ins.clone()));
+        }
+    }
+    if choices.is_empty() {
+        return match first_err {
+            Some(e) if named => Err(e),
+            _ => Ok(None),
+        };
+    }
+    Ok(Some(choices))
 }
 
 /// The merged name of the type (`want_type`) or module global `name` that

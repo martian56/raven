@@ -1,0 +1,13 @@
+class Cache {
+    fun get(self, key: str, fallback: int = 0) -> int = fallback
+}
+
+class Store {
+    fun get(self, k: str) -> int = 1
+}
+
+fun main() {
+    let d = {"a": 1}
+    print(Cache().get("x", fallback: 2))
+    print(d.get("a", fallback: 0))
+}

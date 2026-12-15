@@ -1,0 +1,7 @@
+error: named or default arguments on `.get()` need the receiver's class, but this receiver is `dict[str, int]`
+   ┌─ method_named_args_builtin.rv:12:11
+   │
+12 │     print(d.get("a", fallback: 0))
+   │           ^^^^^^^^^^^^^^^^^^^^^^^
+   │
+   help: `get` takes named arguments on Cache; pass the arguments by position here
