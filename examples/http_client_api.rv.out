@@ -5,6 +5,7 @@ true
 true http_status
 a b&c|abc
 http://x/p?z=1&k=v%2Fw
+http://x/p?q=1#top
 rejected: header X-Evil contains a line break
 rejected: invalid header name: Bad Name
 1|from-client

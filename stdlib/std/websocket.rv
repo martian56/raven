@@ -32,6 +32,7 @@ class WebSocket {
     _close: fun() -> Unit
     _set_timeout: fun(int) -> Unit
     _buf: str
+    _pos: int = 0
     _client: bool
     _lock: Mutex
     _sent_close: bool
@@ -42,6 +43,8 @@ class WebSocket {
 }
 
 let _GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+let _MAX_FRAGMENTS = 4096
 
 // The Sec-WebSocket-Accept value for a client's Sec-WebSocket-Key.
 fun accept_key(key: str) -> str = base64_encode(sha1(key.trim() + _GUID))
@@ -113,6 +116,14 @@ fun connect_with(url: str, headers: dict[str, str]) -> Result[WebSocket, Error] 
     if host == "" {
         return Err(_ws_error("missing host in ${url}"))
     }
+    for part in [authority, path] {
+        for i in range(part.byte_len()) {
+            let b = __str_byte_at(part, i)
+            if b <= 32 or b == 127 {
+                return Err(_ws_error("url contains a space or control character"))
+            }
+        }
+    }
     for k in headers.keys() {
         let v = headers.get_or(k, "")
         if k.contains("\r") or k.contains("\n") or v.contains("\r") or v.contains("\n") {
@@ -183,6 +194,7 @@ impl WebSocket {
         }
         let head = self._buf.byte_slice(0, end)
         self._buf = self._buf.byte_slice(end + 4, self._buf.byte_len())
+        self._pos = 0
         let lines = head.split("\r\n")
         let status = lines[0].split(" ")
         if status.len() < 2 or status[1] != "101" {
@@ -284,21 +296,36 @@ impl WebSocket {
         set(ms)
     }
 
+    // Buffer at least `n` unread bytes. Consumed bytes are dropped only when
+    // more must be read, so taking a frame never copies the rest.
     fun _fill(self, n: int) -> Result[bool, Error] {
         let read = self._read
-        while self._buf.byte_len() < n {
+        while self._buf.byte_len() - self._pos < n {
             let chunk = read(65536)?
             if chunk.byte_len() == 0 {
                 return Err(_ws_error("connection closed"))
+            }
+            if self._pos > 0 {
+                self._buf = self._buf.byte_slice(self._pos, self._buf.byte_len())
+                self._pos = 0
             }
             self._buf += chunk
         }
         return Ok(true)
     }
 
+    fun _byte(self, i: int) -> int = __str_byte_at(self._buf, self._pos + i)
+
     fun _take(self, n: int) -> str {
-        let out = self._buf.byte_slice(0, n)
-        self._buf = self._buf.byte_slice(n, self._buf.byte_len())
+        if n == 0 {
+            return ""
+        }
+        let out = self._buf.byte_slice(self._pos, self._pos + n)
+        self._pos += n
+        if self._pos == self._buf.byte_len() {
+            self._buf = ""
+            self._pos = 0
+        }
         return out
     }
 
@@ -309,8 +336,9 @@ impl WebSocket {
     }
 
     // Wait for the next message. Pings are answered and pongs dropped on the
-    // way. After a `Close` the connection is finished: close it with
-    // `close_now`.
+    // way. After a `Close`, or an Err such as a read timeout, call
+    // `close_now` once you are done with the connection (or open it in a
+    // `with` block); a protocol error closes it for you.
     fun recv(self) -> Result[Message, Error] {
         if self._got_close {
             return Err(_ws_error("connection closed"))
@@ -320,8 +348,8 @@ impl WebSocket {
         var kind = 0
         while true {
             self._fill(2)?
-            let b0 = __str_byte_at(self._buf, 0)
-            let b1 = __str_byte_at(self._buf, 1)
+            let b0 = self._byte(0)
+            let b1 = self._byte(1)
             let fin = (b0 & 128) != 0
             let opcode = b0 & 15
             let masked = (b1 & 128) != 0
@@ -335,18 +363,26 @@ impl WebSocket {
             var at = 2
             if len == 126 {
                 self._fill(4)?
-                len = (__str_byte_at(self._buf, 2) << 8) | __str_byte_at(self._buf, 3)
+                len = (self._byte(2) << 8) | self._byte(3)
                 at = 4
             } else if len == 127 {
                 self._fill(10)?
                 len = 0
                 for i in range(8) {
-                    len = (len << 8) | __str_byte_at(self._buf, 2 + i)
+                    len = (len << 8) | self._byte(2 + i)
                 }
                 at = 10
             }
-            if len < 0 or size + len > self.max_message {
+            // Checked before the payload is read, so a bogus length cannot
+            // make `recv` wait for or buffer it.
+            if opcode >= 8 {
+                if not fin or len > 125 {
+                    return Err(self._fail(1002, "bad control frame"))
+                }
+            } else if len < 0 or len > self.max_message - size {
                 return Err(self._fail(1009, "message too large"))
+            } else if parts.len() >= _MAX_FRAGMENTS {
+                return Err(self._fail(1009, "too many fragments"))
             }
             let key_len = 4 if masked else 0
             self._fill(at + key_len + len)?
@@ -357,9 +393,6 @@ impl WebSocket {
                 payload = raven_ws_mask(payload, key)
             }
             if opcode >= 8 {
-                if not fin or len > 125 {
-                    return Err(self._fail(1002, "bad control frame"))
-                }
                 if opcode == 9 {
                     let _ = self._send_frame(10, payload)
                 } else if opcode == 8 {
@@ -393,7 +426,9 @@ impl WebSocket {
                 } else {
                     return Err(self._fail(1002, "unknown opcode ${opcode}"))
                 }
-                parts.push(payload)
+                if len > 0 {
+                    parts.push(payload)
+                }
                 size += len
                 if fin {
                     let data = "".join(parts)

@@ -199,8 +199,15 @@ fun with_query(url: str, params: dict[str, str]) -> str {
     for k in params.keys() {
         pairs.push("${url_encode(k)}=${url_encode(params.get_or(k, ""))}")
     }
-    let sep = "&" if url.contains("?") else "?"
-    return url + sep + "&".join(pairs)
+    var base = url
+    var fragment = ""
+    let hash = url.byte_index_of("#")
+    if hash >= 0 {
+        base = url.byte_slice(0, hash)
+        fragment = url.byte_slice(hash, url.byte_len())
+    }
+    let sep = "&" if base.contains("?") else "?"
+    return base + sep + "&".join(pairs) + fragment
 }
 
 // Like `request`, with headers as a dict, so values are never spliced into
@@ -627,21 +634,17 @@ impl BodyWriter {
     // Whether the client is still there, as far as the last write knows.
     fun is_open(self) -> bool = self._open
 
+    // End the body. Later writes return false, so a writer kept past its
+    // callback cannot corrupt the next response on the connection.
     fun _finish(self) -> bool {
         if not self._open {
             return false
         }
+        self._open = false
         if self._chunked {
-            match self._stream.write("0\r\n\r\n") {
-                case Ok(_) {}
-                case Err(_) {
-                    self._open = false
-                }
-            }
-        } else if self._limit >= 0 and self._written != self._limit {
-            self._open = false
+            return self._stream.write("0\r\n\r\n").is_ok()
         }
-        return self._open
+        return self._limit < 0 or self._written == self._limit
     }
 }
 
@@ -670,7 +673,7 @@ fun _sse_event(event: str, data: str) -> str {
     if event != "" {
         out = "event: ${_sanitize_field_value(event)}\n"
     }
-    for line in data.replace("\r\n", "\n").split("\n") {
+    for line in data.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
         out += "data: ${line}\n"
     }
     return out + "\n"

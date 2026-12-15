@@ -758,7 +758,6 @@ pays nothing for it.
 
 ```rust
 from std.http import Server, Request, Response
-from std.sync import Select
 
 fun report(req: Request) -> Response {
     let ctx = req.ctx()

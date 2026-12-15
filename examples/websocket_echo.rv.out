@@ -8,3 +8,6 @@ server closed 1000 bye
 426
 websocket
 handshake refused: HTTP/1.1 404 Not Found
+url contains a space or control character
+true
+refused with [136, 2, 3, 241]

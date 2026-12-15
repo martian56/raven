@@ -6,5 +6,5 @@ true false
 true true
 true
 200 true
-data: hello||event: update|data: line one|data: line two||
+data: hello||event: update|data: line one|data: line two||data: cr|data: data: not a second field||
 200 1572864 Some("1572864") true

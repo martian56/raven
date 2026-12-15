@@ -4,6 +4,8 @@
 from std.http import Server, Request, Response, get
 from std.websocket import WebSocket, Message, connect, connect_with
 from std.sync import channel, Channel
+from std.net import connect as tcp_connect
+from std.bytes import ByteWriter
 
 fun echo(ws: WebSocket) {
     while true {
@@ -82,6 +84,35 @@ fun main() {
         case Ok(_) { print("missing route accepted") }
         case Err(e) { print(e.message) }
     }
+
+    match connect(url + "/bad path") {
+        case Ok(_) { print("space in path accepted") }
+        case Err(e) { print(e.message) }
+    }
+
+    // A frame length near 2^63 must be refused with 1009, not wrap around the
+    // message size check.
+    let raw = tcp_connect("127.0.0.1:${port}").unwrap()
+    raw.set_read_timeout_ms(5000)
+    let hello = "GET /ws HTTP/1.1\r\nHost: t\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    let _ = raw.write(
+        hello + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+    )
+    var head = ""
+    while not head.contains("\r\n\r\n") {
+        head += raw.read(4096).unwrap()
+    }
+    print(head.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="))
+    let w = ByteWriter.new().u8(2).u8(129).u32_be(0).bytes("a")
+    let _ = w.u8(128).u8(255).i64_be(9223372036854775807).u32_be(0)
+    let _ = raw.write(w.finish())
+    let reply = raw.read_all().unwrap_or("")
+    let codes: list[int] = []
+    for i in range(reply.byte_len()) {
+        codes.push(__str_byte_at(reply, i))
+    }
+    print("refused with", codes)
+    raw.close()
 
     app.shutdown()
     let _ = done.recv()

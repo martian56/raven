@@ -58,6 +58,7 @@ fun main() {
     let e = get_with(base + "/echo", {"q": "a b&c"}, {"X-Token": "abc"}).unwrap()
     print(e.text())
     print(with_query("http://x/p?z=1", {"k": "v/w"}))
+    print(with_query("http://x/p#top", {"q": "1"}))
 
     match request_with("GET", base + "/echo", "", {"X-Evil": "a\r\nInjected: 1"}) {
         case Ok(_) { print("injection was sent") }

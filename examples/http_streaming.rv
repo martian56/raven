@@ -16,6 +16,7 @@ fun count(w: BodyWriter) {
 fun events(w: BodyWriter) {
     let _ = w.write_event("hello")
     let _ = w.write_named_event("update", "line one\nline two")
+    let _ = w.write_event("cr\rdata: not a second field")
 }
 
 fun raw(port: int, request: str) -> str {

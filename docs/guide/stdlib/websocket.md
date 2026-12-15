@@ -17,6 +17,7 @@ fun main() {
             let _ = ws.send_text("hello")
             print(ws.recv_text().unwrap_or("no reply"))
             let _ = ws.close(1000, "")
+            ws.close_now()
         }
         case Err(e) { print(e.message) }
     }
@@ -48,7 +49,9 @@ enum Message {
 Pings are answered and pongs dropped on the way. `Close(code, reason)` means
 the peer closed the connection (code 1005 when it sent none); the reply is
 sent for you, and the connection is finished. An Err means the connection
-failed or broke the protocol (it is then closed with the matching status).
+failed, timed out, or broke the protocol; a protocol error closes it with the
+matching status. After a `Close` or an Err, call `ws.close_now()` when you
+are done, or open the socket in a `with` block, which does it for you.
 
 | Method | Effect |
 |--------|--------|
