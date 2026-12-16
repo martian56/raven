@@ -103,9 +103,22 @@ their docs point to the name to use.
   `Option`.
 - **Success with no value is `Result[bool, Error]`.** `fs.write`, `File.close`,
   and similar calls return `Ok(true)`; check `is_ok()` or use `?`.
-- **Constants are functions.** `math.pi()`, `math.e()`, `math.infinity()`
-  calls and `log.DEBUG()` return the value; module-level constants are not
-  exported yet.
+- **Constants are module names.** `math.PI`, `math.INF`, `csv.QUOTE_ALL`, and
+  `log.Level.INFO` read like Python's, and `from std.math import PI` works.
+  The older function forms (`math.pi()`, `math.infinity()`, `log.DEBUG()`)
+  still work.
+- **End of input is `None`.** `io.read_line_opt()` returns `None` at end of
+  input. `io.read_line()` returns an empty string there, the same as for a
+  blank line, so loops that must tell the two apart use `read_line_opt`.
+- **Time spans.** `time.sleep(seconds)` takes a float like Python's, and
+  `time.sleep_for(d)` takes a `Duration`. `time.sleep_millis` and
+  `sync.sleep_millis` are the same function; both park a goroutine without
+  blocking its thread.
+- **Handles are garbage collected.** Files, sockets, channels, locks,
+  atomics, and wait groups release what they hold when the collector frees
+  them; call `close()` to release a file or socket early. `Regex`,
+  `TlsConfig`, `TlsServerConfig`, and `process.Child` still hold native
+  memory until `free()` is called, so free them when you are done.
 - **Internal helpers start with `_`.** A module function or class whose name
   starts with `_` is an implementation detail; do not import it.
 

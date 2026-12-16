@@ -1,0 +1,10 @@
+// Python's `time.sleep(seconds)` and a `Duration` form beside `sleep_millis`.
+import std.time
+
+fun main() {
+    let start = time.now_millis()
+    time.sleep(0.02)
+    time.sleep_for(time.milliseconds(20))
+    time.sleep_millis(0)
+    print(time.now_millis() - start >= 40)
+}
