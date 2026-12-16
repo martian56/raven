@@ -504,6 +504,50 @@ one), and `compare_and_swap(expected, new)`. It needs no explicit release;
   free and returns whether it did. `with_permit(f)` runs `f` holding one.
 - `Event.new()`: a flag goroutines wait on, like Python's `threading.Event`.
   `set()` wakes every `wait()`er; `wait_timeout(ms)` returns whether it is set.
+  `clear()` resets it, so later waits block until the next `set()`.
+- `Condition.new()` (or `Condition.with_lock(m)` over an existing `Mutex`):
+  Python's `threading.Condition`. Holding the lock (`acquire()`, `release()`,
+  or `with cond { ... }`), `wait()` releases it until another goroutine calls
+  `notify(n = 1)` or `notify_all()`, then takes it back. `wait_timeout(ms)`
+  returns false when the time ran out, and `wait_for(pred)` waits until
+  `pred()` is true.
+- `Barrier.new(parties)`: Python's `threading.Barrier`. `wait()` blocks until
+  `parties` goroutines are waiting, then releases them all and returns each
+  one's arrival index (0 to `parties - 1`); the barrier then resets for the
+  next round.
+
+```rust
+from std.sync import Condition, Barrier, WaitGroup
+
+fun main() {
+    let cond = Condition.new()
+    let items: list[int] = []
+    let wg = WaitGroup.new()
+    wg.add(1)
+    spawn {
+        with cond {
+            cond.wait_for(() => len(items) > 0)
+            print("got", items[0]) // got 42
+        }
+        wg.done()
+    }
+    with cond {
+        items.push(42)
+        cond.notify()
+    }
+    wg.wait()
+
+    let bar = Barrier.new(2)
+    wg.add(1)
+    spawn {
+        let _ = bar.wait()
+        wg.done()
+    }
+    let _ = bar.wait()
+    wg.wait()
+    print("both passed the barrier")
+}
+```
 
 ```rust
 from std.sync import Semaphore, WaitGroup, sleep_millis

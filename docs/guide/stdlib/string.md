@@ -507,6 +507,11 @@ fun classify(word: str) -> int {
 }
 ```
 
+## Template
+
+Python's `string.Template` is `Template` in [std.template](template.md), a
+separate module so programs that do not use it do not compile it.
+
 ## Worked example: a tiny slug builder
 
 ```rust

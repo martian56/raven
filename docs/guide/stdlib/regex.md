@@ -18,6 +18,66 @@ fun main() {
 }
 ```
 
+The engine is RE2-style (Rust's `regex` crate): matching takes linear time,
+and backreferences (`\1` inside a pattern) and lookaround (`(?=...)`,
+`(?<=...)`) are not supported. Named groups are written `(?P<name>...)` or
+`(?<name>...)`.
+
+## Python's `re` functions
+
+The module has Python's `re` functions with the same argument order. They
+compile the pattern (keeping a small cache) and panic on an invalid one, as
+Python raises `re.error`; call `compile` to get a `Result` instead.
+
+| Function | Returns |
+|---|---|
+| `search(p, s, flags = 0)` | the first match anywhere, `Option[Match]` |
+| `match_start(p, s, flags = 0)` | a match at the start of `s` (Python's `re.match`; `match` is a keyword in Raven) |
+| `fullmatch(p, s, flags = 0)` | a match covering all of `s` |
+| `findall(p, s, flags = 0)` | the matched text, or group 1 when the pattern has groups |
+| `finditer(p, s, flags = 0)` | every match, `list[Match]` |
+| `sub(p, repl, s, count = 0, flags = 0)` | `s` with matches replaced; `\1`, `\g<1>`, `\g<name>` insert groups |
+| `subn(...)` | `(text, count)` |
+| `sub_with(p, f, s, count = 0, flags = 0)` | replacements computed by `f(match)`, like passing a function to `re.sub` |
+| `split(p, s, maxsplit = 0, flags = 0)` | the pieces between matches, with the groups in between when the pattern has groups |
+| `escape(s)` | `s` with special characters escaped |
+
+The flags are `IGNORECASE` (`I`), `MULTILINE` (`M`), `DOTALL` (`S`), and
+`VERBOSE` (`X`), combined with `|`; `compile(p, flags)` takes them too. A
+compiled `Regex` has the same methods: `search`, `match_start`, `fullmatch`,
+`findall`, `finditer`, `sub`, `subn`, `sub_with`, and `split_max` (Python's
+`split`, since `split` below keeps its older behavior).
+
+A `Match` gives `group(i = 0)`, `named(name)`, `groups()`, `groupdict()`,
+`start(i)`, `end(i)`, `span(i)` (character positions), and `matched(i)`.
+`group` returns `""` for a group that did not take part; `groups()` and
+`groupdict()` use `None` for it, as Python does. `findall` with several
+groups returns group 1 for each match where Python returns tuples; use
+`findall_groups` for every group.
+
+Matches follow the engine's leftmost-first rule, so a pattern whose first
+alternative can match empty differs from Python in one case: after an empty
+match, Python also tries a non-empty match at the same position (`|a` on
+`"a"` finds `""`, `"a"`, `""`), while Raven moves on (`""`, `""`). Put the
+non-empty alternative first (`a|`) to get Python's result.
+
+```rust
+import std.regex
+from std.regex import Match
+
+fun main() {
+    print(regex.sub("(\\w)(\\d)", "\\2\\1", "a1 b2")) // 1a 2b
+    match regex.search("(?P<user>\\w+)@(?P<host>[\\w.]+)", "mail ada@example.com") {
+        case Some(m) { print(m.named("user"), m.span()) } // ada (5, 20)
+        case None {}
+    }
+    print(regex.findall("\\d+", "a1 b22")) // ["1", "22"]
+    print(regex.split("[,;]", "a,b;c", maxsplit: 1)) // ["a", "b;c"]
+    print(regex.search("HELLO", "say hello", regex.IGNORECASE).is_some()) // true
+    print(regex.sub_with("\\d+", (m: Match) -> str => str(int(m.group()) * 2), "x5 y21")) // x10 y42
+}
+```
+
 ## Importing
 
 ```rust
@@ -33,7 +93,7 @@ A pattern is compiled once into a `Regex` handle, then reused for every match
 operation. Compiling is the only fallible step: an invalid pattern is reported
 here rather than at each match.
 
-### `compile(pattern: str) -> Result[Regex, Error]`
+### `compile(pattern: str, flags: int = 0) -> Result[Regex, Error]`
 
 Compile `pattern` into a reusable `Regex`. On success the result is
 `Ok(Regex)`. An invalid pattern is `Err(Error)` from [std.error](error.md),
@@ -192,7 +252,8 @@ fun main() {
 
 Replace every non-overlapping match in `text` with `repl`. Group references in
 `repl` are honored: `$1` and `${1}` for numbered groups, `$name` for named
-groups.
+groups. Prefer `sub`, which reads Python's `\1` and `\g<name>` and has no
+`$2x` trap (a `$` followed by letters is read as a group name).
 
 ```rust
 from std.regex import compile

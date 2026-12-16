@@ -79,9 +79,42 @@ the field.
 
 ### `read_stdout(self) -> str` and `read_stderr(self) -> str`
 
-Drain all bytes accumulated on that stream since the previous read. An empty
-string means nothing new is available. Each stream retains at most 8 MiB; keep
-draining a noisy long-running child if every byte matters.
+Drain all bytes accumulated on that stream since the previous read, without
+waiting. An empty string means nothing new is available; `stdout_eof()` and
+`stderr_eof()` tell that apart from the end of the stream (true once the
+stream ended and every byte was read).
+
+Each stream buffers at most 8 MiB of unread output. A child that writes more
+before the program reads it keeps running, and the oldest unread bytes are
+dropped, so a noisy child that is never read cannot grow memory without
+bound. Read a long-running child's output as it arrives if every byte
+matters.
+
+### `read_line(self) -> Option[str]`, `read_stderr_line(self) -> Option[str]`, `read(self, n: int = 65536) -> str`, `lines(self) -> list[str]`
+
+Blocking reads, like iterating `proc.stdout` in Python's `subprocess.Popen`.
+`read_line` waits for the next line of stdout and returns it without its line
+ending (`\n` or `\r\n`), or `None` once stdout has ended; a last line with no
+newline is returned as it is. `read_stderr_line` does the same for stderr.
+`read(n)` waits until at least one byte arrives and returns up to `n`, or
+`""` at the end. `lines()` reads every remaining line. The goroutine waits
+without polling while other goroutines keep running.
+
+```rust
+from std.process import start
+
+fun main() {
+    let child = start("git", ["log", "--oneline", "-3"]).unwrap()
+    child.close_stdin()
+    while true {
+        match child.read_line() {
+            case Some(line) { print("commit:", line) }
+            case None { break }
+        }
+    }
+    print("exit", child.wait())
+}
+```
 
 ### `write_stdin(self, data: str) -> bool`
 
@@ -282,7 +315,7 @@ fun main() {
 
 A `Child` also has `pid()`, the operating system's process id, and
 `wait_timeout(ms)`, which returns `Some(code)` once the child exits or
-`None` if it is still running after `ms` milliseconds.
+`None` if it is still running after `ms` milliseconds of wall time.
 
 ## A non-zero exit is not an error
 
