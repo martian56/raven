@@ -68,6 +68,19 @@ fun main() {
     app.route_stream(Method.Post, "/small", 2000, count)
     app.post_stream("/peek", peek)
     app.post("/buffered", (req: Request) -> Response => Response.text("got ${req.body_reader().read_all().unwrap()}"))
+    app.post_stream("/ignore", (req: Request) -> Response => Response.text("got ignored"))
+    app.post_stream("/rewrite", count)
+    app.route_stream(Method.Get, "/limited", 100, count)
+    // Middleware sends /rewrite to the buffered route; the streamed body is
+    // read into req.body for it.
+    app.use(
+        (req: Request, next: fun(Request) -> Response) -> Response => {
+            if req.path == "/rewrite" {
+                req.path = "/buffered"
+            }
+            return next(req)
+        },
+    )
     spawn {
         let _ = app.listen(0)
     }
@@ -102,6 +115,15 @@ fun main() {
     let _ = s.write("abcde")
     print(summary(s.read_all().unwrap_or("")))
     s.close()
+
+    print(summary(raw(port, "POST /rewrite HTTP/1.1\r\nHost: a\r\nContent-Length: 9\r\nConnection: close\r\n\r\nrewritten")))
+
+    // HEAD falls back to the streaming GET route and its limit.
+    print(summary(raw(port, "HEAD /limited HTTP/1.1\r\nHost: a\r\nContent-Length: 101\r\nConnection: close\r\n\r\n")))
+
+    // A handler that never reads: no 100 Continue after the final response.
+    let held = raw(port, "POST /ignore HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n")
+    print("ignored:", held.starts_with("HTTP/1.1 200"), held.contains("100 Continue"))
 
     app.shutdown()
 }

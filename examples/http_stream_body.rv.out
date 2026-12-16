@@ -5,3 +5,6 @@ HTTP/1.1 413 Payload Too Large | error request body too large
 HTTP/1.1 200 OK | got first=0123456789 | HTTP/1.1 200 OK | got done
 interim: HTTP/1.1 100 Continue
 HTTP/1.1 200 OK | got bytes=5 in pieces=false body_field=0
+HTTP/1.1 200 OK | got rewritten
+HTTP/1.1 413 Payload Too Large
+ignored: true false

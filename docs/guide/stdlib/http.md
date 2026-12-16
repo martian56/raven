@@ -489,8 +489,10 @@ fun main() {
 }
 ```
 
-Request contexts (`req.ctx()`) on a TLS connection end on a deadline, a
-shutdown, or the response, but do not see the client hang up.
+A handshake counts as an idle connection, so `shutdown` ends it at once.
+Request contexts (`req.ctx()`) on a TLS connection end on a deadline, when
+the server closes the connection at shutdown, or after the response, but do
+not see the client hang up.
 
 `with_logging(false)` silences the server's own stderr lines: the `listening
 on` line, accept errors (the accept loop backs off from 5 ms up to 1 s while
@@ -1207,6 +1209,10 @@ fun main() {
   connection can serve the next request. More than 1 MiB left over closes
   the connection instead.
 - On other routes `req.body_reader()` reads the buffered `req.body`.
+- The route the request line names decides whether the body streams. If
+  middleware changes `req.path` or `req.method` so that a buffered route
+  handles a streamed body, the body is read into `req.body` first, under
+  `with_max_body`.
 
 ## Limits and compression
 

@@ -10,7 +10,7 @@
 
 from std.error import error_kind
 from std.net import listen, TcpStream, TcpListener, Conn
-from std.tls import TlsServerConfig, accept as tls_accept
+from std.tls import TlsServerConfig, accept_ctx as tls_accept_ctx
 import std.string
 from std.fmt import from_radix
 import std.collections
@@ -451,6 +451,8 @@ class Request {
     _deadline: int = 0
     _ctx: Option[Context] = None
     _reader: Option[BodyReader] = None
+    // Cancelled when the server closes a TLS connection.
+    _conn_ctx: Option[Context] = None
 }
 
 extern "C" {
@@ -472,7 +474,13 @@ impl Request {
             }
             case None {}
         }
-        let root = background()
+        var root = background()
+        match self._conn_ctx {
+            case Some(c) {
+                root = c.with_cancel()
+            }
+            case None {}
+        }
         if self._stream_id != 0 {
             raven_net_watch_hangup(self._stream_id, root.done_ch.core)
         }
@@ -579,7 +587,9 @@ impl Request {
     fun body_reader(self) -> BodyReader {
         match self._reader {
             case Some(r) {
-                return r
+                if not r._buffered {
+                    return r
+                }
             }
             case None {}
         }
@@ -626,6 +636,12 @@ class BodyReader {
     _total: int
     // Chunk sizes announced so far.
     _declared: int = 0
+    // Bytes received from the connection, framing included.
+    _raw: int = 0
+    // The body was read into `req.body` for a buffered route (see
+    // `_buffer_streamed`); `_buffer_limit` is the server's `max_body`.
+    _buffered: bool = false
+    _buffer_limit: int = 0
     _failed: bool
     // A `100 Continue` is owed before the first read from the connection.
     _continue: bool
@@ -643,6 +659,7 @@ impl BodyReader {
             self._failed = true
             return Err(error_kind("http", "connection closed before body complete"))
         }
+        self._raw += chunk.byte_len()
         self._buf = self._buf + chunk
         return Ok(true)
     }
@@ -693,8 +710,12 @@ impl BodyReader {
             return Ok(true)
         }
         // The last chunk: skip trailer lines up to the blank line.
+        var trailers = 0
         while true {
             let tnl = self._buf.byte_index_of("\r\n")
+            if trailers + max(tnl, self._buf.byte_len()) > 65536 {
+                self._fail("chunk trailer too large")?
+            }
             if tnl == 0 {
                 self._rest = self._buf.byte_slice(2, self._buf.byte_len())
                 self._buf = ""
@@ -702,11 +723,9 @@ impl BodyReader {
                 return Ok(true)
             }
             if tnl > 0 {
+                trailers += tnl + 2
                 self._buf = self._buf.byte_slice(tnl + 2, self._buf.byte_len())
             } else {
-                if self._buf.byte_len() > 65536 {
-                    self._fail("chunk trailer too large")?
-                }
                 self._fill(4096)?
             }
         }
@@ -730,21 +749,38 @@ impl BodyReader {
     // Discard what the handler left unread. Returns the bytes past the body
     // (the next request), or None when the connection must close.
     fun _finish(self) -> Option[str] {
-        var drained = 0
+        // A client still waiting for `100 Continue` has not sent the body;
+        // after the final response it need not, so close.
+        if self._continue and not self._done {
+            return None
+        }
+        let start = self._raw
         while not self._done {
-            if self._failed or drained > 1048576 {
+            if self._failed or self._raw - start > 1048576 {
                 return None
             }
             match self.read(65536) {
-                case Ok(chunk) {
-                    drained += chunk.byte_len()
-                }
+                case Ok(_) {}
                 case Err(_) {
                     return None
                 }
             }
         }
         return Some(self._rest)
+    }
+
+    // The whole body, failing past `limit` bytes.
+    fun _read_limited(self, limit: int) -> Result[str, Error] {
+        var out = ""
+        var chunk = self.read(65536)?
+        while chunk.byte_len() > 0 {
+            out = out + chunk
+            if out.byte_len() > limit {
+                return Err(error_kind("http", "request body too large"))
+            }
+            chunk = self.read(65536)?
+        }
+        return Ok(out)
     }
 }
 
@@ -1595,11 +1631,11 @@ impl Server {
                         stream.close()
                     } else {
                         inflight.add(1)
-                        let key = conns.add(stream)
+                        let key = conns.add(() => stream.close())
                         spawn {
                             match tls {
                                 case Some(cfg) { _serve_tls(self, stream, cfg, key) }
-                                case None { _serve_guarded(self, stream, key, stream.id) }
+                                case None { _serve_guarded(self, stream, key, stream.id, None) }
                             }
                             conns.remove(key)
                             inflight.done()
@@ -1869,9 +1905,15 @@ class _ConnState {
 // Serve `stream` on a goroutine of its own under catch_panic. A panic in a
 // handler or middleware ends only that goroutine: the client gets a 500 and
 // the connection closes, and the server keeps running.
-fun _serve_guarded(server: Server, stream: Conn, key: int, stream_id: int) {
+fun _serve_guarded(
+    server: Server,
+    stream: Conn,
+    key: int,
+    stream_id: int,
+    conn_ctx: Option[Context],
+) {
     let state = _ConnState(in_handler: false, request: "")
-    match catch_panic(() => _serve_connection(server, stream, state, key, stream_id)) {
+    match catch_panic(() => _serve_connection(server, stream, state, key, stream_id, conn_ctx)) {
         case Some(msg) {
             if state.in_handler {
                 _write_response(stream, Response.server_error("Internal Server Error"), false, false)
@@ -1885,33 +1927,51 @@ fun _serve_guarded(server: Server, stream: Conn, key: int, stream_id: int) {
     }
 }
 
-// Serve one connection: read a request, route it, write the response, and
-// repeat while keep-alive is in effect, then close it. The connection stays
-// open for the next request unless the client asked to close it, the server is
-// shutting down, or the request could not be read.
 // Run the TLS handshake on an accepted connection, then serve it. The read
-// and write timeouts bound the handshake; a failed one closes the socket.
+// and write timeouts bound the handshake, and it counts as idle, so
+// `shutdown` ends it at once. `conn` is cancelled when the server closes the
+// connection, which cancels its requests' contexts.
 fun _serve_tls(server: Server, stream: TcpStream, cfg: TlsServerConfig, key: int) {
     let limit = server.read_timeout_ms if server.read_timeout_ms > 0 else 10000
     stream.set_read_timeout_ms(limit)
     stream.set_write_timeout_ms(limit)
-    match tls_accept(stream, cfg) {
+    let conn = background().with_cancel()
+    server.conns.replace(key, () => conn.cancel())
+    if not server.conns.set_idle(key, true) {
+        stream.close()
+        return
+    }
+    match tls_accept_ctx(conn, stream, cfg) {
         case Ok(t) {
-            server.conns.replace(key, t)
-            _serve_guarded(server, t, key, 0)
+            server.conns.replace(
+                key,
+                () => {
+                    conn.cancel()
+                    t.close()
+                },
+            )
+            let _ = server.conns.set_idle(key, false)
+            _serve_guarded(server, t, key, 0, Some(conn))
         }
         case Err(_) {}
     }
 }
 
-// `stream_id` is the TCP stream's id for hang-up detection, 0 for TLS.
-fun _serve_connection(server: Server, stream: Conn, state: _ConnState, key: int, stream_id: int) {
-    if server.read_timeout_ms > 0 {
-        stream.set_read_timeout_ms(server.read_timeout_ms)
-    }
-    if server.write_timeout_ms > 0 {
-        stream.set_write_timeout_ms(server.write_timeout_ms)
-    }
+// Serve one connection: read a request, route it, write the response, and
+// repeat while keep-alive is in effect, then close it. The connection stays
+// open for the next request unless the client asked to close it, the server is
+// shutting down, or the request could not be read. `stream_id` is the TCP
+// stream's id for hang-up detection, 0 for TLS.
+fun _serve_connection(
+    server: Server,
+    stream: Conn,
+    state: _ConnState,
+    key: int,
+    stream_id: int,
+    conn_ctx: Option[Context],
+) {
+    stream.set_read_timeout_ms(server.read_timeout_ms)
+    stream.set_write_timeout_ms(server.write_timeout_ms)
     let conn = _Conn(stream: stream, read_ms: server.read_timeout_ms, deadline: 0)
     let peer_ip = _split_host_port(stream.peer_addr().unwrap_or("")).host
     var open = true
@@ -1946,6 +2006,7 @@ fun _serve_connection(server: Server, stream: Conn, state: _ConnState, key: int,
                         }
                         let started = _now_ms()
                         req._stream_id = stream_id
+                        req._conn_ctx = conn_ctx
                         if server.handler_timeout_ms > 0 {
                             req._deadline = started + server.handler_timeout_ms
                         }
@@ -2075,7 +2136,8 @@ class _ConnSet {
     lock: Mutex
     // Whether each connection is idle, by key.
     streams: dict[int, bool]
-    conns: dict[int, Conn]
+    // How to close each connection.
+    closers: dict[int, fun() -> Unit]
     next: int
     stopping: bool
 }
@@ -2083,26 +2145,26 @@ class _ConnSet {
 impl _ConnSet {
     fun new() -> _ConnSet {
         let streams: dict[int, bool] = Map.new()
-        let conns: dict[int, Conn] = Map.new()
-        return _ConnSet(lock: mutex(), streams: streams, conns: conns, next: 0, stopping: false)
+        let closers: dict[int, fun() -> Unit] = Map.new()
+        return _ConnSet(lock: mutex(), streams: streams, closers: closers, next: 0, stopping: false)
     }
 
-    // Track `conn` and return its key.
-    fun add(self, conn: Conn) -> int {
+    // Track a connection that `close` closes, and return its key.
+    fun add(self, close: fun() -> Unit) -> int {
         self.lock.lock()
         self.next += 1
         let key = self.next
         self.streams.set(key, false)
-        self.conns.set(key, conn)
+        self.closers.set(key, close)
         self.lock.unlock()
         return key
     }
 
-    // The connection under `key` became `conn` (after a TLS handshake).
-    fun replace(self, key: int, conn: Conn) {
+    // Close the connection under `key` with `close` from now on.
+    fun replace(self, key: int, close: fun() -> Unit) {
         self.lock.lock()
-        if self.conns.has(key) {
-            self.conns.set(key, conn)
+        if self.closers.has(key) {
+            self.closers.set(key, close)
         }
         self.lock.unlock()
     }
@@ -2110,7 +2172,7 @@ impl _ConnSet {
     fun remove(self, key: int) {
         self.lock.lock()
         let _ = self.streams.remove(key)
-        let _ = self.conns.remove(key)
+        let _ = self.closers.remove(key)
         self.lock.unlock()
     }
 
@@ -2155,8 +2217,8 @@ impl _ConnSet {
     }
 
     fun _close(self, key: int) {
-        match self.conns.get(key) {
-            case Some(c) { c.close() }
+        match self.closers.get(key) {
+            case Some(close) { close() }
             case None {}
         }
     }
@@ -2257,6 +2319,12 @@ fun _dispatch(routes: list[Route], req: Request, fallback: fun(Request) -> Respo
             case Some(params) {
                 if route.any or route.method == req.method {
                     req.params = params
+                    match _buffer_streamed(req, route) {
+                        case Some(refused) {
+                            return refused
+                        }
+                        case None {}
+                    }
                     let handler = route.handler
                     return handler(req)
                 }
@@ -2275,6 +2343,12 @@ fun _dispatch(routes: list[Route], req: Request, fallback: fun(Request) -> Respo
     }
     if head_route >= 0 {
         req.params = head_params
+        match _buffer_streamed(req, routes[head_route]) {
+            case Some(refused) {
+                return refused
+            }
+            case None {}
+        }
         let handler = routes[head_route].handler
         return handler(req)
     }
@@ -2622,6 +2696,7 @@ fun _read_request(
         }
         if limit >= 0 {
             conn.deadline = 0
+            conn.stream.set_read_timeout_ms(conn.read_ms)
             reader = Some(
                 BodyReader(
                     _conn: Some(conn),
@@ -2636,6 +2711,7 @@ fun _read_request(
                     _total: 0,
                     _failed: false,
                     _continue: _wants_continue(headers, version, body),
+                    _buffer_limit: max_body,
                 ),
             )
         } else {
@@ -2676,6 +2752,7 @@ fun _read_request(
                 return Err(error_kind("http", "request body too large"))
             }
             conn.deadline = 0
+            conn.stream.set_read_timeout_ms(conn.read_ms)
             let have = min(body.byte_len(), want)
             reader = Some(
                 BodyReader(
@@ -2691,6 +2768,7 @@ fun _read_request(
                     _total: 0,
                     _failed: false,
                     _continue: want > have and _wants_continue(headers, version, body),
+                    _buffer_limit: max_body,
                 ),
             )
         } else {
@@ -2759,21 +2837,59 @@ fun _wants_continue(headers: dict[str, str], version: str, body: str) -> bool {
     return version == "HTTP/1.1" and body.byte_len() == 0 and headers.get_or("expect", "").to_lower() == "100-continue"
 }
 
-// The body limit of the streaming route `method` and `path` dispatch to (0
-// for none), or -1 when that route buffers its body.
+// The body limit of the streaming route the request line routes to (0 for
+// none), or -1 when that route buffers its body. Routing follows `_dispatch`,
+// including HEAD falling back to GET.
 fun _stream_limit(server: Server, method: Method, path: str) -> int {
+    var head_fallback = -1
     for route in server.routes {
-        if route.any or route.method == method {
-            if match_path(route.pattern, path).is_some() {
-                if not route.stream {
-                    return -1
-                }
-                let limit = route.stream_max if route.stream_max > 0 else server.max_stream_body
-                return max(limit, 0)
+        if match_path(route.pattern, path).is_some() {
+            if route.any or route.method == method {
+                return _route_limit(server, route)
+            }
+            if head_fallback < 0 and method == Method.Head and route.method == Method.Get {
+                head_fallback = _route_limit(server, route)
             }
         }
     }
-    return -1
+    return head_fallback
+}
+
+fun _route_limit(server: Server, route: Route) -> int {
+    if not route.stream {
+        return -1
+    }
+    let limit = route.stream_max if route.stream_max > 0 else server.max_stream_body
+    return max(limit, 0)
+}
+
+// A body chosen for streaming by the request line, routed by middleware to a
+// buffered route, is read into `req.body` under the server's `max_body`.
+// Returns the response refusing it, if it is refused.
+fun _buffer_streamed(req: Request, route: Route) -> Option[Response] {
+    if route.stream {
+        return None
+    }
+    match req._reader {
+        case Some(r) {
+            if not r._buffered {
+                r._buffered = true
+                match r._read_limited(r._buffer_limit) {
+                    case Ok(body) {
+                        req.body = body
+                    }
+                    case Err(e) {
+                        if e.message.contains("too large") {
+                            return Some(Response.with_body(413, "Payload Too Large"))
+                        }
+                        return Some(Response.bad_request("Bad Request"))
+                    }
+                }
+            }
+        }
+        case None {}
+    }
+    return None
 }
 
 // Reduce an absolute-form target (`http://host/path?q`) to its path and

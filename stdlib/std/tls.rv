@@ -52,6 +52,7 @@ extern "C" {
     fun raven_tls_server_config(cert_path: str, key_path: str) -> int
     fun raven_tls_server_config_free(cfg: int)
     fun raven_tls_accept(net_stream_id: int, cfg: int) -> int
+    fun raven_tls_accept_ctx(net_stream_id: int, cfg: int, chan: str) -> int
     fun raven_tls_self_signed(names: str, cert_path: str, key_path: str) -> int
 }
 
@@ -151,6 +152,19 @@ impl TlsServerConfig {
 fun accept(stream: TcpStream, cfg: TlsServerConfig) -> Result[TlsStream, Error] {
     let id = raven_tls_accept(stream.id, cfg.id)
     if id == 0 {
+        return Err(tls_error("accept"))
+    }
+    return Ok(TlsStream(id: id))
+}
+
+// Like `accept`, but the handshake fails with an Err of kind "cancelled" or
+// "deadline" once `ctx` ends.
+fun accept_ctx(ctx: Context, stream: TcpStream, cfg: TlsServerConfig) -> Result[TlsStream, Error] {
+    let id = raven_tls_accept_ctx(stream.id, cfg.id, ctx.done_ch.core)
+    if id == 0 {
+        if ctx.is_cancelled() {
+            return Err(ctx.err().unwrap())
+        }
         return Err(tls_error("accept"))
     }
     return Ok(TlsStream(id: id))

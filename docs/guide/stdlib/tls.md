@@ -110,11 +110,19 @@ Load a PEM certificate chain and its private key (PKCS#8, PKCS#1, or SEC1)
 once for a server. A missing or malformed file is an `Err` of kind `"tls"`.
 `free()` releases it; streams already accepted keep working.
 
+### `accept_ctx(ctx: Context, stream: TcpStream, cfg: TlsServerConfig) -> Result[TlsStream, Error]`
+
+Like `accept`, but the handshake gives up with an `Err` of kind
+`"cancelled"` or `"deadline"` once the [`Context`](sync.md) ends, so a client
+that connects and never finishes the handshake cannot hold a server's
+shutdown.
+
 ### `self_signed(names: list[str], cert_path: str, key_path: str) -> Result[bool, Error]`
 
 Write a new self-signed certificate for `names` (DNS names such as
 `"localhost"` or IP addresses such as `"127.0.0.1"`) and its private key, both
-PEM, for tests and local development. A client trusts it by passing
+PEM, for tests and local development. On Unix the key file is readable by its
+owner only. A client trusts it by passing
 `cert_path` to `add_ca_file`.
 
 ```rust
