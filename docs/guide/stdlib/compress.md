@@ -41,3 +41,36 @@ fun main() {
 ```
 
 Corrupt input and output past the limit are errors of kind `"compress"`.
+
+## gzip files
+
+`open_gzip(path)` opens a `.gz` file for reading and `create_gzip(path)`
+creates one for writing; both return a [`File`](fs.md) that compresses or
+decompresses as it goes, so a large log is read a line at a time without
+loading it whole, as with Python's `gzip.open`.
+
+```rust
+import std.compress
+from std.fs import temp_dir
+
+fun main() {
+    let path = temp_dir() + "/access.log.gz"
+    let out = compress.create_gzip(path).unwrap()
+    for i in range(3) {
+        let _ = out.write("GET /page/${i} 200\n")
+    }
+    let _ = out.close()
+
+    let log = compress.open_gzip(path).unwrap()
+    while let Some(line) = log.read_line().unwrap() {
+        print(line)
+    }
+    let _ = log.close()
+}
+```
+
+`read_line`, `read(n)`, `write`, `flush`, and `close` work as on any `File`;
+`seek` is an error. Several gzip members in one file read as one stream. A
+gzip file being written is complete only after `close`, which writes its
+trailer. Errors here are of kind `"io"`, including corrupt data, which fails
+the read that reaches it.

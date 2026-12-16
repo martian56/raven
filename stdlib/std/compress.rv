@@ -3,11 +3,15 @@
 // input cannot expand to fill memory. See docs/guide/stdlib/compress.md.
 
 import std.error
+from std.error import error_kind
+from std.fs import File
 
 extern "C" {
     fun raven_compress(kind: str, data: str, level: int) -> str
     fun raven_decompress(kind: str, data: str, limit: int) -> str
     fun raven_compress_last_error() -> str
+    fun raven_file_open(path: str, mode: str) -> int
+    fun raven_fs_last_error() -> str
 }
 
 // The largest output a decompress call accepts unless told otherwise.
@@ -63,3 +67,23 @@ fun inflate(data: str) -> Result[str, Error] = _done(
 fun inflate_limit(data: str, limit: int) -> Result[str, Error] = _done(
     raven_decompress("deflate", data, limit),
 )
+
+fun _open_gz(path: str, mode: str) -> Result[File, Error] {
+    let id = raven_file_open(path, mode)
+    if id == 0 {
+        return Err(error_kind("io", "open ${path}: ${raven_fs_last_error()}"))
+    }
+    return Ok(File(id: id, path: path))
+}
+
+// Open the gzip file at `path` for reading, like Python's `gzip.open`. The
+// File decompresses as it reads, so `read_line` and `read(n)` go through a
+// large `.gz` file without holding it all in memory. Several gzip members
+// are read as one stream. A corrupt file fails the read that reaches the
+// damage.
+fun open_gzip(path: str) -> Result[File, Error] = _open_gz(path, "gz")
+
+// Create (or truncate) the gzip file at `path`, compressed as it is written
+// at the default level. `close` writes the gzip trailer; a file that is not
+// closed is incomplete.
+fun create_gzip(path: str) -> Result[File, Error] = _open_gz(path, "gzw")

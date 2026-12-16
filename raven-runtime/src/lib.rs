@@ -3712,6 +3712,38 @@ pub extern "C" fn raven_fs_make_temp_dir(prefix: *const object::String) -> *mut 
 enum FileHandle {
     Read(io::BufReader<std::fs::File>),
     Write(io::BufWriter<std::fs::File>),
+    GzRead(io::BufReader<flate2::read::MultiGzDecoder<std::fs::File>>),
+    GzWrite(flate2::write::GzEncoder<io::BufWriter<std::fs::File>>),
+    /// Left behind by `close`, for an operation that took the handle before
+    /// the close removed it.
+    Closed,
+}
+
+fn file_closed() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "file is closed")
+}
+
+impl FileHandle {
+    fn reader(&mut self) -> io::Result<&mut dyn BufRead> {
+        match self {
+            FileHandle::Read(r) => Ok(r),
+            FileHandle::GzRead(r) => Ok(r),
+            FileHandle::Write(_) | FileHandle::GzWrite(_) => Err(not_readable()),
+            FileHandle::Closed => Err(file_closed()),
+        }
+    }
+
+    fn writer(&mut self) -> io::Result<&mut dyn Write> {
+        match self {
+            FileHandle::Write(w) => Ok(w),
+            FileHandle::GzWrite(w) => Ok(w),
+            FileHandle::Read(_) | FileHandle::GzRead(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "file was opened for reading",
+            )),
+            FileHandle::Closed => Err(file_closed()),
+        }
+    }
 }
 
 type SharedFile = std::sync::Arc<Mutex<FileHandle>>;
@@ -3732,8 +3764,10 @@ fn file_handle(id: i64) -> io::Result<SharedFile> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file is closed"))
 }
 
-/// Open `path` with `mode` "r" (read), "w" (create or truncate), or "a"
-/// (create or append). Returns a handle id, or 0 on failure.
+/// Open `path` with `mode` "r" (read), "w" (create or truncate), "a"
+/// (create or append), "gz" (read gzip, decompressed as it is read; several
+/// members are joined) or "gzw" (create a gzip file, compressed as it is
+/// written). Returns a handle id, or 0 on failure.
 #[no_mangle]
 pub extern "C" fn raven_file_open(path: *const object::String, mode: *const object::String) -> i64 {
     let path = fs_path(path);
@@ -3751,9 +3785,16 @@ pub extern "C" fn raven_file_open(path: *const object::String, mode: *const obje
             b"a" => Ok(FileHandle::Write(io::BufWriter::new(
                 opts.append(true).create(true).open(path)?,
             ))),
+            b"gz" => Ok(FileHandle::GzRead(io::BufReader::new(
+                flate2::read::MultiGzDecoder::new(opts.read(true).open(path)?),
+            ))),
+            b"gzw" => Ok(FileHandle::GzWrite(flate2::write::GzEncoder::new(
+                io::BufWriter::new(opts.write(true).create(true).truncate(true).open(path)?),
+                flate2::Compression::default(),
+            ))),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "mode must be r, w, or a",
+                "mode must be r, w, a, gz, or gzw",
             )),
         }
     });
@@ -3786,16 +3827,13 @@ fn not_readable() -> io::Error {
 /// Read up to `n` bytes; empty at end of file.
 #[no_mangle]
 pub extern "C" fn raven_file_read(id: i64, n: i64) -> *mut object::String {
-    use std::io::Read as _;
     let n = n.clamp(0, 64 << 20) as usize;
-    let out = with_file(id, |h| match h {
-        FileHandle::Read(r) => {
-            let mut buf = vec![0u8; n];
-            let got = r.read(&mut buf)?;
-            buf.truncate(got);
-            Ok(buf)
-        }
-        FileHandle::Write(_) => Err(not_readable()),
+    let out = with_file(id, |h| {
+        let r = h.reader()?;
+        let mut buf = vec![0u8; n];
+        let got = r.read(&mut buf)?;
+        buf.truncate(got);
+        Ok(buf)
     })
     .unwrap_or_default();
     object::raven_string_from_bytes(out.as_ptr(), out.len())
@@ -3804,14 +3842,14 @@ pub extern "C" fn raven_file_read(id: i64, n: i64) -> *mut object::String {
 /// Read through the next newline (kept); empty at end of file.
 #[no_mangle]
 pub extern "C" fn raven_file_read_line(id: i64) -> *mut object::String {
-    use std::io::BufRead as _;
-    let out = with_file(id, |h| match h {
-        FileHandle::Read(r) => {
-            let mut buf = Vec::new();
-            r.read_until(b'\n', &mut buf)?;
-            fits_string(buf)
-        }
-        FileHandle::Write(_) => Err(not_readable()),
+    let out = with_file(id, |h| {
+        // Stop one byte past the string limit, so a line with no end (a
+        // small gzip file can decode to gigabytes of it) is refused without
+        // being held whole.
+        let limit = object::string::MAX_STRING_LEN as u64 + 1;
+        let mut buf = Vec::new();
+        h.reader()?.take(limit).read_until(b'\n', &mut buf)?;
+        fits_string(buf)
     })
     .unwrap_or_default();
     object::raven_string_from_bytes(out.as_ptr(), out.len())
@@ -3819,16 +3857,8 @@ pub extern "C" fn raven_file_read_line(id: i64) -> *mut object::String {
 
 #[no_mangle]
 pub extern "C" fn raven_file_write(id: i64, data: *const object::String) -> bool {
-    use std::io::Write as _;
     let data = raw_bytes(data);
-    with_file(id, |h| match h {
-        FileHandle::Write(w) => w.write_all(&data),
-        FileHandle::Read(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "file was opened for reading",
-        )),
-    })
-    .is_some()
+    with_file(id, |h| h.writer()?.write_all(&data)).is_some()
 }
 
 #[no_mangle]
@@ -3836,7 +3866,9 @@ pub extern "C" fn raven_file_flush(id: i64) -> bool {
     use std::io::Write as _;
     with_file(id, |h| match h {
         FileHandle::Write(w) => w.flush(),
-        FileHandle::Read(_) => Ok(()),
+        FileHandle::GzWrite(w) => w.flush(),
+        FileHandle::Read(_) | FileHandle::GzRead(_) => Ok(()),
+        FileHandle::Closed => Err(file_closed()),
     })
     .is_some()
 }
@@ -3849,6 +3881,11 @@ pub extern "C" fn raven_file_seek(id: i64, pos: i64) -> bool {
     with_file(id, |h| match h {
         FileHandle::Read(r) => r.seek(to).map(|_| ()),
         FileHandle::Write(w) => w.seek(to).map(|_| ()),
+        FileHandle::GzRead(_) | FileHandle::GzWrite(_) => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "cannot seek in a gzip stream",
+        )),
+        FileHandle::Closed => Err(file_closed()),
     })
     .is_some()
 }
@@ -3859,14 +3896,16 @@ pub extern "C" fn raven_file_close(id: i64) -> bool {
     use std::io::Write as _;
     let handle = file_registry().lock().unwrap().remove(&id);
     let result = crate::gc::blocking(|| match handle {
-        Some(h) => match &mut *h.lock().unwrap() {
-            FileHandle::Write(w) => w.flush(),
-            FileHandle::Read(_) => Ok(()),
-        },
-        None => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "file is closed",
-        )),
+        Some(h) => {
+            let mut guard = h.lock().unwrap();
+            match std::mem::replace(&mut *guard, FileHandle::Closed) {
+                FileHandle::Write(mut w) => w.flush(),
+                FileHandle::GzWrite(w) => w.finish().and_then(|mut f| f.flush()),
+                FileHandle::Read(_) | FileHandle::GzRead(_) => Ok(()),
+                FileHandle::Closed => Err(file_closed()),
+            }
+        }
+        None => Err(file_closed()),
     });
     fs_record(result).is_some()
 }
