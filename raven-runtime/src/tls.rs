@@ -200,6 +200,8 @@ impl TlsConn {
         // A close_notify seen here is a hang-up the poller cannot see.
         if peer_closed {
             netpoll::peer_gone(&self.entry);
+        } else if matches!(result, Ok(n) if n > 0) {
+            netpoll::recheck_hangup(&self.entry);
         }
         result
     }

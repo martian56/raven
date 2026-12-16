@@ -231,6 +231,15 @@ pub(crate) fn watch_hangup(entry: &IoEntry, core: Arc<crate::chan::ChanCore>, pr
     }
 }
 
+/// Run the watch's probe now, for a reader that may have left bytes (a TLS
+/// alert) behind after the poller's readiness event was used up.
+pub(crate) fn recheck_hangup(entry: &IoEntry) {
+    let probe = lock(&entry.state).probe.clone();
+    if probe.is_some_and(|p| p()) {
+        peer_gone(entry);
+    }
+}
+
 /// Record that the peer is gone (seen by a read rather than the poller) and
 /// fire the hang-up watch, if any.
 pub(crate) fn peer_gone(entry: &IoEntry) {
