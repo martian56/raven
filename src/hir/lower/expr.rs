@@ -873,6 +873,26 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                     Some(alt) => alt.to_string(),
                     None => name.clone(),
                 };
+                if let Some(crate::tycheck::Member::ViaList { convert, elem }) = cx
+                    .typed
+                    .types
+                    .members
+                    .get(&crate::resolve::UseKey::from_span(&span))
+                {
+                    let items = make_expr(
+                        HirExprKind::MethodCall {
+                            receiver: Box::new(r),
+                            name: convert.clone(),
+                            args: Vec::new(),
+                        },
+                        Ty::List(Box::new(elem.clone())),
+                        receiver.span.clone(),
+                    );
+                    if name == "to_list" {
+                        return Ok(items);
+                    }
+                    r = items;
+                }
                 if let Some(crate::tycheck::Member::IterAdapter(func)) = cx
                     .typed
                     .types

@@ -3754,6 +3754,25 @@ impl<'a, 'b> Checker<'a, 'b> {
                 );
                 return Ok(*ret);
             }
+            // The builtins over a string, set or dict work on its items.
+            if generics.is_empty() {
+                if let Some((convert, elem)) = via_list(&recv_stripped, name) {
+                    let list = Ty::List(Box::new(elem.clone()));
+                    let t = if name == "to_list" {
+                        list
+                    } else {
+                        self.check_method_on(list, false, name, generics, args, span)?
+                    };
+                    self.types.members.insert(
+                        UseKey::from_span(span),
+                        super::Member::ViaList {
+                            convert: convert.to_string(),
+                            elem,
+                        },
+                    );
+                    return Ok(t);
+                }
+            }
             // The method forms take no explicit type arguments.
             let adapter = if generics.is_empty() {
                 self.iter_adapter_call(&recv_stripped, name, args, span)?
@@ -5845,6 +5864,38 @@ fn structural_match(decl: &Ty, concrete: &Ty, out: &mut HashMap<ParamId, Ty>) ->
         }
         (a, b) => a == b,
     }
+}
+
+/// For a builtin's method on a string, set or dict that only lists have:
+/// the method that lists the items, and their type.
+fn via_list(recv: &Ty, method: &str) -> Option<(&'static str, Ty)> {
+    let (convert, elem) = match recv {
+        Ty::Str => ("to_list", Ty::Str),
+        Ty::Struct { name, args, .. } if name == "Set" && args.len() == 1 => {
+            ("to_list", args[0].clone())
+        }
+        Ty::Struct { name, args, .. } if name == "Map" && args.len() == 2 => {
+            ("keys", args[0].clone())
+        }
+        _ => return None,
+    };
+    matches!(
+        method,
+        "sorted"
+            | "min"
+            | "max"
+            | "sum"
+            | "reversed"
+            | "enumerate"
+            | "__enumerate_from"
+            | "zip"
+            | "sorted_by_key"
+            | "__sorted_by_key_desc"
+            | "min_by_key"
+            | "max_by_key"
+            | "to_list"
+    )
+    .then_some((convert, elem))
 }
 
 /// The element count of a tuple-destructuring temporary (`__tuple$<id>$<n>`,

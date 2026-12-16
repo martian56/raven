@@ -145,6 +145,9 @@ pub enum Member {
     /// `let a, b = xs` on a list: item `index`, and on the first item the
     /// length check against the number of names.
     ListItem { index: i64, check: Option<i64> },
+    /// `sorted(s)` on a str, set or dict: the list method on the value's
+    /// items, which `convert` (`to_list` or `keys`) produces.
+    ViaList { convert: String, elem: Ty },
     /// `it.map(f)` on an iterator without its own `map`: a call of this
     /// `std.iter` function with the receiver first.
     IterAdapter(String),
