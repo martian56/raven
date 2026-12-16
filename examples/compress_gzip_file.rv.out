@@ -1,0 +1,8 @@
+close: true
+smaller than the text: true
+lines: 20000 last: line 19999 of a log that compresses well
+bytes: 808890
+seek: true
+Some("first") Some("second") None
+corrupt: io
+missing: true

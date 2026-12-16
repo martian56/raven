@@ -1,0 +1,56 @@
+// Streaming gzip files: write a .gz a line at a time, read it back a line
+// and a piece at a time, read a file of two concatenated members, and report
+// corrupt data and seeks as errors.
+import std.compress
+from std.fs import temp_dir, write, read, remove_file
+
+fun main() {
+    let path = temp_dir() + "/raven_gzip_stream.log.gz"
+    let out = compress.create_gzip(path).unwrap()
+    for i in range(20000) {
+        let _ = out.write("line ${i} of a log that compresses well\n")
+    }
+    print("close:", out.close().is_ok())
+    print("smaller than the text:", read(path).unwrap().byte_len() < 200000)
+
+    let log = compress.open_gzip(path).unwrap()
+    var count = 0
+    var last = ""
+    while let Some(line) = log.read_line().unwrap() {
+        count += 1
+        last = line
+    }
+    let _ = log.close()
+    print("lines:", count, "last:", last)
+
+    let pieces = compress.open_gzip(path).unwrap()
+    var total = 0
+    var chunk = pieces.read(4096).unwrap()
+    while chunk.byte_len() > 0 {
+        total += chunk.byte_len()
+        chunk = pieces.read(4096).unwrap()
+    }
+    print("bytes:", total)
+    print("seek:", pieces.seek(0).is_err())
+    let _ = pieces.close()
+
+    let two = temp_dir() + "/raven_gzip_two_members.gz"
+    let _ = write(two, compress.gzip("first\n") + compress.gzip("second\n"))
+    let both = compress.open_gzip(two).unwrap()
+    print(both.read_line().unwrap(), both.read_line().unwrap(), both.read_line().unwrap())
+    let _ = both.close()
+
+    let bad = temp_dir() + "/raven_gzip_bad.gz"
+    let _ = write(bad, "this is not gzip data")
+    let broken = compress.open_gzip(bad).unwrap()
+    match broken.read_line() {
+        case Ok(line) { print("unexpected", line) }
+        case Err(e) { print("corrupt:", e.kind) }
+    }
+    let _ = broken.close()
+
+    print("missing:", compress.open_gzip(temp_dir() + "/raven_no_such.gz").is_err())
+    for p in [path, two, bad] {
+        let _ = remove_file(p)
+    }
+}
