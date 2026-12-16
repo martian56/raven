@@ -530,12 +530,21 @@ fn net_insert(sock: Socket) -> i64 {
     id
 }
 
+/// A TCP stream taken out of the net registry, still non-blocking and
+/// registered with the poller.
+pub(crate) struct TakenStream {
+    pub io: mio::net::TcpStream,
+    pub entry: Arc<netpoll::IoEntry>,
+    pub read_ms: i64,
+    pub write_ms: i64,
+}
+
 /// Remove a connected TCP stream from the registry and return ownership of the
-/// socket, so another subsystem can take it over (std/tls upgrade for STARTTLS).
-/// Fails, leaving the registry unchanged, when the id is unknown or names a
-/// listener, or when another operation (a parked read) still holds the stream;
-/// that last case can succeed once the operation ends.
-pub(crate) fn net_take_stream(id: i64) -> Result<TcpStream, &'static str> {
+/// socket, so another subsystem can take it over (std/tls). Fails, leaving the
+/// registry unchanged, when the id is unknown or names a listener, or when
+/// another operation (a parked read) still holds the stream; that last case
+/// can succeed once the operation ends.
+pub(crate) fn net_take_stream(id: i64) -> Result<TakenStream, &'static str> {
     // Other holders clone the Arc under this lock and only drop it outside, so
     // a count of one seen here stays one.
     let arc = {
@@ -551,7 +560,7 @@ pub(crate) fn net_take_stream(id: i64) -> Result<TcpStream, &'static str> {
         }
     };
     let Ok(NetStream {
-        io: StreamIo::Tcp(mut io),
+        io: StreamIo::Tcp(io),
         entry,
         read_ms,
         write_ms,
@@ -559,30 +568,23 @@ pub(crate) fn net_take_stream(id: i64) -> Result<TcpStream, &'static str> {
     else {
         return Err("the stream is busy with another operation");
     };
-    netpoll::deregister(&mut io, &entry);
-    let stream = mio_into_std(io);
-    stream
-        .set_nonblocking(false)
-        .map_err(|_| "could not make the stream blocking")?;
-    // Carry the timeouts over to the blocking socket, as before the upgrade.
-    let timeout = |ms: i64| (ms > 0).then(|| Duration::from_millis(ms as u64));
-    let _ = stream.set_read_timeout(timeout(read_ms.into_inner()));
-    let _ = stream.set_write_timeout(timeout(write_ms.into_inner()));
-    Ok(stream)
+    Ok(TakenStream {
+        io,
+        entry,
+        read_ms: read_ms.into_inner(),
+        write_ms: write_ms.into_inner(),
+    })
 }
 
-#[cfg(unix)]
-fn mio_into_std(io: mio::net::TcpStream) -> TcpStream {
-    use std::os::unix::io::{FromRawFd, IntoRawFd};
-    // SAFETY: the descriptor comes straight out of an owned socket.
-    unsafe { TcpStream::from_raw_fd(io.into_raw_fd()) }
-}
-
-#[cfg(windows)]
-fn mio_into_std(io: mio::net::TcpStream) -> TcpStream {
-    use std::os::windows::io::{FromRawSocket, IntoRawSocket};
-    // SAFETY: the socket comes straight out of an owned stream.
-    unsafe { TcpStream::from_raw_socket(io.into_raw_socket()) }
+/// Register a connected blocking std stream with the poller, for std/tls.
+pub(crate) fn register_std_stream(
+    stream: TcpStream,
+) -> io::Result<(mio::net::TcpStream, Arc<netpoll::IoEntry>)> {
+    stream.set_nonblocking(true)?;
+    let _ = stream.set_nodelay(true);
+    let mut io = mio::net::TcpStream::from_std(stream);
+    let entry = netpoll::register(&mut io)?;
+    Ok((io, entry))
 }
 
 thread_local! {

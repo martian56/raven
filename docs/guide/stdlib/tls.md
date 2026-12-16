@@ -187,8 +187,11 @@ Encrypt and send all bytes in `data`, returning the count written.
 ### `read_ctx(ctx: Context, max: int) -> Result[str, Error]`
 
 Like `read`, but give up with an `Err` of kind `"cancelled"` or `"deadline"`
-once the [`Context`](sync.md) ends. A waiting read notices within about 20
-ms. Records that arrive later stay buffered for the next read.
+once the [`Context`](sync.md) ends. A waiting read stops as soon as it does.
+Records that arrive later stay buffered for the next read.
+
+A TLS stream waits the way a `std.net` stream does: a read or write that has
+to wait parks its goroutine and frees the worker thread.
 
 ### `set_read_timeout_ms(ms: int)`, `set_write_timeout_ms(ms: int)`
 

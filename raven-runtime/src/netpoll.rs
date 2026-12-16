@@ -177,13 +177,6 @@ pub(crate) fn register(source: &mut impl mio::event::Source) -> io::Result<Arc<I
     Ok(entry)
 }
 
-/// Remove `source` from the poller, for a socket that is handed to blocking
-/// code. A socket that is simply closed needs only `close`.
-pub(crate) fn deregister(source: &mut impl mio::event::Source, entry: &IoEntry) {
-    let _ = running().registry.deregister(source);
-    close(entry);
-}
-
 /// Stop tracking `entry` and wake anything still waiting on it; their
 /// operations fail with "socket closed".
 pub(crate) fn close(entry: &IoEntry) {

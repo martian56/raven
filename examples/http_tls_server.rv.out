@@ -3,5 +3,6 @@ HTTP/1.1 200 OK | hello over tls /
 HTTP/1.1 200 OK | hello over tls /a | HTTP/1.1 200 OK | hello over tls /b
 HTTP/1.1 200 OK | part 0 | part 1
 after plain: HTTP/1.1 200 OK | hello over tls /again
+after hang-up: cancelled
 handler saw: cancelled
 stopped

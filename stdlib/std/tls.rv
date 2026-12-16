@@ -282,7 +282,7 @@ impl TlsStream {
 }
 
 impl Conn for TlsStream {
-    // A cancelled context ends a waiting read within about 20 ms.
+    // A cancelled context ends a waiting read at once.
     fun read_ctx(self, ctx: Context, max: int) -> Result[str, Error] {
         if ctx.is_cancelled() {
             return Err(ctx.err().unwrap())

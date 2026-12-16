@@ -490,9 +490,8 @@ fun main() {
 ```
 
 A handshake counts as an idle connection, so `shutdown` ends it at once.
-Request contexts (`req.ctx()`) on a TLS connection end on a deadline, when
-the server closes the connection at shutdown, or after the response, but do
-not see the client hang up.
+Request contexts (`req.ctx()`) work the same over TLS, client hang-up
+included.
 
 `with_logging(false)` silences the server's own stderr lines: the `listening
 on` line, accept errors (the accept loop backs off from 5 ms up to 1 s while
