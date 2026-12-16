@@ -1,0 +1,10 @@
+false
+Some("one")
+Some("two")
+Some("last")
+None
+true "" ""
+Some("err")
+0
+["x", "y"]
+Some(0)

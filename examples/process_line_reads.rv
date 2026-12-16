@@ -1,0 +1,33 @@
+// Reading a child's output line by line: read_line waits for each line and
+// returns None at the end, and stdout_eof tells "ended" from "nothing yet".
+from std.process import start
+from std.env import os_name
+
+fun main() {
+    var shell = "sh"
+    var flag = "-c"
+    var script = "echo one; echo two; echo err 1>&2; printf last"
+    if os_name() == "windows" {
+        shell = "cmd"
+        flag = "/c"
+        script = "echo one& echo two& (echo err)1>&2& <nul set /p =last& exit /b 0"
+    }
+    let child = start(shell, [flag, script]).unwrap()
+    child.close_stdin()
+    print(child.stdout_eof())
+    print(child.read_line())
+    print(child.read_line())
+    print(child.read_line())
+    print(child.read_line())
+    print(child.stdout_eof(), repr(child.read()), repr(child.read_stdout()))
+    print(child.read_stderr_line())
+    print(child.wait())
+
+    let again = start(
+        shell,
+        [flag, "echo x& echo y" if os_name() == "windows" else "echo x; echo y"],
+    ).unwrap()
+    again.close_stdin()
+    print(again.lines())
+    print(again.wait_timeout(5000))
+}

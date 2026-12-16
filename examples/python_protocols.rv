@@ -17,6 +17,26 @@ class V {
     fun __call__(self, k: int) -> int = self.x * k
 }
 
+enum Light {
+    Red
+    Green
+
+    fun __str__(self) -> str = "light"
+    fun __len__(self) -> int = 2
+}
+
+fun cell[T: ToString](x: T) -> str = "${x:5}|"
+
+trait Shape {
+    fun area(self) -> int
+}
+
+class Square: Shape {
+    n: int
+
+    fun area(self) -> int = self.n * self.n
+}
+
 fun gen() -> Iterator[int] {
     yield 2
     yield 1
@@ -49,4 +69,17 @@ fun main() {
     print(sorted(s), max(s), sum(s))
     print(sorted("cba"), min("hello"), list(reversed("abc")))
     print(list(enumerate("ab")), sorted(gen()), list(enumerate(gen(), 1)))
+
+    print(Light.Red, len(Light.Green), cell(42), cell("ab"), cell(2.5))
+    let size = v.__len__
+    print(size())
+    var xs = [1, 2]
+    xs[1], xs[0] = xs
+    print(xs)
+    var p: Shape = Square(1)
+    var q: Shape = Square(1)
+    p, q = [Square(2), Square(3)]
+    print(p.area(), q.area())
+    let _, last = xs
+    print(last)
 }

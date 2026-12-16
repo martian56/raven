@@ -746,11 +746,11 @@ fn math_program_compiles_and_runs() {
     // result lands on a whole number, and the exp(ln(x)) round trip is
     // asserted within a tolerance so the printed output is stable. Prints
     // abs_int 5, min_int 3, max_int 7, clamp_int 10, pow_int 1024, then
-    // sqrt 4, pow 1024, abs 4, floor 3, ceil 4, round 3, trunc 3, the
+    // sqrt 4, pow 1024, abs 4, floor 3, ceil 4 (ints), round 3, trunc 3 (int), the
     // tolerance check true, sin 0, cos 1, and the two constant checks true.
     compile_link_run_and_check(
         "use_math.rv",
-        "5\n3\n7\n10\n1024\n4.0\n1024.0\n4.0\n3.0\n4.0\n3.0\n3.0\ntrue\n0.0\n1.0\ntrue\ntrue\n",
+        "5\n3\n7\n10\n1024\n4.0\n1024.0\n4.0\n3\n4\n3.0\n3\ntrue\n0.0\n1.0\ntrue\ntrue\n",
         &runtime,
     );
 }

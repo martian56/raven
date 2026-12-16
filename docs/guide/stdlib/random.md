@@ -1,15 +1,58 @@
 # std.random
 
-A small, reproducible pseudo-random generator. `Rng` is a value type holding
-the generator state; its methods draw the next value and mutate that state in
-place.
+Pseudo-random numbers, after Python's `random`. The module functions
+(`random.randint`, `random.choice`, ...) draw from one shared generator; an
+`Rng` is a generator of your own with its own seed.
 
 ```rust
 import std.random
 
 fun main() {
+    random.seed(42)
+    print(random.randint(1, 6)) // a dice roll, 1 to 6
     let rng = Rng.new(42)
-    print(rng.gen_range(1, 7)) // a dice roll in [1, 7)
+    print(rng.gen_range(1, 7)) // also a dice roll, in [1, 7)
+}
+```
+
+## Module functions
+
+Python's `random` functions, with the same names and argument order:
+
+| Function | Returns |
+|---|---|
+| `seed(n)` | seeds the shared generator so the draws that follow repeat |
+| `random()` | a float in [0.0, 1.0) |
+| `randint(a, b)` | an int in [a, b], both ends included |
+| `randrange(start, stop, step = 1)` | a value from `range(start, stop, step)` |
+| `uniform(a, b)` | a float between `a` and `b` |
+| `choice(xs)` | an element of `xs`; panics on an empty list |
+| `choices(xs, weights = [], k = 1)` | `k` elements drawn with replacement, weighted by the float `weights` when given |
+| `shuffle(xs)` | shuffles `xs` in place |
+| `sample(xs, k)` | `k` distinct elements; panics when `k` is larger than the list |
+| `getrandbits(k)` | an int of `k` random bits, 0 to 63 |
+| `gauss(mu = 0.0, sigma = 1.0)`, `normalvariate` | a normal draw |
+| `lognormvariate(mu, sigma)`, `expovariate(lambd = 1.0)` | log-normal and exponential draws |
+| `triangular(low = 0.0, high = 1.0, mode = None)` | a triangular draw, peaking at the midpoint when `mode` is None |
+
+The shared generator is seeded from entropy the first time it is used. It
+advances with one atomic step, so goroutines can draw from it at once and
+each gets a different value. The same names are methods on `Rng`
+(`rng.randint(1, 6)`, `rng.gauss()`), so Python code using
+`random.Random(seed)` maps onto `Rng.new(seed)`.
+
+```rust
+import std.random
+
+fun main() {
+    random.seed(7)
+    let first = random.random()
+    random.seed(7)
+    print(random.random() == first) // true
+    let xs = [1, 2, 3, 4, 5]
+    random.shuffle(xs)
+    print(len(random.sample(xs, 3))) // 3
+    print(random.randrange(0, 10, 5) in [0, 5]) // true
 }
 ```
 
@@ -19,9 +62,10 @@ fun main() {
 import std.random
 ```
 
-`std.random` adds a `class Rng`, so a bare import
-brings the constructors (`Rng.new`, `Rng.from_entropy`) and every method below
-into scope. Import the whole module (not a selective `{ ... }` list).
+`import std.random` gives `random.randint(...)` and the other module
+functions; `from std.random import Rng, randint` imports names directly. A
+bare import also brings `Rng` and its constructors (`Rng.new`,
+`Rng.from_entropy`) into scope.
 
 This generator is **not** cryptographically secure. Do not use it for keys,
 tokens, or anything where predictability is a risk; use `random_bytes` or
@@ -34,8 +78,8 @@ draws. That determinism is the point of seeded construction, and it makes
 `std.random` a good fit for reproducible tests and simulations.
 
 `Rng.from_entropy()` instead seeds from a runtime source (a high-resolution
-timestamp mixed with the process id), so its stream is not reproducible across
-runs. Reach for it when you want a fresh, unpredictable sequence.
+timestamp mixed with the process id and a per-process counter), so its stream
+is not reproducible across runs. Reach for it when you want a fresh, unpredictable sequence.
 
 ```rust
 import std.random

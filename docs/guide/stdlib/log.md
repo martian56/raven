@@ -63,9 +63,12 @@ handlers; add a `StreamHandler` to keep stderr.
 | `MemoryHandler()` | its `lines` list, for tests |
 | `CallbackHandler(callback: f)` | a function |
 
-When a file handler cannot write (a missing folder, a read-only file), the
-line goes to stderr after a `--- Logging error ---` line and the reason, so
-it is not lost.
+The file handlers open the file on the first line and keep it open, writing
+and flushing each line with one write, so lines from several goroutines do
+not interleave. `close()` releases the file (the next line opens it again),
+and `configure` closes the handlers it replaces. When a file handler cannot
+write (a missing folder, a read-only file), the line goes to stderr after a
+`--- Logging error ---` line and the reason, so it is not lost.
 
 A custom sink is a subclass of `Handler` that overrides `emit(self, line)`:
 
@@ -93,10 +96,19 @@ fun main() {
 
 The module functions write through a shared root logger, like
 `logging.info(...)`. `configure(level, format, json, filename)` (also
-`basicConfig`) sets it up; `get_logger(name)` (also `getLogger`) returns a
-logger that shares its handlers, so configuring the root once covers every
-library that logs through `get_logger`. `add_handler(h)` adds a handler to the
-root, and `root()` returns it.
+`basicConfig`) sets it up; `add_handler(h)` adds a handler to the root, and
+`root()` returns it.
+
+`get_logger(name)` (also `getLogger`) returns the logger called `name`, the
+same object on every call, with the root as its `parent`. As in Python, its
+level starts at 0 (NOTSET) and its format empty, so it uses the root's level,
+format, and JSON setting at the time each line is written. A library can
+create its logger at module level and still follow a `basicConfig` that
+`main` runs later. Setting `level` (or `with_format`, `with_json`) gives the
+logger its own value, and `effective_level()` reports the level in force.
+Each line goes to the logger's own handlers and then to the root's (stderr
+while the root has none); set `propagate = false` to stop at the logger's
+own handlers.
 
 ```rust
 import std.log
@@ -107,6 +119,7 @@ fun main() {
     log.info("server started") // INFO root: server started
     let db = log.get_logger("db").with_field("pool", "main")
     db.warn("slow query") // WARN db: slow query pool=main
+    log.get_logger("db").debug("follows the root level") // DEBUG db: follows the root level
 }
 ```
 

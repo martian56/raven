@@ -68,7 +68,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::alloc::{self, Layout};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::process;
@@ -252,8 +252,8 @@ fn process_next_id() -> i64 {
 struct SpawnEntry {
     child: process::Child,
     stdin: Arc<Mutex<Option<process::ChildStdin>>>,
-    stdout: Arc<Mutex<Vec<u8>>>,
-    stderr: Arc<Mutex<Vec<u8>>>,
+    stdout: Arc<PipeBuf>,
+    stderr: Arc<PipeBuf>,
     /// Set by each reader thread once its pipe reaches end of file.
     pumps: Vec<Arc<AtomicBool>>,
     code: Option<i64>,
@@ -267,10 +267,51 @@ fn spawn_registry() -> &'static Mutex<HashMap<i64, SpawnEntry>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// One child output stream as the reader thread has pumped it so far:
+/// the bytes not yet read, and whether the pipe reached end of file.
+/// `ready` wakes a blocked reader when either changes. A ring buffer, so
+/// taking a line off the front does not move the rest.
+#[derive(Default)]
+struct PipeBuf {
+    state: Mutex<(VecDeque<u8>, bool)>,
+    ready: std::sync::Condvar,
+}
+
 /// Drain a spawned child's accumulated output buffer into a fresh Vec.
-fn spawn_drain(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
-    let mut guard = buf.lock().unwrap();
-    std::mem::take(&mut *guard)
+fn spawn_drain(buf: &PipeBuf) -> Vec<u8> {
+    let mut guard = buf.state.lock().unwrap();
+    guard.0.drain(..).collect()
+}
+
+fn find_newline(data: &VecDeque<u8>) -> Option<usize> {
+    let (a, b) = data.as_slices();
+    memchr::memchr(b'\n', a).or_else(|| memchr::memchr(b'\n', b).map(|i| a.len() + i))
+}
+
+/// Block until `buf` holds a full line (returned with its `\n`), or the
+/// pipe ends (the rest is returned, empty at end of file).
+fn spawn_read_line(buf: &PipeBuf) -> Vec<u8> {
+    let mut guard = buf.state.lock().unwrap();
+    loop {
+        if let Some(at) = find_newline(&guard.0) {
+            return guard.0.drain(..=at).collect();
+        }
+        if guard.1 {
+            return guard.0.drain(..).collect();
+        }
+        guard = buf.ready.wait(guard).unwrap();
+    }
+}
+
+/// Block until `buf` holds at least one byte or the pipe ends, then take up
+/// to `n` bytes (none at end of file).
+fn spawn_read_some(buf: &PipeBuf, n: usize) -> Vec<u8> {
+    let mut guard = buf.state.lock().unwrap();
+    while guard.0.is_empty() && !guard.1 {
+        guard = buf.ready.wait(guard).unwrap();
+    }
+    let take = n.min(guard.0.len());
+    guard.0.drain(..take).collect()
 }
 
 /// Cap on each spawned child's accumulated output buffer. A child that
@@ -280,19 +321,20 @@ const SPAWN_BUFFER_MAX: usize = 8 * 1024 * 1024;
 
 /// Append pumped bytes to a spawned child's buffer, dropping the oldest
 /// bytes past `SPAWN_BUFFER_MAX`.
-fn spawn_append(buf: &Arc<Mutex<Vec<u8>>>, bytes: &[u8]) {
-    let mut guard = buf.lock().unwrap();
-    guard.extend_from_slice(bytes);
-    if guard.len() > SPAWN_BUFFER_MAX {
-        let excess = guard.len() - SPAWN_BUFFER_MAX;
-        guard.drain(..excess);
+fn spawn_append(buf: &PipeBuf, bytes: &[u8]) {
+    let mut guard = buf.state.lock().unwrap();
+    guard.0.extend(bytes);
+    if guard.0.len() > SPAWN_BUFFER_MAX {
+        let excess = guard.0.len() - SPAWN_BUFFER_MAX;
+        guard.0.drain(..excess);
     }
+    buf.ready.notify_all();
 }
 
 /// Pump one child pipe into a shared buffer until end of stream. Runs on a
 /// plain OS thread outside the collector: it only touches the Arc'd buffer,
 /// never a GC object.
-fn spawn_pump<R: Read + Send + 'static>(mut pipe: R, buf: Arc<Mutex<Vec<u8>>>) -> Arc<AtomicBool> {
+fn spawn_pump<R: Read + Send + 'static>(mut pipe: R, buf: Arc<PipeBuf>) -> Arc<AtomicBool> {
     let done = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&done);
     std::thread::spawn(move || {
@@ -303,6 +345,8 @@ fn spawn_pump<R: Read + Send + 'static>(mut pipe: R, buf: Arc<Mutex<Vec<u8>>>) -
                 Ok(n) => spawn_append(&buf, &chunk[..n]),
             }
         }
+        buf.state.lock().unwrap().1 = true;
+        buf.ready.notify_all();
         flag.store(true, Ordering::Release);
     });
     done
@@ -1402,6 +1446,37 @@ pub extern "C" fn raven_random_entropy() -> i64 {
     z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
     z = z ^ (z >> 31);
     z as i64
+}
+
+/// Natural logarithm, for `std.math.log` and `ln`.
+#[no_mangle]
+pub extern "C" fn raven_float_ln(x: f64) -> f64 {
+    x.ln()
+}
+
+static SHARED_RNG: AtomicI64 = AtomicI64::new(0);
+static SHARED_RNG_INIT: std::sync::Once = std::sync::Once::new();
+
+/// Seed the process-wide generator behind `std.random`'s module functions.
+#[no_mangle]
+pub extern "C" fn raven_random_shared_seed(seed: i64) {
+    SHARED_RNG_INIT.call_once(|| {});
+    SHARED_RNG.store(seed, Ordering::Relaxed);
+}
+
+/// The next splitmix64 draw of the process-wide generator, seeded from
+/// entropy on first use. Advancing the state is one atomic add, so
+/// goroutines drawing at once each get a distinct value.
+#[no_mangle]
+pub extern "C" fn raven_random_shared_next() -> i64 {
+    SHARED_RNG_INIT.call_once(|| SHARED_RNG.store(raven_random_entropy(), Ordering::Relaxed));
+    const GAMMA: i64 = 0x9E3779B97F4A7C15_u64 as i64;
+    let mut z = SHARED_RNG
+        .fetch_add(GAMMA, Ordering::Relaxed)
+        .wrapping_add(GAMMA) as u64;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+    (z ^ (z >> 31)) as i64
 }
 
 /// The message of the most recent fallible fs op, empty when it
@@ -2952,6 +3027,40 @@ pub extern "C" fn raven_regex_find_span(id: i64, text: *const object::String, fr
         .map_or(-1, |m| ((m.start() as i64) << 32) | m.end() as i64)
 }
 
+/// The group byte offsets of the first match at or after byte `from`, as
+/// `start,end,` pairs, with `-1,-1` for a group that did not take part.
+/// Empty when nothing matches.
+#[no_mangle]
+pub extern "C" fn raven_regex_captures_at(
+    id: i64,
+    text: *const object::String,
+    from: i64,
+) -> *mut object::String {
+    use std::fmt::Write as _;
+    let text = string_bytes(text);
+    let from = (from.max(0) as usize).min(text.len());
+    let value = {
+        let registry = regex_registry().lock().unwrap();
+        registry
+            .get(&id)
+            .and_then(|re| re.captures_at(text, from))
+            .map(|caps| {
+                let mut out = std::string::String::new();
+                for g in caps.iter() {
+                    match g {
+                        Some(m) => {
+                            let _ = write!(out, "{},{},", m.start(), m.end());
+                        }
+                        None => out.push_str("-1,-1,"),
+                    }
+                }
+                out
+            })
+            .unwrap_or_default()
+    };
+    object::raven_string_from_bytes(value.as_ptr(), value.len())
+}
+
 /// The names of the pattern's capture groups in group order, encoded like
 /// `raven_regex_captures`. An unnamed group has the empty name.
 #[no_mangle]
@@ -3322,8 +3431,8 @@ fn spawn_command(mut command: process::Command) -> i64 {
     };
 
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
-    let stdout = Arc::new(Mutex::new(Vec::new()));
-    let stderr = Arc::new(Mutex::new(Vec::new()));
+    let stdout = Arc::new(PipeBuf::default());
+    let stderr = Arc::new(PipeBuf::default());
     let mut pumps = Vec::new();
     if let Some(pipe) = child.stdout.take() {
         pumps.push(spawn_pump(pipe, Arc::clone(&stdout)));
@@ -3433,6 +3542,50 @@ pub extern "C" fn raven_process_read_stderr(id: i64) -> *mut object::String {
             .unwrap_or_default()
     };
     object::raven_string_from_bytes(err.as_ptr(), err.len())
+}
+
+/// The stdout (`which` 0) or stderr (1) buffer of the spawned child `id`.
+fn spawn_pipe(id: i64, which: i64) -> Option<Arc<PipeBuf>> {
+    let registry = spawn_registry().lock().unwrap();
+    registry
+        .get(&id)
+        .map(|e| Arc::clone(if which == 1 { &e.stderr } else { &e.stdout }))
+}
+
+/// The next line the spawned child `id` writes to stdout (`which` 0) or
+/// stderr (1), with its `\n`, waiting for it. A last line without a newline
+/// comes back as it is; an empty result means end of file (or an unknown id).
+#[no_mangle]
+pub extern "C" fn raven_process_read_line(id: i64, which: i64) -> *mut object::String {
+    let out = match spawn_pipe(id, which) {
+        Some(buf) => gc::blocking(|| spawn_read_line(&buf)),
+        None => Vec::new(),
+    };
+    object::raven_string_from_bytes(out.as_ptr(), out.len())
+}
+
+/// Up to `n` bytes of the spawned child's stdout (`which` 0) or stderr (1),
+/// waiting until at least one arrives. Empty means end of file.
+#[no_mangle]
+pub extern "C" fn raven_process_read_some(id: i64, which: i64, n: i64) -> *mut object::String {
+    let out = match spawn_pipe(id, which) {
+        Some(_) if n <= 0 => Vec::new(),
+        Some(buf) => gc::blocking(|| spawn_read_some(&buf, n as usize)),
+        None => Vec::new(),
+    };
+    object::raven_string_from_bytes(out.as_ptr(), out.len())
+}
+
+/// True once the stream has ended and every byte of it was read.
+#[no_mangle]
+pub extern "C" fn raven_process_at_eof(id: i64, which: i64) -> bool {
+    match spawn_pipe(id, which) {
+        Some(buf) => {
+            let guard = buf.state.lock().unwrap();
+            guard.1 && guard.0.is_empty()
+        }
+        None => true,
+    }
 }
 
 /// Poll the spawned child `id` without blocking: -2 while it is still
@@ -3964,13 +4117,32 @@ mod tests {
         // A child that outruns its reader must not grow memory without
         // bound: the buffer holds at most SPAWN_BUFFER_MAX bytes and the
         // oldest are dropped, so the newest output survives.
-        let buf = Arc::new(Mutex::new(Vec::new()));
+        let buf = PipeBuf::default();
         spawn_append(&buf, &vec![1u8; SPAWN_BUFFER_MAX]);
         spawn_append(&buf, &[2u8; 100]);
         let drained = spawn_drain(&buf);
         assert_eq!(drained.len(), SPAWN_BUFFER_MAX);
         assert!(drained[drained.len() - 100..].iter().all(|&b| b == 2));
         assert_eq!(drained[0], 1);
+    }
+
+    #[test]
+    fn spawn_reads_wait_for_lines_and_end_of_file() {
+        let buf = Arc::new(PipeBuf::default());
+        let writer = Arc::clone(&buf);
+        let t = std::thread::spawn(move || {
+            spawn_append(&writer, b"one\ntw");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            spawn_append(&writer, b"o\nlast");
+            writer.state.lock().unwrap().1 = true;
+            writer.ready.notify_all();
+        });
+        assert_eq!(spawn_read_line(&buf), b"one\n");
+        assert_eq!(spawn_read_line(&buf), b"two\n");
+        assert_eq!(spawn_read_line(&buf), b"last");
+        assert!(spawn_read_line(&buf).is_empty());
+        assert!(spawn_read_some(&buf, 10).is_empty());
+        t.join().unwrap();
     }
 
     #[test]
