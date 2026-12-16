@@ -785,7 +785,8 @@ after the handler starts. Pass it to `request_ctx`, `recv_ctx`, `ctx.sleep`,
 or a `Select` so work for a client that left stops early. A client that
 half-closes its side of the connection after sending the request counts as
 gone. The context is made on first use, so a handler that never calls `ctx()`
-pays nothing for it.
+pays nothing for it. A task that calls `ctx()` after the response was sent gets
+a context that has already ended.
 
 ```rust
 from std.http import Server, Request, Response

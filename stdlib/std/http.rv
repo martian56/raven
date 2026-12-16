@@ -451,6 +451,7 @@ class Request {
     _stream_id: int = 0
     _deadline: int = 0
     _ctx: Option[Context] = None
+    _finished: bool = false
     _reader: Option[BodyReader] = None
     // Cancelled when the server closes a TLS connection.
     _conn_ctx: Option[Context] = None
@@ -477,6 +478,14 @@ impl Request {
             }
             case None {}
         }
+        // A task that outlives the request gets an ended context and must
+        // not take over the connection's hang-up watch.
+        if self._finished {
+            let ended = background().with_cancel()
+            ended.cancel()
+            self._ctx = Some(ended)
+            return ended
+        }
         var root = background()
         match self._conn_ctx {
             case Some(c) {
@@ -498,6 +507,7 @@ impl Request {
     }
 
     fun _finish(self) {
+        self._finished = true
         match self._ctx {
             case Some(c) {
                 if self._stream_id > 0 {
