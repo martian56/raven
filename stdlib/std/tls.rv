@@ -52,6 +52,7 @@ extern "C" {
     fun raven_tls_server_config(cert_path: str, key_path: str) -> int
     fun raven_tls_server_config_free(cfg: int)
     fun raven_tls_accept(net_stream_id: int, cfg: int) -> int
+    fun raven_tls_self_signed(names: str, cert_path: str, key_path: str) -> int
 }
 
 // An Error tagged with kind "tls", its message a context prefix joined to the
@@ -114,6 +115,17 @@ fun upgrade_with(stream: TcpStream, server_name: str, cfg: TlsConfig) -> Result[
         return Err(tls_error("upgrade"))
     }
     return Ok(TlsStream(id: id))
+}
+
+// Write a new self-signed certificate for `names` (DNS names such as
+// "localhost", or IP addresses) and its private key to `cert_path` and
+// `key_path` as PEM, for tests and local development. Clients trust it by
+// adding `cert_path` with `TlsConfig.add_ca_file`.
+fun self_signed(names: list[str], cert_path: str, key_path: str) -> Result[bool, Error] {
+    if raven_tls_self_signed(",".join(names), cert_path, key_path) == 0 {
+        return Err(tls_error("self_signed"))
+    }
+    return Ok(true)
 }
 
 // Load a PEM certificate chain and private key (PKCS#8, PKCS#1, or SEC1) for

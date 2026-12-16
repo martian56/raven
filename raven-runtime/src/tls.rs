@@ -533,6 +533,51 @@ pub extern "C" fn raven_tls_server_config(
     }
 }
 
+/// Write a new self-signed certificate for `names` (comma-separated DNS
+/// names or IP addresses) and its private key, both PEM, to `cert_path` and
+/// `key_path`. Returns 1, or 0 with the last error set.
+#[no_mangle]
+pub extern "C" fn raven_tls_self_signed(
+    names: *const object::String,
+    cert_path: *const object::String,
+    key_path: *const object::String,
+) -> i64 {
+    let (Some(names), Some(cert_path), Some(key_path)) =
+        (read_str(names), read_str(cert_path), read_str(key_path))
+    else {
+        set_error("names and paths must be UTF-8".to_string());
+        return 0;
+    };
+    let result = crate::gc::blocking(|| -> Result<(), std::string::String> {
+        let names: Vec<std::string::String> = names
+            .split(',')
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect();
+        if names.is_empty() {
+            return Err("at least one name is needed".to_string());
+        }
+        let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
+        let cert = rcgen::CertificateParams::new(names)
+            .map_err(|e| e.to_string())?
+            .self_signed(&key)
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&cert_path, cert.pem()).map_err(|e| format!("{cert_path}: {e}"))?;
+        std::fs::write(&key_path, key.serialize_pem()).map_err(|e| format!("{key_path}: {e}"))?;
+        Ok(())
+    });
+    match result {
+        Ok(()) => {
+            clear_error();
+            1
+        }
+        Err(e) => {
+            set_error(e);
+            0
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn raven_tls_server_config_free(cfg: i64) {
     lock(server_cfg_registry()).remove(&cfg);

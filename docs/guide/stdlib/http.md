@@ -467,7 +467,8 @@ fun main() {
 An HTTPS server loads its certificate chain and key once and runs each
 connection's TLS handshake on that connection's goroutine, bounded by the
 read timeout (10 seconds when there is none). A client that fails the
-handshake is dropped without disturbing the others:
+handshake is dropped without disturbing the others. For local development,
+`std.tls.self_signed` makes a certificate:
 
 ```rust
 from std.http import Server, Request, Response

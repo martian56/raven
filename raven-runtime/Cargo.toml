@@ -31,9 +31,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pemfile = "2"
 ureq = "2.12"
 webpki-roots = "1.0"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-[dev-dependencies]
-rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }

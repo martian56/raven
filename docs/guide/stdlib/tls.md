@@ -110,6 +110,25 @@ Load a PEM certificate chain and its private key (PKCS#8, PKCS#1, or SEC1)
 once for a server. A missing or malformed file is an `Err` of kind `"tls"`.
 `free()` releases it; streams already accepted keep working.
 
+### `self_signed(names: list[str], cert_path: str, key_path: str) -> Result[bool, Error]`
+
+Write a new self-signed certificate for `names` (DNS names such as
+`"localhost"` or IP addresses such as `"127.0.0.1"`) and its private key, both
+PEM, for tests and local development. A client trusts it by passing
+`cert_path` to `add_ca_file`.
+
+```rust
+from std.tls import self_signed, server_config
+from std.fs import temp_dir
+
+fun main() {
+    let cert = temp_dir() + "/dev-cert.pem"
+    let key = temp_dir() + "/dev-key.pem"
+    let _ = self_signed(["localhost", "127.0.0.1"], cert, key).unwrap()
+    print(server_config(cert, key).is_ok()) // true
+}
+```
+
 ### `accept(stream: TcpStream, cfg: TlsServerConfig) -> Result[TlsStream, Error]`
 
 Run the server side of the handshake on a connection accepted with

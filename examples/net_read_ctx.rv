@@ -3,8 +3,8 @@
 // there for the next read. Covers TcpStream and TlsStream.
 from std.net import listen, connect, TcpStream, Conn
 from std.sync import background, channel, Channel, sleep_millis
-from std.tls import server_config, accept as tls_accept, config, connect_with
-from std.fs import write, temp_dir, remove_file
+from std.tls import self_signed, server_config, accept as tls_accept, config, connect_with
+from std.fs import temp_dir, remove_file
 
 fun show(label: str, got: Result[str, Error]) {
     match got {
@@ -47,8 +47,7 @@ fun main() {
 
     let cert = temp_dir() + "/raven_read_ctx_cert.pem"
     let key = temp_dir() + "/raven_read_ctx_key.pem"
-    let _ = write(cert, _cert_pem())
-    let _ = write(key, _key_pem())
+    let _ = self_signed(["localhost", "127.0.0.1"], cert, key).unwrap()
     let cfg = server_config(cert, key).unwrap()
     let tl = listen("127.0.0.1:0").unwrap()
     let taddr = tl.local_addr().unwrap()
@@ -65,34 +64,4 @@ fun main() {
     t.close()
     let _ = remove_file(cert)
     let _ = remove_file(key)
-}
-
-// A self-signed certificate and key for localhost and 127.0.0.1, valid
-// until 2126, written to temp files for the test.
-fun _cert_pem() -> str {
-    let lines = [
-        "-----BEGIN CERTIFICATE-----",
-        "MIIBmDCCAT6gAwIBAgIUSpha9VBi7RebO97qIZZzrwXrsfgwCgYIKoZIzj0EAwIw",
-        "FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIxNTIzNDMxOVoYDzIxMjYxMTIx",
-        "MjM0MzE5WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO",
-        "PQMBBwNCAASRd/OvRF2uOlmasXpWjI8o4vom/JmdKKWc2p8fbLR/SSCAFhblPdaP",
-        "392sqXcFA1keAnXWdu+u7P2r8WPmACZ1o2wwajAdBgNVHQ4EFgQUHefYRgGjo5kz",
-        "lPYMwol79rAfWgIwHwYDVR0jBBgwFoAUHefYRgGjo5kzlPYMwol79rAfWgIwGgYD",
-        "VR0RBBMwEYIJbG9jYWxob3N0hwR/AAABMAwGA1UdEwEB/wQCMAAwCgYIKoZIzj0E",
-        "AwIDSAAwRQIhANhgNI3DTGmT04ovtiJ746LbICGRzaLal8z5qg3yPESeAiB8fIg7",
-        "weG36IzTPG/W4U/+y0yFaMGWa/1Suo8omBNLJA==",
-        "-----END CERTIFICATE-----",
-    ]
-    return "\n".join(lines) + "\n"
-}
-
-fun _key_pem() -> str {
-    let lines = [
-        "-----BEGIN PRIVATE KEY-----",
-        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgpVNT6/4rNGA7YHrQ",
-        "1t/Ow2PrBJP0WVDo4C30s3FRvV+hRANCAASRd/OvRF2uOlmasXpWjI8o4vom/Jmd",
-        "KKWc2p8fbLR/SSCAFhblPdaP392sqXcFA1keAnXWdu+u7P2r8WPmACZ1",
-        "-----END PRIVATE KEY-----",
-    ]
-    return "\n".join(lines) + "\n"
 }
