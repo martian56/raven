@@ -41,6 +41,7 @@ assets = [
     ["target/release/raven", "usr/bin/", "755"],
     ["target/release/rvpm", "usr/bin/", "755"],
     ["target/release/libraven_runtime.a", "usr/lib/raven/", "644"],
+    ["target/release/libraven_runtime_musl.a", "usr/lib/raven/", "644"],
     ["README.md", "usr/share/doc/raven/", "644"],
 ]
 
@@ -52,6 +53,7 @@ assets = [
     { source = "target/release/raven", dest = "/usr/bin/raven", mode = "755" },
     { source = "target/release/rvpm", dest = "/usr/bin/rvpm", mode = "755" },
     { source = "target/release/libraven_runtime.a", dest = "/usr/lib/raven/libraven_runtime.a", mode = "644" },
+    { source = "target/release/libraven_runtime_musl.a", dest = "/usr/lib/raven/libraven_runtime_musl.a", mode = "644" },
     { source = "README.md", dest = "/usr/share/doc/raven/README.md", mode = "644", doc = true },
 ]
 

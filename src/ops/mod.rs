@@ -378,6 +378,7 @@ fn gather_native_link(
         objects,
         libs,
         link_args,
+        static_link: manifest.build.static_link,
     })
 }
 

@@ -149,7 +149,11 @@ pub fn build_binary_native(
         let _ = std::fs::write(p, &object_bytes);
     }
 
-    let runtime = locate_runtime_staticlib()?;
+    let runtime = if native.static_link {
+        locate_musl_runtime_staticlib()?
+    } else {
+        locate_runtime_staticlib()?
+    };
     let tmp = TempDir::new()?;
     let object_path = tmp.path().join("raven_program.o");
     std::fs::write(&object_path, &object_bytes)
@@ -432,12 +436,49 @@ pub fn locate_runtime_staticlib() -> Result<RuntimeStaticLib, DriverError> {
     Err(DriverError::RuntimeMissing)
 }
 
+/// Locate the runtime staticlib built for `x86_64-unknown-linux-musl`, which
+/// `raven build --static` links: `RAVEN_RUNTIME_LIB_MUSL`, then
+/// `libraven_runtime_musl.a` where the regular runtime is looked for, then a
+/// Cargo build under `target/x86_64-unknown-linux-musl/`.
+pub fn locate_musl_runtime_staticlib() -> Result<RuntimeStaticLib, DriverError> {
+    if let Ok(p) = std::env::var("RAVEN_RUNTIME_LIB_MUSL") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Ok(RuntimeStaticLib { path: pb });
+        }
+    }
+    let mut candidates = runtime_paths_named("libraven_runtime_musl.a");
+    if let Ok(cwd) = std::env::current_dir() {
+        for profile in ["release", "debug"] {
+            candidates.push(
+                cwd.join("target")
+                    .join("x86_64-unknown-linux-musl")
+                    .join(profile)
+                    .join("libraven_runtime.a"),
+            );
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|c| c.is_file())
+        .map(|path| RuntimeStaticLib { path })
+        .ok_or_else(|| {
+            DriverError::Io(
+                "could not locate the musl runtime for --static; build it with `cargo build --release -p raven-runtime --target x86_64-unknown-linux-musl` or set RAVEN_RUNTIME_LIB_MUSL".to_string(),
+            )
+        })
+}
+
 fn candidate_runtime_paths() -> Vec<PathBuf> {
     let lib_name = if cfg!(windows) {
         "raven_runtime.lib"
     } else {
         "libraven_runtime.a"
     };
+    runtime_paths_named(lib_name)
+}
+
+fn runtime_paths_named(lib_name: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         for dir in exe.parent().into_iter().flat_map(|d| {

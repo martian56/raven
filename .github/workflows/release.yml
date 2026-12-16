@@ -88,9 +88,22 @@ jobs:
           cargo build --release --locked --target ${{ matrix.target }}
           cargo build --release --locked --target ${{ matrix.target }} -p raven-runtime
 
+      - name: Build musl runtime (Linux)
+        if: runner.os != 'Windows'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          CC_x86_64_unknown_linux_musl=musl-gcc \
+            cargo build --release --locked --target x86_64-unknown-linux-musl -p raven-runtime
+          cp target/x86_64-unknown-linux-musl/release/libraven_runtime.a \
+            target/${{ matrix.target }}/release/libraven_runtime_musl.a
+
       - name: Strip runtime debug info (Linux)
         if: runner.os != 'Windows'
-        run: strip --strip-debug target/${{ matrix.target }}/release/libraven_runtime.a
+        run: |
+          strip --strip-debug target/${{ matrix.target }}/release/libraven_runtime.a
+          strip --strip-debug target/${{ matrix.target }}/release/libraven_runtime_musl.a
 
       - name: Stage tarball (Linux)
         if: runner.os != 'Windows'
@@ -101,16 +114,19 @@ jobs:
           dir="raven-$VERSION-${{ matrix.target }}"
           bindir="target/${{ matrix.target }}/release"
           mkdir -p "stage/$dir"
-          cp "$bindir/raven" "$bindir/rvpm" "$bindir/libraven_runtime.a" README.md "stage/$dir/"
+          cp "$bindir/raven" "$bindir/rvpm" "$bindir/libraven_runtime.a" \
+            "$bindir/libraven_runtime_musl.a" README.md "stage/$dir/"
           cat > "stage/$dir/LAYOUT.txt" <<'EOF'
           Raven toolchain layout.
 
           raven                compiler and build driver
           rvpm                 package manager
           libraven_runtime.a   runtime library the compiler links into programs
+          libraven_runtime_musl.a
+                               runtime library for static builds (raven build --static)
 
           Keep libraven_runtime.a next to the raven binary, or set
-          RAVEN_RUNTIME_LIB to its path. A C toolchain (cc) must be on PATH so
+          RAVEN_RUNTIME_LIB to its path. A static build also needs musl-gcc. A C toolchain (cc) must be on PATH so
           raven can link compiled programs. The standard library is embedded in
           the binaries, so no .rv files ship separately.
           EOF
@@ -156,7 +172,7 @@ jobs:
           # cargo-deb and cargo-generate-rpm read assets from target/release,
           # so mirror the target-specific artifacts there.
           mkdir -p target/release
-          for f in raven rvpm libraven_runtime.a; do
+          for f in raven rvpm libraven_runtime.a libraven_runtime_musl.a; do
             cp "target/${{ matrix.target }}/release/$f" "target/release/$f"
           done
           cargo deb --no-build --no-strip

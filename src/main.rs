@@ -1,7 +1,7 @@
 //! Raven compiler entry point.
 //!
 //! Supports:
-//!   raven build <source.rv> [-o <output>]
+//!   raven build <source.rv> [-o <output>] [--static]
 //!     Compile a single source file to a native executable.
 //!   raven help | --help | -h     Print usage.
 //!   raven version | --version | -V   Print the compiler version.
@@ -65,10 +65,13 @@ fn run() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("build") if wants_help(&args[2..]) => {
-            println!("Usage: raven build <file.rv> [-o <output>]");
+            println!("Usage: raven build <file.rv> [-o <output>] [--static]");
             println!();
             println!("Compiles a single source file to a native executable. Use rvpm build");
             println!("for packages with dependencies.");
+            println!();
+            println!("  --static   Link a fully static Linux binary against musl (needs musl-gcc");
+            println!("             and the musl runtime library)");
             ExitCode::SUCCESS
         }
         Some("build") => match run_build(&args[2..]) {
@@ -138,7 +141,12 @@ fn run_build(rest: &[OsString]) -> Result<(), BuildError> {
     // The single-file `raven build` has no package context, so external
     // (`github.com/...`) imports stay deferred and surface as unresolved.
     // Package-aware builds go through `rvpm build`.
-    driver::build_binary(&opts.input, &opts.output, None).map_err(BuildError::Driver)
+    let native = raven::codegen::linker::NativeLink {
+        static_link: opts.static_link,
+        ..Default::default()
+    };
+    driver::build_binary_native(&opts.input, &opts.output, None, &native)
+        .map_err(BuildError::Driver)
 }
 
 /// Whether two paths refer to the same file. Canonicalization resolves `.`,
@@ -155,6 +163,7 @@ fn same_file(input: &Path, output: &Path) -> bool {
 struct BuildOpts {
     input: PathBuf,
     output: PathBuf,
+    static_link: bool,
 }
 
 /// Whether an argument is an option flag, i.e. begins with `-`. The leading
@@ -167,6 +176,7 @@ fn is_flag(arg: &OsStr) -> bool {
 fn parse_build_args(args: &[OsString]) -> Result<BuildOpts, BuildError> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
+    let mut static_link = false;
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -178,6 +188,8 @@ fn parse_build_args(args: &[OsString]) -> Result<BuildOpts, BuildError> {
             // The path keeps its original bytes; a non-UTF-8 path then surfaces
             // as an ordinary "no such file" diagnostic from the driver.
             output = Some(PathBuf::from(&args[i]));
+        } else if a == "--static" {
+            static_link = true;
         } else if is_flag(a) {
             return Err(BuildError::Args(format!(
                 "unknown flag `{}`",
@@ -195,7 +207,11 @@ fn parse_build_args(args: &[OsString]) -> Result<BuildOpts, BuildError> {
     }
     let input = input.ok_or_else(|| BuildError::Args("missing input source file".into()))?;
     let output = output.unwrap_or_else(|| default_output_for(&input));
-    Ok(BuildOpts { input, output })
+    Ok(BuildOpts {
+        input,
+        output,
+        static_link,
+    })
 }
 
 fn default_output_for(input: &Path) -> PathBuf {

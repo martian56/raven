@@ -29,10 +29,12 @@ docker run --rm -v "$PWD":/app ghcr.io/martian56/raven:latest rvpm build
 
 A compiled program does not need Raven to run, so a Dockerfile can build
 in this image and copy the binary into a small runtime image (see the
-README for an example). It is a native executable but not a fully static
-one: on Windows it needs the Microsoft Visual C++ runtime
+README for an example). By default it is a native executable but not a
+fully static one: on Windows it needs the Microsoft Visual C++ runtime
 (`vcruntime140.dll` and the Universal C Runtime), and on Linux it links
-glibc and `libgcc_s` dynamically. In GitHub Actions, use the
+glibc and `libgcc_s` dynamically. On Linux, `--static` builds a binary with
+no dynamic dependencies (see [Static Linux binaries](#static-linux-binaries)).
+In GitHub Actions, use the
 [`martian56/setup-raven`](https://github.com/martian56/setup-raven) action
 instead.
 
@@ -47,6 +49,41 @@ cargo build --release
 
 The binaries land in `target/release/`. Add that directory to your
 `PATH`, or call the binaries by full path.
+
+### Static Linux binaries
+
+`raven build --static` (or `static = true` under `[build]` in `rv.toml` for
+`rvpm build`) links the program against musl instead of glibc. The result
+has no dynamic dependencies, so it runs on any x86_64 Linux, including
+Alpine, `FROM scratch`, and `gcr.io/distroless/static` images. TLS roots are
+built in, so no `ca-certificates` package is needed.
+
+It needs `musl-gcc` (`apt install musl-tools` on Debian and Ubuntu) and the
+runtime library built for musl, `libraven_runtime_musl.a`, which the Linux
+release ships next to the regular one. From a source checkout, build it with:
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+cargo build --release -p raven-runtime --target x86_64-unknown-linux-musl
+```
+
+and point `RAVEN_RUNTIME_LIB_MUSL` at
+`target/x86_64-unknown-linux-musl/release/libraven_runtime.a` (a build in the
+current directory is found without it). Bundled `[ffi]` C sources must be
+compiled for musl too: set `CC=musl-gcc`.
+
+A two-stage Dockerfile:
+
+```dockerfile
+FROM ghcr.io/martian56/raven:latest AS build
+WORKDIR /app
+COPY . .
+RUN raven build --static main.rv -o app
+
+FROM gcr.io/distroless/static
+COPY --from=build /app/app /app
+ENTRYPOINT ["/app"]
+```
 
 ## Your first program
 
