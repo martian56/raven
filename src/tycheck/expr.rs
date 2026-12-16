@@ -3367,15 +3367,14 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
         }
 
-        // `"${x:8}"`: numbers pad on the left, everything else on the right.
+        // `"${x:8}"`: a prelude function, which picks the side by type.
         if name == "__fmt_width" && args.len() == 2 {
             let t = self.check_expr(receiver)?;
-            let r = self.infer.resolve(&t);
-            let func = if matches!(r.strip_self(), Ty::Int | Ty::Float) {
-                "__fmt_right"
+            if self.infer.resolve(&t).has_var() {
+                self.deferred_to_string.push((t, receiver.span.clone()));
             } else {
-                "__fmt_left"
-            };
+                self.require_to_string(&t, &receiver.span)?;
+            }
             for (arg, want) in args.iter().zip([Ty::Int, Ty::Str]) {
                 let a = self.check_expr(arg)?;
                 self.unify(&want, &a, &arg.span)?;
@@ -3383,7 +3382,8 @@ impl<'a, 'b> Checker<'a, 'b> {
             self.types.members.insert(
                 UseKey::from_span(span),
                 super::Member::IterAdapter(crate::resolve::stdlib::mangle_stdlib_fn(
-                    "string", func,
+                    "string",
+                    "__fmt_width",
                 )),
             );
             return Ok(Ty::Str);

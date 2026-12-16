@@ -584,4 +584,9 @@ fn floor_division_comment_warns() {
     assert_eq!(count("x += 1 // count the header\n"), 0);
     assert_eq!(count("// 2 on its own line\n"), 0);
     assert_eq!(count("run() // TODO\n"), 0);
+    assert_eq!(count("let p = a // (n + 1)\n"), 1);
+    assert_eq!(count("let x = 1 // 3 retries are needed\n"), 0);
+    assert_eq!(count("let x = 1 // (see below)\n"), 0);
+    assert_eq!(count("let x = 1 /* note\n */ // 2\n"), 0);
+    assert_eq!(count("let x = 1 /* note */ // 2\n"), 1);
 }

@@ -1006,9 +1006,7 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                             receiver: Box::new(r.clone()),
                             index: Box::new(int(index)),
                         };
-                        let Some(n) = check else {
-                            return Ok(make_expr(item, ty, span));
-                        };
+                        let n = check.unwrap_or_default();
                         let unpack = make_expr(
                             HirExprKind::MethodCall {
                                 receiver: Box::new(r),
@@ -1021,15 +1019,19 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                             Ty::Unit,
                             span.clone(),
                         );
-                        HirExprKind::Block(HirBlock {
-                            stmts: vec![HirStmt {
-                                kind: HirStmtKind::Expr(unpack),
+                        if check.is_none() {
+                            item
+                        } else {
+                            HirExprKind::Block(HirBlock {
+                                stmts: vec![HirStmt {
+                                    kind: HirStmtKind::Expr(unpack),
+                                    span: span.clone(),
+                                }],
+                                tail: Some(Box::new(make_expr(item, ty.clone(), span.clone()))),
+                                ty: ty.clone(),
                                 span: span.clone(),
-                            }],
-                            tail: Some(Box::new(make_expr(item, ty.clone(), span.clone()))),
-                            ty: ty.clone(),
-                            span: span.clone(),
-                        })
+                            })
+                        }
                     }
                     Some(crate::tycheck::Member::Bound(method)) => {
                         let r = lower_expr(receiver, &Ty::Error, cx)?;
