@@ -1,0 +1,6 @@
+// An imported macro called only inside a string interpolation.
+from "./macro_import_lib" import twice
+
+fun main() {
+    print("twice 21 is ${twice!(21)}")
+}

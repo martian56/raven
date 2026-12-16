@@ -1,0 +1,22 @@
+// golden:skip
+// Macros imported by macro_import.rv. `scaled` calls a private helper and
+// another macro of this module; both still resolve here after the import.
+macro twice { ($x:expr) => { ($x) + ($x) } }
+
+fun _scale(n: int) -> int {
+    return n * 10
+}
+
+macro scaled { ($x:expr) => { _scale(twice!($x)) } }
+
+class Pair {
+    a: int
+    b: int
+}
+
+// Same spelling as the field label in `pair`; the label must stay a label.
+fun a() -> int {
+    return 7
+}
+
+macro pair { ($x:expr, $y:expr) => { Pair(a: $x, b: $y) } }

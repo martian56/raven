@@ -32,8 +32,8 @@ pub use bindings::{
 pub use imports::{FsLoader, GithubPath, LoadedSource, SourceLoader, STDLIB_MODULES};
 pub use scope::{Scope, ScopeKind, ScopeStack};
 pub use stdlib::{
-    expand_with_stdlib, expand_with_stdlib_ctx, external_module_key, local_module_key,
-    mangle_external_fn, mangle_local_fn, mangle_stdlib_fn, PackageContext,
+    expand_file_macros, expand_with_stdlib, expand_with_stdlib_ctx, external_module_key,
+    local_module_key, mangle_external_fn, mangle_local_fn, mangle_stdlib_fn, PackageContext,
 };
 
 /// The resolver output for a single file.

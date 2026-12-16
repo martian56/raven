@@ -69,6 +69,9 @@ pub fn expand_calls(items: &mut [Decl], strict: bool) -> Result<(), RavenError> 
         };
         match &mut decl.kind {
             DeclKind::Function(f) => each(f, None),
+            // An implicit Eq, Hash or ToString impl is built as core AST with
+            // nothing to rewrite.
+            DeclKind::Impl(i) if super::derive::is_implicit_span(&i.span) => {}
             DeclKind::Impl(i) => {
                 let class = impl_class(i);
                 for f in &mut i.items {

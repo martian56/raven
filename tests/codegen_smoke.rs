@@ -2430,10 +2430,9 @@ fn build_object_inner(source: &str, path: &Path) -> Result<Vec<u8>, String> {
     let tokens = Lexer::new(source.to_string(), path.to_path_buf())
         .tokenize()
         .map_err(|e| format!("lex: {}", e))?;
-    let macro_table =
-        raven::macros::collect_macro_table(&tokens).map_err(|e| format!("macro: {}", e))?;
-    let (tokens, mut macro_def_sites) =
-        raven::macros::expand_tokens_hygienic(&tokens).map_err(|e| format!("macro: {}", e))?;
+    let (macro_table, tokens, mut macro_def_sites) =
+        raven::resolve::expand_file_macros(&tokens, &mut FsLoader)
+            .map_err(|e| format!("macro: {}", e))?;
     let (file, interp_def_sites) =
         parse_with_macros(&tokens, macro_table).map_err(|e| format!("parse: {}", e))?;
     macro_def_sites.extend(interp_def_sites);

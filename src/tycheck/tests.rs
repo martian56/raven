@@ -325,11 +325,11 @@ fn unexpanded_macro_call_is_a_plain_error() {
     let src = "fun main() {\n    print(twice!(21))\n}\n";
     let rendered = check(src).unwrap_err().render(src, false);
     assert!(
-        rendered.contains("`twice!` is not a macro defined in this file"),
+        rendered.contains("`twice!` is not a macro defined in or imported into this file"),
         "got: {}",
         rendered
     );
-    assert!(rendered.contains("cannot be imported"), "got: {}", rendered);
+    assert!(rendered.contains("import twice"), "got: {}", rendered);
 }
 
 #[test]

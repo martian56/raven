@@ -1,0 +1,15 @@
+// Macros imported from another module with `from "./path" import name`.
+from "./macro_import_lib" import twice, scaled, pair as make_pair
+
+// Not the helper `scaled` calls: that one is resolved in macro_import_lib.
+fun _scale(n: int) -> int {
+    return n
+}
+
+fun main() {
+    print(twice!(21))
+    print(scaled!(2))
+    let p = make_pair!(1, 2)
+    print(p.a + p.b)
+    print("in a string: ${twice!(5)}")
+}

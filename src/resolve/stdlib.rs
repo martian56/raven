@@ -29,7 +29,8 @@ use crate::ast::{
 };
 use crate::error::{RavenError, ResolveError};
 use crate::lexer::Lexer;
-use crate::macros::{collect_macro_table, expand_tokens_hygienic, DefSites};
+use crate::lexer::Token;
+use crate::macros::{collect_macro_table, expand_tokens_with, DefSites, MacroTable};
 use crate::parser::{parse, parse_with_macros};
 
 use super::imports::{CachingLoader, FsLoader, GithubPath, SourceLoader};
@@ -1038,8 +1039,7 @@ fn load_local_module(
     // the definitions are stripped) handles a call inside a `"${...}"`
     // interpolation fragment, and the def-sites flow to the resolver so a free
     // identifier the module's macros introduce resolves at the module scope.
-    let table = collect_macro_table(&tokens)?;
-    let (tokens, module_def_sites) = expand_tokens_hygienic(&tokens)?;
+    let (table, tokens, module_def_sites) = expand_file_macros(&tokens, loader)?;
     def_sites.extend(module_def_sites);
     let (module_file, interp_def_sites) = parse_with_macros(&tokens, table)?;
     script_in_module(&module_file)?;
@@ -1061,6 +1061,36 @@ fn load_local_module(
     }
     out.push(module_file);
     Ok(())
+}
+
+/// Expand the declarative macros of one file's `tokens`, the ones it defines
+/// and the ones it imports from local modules with `from "./m" import name`.
+/// Returns the macro table (for calls inside `"${...}"` fragments, which are
+/// lexed while parsing), the expanded tokens, and the definition-site
+/// identifiers the expansion introduced.
+pub fn expand_file_macros(
+    tokens: &[Token],
+    loader: &mut dyn SourceLoader,
+) -> Result<(MacroTable, Vec<Token>, DefSites), RavenError> {
+    let mut imported = MacroTable::default();
+    if crate::macros::has_foreign_call(tokens) {
+        if let Some(first) = tokens.first() {
+            let importing = (*first.span.file).clone();
+            for (path, selectors) in crate::macros::local_imports(tokens) {
+                let Some(module) = loader.load(&importing, &path) else {
+                    continue;
+                };
+                let module_tokens =
+                    Lexer::new(module.source, module.canonical_path.clone()).tokenize()?;
+                let key = local_module_key(&module.canonical_path);
+                imported.import_from(&module_tokens, &selectors, &|n| mangle_local_fn(&key, n))?;
+            }
+        }
+    }
+    let mut table = collect_macro_table(tokens)?;
+    table.extend(&imported);
+    let (expanded, def_sites) = expand_tokens_with(tokens, &imported)?;
+    Ok((table, expanded, def_sites))
 }
 
 /// Build the rename entries a merged module needs for the names it

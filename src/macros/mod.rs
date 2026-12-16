@@ -132,6 +132,10 @@ struct MacroDef {
     rules: Vec<Rule>,
     /// Span of the `macro` keyword, for duplicate-definition errors.
     span: Span,
+    /// For a macro imported from another module: the namespaced symbol each
+    /// free template name of that module (a function, type, global or macro)
+    /// is rewritten to, so the expansion refers to the defining module.
+    free_names: Option<std::sync::Arc<HashMap<String, String>>>,
 }
 
 /// A file's collected macro definitions, kept so macro calls that surface
@@ -148,6 +152,165 @@ impl MacroTable {
     pub fn is_empty(&self) -> bool {
         self.defs.is_empty()
     }
+
+    /// Add the macros another table holds. A name the file defines itself
+    /// keeps the local definition.
+    pub fn extend(&mut self, other: &MacroTable) {
+        for (name, def) in &other.defs {
+            self.defs.entry(name.clone()).or_insert_with(|| def.clone());
+        }
+    }
+
+    /// Import the macros named in `selectors` (`(name, local)` pairs) from a
+    /// module whose tokens are `module`. `mangle` maps a top-level name of
+    /// that module to the symbol it is merged under, so a function, type or
+    /// other macro the template names still refers to the defining module.
+    pub fn import_from(
+        &mut self,
+        module: &[Token],
+        selectors: &[(String, String)],
+        mangle: &dyn Fn(&str) -> String,
+    ) -> Result<(), RavenError> {
+        if !has_macro_keyword(module) {
+            return Ok(());
+        }
+        let (defs, _) = collect_defs(module)?;
+        if !selectors.iter().any(|(name, _)| defs.contains_key(name)) {
+            return Ok(());
+        }
+        let mut free: HashMap<String, String> = top_level_names(module)
+            .into_iter()
+            .map(|n| {
+                let m = mangle(&n);
+                (n, m)
+            })
+            .collect();
+        for name in defs.keys() {
+            free.insert(name.clone(), mangle(name));
+        }
+        let free = std::sync::Arc::new(free);
+        for (name, def) in &defs {
+            let mut def = def.clone();
+            def.free_names = Some(free.clone());
+            for (sel, local) in selectors {
+                if sel == name {
+                    self.defs.insert(local.clone(), def.clone());
+                }
+            }
+            self.defs.insert(mangle(name), def);
+        }
+        Ok(())
+    }
+}
+
+/// The selective imports of local files in `tokens`: each
+/// `from "./path" import a, b as c` as the path and its `(name, local)` pairs.
+pub fn local_imports(tokens: &[Token]) -> Vec<(String, Vec<(String, String)>)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 3 < tokens.len() {
+        let at_from = matches!(&tokens[i].kind, TokenKind::Identifier(w) if w == "from")
+            && (i == 0 || matches!(tokens[i - 1].kind, TokenKind::Newline | TokenKind::Semi));
+        let path = match (&tokens[i + 1].kind, &tokens[i + 2].kind) {
+            (TokenKind::StringLit(p), TokenKind::Import) if at_from => p.clone(),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        let mut j = i + 3;
+        let paren = matches!(tokens.get(j).map(|t| &t.kind), Some(TokenKind::LParen));
+        if paren {
+            j += 1;
+        }
+        let mut sels = Vec::new();
+        loop {
+            while paren && matches!(tokens.get(j).map(|t| &t.kind), Some(TokenKind::Newline)) {
+                j += 1;
+            }
+            let Some(TokenKind::Identifier(name)) = tokens.get(j).map(|t| &t.kind) else {
+                break;
+            };
+            j += 1;
+            let mut local = name.clone();
+            if matches!(tokens.get(j).map(|t| &t.kind), Some(TokenKind::As)) {
+                if let Some(TokenKind::Identifier(a)) = tokens.get(j + 1).map(|t| &t.kind) {
+                    local = a.clone();
+                    j += 2;
+                }
+            }
+            sels.push((name.clone(), local));
+            if !matches!(tokens.get(j).map(|t| &t.kind), Some(TokenKind::Comma)) {
+                break;
+            }
+            j += 1;
+        }
+        if path.starts_with("./") || path.starts_with("../") {
+            out.push((path, sels));
+        }
+        i = j;
+    }
+    out
+}
+
+/// True when `tokens` hold a `name!(` call the file does not define a macro
+/// for, so the importer has to look for imported macros.
+pub fn has_foreign_call(tokens: &[Token]) -> bool {
+    // A call inside a `"${...}"` fragment is only lexed while parsing, so a
+    // string that may hold one counts as foreign.
+    let in_string = tokens.iter().any(|t| match &t.kind {
+        TokenKind::StringLit(s) | TokenKind::BlockStringLit(s) => {
+            s.contains("${") && s.contains("!(")
+        }
+        _ => false,
+    });
+    if in_string {
+        return true;
+    }
+    let calls: Vec<String> = (0..tokens.len())
+        .filter_map(|i| call_name_at(tokens, i))
+        .collect();
+    if calls.is_empty() {
+        return false;
+    }
+    let local: std::collections::HashSet<&str> = tokens
+        .windows(2)
+        .filter(|w| is_macro_kw(&w[0].kind))
+        .filter_map(|w| match &w[1].kind {
+            TokenKind::Identifier(n) => Some(n.as_str()),
+            _ => None,
+        })
+        .collect();
+    calls.iter().any(|c| !local.contains(c.as_str()))
+}
+
+/// The functions, types and globals a module declares at the top level, read
+/// from its tokens.
+fn top_level_names(tokens: &[Token]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut depth = 0usize;
+    for (i, tok) in tokens.iter().enumerate() {
+        match &tok.kind {
+            TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
+            TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
+                depth = depth.saturating_sub(1)
+            }
+            _ if depth == 0 => {
+                let decl = match &tok.kind {
+                    TokenKind::Fun | TokenKind::Enum | TokenKind::Trait | TokenKind::Let => true,
+                    TokenKind::Identifier(w) => w == "class" || w == "var",
+                    _ => false,
+                };
+                if decl {
+                    if let Some(TokenKind::Identifier(n)) = tokens.get(i + 1).map(|t| &t.kind) {
+                        names.push(n.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 /// Collect a file's macro definitions into a reusable table without
@@ -235,11 +398,27 @@ pub fn expand_tokens(tokens: &[Token]) -> Result<Vec<Token>, RavenError> {
 /// module scope so a call-site local cannot capture them (referential
 /// hygiene). The set is empty when the file defines no macros.
 pub fn expand_tokens_hygienic(tokens: &[Token]) -> Result<(Vec<Token>, DefSites), RavenError> {
-    if !has_macro_keyword(tokens) {
+    expand_tokens_with(tokens, &MacroTable::default())
+}
+
+/// Like [`expand_tokens_hygienic`], with `imported` holding the macros the
+/// file imports from other modules.
+pub fn expand_tokens_with(
+    tokens: &[Token],
+    imported: &MacroTable,
+) -> Result<(Vec<Token>, DefSites), RavenError> {
+    if !has_macro_keyword(tokens) && imported.is_empty() {
         return Ok((tokens.to_vec(), DefSites::new()));
     }
 
-    let (defs, body) = collect_defs(tokens)?;
+    let (mut defs, body) = if has_macro_keyword(tokens) {
+        collect_defs(tokens)?
+    } else {
+        (HashMap::new(), tokens.to_vec())
+    };
+    for (name, def) in &imported.defs {
+        defs.entry(name.clone()).or_insert_with(|| def.clone());
+    }
     let mut stream = body;
     // Tokens produced by expansion get fresh, unique byte ranges so that the
     // resolver, which keys identifier use sites by (file, start, end), never
@@ -405,6 +584,7 @@ fn parse_definition(
         MacroDef {
             rules,
             span: kw_span,
+            free_names: None,
         },
         body_close + 1,
     ))
@@ -760,7 +940,13 @@ fn expand_call(
 ) -> Result<Vec<Token>, RavenError> {
     for rule in &def.rules {
         if let Some(binds) = try_match(&rule.matcher, args) {
-            return Ok(instantiate(&rule.template, &binds, call_span, spans));
+            return Ok(instantiate(
+                &rule.template,
+                &binds,
+                call_span,
+                spans,
+                def.free_names.as_deref(),
+            ));
         }
     }
     Err(err(
@@ -1078,6 +1264,7 @@ fn instantiate(
     binds: &HashMap<String, Capture>,
     call_span: &Span,
     spans: &mut SpanGen,
+    free: Option<&HashMap<String, String>>,
 ) -> Vec<Token> {
     // Instantiate first (splice metavariables, expand repetitions) into a flat
     // token stream, tracking which tokens came from the template versus a
@@ -1094,7 +1281,7 @@ fn instantiate(
         &mut out,
         &mut from_template,
     );
-    scope_aware_rename(&mut out, &from_template, spans);
+    scope_aware_rename(&mut out, &from_template, spans, free);
     out
 }
 
@@ -1356,7 +1543,12 @@ fn starts_lowercase(s: &str) -> bool {
 /// A use with no binding is free: its span is recorded as a definition-site use
 /// so the resolver resolves it against the macro's module scope. A captured
 /// metavariable token (`!from_template[i]`) keeps its caller identity untouched.
-fn scope_aware_rename(tokens: &mut [Token], from_template: &[bool], spans: &mut SpanGen) {
+fn scope_aware_rename(
+    tokens: &mut [Token],
+    from_template: &[bool],
+    spans: &mut SpanGen,
+    free: Option<&HashMap<String, String>>,
+) {
     let bindings = collect_binding_indices(tokens, from_template);
     let mut scopes: Vec<HashMap<String, String>> = vec![HashMap::new()];
     let mut flat: HashMap<String, String> = HashMap::new();
@@ -1408,6 +1600,15 @@ fn scope_aware_rename(tokens: &mut [Token], from_template: &[bool], spans: &mut 
                     match resolved {
                         Some(fresh) => tokens[i].kind = TokenKind::Identifier(fresh),
                         None => {
+                            // `name: value` is an argument or field label, not
+                            // a reference to the defining module.
+                            let label = matches!(
+                                tokens.get(i + 1).map(|t| &t.kind),
+                                Some(TokenKind::Colon)
+                            );
+                            if let Some(symbol) = free.filter(|_| !label).and_then(|f| f.get(s)) {
+                                tokens[i].kind = TokenKind::Identifier(symbol.clone());
+                            }
                             let span = &tokens[i].span;
                             spans.def_sites.insert((span.file.clone(), span.start));
                         }
