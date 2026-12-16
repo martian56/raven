@@ -4,6 +4,7 @@
 // cores; see docs/guide/stdlib/sync.md.
 
 from std.error import error_kind, Error
+from std.signal import Interrupts
 
 extern "C" {
     fun raven_go_yield()
@@ -32,6 +33,7 @@ extern "C" {
     fun raven_chan_send_begin(chan: str) -> int
     fun raven_chan_try_send_begin(chan: str) -> int
     fun raven_chan_send_end(chan: str)
+    fun raven_chan_offer_end(chan: str)
     fun raven_chan_recv_begin(chan: str) -> int
     fun raven_chan_try_recv_begin(chan: str) -> int
     fun raven_chan_recv_end(chan: str)
@@ -106,13 +108,20 @@ fun channel_buffered[T](cap: int) -> Channel[T] {
 }
 
 impl[T] Channel[T] {
-    // Send `value`, blocking until the channel can accept it. Panics if the
-    // channel is closed.
+    // Send `value`, blocking until a receiver takes it (or, on a buffered
+    // channel, until it fits in the buffer). Panics if the channel is
+    // closed; a send already waiting when it closes still completes.
     fun send(self, value: T) {
-        if raven_chan_send_begin(self.core) == 0 {
+        let r = raven_chan_send_begin(self.core)
+        if r == 0 {
             panic("send on a closed channel")
         }
-        self._put(value)
+        self.items.push(value)
+        if r == 2 {
+            raven_chan_offer_end(self.core)
+        } else {
+            raven_chan_send_end(self.core)
+        }
     }
 
     // Send `value` if the channel can take it right now; returns whether it
@@ -405,6 +414,11 @@ impl Select {
     // Fire on the next tick of `t`.
     fun ticker(self, t: Ticker) -> int {
         return self._add(t.core, false, (closed: bool) => raven_chan_recv_end(t.core))
+    }
+
+    // Fire on the next stop request `sub` receives (see std.signal).
+    fun signal(self, sub: Interrupts) -> int {
+        return self._add(sub.core, false, (closed: bool) => raven_chan_recv_end(sub.core))
     }
 
     // Fire after `ms` milliseconds. The timer stops once any arm fires.

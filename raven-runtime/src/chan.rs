@@ -41,6 +41,13 @@ struct ChanState {
     closed: bool,
     recvq: VecDeque<usize>,
     sendq: VecDeque<usize>,
+    /// Values ever pushed and taken. A blocked `send` leaves its value in
+    /// the list and waits here with its value's number until enough values
+    /// are taken that it fits in the buffer, so a receiver takes it without
+    /// waking the sender first.
+    pushed: u64,
+    taken: u64,
+    offers: VecDeque<(u64, usize)>,
     /// Channels closed together with this one (child contexts).
     children: Vec<Weak<ChanCore>>,
 }
@@ -48,10 +55,15 @@ struct ChanState {
 impl ChanState {
     fn can_send(&self) -> bool {
         if self.cap == 0 {
-            !self.recvq.is_empty()
+            !self.recvq.is_empty() && self.offers.is_empty()
         } else {
             self.count < self.cap
         }
+    }
+
+    /// Whether value number `seq` has been taken or fits in the buffer.
+    fn delivered(&self, seq: u64) -> bool {
+        seq < self.taken + self.cap as u64
     }
 }
 
@@ -65,6 +77,9 @@ impl ChanCore {
                 closed: false,
                 recvq: VecDeque::new(),
                 sendq: VecDeque::new(),
+                pushed: 0,
+                taken: 0,
+                offers: VecDeque::new(),
                 children: Vec::new(),
             }),
             reason: AtomicI64::new(0),
@@ -222,7 +237,12 @@ fn close_locked(c: &ChanCore, reason: i64) -> Vec<Weak<ChanCore>> {
     }
     st.closed = true;
     c.reason.store(reason, Ordering::SeqCst);
-    let ids: Vec<usize> = st.recvq.drain(..).chain(st.sendq.drain(..)).collect();
+    let ids: Vec<usize> = st
+        .recvq
+        .drain(..)
+        .chain(st.sendq.drain(..))
+        .chain(st.offers.drain(..).map(|(_, id)| id))
+        .collect();
     crate::sched::wake_ids(&ids);
     std::mem::take(&mut st.children)
 }
@@ -260,6 +280,9 @@ pub(crate) fn deliver_core(c: &ChanCore) {
 const OK: i64 = 1;
 const CLOSED: i64 = 0;
 const WOULD_BLOCK: i64 = -1;
+/// A blocking send that must wait: push the value, then call
+/// `raven_chan_offer_end`, which waits for it to be taken.
+const OFFER: i64 = 2;
 
 /// A channel of capacity `cap` (0 for unbuffered).
 #[no_mangle]
@@ -267,34 +290,27 @@ pub extern "C" fn raven_chan_new(cap: i64) -> *mut Resource {
     new_handle(ChanCore::new(cap.max(0) as usize))
 }
 
-#[inline(never)]
 fn send_begin(c: &ChanCore, block: bool) -> i64 {
-    let me = crate::sched::current_id();
-    loop {
-        c.lock();
-        // SAFETY: locked.
-        let st = unsafe { c.state() };
-        st.sendq.retain(|&w| w != me);
-        if st.closed {
-            c.unlock();
-            return CLOSED;
-        }
-        if st.can_send() {
-            return OK;
-        }
-        if !block {
-            c.unlock();
-            return WOULD_BLOCK;
-        }
-        st.sendq.push_back(me);
-        crate::sched::block_current(me);
+    c.lock();
+    // SAFETY: locked.
+    let st = unsafe { c.state() };
+    if st.closed {
         c.unlock();
-        crate::sched::park(me);
+        return CLOSED;
     }
+    if st.can_send() {
+        return OK;
+    }
+    if !block {
+        c.unlock();
+        return WOULD_BLOCK;
+    }
+    OFFER
 }
 
-/// Wait until a value can be sent. Returns 1 with the channel locked (push
-/// the value, then call `raven_chan_send_end`) or 0 if the channel is closed.
+/// Start a blocking send. Returns 0 if the channel is closed; otherwise the
+/// channel is locked and the caller pushes the value, then calls
+/// `raven_chan_send_end` on 1 or `raven_chan_offer_end` on 2.
 #[no_mangle]
 pub extern "C" fn raven_chan_send_begin(r: *const Resource) -> i64 {
     send_begin(core(r), true)
@@ -313,8 +329,44 @@ pub extern "C" fn raven_chan_send_end(r: *const Resource) {
     // SAFETY: the matching begin left the channel locked.
     let st = unsafe { c.state() };
     st.count += 1;
+    st.pushed += 1;
     wake_one(&mut st.recvq);
     c.unlock();
+}
+
+/// Finish a send that could not complete at once: the pushed value waits in
+/// the list for a receiver, and the sender parks until it is taken (or fits
+/// in the buffer) or the channel closes. Receivers drain it either way.
+#[no_mangle]
+pub extern "C" fn raven_chan_offer_end(r: *const Resource) {
+    offer_end(core(r));
+}
+
+#[inline(never)]
+fn offer_end(c: &ChanCore) {
+    let me = crate::sched::current_id();
+    // SAFETY: the matching begin left the channel locked.
+    let st = unsafe { c.state() };
+    let seq = st.pushed;
+    st.count += 1;
+    st.pushed += 1;
+    wake_one(&mut st.recvq);
+    loop {
+        // SAFETY: locked.
+        let st = unsafe { c.state() };
+        if st.closed || st.delivered(seq) {
+            st.offers.retain(|&(_, w)| w != me);
+            c.unlock();
+            return;
+        }
+        if !st.offers.iter().any(|&(_, w)| w == me) {
+            st.offers.push_back((seq, me));
+        }
+        crate::sched::block_current(me);
+        c.unlock();
+        crate::sched::park(me);
+        c.lock();
+    }
 }
 
 #[inline(never)]
@@ -368,7 +420,15 @@ pub extern "C" fn raven_chan_recv_end(r: *const Resource) {
     // SAFETY: the matching begin left the channel locked.
     let st = unsafe { c.state() };
     st.count -= 1;
-    if st.cap > 0 {
+    st.taken += 1;
+    while let Some(&(seq, id)) = st.offers.front() {
+        if !st.delivered(seq) {
+            break;
+        }
+        st.offers.pop_front();
+        crate::sched::wake_ids(&[id]);
+    }
+    if st.can_send() {
         wake_one(&mut st.sendq);
     }
     // Another receiver may have been promised this value's wakeup.
@@ -407,7 +467,8 @@ pub extern "C" fn raven_chan_len(r: *const Resource) -> i64 {
     let c = core(r);
     c.lock();
     // SAFETY: locked.
-    let n = unsafe { c.state() }.count;
+    let st = unsafe { c.state() };
+    let n = st.count.min(st.cap);
     c.unlock();
     n as i64
 }

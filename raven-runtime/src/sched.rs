@@ -151,6 +151,14 @@ static WORK_CV: Condvar = Condvar::new();
 /// coroutine, so it parks the main OS thread on this condvar instead.
 static MAIN_CV: Condvar = Condvar::new();
 
+/// Cleared when main is woken, so a parking main can spin on it briefly
+/// before it sleeps on `MAIN_CV`. Only a hint: the `blocked` set decides.
+static MAIN_PARKED: AtomicBool = AtomicBool::new(false);
+
+/// Whether main sleeps on `MAIN_CV`, so a waker skips the notify otherwise.
+/// Changed and read under the scheduler lock.
+static MAIN_SLEEPING: AtomicBool = AtomicBool::new(false);
+
 /// Whether the worker pool has been started (lazily, on the first spawn).
 static POOL_STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -487,8 +495,11 @@ fn is_deadlocked(sched: &Scheduler) -> bool {
 /// forever. Parks on `WORK_CV` when nothing is ready.
 fn worker_loop() {
     IS_WORKER.with(|w| w.set(true));
+    let mut next: Option<usize> = None;
     loop {
-        let id = {
+        let id = if let Some(id) = next.take() {
+            id
+        } else {
             let mut guard = sched_lock();
             let mut idle_since: Option<std::time::Instant> = None;
             let mut spun = false;
@@ -564,8 +575,22 @@ fn worker_loop() {
                 spun = false;
             }
         };
-        run_goroutine(id);
+        next = run_goroutine(id);
     }
+}
+
+/// Take the next ready goroutine for this worker, as the idle loop would.
+fn claim_ready(sched: &mut Scheduler) -> Option<usize> {
+    if sched.shutdown {
+        return None;
+    }
+    let id = sched.ready.pop_front()?;
+    READY_LEN.store(sched.ready.len(), Ordering::SeqCst);
+    if !sched.ready.is_empty() && IDLE_WORKERS.load(Ordering::SeqCst) > 0 {
+        WORK_CV.notify_one();
+    }
+    sched.running.insert(id);
+    Some(id)
 }
 
 /// Resume goroutine `id` to its next suspension on this worker thread.
@@ -581,7 +606,11 @@ fn worker_loop() {
 /// via `extra_roots`. The brief in-between windows are covered because the
 /// collector waits for this in-Raman worker to park, and it only parks once the
 /// chain is in place.
-fn run_goroutine(id: usize) {
+///
+/// Returns the next goroutine this worker claimed on the way out, so a
+/// goroutine woken just before this one parked runs here without another
+/// round through the scheduler lock.
+fn run_goroutine(id: usize) -> Option<usize> {
     CURRENT_GOROUTINE.with(|c| c.set(id));
     raven_gc_enter_running();
     // Take this goroutine's saved roots (leaving its saved chain empty) and
@@ -591,18 +620,15 @@ fn run_goroutine(id: usize) {
     // marks it) or empty (taken; the live roots are in this worker's registered
     // context, or in transit while this in-Raman worker has not yet parked, so
     // the collector is still waiting for it).
-    let saved = with_sched(|sched| {
-        sched
-            .goroutines
-            .get_mut(&id)
-            .map(|g| std::mem::take(&mut g.roots))
-            .unwrap_or_default()
+    let (saved, mut coro, yielder) = with_sched(|sched| {
+        let g = sched.goroutines.get_mut(&id).expect("live goroutine");
+        (
+            std::mem::take(&mut g.roots),
+            g.coro.take().expect("coroutine handle"),
+            g.yielder,
+        )
     });
     install_root_chain(saved);
-    let (mut coro, yielder) = with_sched(|sched| {
-        let g = sched.goroutines.get_mut(&id).expect("live goroutine");
-        (g.coro.take().expect("coroutine handle"), g.yielder)
-    });
     // Republish the yielder into this worker's per-thread slot before resuming,
     // so a goroutine that suspended on another worker finds its slot correct on
     // this one. Null on the very first run, where the coroutine body sets the
@@ -630,9 +656,9 @@ fn run_goroutine(id: usize) {
         drop(coro);
         raven_gc_exit_running();
         CURRENT_GOROUTINE.with(|c| c.set(0));
-        return;
+        return None;
     }
-    with_sched(|sched| {
+    let next = with_sched(|sched| {
         if let Some(g) = sched.goroutines.get_mut(&id) {
             g.coro = Some(coro);
             g.roots = live;
@@ -659,9 +685,11 @@ fn run_goroutine(id: usize) {
             }
             CoroutineResult::Yield(Suspend::Panicked) => unreachable!(),
         }
+        claim_ready(sched)
     });
     raven_gc_exit_running();
     CURRENT_GOROUTINE.with(|c| c.set(0));
+    next
 }
 
 /// Suspend the running goroutine back to the scheduler with `reason`.
@@ -720,6 +748,15 @@ fn park_current(me: usize) {
         if was_running {
             raven_gc_exit_running();
         }
+        // A counterpart that answers within microseconds (a channel ping-pong)
+        // is caught by spinning, which saves a sleep and a wake on the condvar.
+        MAIN_PARKED.store(true, Ordering::SeqCst);
+        let start = std::time::Instant::now();
+        while MAIN_PARKED.load(Ordering::SeqCst) && start.elapsed() < SPIN {
+            for _ in 0..64 {
+                std::hint::spin_loop();
+            }
+        }
         {
             let mut guard = sched_lock();
             // Committing main to block may complete a deadlock. A waker may also
@@ -733,7 +770,9 @@ fn park_current(me: usize) {
                     drop(guard);
                     deadlock_panic();
                 }
+                MAIN_SLEEPING.store(true, Ordering::SeqCst);
                 guard = MAIN_CV.wait(guard).unwrap_or_else(|e| e.into_inner());
+                MAIN_SLEEPING.store(false, Ordering::SeqCst);
             }
         }
         if was_running {
@@ -766,7 +805,10 @@ fn wake_locked(sched: &mut Scheduler, id: usize) {
         return;
     }
     if id == 0 {
-        MAIN_CV.notify_one();
+        MAIN_PARKED.store(false, Ordering::SeqCst);
+        if MAIN_SLEEPING.load(Ordering::SeqCst) {
+            MAIN_CV.notify_one();
+        }
     } else if sched.running.contains(&id) {
         // Still on a worker; that worker re-queues it when it sees `!blocked`.
     } else {
@@ -1794,49 +1836,65 @@ pub extern "C" fn raven_timer_stop(chan: i64) -> bool {
     removed > 0
 }
 
-static SIGNAL_SUBS: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+static SIGNAL_SUBS: Mutex<Vec<std::sync::Arc<crate::chan::ChanCore>>> = Mutex::new(Vec::new());
 static SIGNAL_HANDLER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Hand a stop request to every subscription, or end the process with code
+/// 130 when there is none.
+fn deliver_stop_request() {
+    let subs = SIGNAL_SUBS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if subs.is_empty() {
+        std::process::exit(130);
+    }
+    for core in subs {
+        crate::chan::deliver_core(&core);
+    }
+}
+
+/// Install the stop-request handler once. Returns false if it cannot be set.
+#[no_mangle]
+pub extern "C" fn raven_signal_install() -> bool {
+    *SIGNAL_HANDLER.get_or_init(|| ctrlc::set_handler(deliver_stop_request).is_ok())
+}
 
 /// A channel that receives a value each time the process is asked to stop
 /// (Ctrl+C, SIGINT, SIGTERM, or a console close on Windows). While any
 /// subscription exists, those requests no longer end the process; the
-/// program decides when to exit. Returns -1 if the handler cannot be set.
+/// program decides when to exit. Call `raven_signal_install` first.
 #[no_mangle]
-pub extern "C" fn raven_signal_subscribe() -> i64 {
-    let installed = *SIGNAL_HANDLER.get_or_init(|| {
-        ctrlc::set_handler(|| {
-            let subs = SIGNAL_SUBS.lock().unwrap().clone();
-            if subs.is_empty() {
-                std::process::exit(130);
-            }
-            for chan in subs {
-                deliver(chan, 1, false);
-            }
-        })
-        .is_ok()
-    });
-    if !installed {
-        return -1;
-    }
-    let chan = make_channel(8);
+pub extern "C" fn raven_signal_subscribe() -> *mut crate::object::resource::Resource {
+    let r = crate::chan::raven_chan_new(8);
     with_sched(|sched| sched.pending_wakers += 1);
-    SIGNAL_SUBS.lock().unwrap().push(chan);
-    chan
+    SIGNAL_SUBS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(crate::chan::core_arc(r));
+    r
 }
 
 /// End a subscription from `raven_signal_subscribe`. When none remain, a stop
 /// request ends the process again.
 #[no_mangle]
-pub extern "C" fn raven_signal_unsubscribe(chan: i64) {
+pub extern "C" fn raven_signal_unsubscribe(chan: *const crate::object::resource::Resource) {
+    let core = crate::chan::core_arc(chan);
     let removed = {
-        let mut subs = SIGNAL_SUBS.lock().unwrap();
+        let mut subs = SIGNAL_SUBS.lock().unwrap_or_else(|e| e.into_inner());
         let before = subs.len();
-        subs.retain(|&c| c != chan);
+        subs.retain(|c| !std::sync::Arc::ptr_eq(c, &core));
         before - subs.len()
     };
     if removed > 0 {
         with_sched(|sched| sched.pending_wakers = sched.pending_wakers.saturating_sub(removed));
     }
+}
+
+/// Act as if the process had been asked to stop.
+#[no_mangle]
+pub extern "C" fn raven_signal_raise() {
+    deliver_stop_request();
 }
 
 /// Nanoseconds since the first call, from a clock that never goes backward.
