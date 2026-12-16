@@ -154,10 +154,23 @@ Read decrypted bytes until the peer closes the connection.
 
 Encrypt and send all bytes in `data`, returning the count written.
 
+### `read_ctx(ctx: Context, max: int) -> Result[str, Error]`
+
+Like `read`, but give up with an `Err` of kind `"cancelled"` or `"deadline"`
+once the [`Context`](sync.md) ends. A waiting read notices within about 20
+ms. Records that arrive later stay buffered for the next read.
+
 ### `set_read_timeout_ms(ms: int)`, `set_write_timeout_ms(ms: int)`
 
 Set per-stream read or write timeouts. `0` disables the timeout.
 
+### `peer_addr() -> Result[str, Error]`
+
+The remote end's address as `"host:port"`.
+
 ### `close()`
 
 Send TLS close-notify and release the runtime-side connection.
+
+`TlsStream` implements [`std.net.Conn`](net.md#the-conn-trait), so code
+written for a `Conn` works over TLS too.

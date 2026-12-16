@@ -12,8 +12,9 @@
 // connect_with. See docs/guide/stdlib/tls.md.
 
 from std.error import error_kind
-from std.net import TcpStream
+from std.net import TcpStream, Conn
 from std.io import Reader, Writer
+from std.sync import Context
 import std.string
 
 // An established TLS connection. The id keys the runtime's TLS registry.
@@ -42,6 +43,8 @@ extern "C" {
     fun raven_tls_connect(addr: str, server_name: str, cfg: int) -> int
     fun raven_tls_upgrade(net_stream_id: int, server_name: str, cfg: int) -> int
     fun raven_tls_read(stream_id: int, max: int) -> str
+    fun raven_tls_read_ctx(stream_id: int, max: int, chan: str) -> str
+    fun raven_tls_peer_addr(stream_id: int) -> str
     fun raven_tls_write(stream_id: int, data: str) -> int
     fun raven_tls_close(stream_id: int)
     fun raven_tls_set_read_timeout_ms(stream_id: int, ms: int)
@@ -244,14 +247,38 @@ impl TlsStream {
         return Ok(n)
     }
 
-    // Set the read timeout in milliseconds. A value of 0 means no timeout.
+}
+
+impl Conn for TlsStream {
+    // A cancelled context ends a waiting read within about 20 ms.
+    fun read_ctx(self, ctx: Context, max: int) -> Result[str, Error] {
+        if ctx.is_cancelled() {
+            return Err(ctx.err().unwrap())
+        }
+        let data = raven_tls_read_ctx(self.id, max, ctx.done_ch.core)
+        if raven_tls_last_error().length() > 0 {
+            if ctx.is_cancelled() {
+                return Err(ctx.err().unwrap())
+            }
+            return Err(tls_error("read"))
+        }
+        return Ok(data)
+    }
+
     fun set_read_timeout_ms(self, ms: int) {
         raven_tls_set_read_timeout_ms(self.id, ms)
     }
 
-    // Set the write timeout in milliseconds. A value of 0 means no timeout.
     fun set_write_timeout_ms(self, ms: int) {
         raven_tls_set_write_timeout_ms(self.id, ms)
+    }
+
+    fun peer_addr(self) -> Result[str, Error] {
+        let addr = raven_tls_peer_addr(self.id)
+        if raven_tls_last_error().length() > 0 {
+            return Err(tls_error("peer_addr"))
+        }
+        return Ok(addr)
     }
 
     // Send a close-notify and release the runtime-side connection.

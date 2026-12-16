@@ -1,0 +1,105 @@
+// An HTTPS server with Server.listen_tls: requests over TLS, keep-alive, a
+// streamed response, a failed handshake that does not stop the server, and
+// a clean shutdown.
+from std.http import Server, Request, Response, BodyWriter
+from std.net import connect
+from std.tls import server_config, config, connect_with, TlsStream
+from std.fs import write, temp_dir, remove_file
+
+fun request(port: int, ca: str, raw: str) -> str {
+    let s = connect_with("127.0.0.1:${port}", "localhost", config().add_ca_file(ca)).unwrap()
+    s.set_read_timeout_ms(5000)
+    let _ = s.write(raw)
+    let out = s.read_all().unwrap_or("")
+    s.close()
+    return out
+}
+
+// Status lines and bodies, without the headers.
+fun summary(raw: str) -> str {
+    var out: list[str] = []
+    for part in raw.replace("HTTP/1.1 ", "\r\nHTTP/1.1 ").split("\r\n") {
+        let line = part.trim()
+        if line.starts_with("HTTP/") or line.starts_with("hello") or line.starts_with("part") {
+            out.push(line)
+        }
+    }
+    return " | ".join(out)
+}
+
+fun main() {
+    let cert = temp_dir() + "/raven_https_cert.pem"
+    let key = temp_dir() + "/raven_https_key.pem"
+    let _ = write(cert, _cert_pem())
+    let _ = write(key, _key_pem())
+    let cfg = server_config(cert, key).unwrap()
+
+    let app = Server.new().with_logging(false)
+    app.get("/", (req: Request) -> Response => Response.text("hello over tls ${req.path}"))
+    app.get(
+        "/stream",
+        (req: Request) -> Response => Response.stream(
+            "text/plain",
+            (w: BodyWriter) => {
+                for i in range(2) {
+                    let _ = w.write("part ${i}\n")
+                }
+            },
+        ),
+    )
+    app.get("/:name", (req: Request) -> Response => Response.text("hello over tls ${req.path}"))
+    spawn {
+        let _ = app.listen_tls(0, cfg)
+    }
+    let info = app.wait_listening().unwrap()
+    print("url scheme:", info.url().split(":")[0])
+    let port = info.port
+
+    print(summary(request(port, cert, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")))
+    let two = "GET /a HTTP/1.1\r\nHost: localhost\r\n\r\nGET /b HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    print(summary(request(port, cert, two)))
+    print(summary(request(port, cert, "GET /stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")))
+
+    // Plain HTTP to the TLS port fails the handshake; the server keeps going.
+    let plain = connect("127.0.0.1:${port}").unwrap()
+    plain.set_read_timeout_ms(5000)
+    let _ = plain.write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let _ = plain.read_all()
+    plain.close()
+    print("after plain:", summary(request(port, cert, "GET /again HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")))
+
+    app.shutdown()
+    let _ = remove_file(cert)
+    let _ = remove_file(key)
+    print("stopped")
+}
+
+// A self-signed certificate and key for localhost and 127.0.0.1, valid
+// until 2126, written to temp files for the test.
+fun _cert_pem() -> str {
+    let lines = [
+        "-----BEGIN CERTIFICATE-----",
+        "MIIBmDCCAT6gAwIBAgIUSpha9VBi7RebO97qIZZzrwXrsfgwCgYIKoZIzj0EAwIw",
+        "FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIxNTIzNDMxOVoYDzIxMjYxMTIx",
+        "MjM0MzE5WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO",
+        "PQMBBwNCAASRd/OvRF2uOlmasXpWjI8o4vom/JmdKKWc2p8fbLR/SSCAFhblPdaP",
+        "392sqXcFA1keAnXWdu+u7P2r8WPmACZ1o2wwajAdBgNVHQ4EFgQUHefYRgGjo5kz",
+        "lPYMwol79rAfWgIwHwYDVR0jBBgwFoAUHefYRgGjo5kzlPYMwol79rAfWgIwGgYD",
+        "VR0RBBMwEYIJbG9jYWxob3N0hwR/AAABMAwGA1UdEwEB/wQCMAAwCgYIKoZIzj0E",
+        "AwIDSAAwRQIhANhgNI3DTGmT04ovtiJ746LbICGRzaLal8z5qg3yPESeAiB8fIg7",
+        "weG36IzTPG/W4U/+y0yFaMGWa/1Suo8omBNLJA==",
+        "-----END CERTIFICATE-----",
+    ]
+    return "\n".join(lines) + "\n"
+}
+
+fun _key_pem() -> str {
+    let lines = [
+        "-----BEGIN PRIVATE KEY-----",
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgpVNT6/4rNGA7YHrQ",
+        "1t/Ow2PrBJP0WVDo4C30s3FRvV+hRANCAASRd/OvRF2uOlmasXpWjI8o4vom/Jmd",
+        "KKWc2p8fbLR/SSCAFhblPdaP392sqXcFA1keAnXWdu+u7P2r8WPmACZ1",
+        "-----END PRIVATE KEY-----",
+    ]
+    return "\n".join(lines) + "\n"
+}

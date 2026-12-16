@@ -141,6 +141,15 @@ pub fn collect_declarations(
         }
     }
 
+    // Traits first: a `dyn Trait` type copies the trait's method list when
+    // it is resolved, so a signature resolved before its trait was filled
+    // would build an empty vtable.
+    for (idx, decl) in file.items.iter().enumerate() {
+        if let DeclKind::Trait(t) = &decl.kind {
+            fill_trait(DeclId(idx), t, resolved, env)?;
+        }
+    }
+
     // Second sub pass: now that every named type is known, fill in
     // signatures, field types, variant payloads, and trait methods.
     for (idx, decl) in file.items.iter().enumerate() {

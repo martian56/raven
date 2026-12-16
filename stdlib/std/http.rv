@@ -9,7 +9,8 @@
 // kind "http". See docs/guide/stdlib/http.md.
 
 from std.error import error_kind
-from std.net import listen, TcpStream, TcpListener
+from std.net import listen, TcpStream, TcpListener, Conn
+from std.tls import TlsServerConfig, accept as tls_accept
 import std.string
 from std.fmt import from_radix
 import std.collections
@@ -449,6 +450,7 @@ class Request {
     _stream_id: int = 0
     _deadline: int = 0
     _ctx: Option[Context] = None
+    _reader: Option[BodyReader] = None
 }
 
 extern "C" {
@@ -570,6 +572,225 @@ impl Request {
     fun json_value(self) -> Result[JsonValue, Error] {
         return parse(self.body)
     }
+
+    // The body as a stream. On a streaming route (`Server.post_stream`,
+    // `Server.route_stream`) it reads from the connection a piece at a time
+    // and `body` is empty; on other routes it reads the buffered `body`.
+    fun body_reader(self) -> BodyReader {
+        match self._reader {
+            case Some(r) {
+                return r
+            }
+            case None {}
+        }
+        return BodyReader(
+            _conn: None,
+            _buf: self.body,
+            _rest: "",
+            _left: 0,
+            _chunked: false,
+            _chunk: 0,
+            _crlf: false,
+            _done: false,
+            _limit: 0,
+            _total: 0,
+            _failed: false,
+            _continue: false,
+        )
+    }
+}
+
+// Reads a request body from the connection a piece at a time, for uploads
+// too large to buffer. `read(n)` returns up to `n` bytes and "" at the end
+// of the body; past the route's size limit it returns an Err of kind "http"
+// whose message says the body is too large. Whatever the handler leaves
+// unread is discarded after the response, up to 1 MiB; a larger remainder
+// closes the connection.
+class BodyReader {
+    _conn: Option[_Conn]
+    // Body bytes received and not yet returned (raw chunked framing for a
+    // chunked body).
+    _buf: str
+    // Bytes read past the end of the body: the next pipelined request.
+    _rest: str
+    // Content-Length bytes still to receive.
+    _left: int
+    _chunked: bool
+    // Data bytes left in the current chunk.
+    _chunk: int
+    // The CRLF after a chunk's data is still to be consumed.
+    _crlf: bool
+    _done: bool
+    // 0 for no limit.
+    _limit: int
+    _total: int
+    // Chunk sizes announced so far.
+    _declared: int = 0
+    _failed: bool
+    // A `100 Continue` is owed before the first read from the connection.
+    _continue: bool
+}
+
+impl BodyReader {
+    fun _fill(self, max: int) -> Result[bool, Error] {
+        let c = self._conn.unwrap()
+        if self._continue {
+            self._continue = false
+            let _ = c.stream.write("HTTP/1.1 100 Continue\r\n\r\n")
+        }
+        let chunk = c.read(max)?
+        if chunk.byte_len() == 0 {
+            self._failed = true
+            return Err(error_kind("http", "connection closed before body complete"))
+        }
+        self._buf = self._buf + chunk
+        return Ok(true)
+    }
+
+    fun _fail(self, msg: str) -> Result[str, Error] {
+        self._failed = true
+        return Err(error_kind("http", msg))
+    }
+
+    fun _next_chunk(self) -> Result[bool, Error] {
+        if self._crlf {
+            while self._buf.byte_len() < 2 {
+                self._fill(4096)?
+            }
+            if self._buf.byte_slice(0, 2) != "\r\n" {
+                self._fail("malformed chunk terminator")?
+            }
+            self._buf = self._buf.byte_slice(2, self._buf.byte_len())
+            self._crlf = false
+        }
+        var nl = self._buf.byte_index_of("\r\n")
+        while nl < 0 {
+            if self._buf.byte_len() > 65536 {
+                self._fail("chunk size line too large")?
+            }
+            self._fill(4096)?
+            nl = self._buf.byte_index_of("\r\n")
+        }
+        var size_line = self._buf.byte_slice(0, nl)
+        let semi = size_line.byte_index_of(";")
+        if semi >= 0 {
+            size_line = size_line.byte_slice(0, semi)
+        }
+        if not _is_hex_digits(size_line) {
+            self._fail("invalid chunk size")?
+        }
+        let size = from_radix(size_line, 16).unwrap_or(-1)
+        if size < 0 {
+            self._fail("invalid chunk size")?
+        }
+        self._buf = self._buf.byte_slice(nl + 2, self._buf.byte_len())
+        if size > 0 {
+            self._chunk = size
+            self._declared += size
+            if self._limit > 0 and self._declared > self._limit {
+                self._fail("request body too large")?
+            }
+            return Ok(true)
+        }
+        // The last chunk: skip trailer lines up to the blank line.
+        while true {
+            let tnl = self._buf.byte_index_of("\r\n")
+            if tnl == 0 {
+                self._rest = self._buf.byte_slice(2, self._buf.byte_len())
+                self._buf = ""
+                self._done = true
+                return Ok(true)
+            }
+            if tnl > 0 {
+                self._buf = self._buf.byte_slice(tnl + 2, self._buf.byte_len())
+            } else {
+                if self._buf.byte_len() > 65536 {
+                    self._fail("chunk trailer too large")?
+                }
+                self._fill(4096)?
+            }
+        }
+        return Ok(true)
+    }
+
+    // The rest of the body as one str.
+    fun read_all(self) -> Result[str, Error] {
+        var out = ""
+        var chunk = self.read(65536)?
+        while chunk.byte_len() > 0 {
+            out = out + chunk
+            chunk = self.read(65536)?
+        }
+        return Ok(out)
+    }
+
+    // Body bytes returned so far.
+    fun bytes_read(self) -> int = self._total
+
+    // Discard what the handler left unread. Returns the bytes past the body
+    // (the next request), or None when the connection must close.
+    fun _finish(self) -> Option[str] {
+        var drained = 0
+        while not self._done {
+            if self._failed or drained > 1048576 {
+                return None
+            }
+            match self.read(65536) {
+                case Ok(chunk) {
+                    drained += chunk.byte_len()
+                }
+                case Err(_) {
+                    return None
+                }
+            }
+        }
+        return Some(self._rest)
+    }
+}
+
+impl Reader for BodyReader {
+    // Up to `n` bytes of the body, "" at its end.
+    fun read(self, n: int) -> Result[str, Error] {
+        if self._failed {
+            return Err(error_kind("http", "request body read failed"))
+        }
+        if self._done or n <= 0 {
+            return Ok("")
+        }
+        if self._chunked {
+            if self._chunk == 0 {
+                self._next_chunk()?
+                if self._done {
+                    return Ok("")
+                }
+            }
+            if self._buf.byte_len() == 0 {
+                self._fill(min(max(n, 4096), 65536))?
+            }
+            let take = min(min(n, self._chunk), self._buf.byte_len())
+            let out = self._buf.byte_slice(0, take)
+            self._buf = self._buf.byte_slice(take, self._buf.byte_len())
+            self._chunk -= take
+            if self._chunk == 0 {
+                self._crlf = true
+            }
+            self._total += take
+            return Ok(out)
+        }
+        if self._buf.byte_len() == 0 {
+            if self._left == 0 {
+                self._done = true
+                return Ok("")
+            }
+            self._fill(min(max(n, 4096), min(self._left, 65536)))?
+            self._left -= self._buf.byte_len()
+        }
+        let take = min(n, self._buf.byte_len())
+        let out = self._buf.byte_slice(0, take)
+        self._buf = self._buf.byte_slice(take, self._buf.byte_len())
+        self._total += take
+        return Ok(out)
+    }
 }
 
 // One HTTP response: a status code, response headers, and a body. Build one
@@ -581,13 +802,13 @@ class Response {
     body: str
     _stream: Option[fun(BodyWriter) -> Unit] = None
     _length: int = -1
-    _upgrade: Option[fun(TcpStream, str) -> Unit] = None
+    _upgrade: Option[fun(Conn, str) -> Unit] = None
 }
 
 // Writes a streamed response body (see `Response.stream`). Each `write` goes
 // to the client at once.
 class BodyWriter {
-    _stream: TcpStream
+    _stream: Conn
     _chunked: bool
     _open: bool
     _written: int
@@ -772,7 +993,7 @@ impl Response {
             "Sec-WebSocket-Accept",
             accept_key(key),
         )
-        r._upgrade = Some((stream: TcpStream, pending: str) => f(server_socket(stream, pending)))
+        r._upgrade = Some((stream: Conn, pending: str) => f(server_socket(stream, pending)))
         return r
     }
 
@@ -922,6 +1143,10 @@ class Route {
     any: bool
     pattern: str
     handler: fun(Request) -> Response
+    // A streaming route reads its body with `req.body_reader()`; the limit is
+    // in bytes, 0 for the server's `max_stream_body`.
+    stream: bool = false
+    stream_max: int = 0
 }
 
 // A group of routes with its own middleware, attached to a server under a
@@ -994,6 +1219,8 @@ impl Router {
 fun _mounted(prefix: str, router: Router, route: Route) -> Route {
     let handler = route.handler
     return Route(
+        stream: route.stream,
+        stream_max: route.stream_max,
         method: route.method,
         any: route.any,
         pattern: _join_paths(prefix, route.pattern),
@@ -1086,15 +1313,18 @@ fun _cors(origin: str, req: Request, next: fun(Request) -> Response) -> Response
 class Listening {
     host: str
     port: int
+    secure: bool = false
 }
 
 impl Listening {
-    // The base URL, such as `http://127.0.0.1:8080`.
+    // The base URL, such as `http://127.0.0.1:8080` (`https://` for a TLS
+    // server).
     fun url(self) -> str {
+        let scheme = "https" if self.secure else "http"
         if self.host.contains(":") {
-            return "http://[${self.host}]:${self.port}"
+            return "${scheme}://[${self.host}]:${self.port}"
         }
-        return "http://${self.host}:${self.port}"
+        return "${scheme}://${self.host}:${self.port}"
     }
 }
 
@@ -1128,6 +1358,8 @@ class Server {
     fallback: fun(Request) -> Response
     error_handler: fun(Request, Error) -> Response
     handler_timeout_ms: int = 0
+    max_stream_body: int = 1073741824
+    secure: bool = false
 }
 
 impl Server {
@@ -1301,6 +1533,30 @@ impl Server {
     // in-flight requests to finish, and returns where it listened. A failed
     // bind returns an Err at once. A stopped server can listen again.
     fun listen_addr(self, addr: str) -> Result[Listening, Error] {
+        return self._listen(addr, None)
+    }
+
+    // Serve HTTPS on 127.0.0.1:`port` with the certificate and key in `cfg`
+    // (see `std.tls.server_config`). Otherwise like `listen`.
+    fun listen_tls(self, port: int, cfg: TlsServerConfig) -> Result[Listening, Error] {
+        return self.listen_tls_on("127.0.0.1", port, cfg)
+    }
+
+    // Serve HTTPS on `host`:`port`. See `listen_tls` and `listen_on`.
+    fun listen_tls_on(self, host: str, port: int, cfg: TlsServerConfig) -> Result[Listening, Error] {
+        if host.contains(":") and not host.starts_with("[") {
+            return self.listen_tls_addr("[${host}]:${port}", cfg)
+        }
+        return self.listen_tls_addr("${host}:${port}", cfg)
+    }
+
+    // Serve HTTPS on `addr` ("host:port"). Each connection's TLS handshake
+    // runs on its own goroutine, bounded by the read timeout.
+    fun listen_tls_addr(self, addr: str, cfg: TlsServerConfig) -> Result[Listening, Error] {
+        return self._listen(addr, Some(cfg))
+    }
+
+    fun _listen(self, addr: str, tls: Option[TlsServerConfig]) -> Result[Listening, Error] {
         if not self.state.compare_and_swap(0, 1) {
             return Err(error_kind("http", "server is already listening"))
         }
@@ -1318,6 +1574,8 @@ impl Server {
             }
         }
         let info = _split_host_port(socket.local_addr().unwrap_or(addr))
+        info.secure = tls.is_some()
+        self.secure = info.secure
         self.addr = "${info.host}:${info.port}"
         self.bound_host = info.host
         self.listener.store(socket.id)
@@ -1337,10 +1595,13 @@ impl Server {
                         stream.close()
                     } else {
                         inflight.add(1)
-                        conns.add(stream)
+                        let key = conns.add(stream)
                         spawn {
-                            _serve_guarded(self, stream)
-                            conns.remove(stream)
+                            match tls {
+                                case Some(cfg) { _serve_tls(self, stream, cfg, key) }
+                                case None { _serve_guarded(self, stream, key, stream.id) }
+                            }
+                            conns.remove(key)
                             inflight.done()
                         }
                     }
@@ -1394,7 +1655,7 @@ impl Server {
         if port < 0 {
             return Err(error_kind("http", self.bind_error))
         }
-        return Ok(Listening(host: self.bound_host, port: port))
+        return Ok(Listening(host: self.bound_host, port: port, secure: self.secure))
     }
 
     // Bound how long reading one request (headers and body) may take, in
@@ -1484,6 +1745,46 @@ impl Server {
         self.routes.push(Route(method: Method.Get, any: true, pattern: pattern, handler: handler))
     }
 
+    // Register `handler` for `method` requests on `pattern` that reads the
+    // body itself, a piece at a time, with `req.body_reader()` instead of
+    // getting it in `req.body`. A body over `max_bytes` (0 for the server's
+    // `max_stream_body`) is refused with 413 when its Content-Length says so,
+    // and otherwise makes the reader return an Err once it gets there.
+    fun route_stream(
+        self,
+        method: Method,
+        pattern: str,
+        max_bytes: int,
+        handler: fun(Request) -> Response,
+    ) {
+        self.routes.push(
+            Route(
+                method: method,
+                any: false,
+                pattern: pattern,
+                handler: handler,
+                stream: true,
+                stream_max: max(max_bytes, 0),
+            ),
+        )
+    }
+
+    // A streaming POST route (see `route_stream`).
+    fun post_stream(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route_stream(Method.Post, pattern, 0, handler)
+    }
+
+    // A streaming PUT route (see `route_stream`).
+    fun put_stream(self, pattern: str, handler: fun(Request) -> Response) {
+        self.route_stream(Method.Put, pattern, 0, handler)
+    }
+
+    // The default body limit of streaming routes, in bytes. 1 GiB unless set.
+    fun with_max_stream_body(self, bytes: int) -> Server {
+        self.max_stream_body = bytes
+        return self
+    }
+
     // Register a handler for GET `pattern`.
     fun get(self, pattern: str, handler: fun(Request) -> Response) {
         self.route(Method.Get, pattern, handler)
@@ -1535,7 +1836,7 @@ impl Server {
 // for none), which bounds a whole request so a client trickling bytes cannot
 // hold the connection forever.
 class _Conn {
-    stream: TcpStream
+    stream: Conn
     read_ms: int
     deadline: int
 }
@@ -1568,9 +1869,9 @@ class _ConnState {
 // Serve `stream` on a goroutine of its own under catch_panic. A panic in a
 // handler or middleware ends only that goroutine: the client gets a 500 and
 // the connection closes, and the server keeps running.
-fun _serve_guarded(server: Server, stream: TcpStream) {
+fun _serve_guarded(server: Server, stream: Conn, key: int, stream_id: int) {
     let state = _ConnState(in_handler: false, request: "")
-    match catch_panic(() => _serve_connection(server, stream, state)) {
+    match catch_panic(() => _serve_connection(server, stream, state, key, stream_id)) {
         case Some(msg) {
             if state.in_handler {
                 _write_response(stream, Response.server_error("Internal Server Error"), false, false)
@@ -1588,7 +1889,23 @@ fun _serve_guarded(server: Server, stream: TcpStream) {
 // repeat while keep-alive is in effect, then close it. The connection stays
 // open for the next request unless the client asked to close it, the server is
 // shutting down, or the request could not be read.
-fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
+// Run the TLS handshake on an accepted connection, then serve it. The read
+// and write timeouts bound the handshake; a failed one closes the socket.
+fun _serve_tls(server: Server, stream: TcpStream, cfg: TlsServerConfig, key: int) {
+    let limit = server.read_timeout_ms if server.read_timeout_ms > 0 else 10000
+    stream.set_read_timeout_ms(limit)
+    stream.set_write_timeout_ms(limit)
+    match tls_accept(stream, cfg) {
+        case Ok(t) {
+            server.conns.replace(key, t)
+            _serve_guarded(server, t, key, 0)
+        }
+        case Err(_) {}
+    }
+}
+
+// `stream_id` is the TCP stream's id for hang-up detection, 0 for TLS.
+fun _serve_connection(server: Server, stream: Conn, state: _ConnState, key: int, stream_id: int) {
     if server.read_timeout_ms > 0 {
         stream.set_read_timeout_ms(server.read_timeout_ms)
     }
@@ -1601,7 +1918,7 @@ fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
     var carry = ""
     while open {
         if carry == "" {
-            match _await_request(server, stream) {
+            match _await_request(server, stream, key) {
                 case Some(first) {
                     carry = first
                 }
@@ -1614,7 +1931,7 @@ fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
         if server.request_timeout_ms > 0 {
             conn.deadline = _now_ms() + server.request_timeout_ms
         }
-        match _read_request(conn, carry, server.max_body) {
+        match _read_request(conn, carry, server.max_body, server) {
             case Ok(maybe) {
                 match maybe {
                     case Some(parsed) {
@@ -1628,7 +1945,7 @@ fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
                             }
                         }
                         let started = _now_ms()
-                        req._stream_id = stream.id
+                        req._stream_id = stream_id
                         if server.handler_timeout_ms > 0 {
                             req._deadline = started + server.handler_timeout_ms
                         }
@@ -1671,6 +1988,19 @@ fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
                             }
                         }
                         req._finish()
+                        match req._reader {
+                            case Some(r) {
+                                match r._finish() {
+                                    case Some(rest) {
+                                        carry = rest
+                                    }
+                                    case None {
+                                        keep = false
+                                    }
+                                }
+                            }
+                            case None {}
+                        }
                         if server.access_log {
                             // Log the status that went on the wire, not the raw
                             // handler value.
@@ -1717,14 +2047,14 @@ fun _serve_connection(server: Server, stream: TcpStream, state: _ConnState) {
 // Wait for the first bytes of the next request on a kept-alive connection.
 // While it waits the connection counts as idle, so `shutdown` closes it at
 // once instead of waiting out the timeout. None means close quietly.
-fun _await_request(server: Server, stream: TcpStream) -> Option[str] {
-    if not server.conns.set_idle(stream, true) {
+fun _await_request(server: Server, stream: Conn, key: int) -> Option[str] {
+    if not server.conns.set_idle(key, true) {
         return None
     }
     let wait = server.idle_timeout_ms if server.idle_timeout_ms > 0 else server.read_timeout_ms
     stream.set_read_timeout_ms(wait)
     let got = stream.read(4096)
-    let _ = server.conns.set_idle(stream, false)
+    let _ = server.conns.set_idle(key, false)
     stream.set_read_timeout_ms(server.read_timeout_ms)
     match got {
         case Ok(chunk) {
@@ -1743,25 +2073,44 @@ fun _await_request(server: Server, stream: TcpStream) -> Option[str] {
 // idle ones at once and the shutdown timeout can close the rest.
 class _ConnSet {
     lock: Mutex
+    // Whether each connection is idle, by key.
     streams: dict[int, bool]
+    conns: dict[int, Conn]
+    next: int
     stopping: bool
 }
 
 impl _ConnSet {
     fun new() -> _ConnSet {
         let streams: dict[int, bool] = Map.new()
-        return _ConnSet(lock: mutex(), streams: streams, stopping: false)
+        let conns: dict[int, Conn] = Map.new()
+        return _ConnSet(lock: mutex(), streams: streams, conns: conns, next: 0, stopping: false)
     }
 
-    fun add(self, stream: TcpStream) {
+    // Track `conn` and return its key.
+    fun add(self, conn: Conn) -> int {
         self.lock.lock()
-        self.streams.set(stream.id, false)
+        self.next += 1
+        let key = self.next
+        self.streams.set(key, false)
+        self.conns.set(key, conn)
+        self.lock.unlock()
+        return key
+    }
+
+    // The connection under `key` became `conn` (after a TLS handshake).
+    fun replace(self, key: int, conn: Conn) {
+        self.lock.lock()
+        if self.conns.has(key) {
+            self.conns.set(key, conn)
+        }
         self.lock.unlock()
     }
 
-    fun remove(self, stream: TcpStream) {
+    fun remove(self, key: int) {
         self.lock.lock()
-        let _ = self.streams.remove(stream.id)
+        let _ = self.streams.remove(key)
+        let _ = self.conns.remove(key)
         self.lock.unlock()
     }
 
@@ -1774,11 +2123,11 @@ impl _ConnSet {
 
     // Mark `stream` idle or busy. Returns false, leaving it busy, when asked
     // to go idle after `stop`.
-    fun set_idle(self, stream: TcpStream, idle: bool) -> bool {
+    fun set_idle(self, key: int, idle: bool) -> bool {
         self.lock.lock()
         let ok = not (idle and self.stopping)
-        if ok and self.streams.has(stream.id) {
-            self.streams.set(stream.id, idle)
+        if ok and self.streams.has(key) {
+            self.streams.set(key, idle)
         }
         self.lock.unlock()
         return ok
@@ -1789,9 +2138,9 @@ impl _ConnSet {
     fun stop(self) {
         self.lock.lock()
         self.stopping = true
-        for id in self.streams.keys() {
-            if self.streams.get_or(id, false) {
-                TcpStream(id: id).close()
+        for key in self.streams.keys() {
+            if self.streams.get_or(key, false) {
+                self._close(key)
             }
         }
         self.lock.unlock()
@@ -1799,16 +2148,23 @@ impl _ConnSet {
 
     fun close_all(self) {
         self.lock.lock()
-        for id in self.streams.keys() {
-            TcpStream(id: id).close()
+        for key in self.streams.keys() {
+            self._close(key)
         }
         self.lock.unlock()
+    }
+
+    fun _close(self, key: int) {
+        match self.conns.get(key) {
+            case Some(c) { c.close() }
+            case None {}
+        }
     }
 }
 
 // Read and discard a client's remaining upload, up to 64 MiB or until it goes
 // quiet for half a second, so a close after an error response is clean.
-fun _drain(stream: TcpStream) {
+fun _drain(stream: Conn) {
     stream.set_read_timeout_ms(500)
     var total = 0
     while total < 67108864 {
@@ -2124,7 +2480,12 @@ fun _decode_chunked(conn: _Conn, initial: str, max_body: int) -> Result[_Chunked
 // an idle keep-alive client that hung up or sat past the read timeout. A request
 // that arrived but failed to parse is an `Err`, which the caller answers with a
 // 400, so a read timeout is never mistaken for a malformed request.
-fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[_ReadResult], Error] {
+fun _read_request(
+    conn: _Conn,
+    initial: str,
+    max_body: int,
+    server: Server,
+) -> Result[Option[_ReadResult], Error] {
     var buf = initial
     var split = buf.byte_index_of("\r\n\r\n")
     while split < 0 {
@@ -2243,6 +2604,9 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[_Re
 
     var actual_body = ""
     var rest = ""
+    let q0 = target.byte_index_of("?")
+    let limit = _stream_limit(server, method, target if q0 < 0 else target.byte_slice(0, q0))
+    var reader: Option[BodyReader] = None
     let te = headers.get_or("transfer-encoding", "").trim()
     if te.byte_len() > 0 {
         // The server implements only a sole `chunked` coding. Reject any other
@@ -2256,10 +2620,30 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[_Re
         if headers.get_or("content-length", "").byte_len() > 0 {
             return Err(error_kind("http", "Content-Length with chunked encoding"))
         }
-        _send_continue(conn, headers, version, body)
-        var decoded = _decode_chunked(conn, body, max_body)?
-        actual_body = decoded.body
-        rest = decoded.rest
+        if limit >= 0 {
+            conn.deadline = 0
+            reader = Some(
+                BodyReader(
+                    _conn: Some(conn),
+                    _buf: body,
+                    _rest: "",
+                    _left: 0,
+                    _chunked: true,
+                    _chunk: 0,
+                    _crlf: false,
+                    _done: false,
+                    _limit: limit,
+                    _total: 0,
+                    _failed: false,
+                    _continue: _wants_continue(headers, version, body),
+                ),
+            )
+        } else {
+            _send_continue(conn, headers, version, body)
+            var decoded = _decode_chunked(conn, body, max_body)?
+            actual_body = decoded.body
+            rest = decoded.rest
+        }
     } else {
         var want = 0
         let clen = headers.get_or("content-length", "")
@@ -2287,24 +2671,48 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[_Re
         if want < 0 {
             return Err(error_kind("http", "negative Content-Length"))
         }
-        if want > max_body {
-            return Err(error_kind("http", "request body too large"))
-        }
-        if want > body.byte_len() {
-            _send_continue(conn, headers, version, body)
-        }
-        while body.byte_len() < want {
-            let chunk = conn.read(4096)?
-            if chunk.byte_len() == 0 {
-                return Err(error_kind("http", "connection closed before body complete"))
+        if limit >= 0 {
+            if limit > 0 and want > limit {
+                return Err(error_kind("http", "request body too large"))
             }
-            body = body.concat(chunk)
+            conn.deadline = 0
+            let have = min(body.byte_len(), want)
+            reader = Some(
+                BodyReader(
+                    _conn: Some(conn),
+                    _buf: body.byte_slice(0, have),
+                    _rest: body.byte_slice(have, body.byte_len()),
+                    _left: want - have,
+                    _chunked: false,
+                    _chunk: 0,
+                    _crlf: false,
+                    _done: false,
+                    _limit: limit,
+                    _total: 0,
+                    _failed: false,
+                    _continue: want > have and _wants_continue(headers, version, body),
+                ),
+            )
+        } else {
+            if want > max_body {
+                return Err(error_kind("http", "request body too large"))
+            }
+            if want > body.byte_len() {
+                _send_continue(conn, headers, version, body)
+            }
+            while body.byte_len() < want {
+                let chunk = conn.read(4096)?
+                if chunk.byte_len() == 0 {
+                    return Err(error_kind("http", "connection closed before body complete"))
+                }
+                body = body.concat(chunk)
+            }
+            // Keep exactly `want` bytes as this request's body; anything already
+            // read past it is the start of the next pipelined request, carried
+            // over so it is not lost when the keep-alive loop reads again.
+            actual_body = body.byte_slice(0, want)
+            rest = body.byte_slice(want, body.byte_len())
         }
-        // Keep exactly `want` bytes as this request's body; anything already
-        // read past it is the start of the next pipelined request, carried over
-        // so it is not lost when the keep-alive loop reads again.
-        actual_body = body.byte_slice(0, want)
-        rest = body.byte_slice(want, body.byte_len())
     }
 
     var path = target
@@ -2331,6 +2739,7 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[_Re
                     context: context,
                     target: target,
                     ip: "",
+                    _reader: reader,
                 ),
                 rest: rest,
             ),
@@ -2341,12 +2750,30 @@ fun _read_request(conn: _Conn, initial: str, max_body: int) -> Result[Option[_Re
 // Answer `Expect: 100-continue` before reading a body the client is holding
 // back, so it sends the body at once instead of waiting out its own timer.
 fun _send_continue(conn: _Conn, headers: dict[str, str], version: str, body: str) {
-    if version != "HTTP/1.1" or body.byte_len() > 0 {
-        return
-    }
-    if headers.get_or("expect", "").to_lower() == "100-continue" {
+    if _wants_continue(headers, version, body) {
         let _ = conn.stream.write("HTTP/1.1 100 Continue\r\n\r\n")
     }
+}
+
+fun _wants_continue(headers: dict[str, str], version: str, body: str) -> bool {
+    return version == "HTTP/1.1" and body.byte_len() == 0 and headers.get_or("expect", "").to_lower() == "100-continue"
+}
+
+// The body limit of the streaming route `method` and `path` dispatch to (0
+// for none), or -1 when that route buffers its body.
+fun _stream_limit(server: Server, method: Method, path: str) -> int {
+    for route in server.routes {
+        if route.any or route.method == method {
+            if match_path(route.pattern, path).is_some() {
+                if not route.stream {
+                    return -1
+                }
+                let limit = route.stream_max if route.stream_max > 0 else server.max_stream_body
+                return max(limit, 0)
+            }
+        }
+    }
+    return -1
 }
 
 // Reduce an absolute-form target (`http://host/path?q`) to its path and
@@ -2522,7 +2949,7 @@ fun _remove_header_ci(headers: dict[str, str], lower_name: str) {
 
 // Write `resp` to `stream` as an HTTP/1.1 response, framing it with
 // Content-Length and closing the connection after.
-fun _write_response(stream: TcpStream, resp: Response, keep_alive: bool, is_head: bool) {
+fun _write_response(stream: Conn, resp: Response, keep_alive: bool, is_head: bool) {
     // Frame the wire status from a sanitized code, so a handler's out-of-range
     // status cannot produce a malformed status line.
     let code = _sanitize_status(resp.status)
@@ -2583,7 +3010,7 @@ fun _response_head(code: int, resp: Response) -> str {
 // status that forbids a body, skips `f`. Returns whether the connection can
 // serve another request.
 fun _write_streamed(
-    stream: TcpStream,
+    stream: Conn,
     resp: Response,
     f: fun(BodyWriter) -> Unit,
     keep_alive: bool,

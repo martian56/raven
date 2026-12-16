@@ -5,7 +5,7 @@
 // docs/guide/stdlib/websocket.md.
 
 from std.error import error_kind
-from std.net import TcpStream, connect as tcp_connect
+from std.net import Conn, connect as tcp_connect
 from std.tls import connect as tls_connect
 from std.crypto import sha1, random_bytes
 from std.encoding import base64_encode
@@ -53,8 +53,9 @@ fun _ws_error(msg: str) -> Error = error_kind("websocket", msg)
 
 // Wrap the server end of a connection whose upgrade handshake is done.
 // `pending` holds bytes already read past the handshake. std.http calls this;
-// use it directly only when you answer the handshake yourself.
-fun server_socket(stream: TcpStream, pending: str) -> WebSocket {
+// use it directly only when you answer the handshake yourself. `stream` is a
+// TcpStream or a TlsStream.
+fun server_socket(stream: Conn, pending: str) -> WebSocket {
     return WebSocket(
         _read: (n: int) -> Result[str, Error] => stream.read(n),
         _write: (data: str) -> Result[int, Error] => stream.write(data),

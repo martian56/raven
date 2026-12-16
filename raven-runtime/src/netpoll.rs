@@ -238,6 +238,56 @@ pub(crate) fn retry<T>(
     entry: &IoEntry,
     dir: Dir,
     deadline: Option<Instant>,
+    op: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    retry_until(entry, dir, deadline, None, op)
+}
+
+/// The error a wait ended by `cancel` returns.
+pub(crate) fn cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "cancelled")
+}
+
+/// Like `retry`, but give up with `cancelled()` once `cancel` closes. A wait
+/// in progress is woken by the close; bytes not yet read stay in the socket.
+pub(crate) fn retry_cancel<T>(
+    entry: &Arc<IoEntry>,
+    dir: Dir,
+    deadline: Option<Instant>,
+    cancel: &crate::chan::ChanCore,
+    op: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let weak = Arc::downgrade(entry);
+    let Some(hook) = cancel.add_hook(move || {
+        if let Some(entry) = weak.upgrade() {
+            kick(&entry, dir);
+        }
+    }) else {
+        return Err(cancelled());
+    };
+    let result = retry_until(entry, dir, deadline, Some(cancel), op);
+    cancel.remove_hook(hook);
+    result
+}
+
+/// Wake everything waiting on `dir` so it retries.
+fn kick(entry: &IoEntry, dir: Dir) {
+    let woken = {
+        let mut st = lock(&entry.state);
+        let side = st.side(dir);
+        side.seq += 1;
+        std::mem::take(&mut side.waiters)
+    };
+    let mut wake = Vec::new();
+    notify(entry, &woken, &mut wake);
+    crate::sched::wake_io_batch(&wake);
+}
+
+fn retry_until<T>(
+    entry: &IoEntry,
+    dir: Dir,
+    deadline: Option<Instant>,
+    cancel: Option<&crate::chan::ChanCore>,
     mut op: impl FnMut() -> io::Result<T>,
 ) -> io::Result<T> {
     loop {
@@ -249,6 +299,9 @@ pub(crate) fn retry<T>(
         let seq = entry.seq(dir);
         match attempt(&mut op) {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                if cancel.is_some_and(|c| c.is_closed()) {
+                    return Err(cancelled());
+                }
                 match wait(entry, dir, seq, deadline) {
                     Woke::Ready => {}
                     Woke::TimedOut => {
