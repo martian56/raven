@@ -358,7 +358,10 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                     HirExprKind::FnClosure { name: n }
                 }
                 Some(n) => HirExprKind::Ident(n),
-                None => HirExprKind::Ident(name.clone()),
+                None => HirExprKind::Ident(
+                    cx.extern_name_at(&expr.span)
+                        .unwrap_or_else(|| name.clone()),
+                ),
             }
         }
         ExprKind::Array(items) => {

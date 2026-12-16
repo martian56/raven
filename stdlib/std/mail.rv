@@ -13,6 +13,10 @@ from std.secrets import token_hex
 from std.net import connect as tcp_connect
 from std.tls import TlsStream, connect as tls_connect, upgrade as tls_upgrade
 
+extern "C" {
+    fun raven_str_is_ascii(s: str) -> bool
+}
+
 fun _mail_error(msg: str) -> Error = Error(kind: "mail", message: msg)
 
 fun _is_ascii_text(s: str) -> bool = raven_str_is_ascii(s)

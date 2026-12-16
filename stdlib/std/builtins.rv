@@ -12,6 +12,7 @@ extern "C" {
     fun raven_float_fixed(x: float, places: int) -> str
     fun raven_str_to_float(s: str) -> float
     fun raven_int_pow(x: int, n: int) -> int
+    fun raven_str_all_kind(s: str, kind: int) -> bool
 }
 
 // A `var` that a closure captures and assigns lives in one of these.

@@ -466,6 +466,13 @@ pub fn expand_with_stdlib_ctx(
                 rename.insert(name.clone(), mangle_stdlib_fn(module, &name));
             }
         }
+        if namespaces_externs(module) {
+            for name in module_extern_names(module) {
+                rename
+                    .entry(name.clone())
+                    .or_insert_with(|| mangle_stdlib_fn(module, &name));
+            }
+        }
         // Globals are namespaced too, so a module's public constant cannot
         // clash with a user's name. Class constants (`Level.INFO`) keep their
         // class's name, as the class does.
@@ -1193,6 +1200,11 @@ fn import_rename_map(
                     if let Ok(target) = parse_bundled_module(module) {
                         let fns = top_level_fn_names(&target);
                         let globals = top_level_global_names(&target);
+                        let externs = if namespaces_externs(module) {
+                            module_extern_names(module)
+                        } else {
+                            Vec::new()
+                        };
                         for sel in &import.selectors {
                             // Functions and globals are namespaced; a type
                             // keeps its own name (see `merge_module_items`),
@@ -1200,6 +1212,7 @@ fn import_rename_map(
                             // site uses the local name, mapped to the
                             // exported name's symbol.
                             if fns.contains(&sel.name)
+                                || externs.contains(&sel.name)
                                 || (globals.contains(&sel.name) && !sel.name.contains('.'))
                             {
                                 map.insert(
@@ -1543,8 +1556,14 @@ fn external_import_rename_map(
                     if let Ok(target) = parse_bundled_module(module) {
                         let fns = top_level_fn_names(&target);
                         let globals = top_level_global_names(&target);
+                        let externs = if namespaces_externs(module) {
+                            module_extern_names(module)
+                        } else {
+                            Vec::new()
+                        };
                         for sel in &import.selectors {
                             if fns.contains(&sel.name)
+                                || externs.contains(&sel.name)
                                 || (globals.contains(&sel.name) && !sel.name.contains('.'))
                             {
                                 map.insert(
@@ -1932,6 +1951,20 @@ fn local_import_targets(file: &File) -> Vec<(PathBuf, String)> {
 }
 
 /// Lex and parse one bundled module's embedded source.
+/// Whether a bundled module's C functions are bound as `std.<module>.<name>`
+/// rather than their bare C names, so they stay out of the importing file's
+/// scope. The prelude keeps bare names.
+pub(crate) fn namespaces_externs(module: &str) -> bool {
+    module != PRELUDE_MODULE
+}
+
+/// The module a declaration merged from a bundled source came from.
+pub(crate) fn bundled_module_of(span: &crate::span::Span) -> Option<String> {
+    let path = span.file.to_str()?;
+    let rest = path.strip_prefix("<bundled>/std/")?;
+    Some(rest.strip_suffix(".rv")?.to_string())
+}
+
 /// Names declared in a bundled module's `extern "C"` blocks.
 pub(crate) fn module_extern_names(module: &str) -> Vec<String> {
     let Ok(file) = parse_bundled_module(module) else {
@@ -2095,10 +2128,10 @@ fn rewrite_module_alias_access(expr: &mut Expr, rename: &HashMap<String, String>
         }
         _ => return false,
     };
-    // A C function a stdlib module declares keeps its own name.
+    // A C function the prelude declares keeps its own name.
     let is_extern = target_key
         .strip_prefix(&format!("std{NAMESPACE_SEP}"))
-        .is_some_and(|m| module_extern_names(m).contains(&member));
+        .is_some_and(|m| !namespaces_externs(m) && module_extern_names(m).contains(&member));
     let symbol = if is_extern {
         member.clone()
     } else {
