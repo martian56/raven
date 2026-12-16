@@ -196,10 +196,9 @@ pub fn check(source: &str, input: &Path, ctx: Option<&PackageContext>) -> Result
     let tokens = Lexer::new(source.to_string(), input.to_path_buf())
         .tokenize()
         .map_err(|e| frontend_diag(e, input, source))?;
-    let macro_table =
-        crate::macros::collect_macro_table(&tokens).map_err(|e| frontend_diag(e, input, source))?;
-    let (tokens, macro_def_sites) = crate::macros::expand_tokens_hygienic(&tokens)
-        .map_err(|e| frontend_diag(e, input, source))?;
+    let (macro_table, tokens, macro_def_sites) =
+        crate::resolve::expand_file_macros(&tokens, &mut FsLoader)
+            .map_err(|e| frontend_diag(e, input, source))?;
     let (file, interp_def_sites) = parse_with_macros_all(&tokens, macro_table)
         .map_err(|es| frontend_diags(es, input, source))?;
     let (file, module_def_sites) =
@@ -247,10 +246,9 @@ pub fn lower_to_mir(
     // Collect the file's macro table from the original token stream (before
     // the definitions are stripped) so a macro call inside a `"${...}"`
     // interpolation fragment can be expanded while that fragment is parsed.
-    let macro_table =
-        crate::macros::collect_macro_table(&tokens).map_err(|e| frontend_diag(e, input, source))?;
-    let (tokens, macro_def_sites) = crate::macros::expand_tokens_hygienic(&tokens)
-        .map_err(|e| frontend_diag(e, input, source))?;
+    let (macro_table, tokens, macro_def_sites) =
+        crate::resolve::expand_file_macros(&tokens, &mut FsLoader)
+            .map_err(|e| frontend_diag(e, input, source))?;
     let (file, interp_def_sites) = parse_with_macros_all(&tokens, macro_table)
         .map_err(|es| frontend_diags(es, input, source))?;
     t.mark("lex+parse");

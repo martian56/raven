@@ -77,20 +77,15 @@ pub fn analyze(text: &str, path: &Path, ctx: Option<&PackageContext>) -> Analysi
         }
     };
     a.outline = Some(crate::parser::parse_syntax_partial(&tokens).0);
-    let macro_table = match crate::macros::collect_macro_table(&tokens) {
-        Ok(t) => t,
-        Err(e) => {
-            a.error(&e);
-            return a;
-        }
-    };
-    let (tokens, mut def_sites) = match crate::macros::expand_tokens_hygienic(&tokens) {
-        Ok(x) => x,
-        Err(e) => {
-            a.error(&e);
-            return a;
-        }
-    };
+    let mut loader = crate::resolve::FsLoader;
+    let (macro_table, tokens, mut def_sites) =
+        match crate::resolve::expand_file_macros(&tokens, &mut loader) {
+            Ok(x) => x,
+            Err(e) => {
+                a.error(&e);
+                return a;
+            }
+        };
     let (parsed, parse_errors) = crate::parser::parse_with_macros_partial(&tokens, macro_table);
     let clean = parse_errors.is_empty();
     for e in &parse_errors {

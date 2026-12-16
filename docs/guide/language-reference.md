@@ -1997,7 +1997,33 @@ A name a template introduces at a `let`, `var`, or `for` binding is
 renamed to a fresh name, so a template temporary cannot collide with or
 capture a caller's variable of the same spelling.
 
-A macro is local to the file that defines it and cannot be imported.
+Another file uses a macro by importing it from the module that defines it,
+like a function. Only a selective import of a local file works
+(`from "./path" import name`); a macro cannot be reached through a module
+alias. A name the template calls, such as a helper function, a class, or
+another macro of the same module, still refers to the defining module, so
+the importer does not need to import it, and the helper may be private.
+
+<!-- check: skip -->
+
+```rust
+// checks.rv
+fun _fail(msg: str) {
+    panic(msg)
+}
+
+macro ensure { ($c:expr, $msg:expr) => { if not ($c) { _fail($msg) } } }
+
+// main.rv
+from "./checks" import ensure
+
+fun main() {
+    ensure!(1 + 1 == 2, "math is broken")
+}
+```
+
+A name in the template that the defining module only imports, such as
+`math` after `import std.math`, needs the same import in the calling file.
 
 ### Reflection
 

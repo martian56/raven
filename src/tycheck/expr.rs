@@ -1658,13 +1658,16 @@ impl<'a, 'b> Checker<'a, 'b> {
                 unreachable!("surface syntax is desugared after parsing")
             }
             // Macros are expanded before type checking, so a call left here
-            // names a macro this file does not define (often an import).
+            // names a macro this file neither defines nor imports.
             ExprKind::MacroCall(m) => Err(RavenError::ty(
-                TypeError::Custom(format!("`{}!` is not a macro defined in this file", m.name)),
+                TypeError::Custom(format!(
+                    "`{}!` is not a macro defined in or imported into this file",
+                    m.name
+                )),
                 expr.span.clone(),
             )
             .with_hint(format!(
-                "macros are local to the file that defines them and cannot be imported; define `macro {}` in this file",
+                "define `macro {0}` in this file, or import it from a local module with `from \"./module\" import {0}`",
                 m.name
             ))),
             ExprKind::Int(_) => Ok(Ty::Int),

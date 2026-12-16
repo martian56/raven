@@ -484,3 +484,21 @@ fn nested_repetition_expands() {
     let src = "macro pairs { ( $( ( $( $x:expr ),* ) )* ) => { f( $( g( $( $x ),* ) ),* ) } }\nlet _ = pairs!((1, 2) (3))";
     assert_eq!(expand_render(src), "let _ = f ( g ( 1 , 2 ) , g ( 3 ) )");
 }
+
+#[test]
+fn imported_macro_names_the_defining_module() {
+    let module = lex("macro twice { ($x:expr) => { helper($x) + ($x) } }\nfun helper(n: int) -> int {\n    return n\n}\n");
+    let caller = lex("from \"./m\" import twice as t\nfun main() {\n    t!(1)\n}\n");
+    let imports = local_imports(&caller);
+    assert_eq!(imports.len(), 1);
+    assert_eq!(imports[0].0, "./m");
+    assert_eq!(imports[0].1, vec![("twice".to_string(), "t".to_string())]);
+    assert!(has_foreign_call(&caller));
+    let mut table = MacroTable::default();
+    table
+        .import_from(&module, &imports[0].1, &|n| format!("m.{n}"))
+        .expect("import ok");
+    let (toks, _) = expand_tokens_with(&caller, &table).expect("expand ok");
+    let out = render(&toks);
+    assert!(out.contains("m.helper ( 1 ) + ( 1 )"), "got: {out}");
+}
