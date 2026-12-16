@@ -1,0 +1,23 @@
+true true
+[1, 2, 3, 4, 5] true 3 4
+true true
+1 false
+2 3 -2 -3 -2
+0.0 24.0 0.0 3.0 1.0
+(-0.5, -2.0) (0.5, 4) 180.0 3.141592653589793 2.220446049250313e-16
+0.0 1024.0 1.0
+1a 2b $2x
+hello hello false [Some("hello"), None] {"word": Some("hello")} (2, 7) <Match span=(2, 7) match="hello">
+false true true true
+["1", "22", "333"] ["a", "b"] [["a", "1"], ["b", "2"]]
+-a-b--d- ("f00 b0o", 3) ["a", ",", "b,c"] ["a", "b", "c"]
+a2 b44
+true a\.b\*c\ \(d\) a<1>
+2 (1, 2)
+'file name'"'"'s.txt' safe-name.txt '' ls -l 'my dir'
+Ok(["a", "b c", "d "e"", "f g"]) true
+Ok("Hi Ada, apples cost $5") true Hi Bo, ${what}s cost $5
+true
+false false
+1
+[0, 1, 2]

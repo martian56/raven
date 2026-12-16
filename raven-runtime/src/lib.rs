@@ -1404,6 +1404,37 @@ pub extern "C" fn raven_random_entropy() -> i64 {
     z as i64
 }
 
+/// Natural logarithm, for `std.math.log` and `ln`.
+#[no_mangle]
+pub extern "C" fn raven_float_ln(x: f64) -> f64 {
+    x.ln()
+}
+
+static SHARED_RNG: AtomicI64 = AtomicI64::new(0);
+static SHARED_RNG_INIT: std::sync::Once = std::sync::Once::new();
+
+/// Seed the process-wide generator behind `std.random`'s module functions.
+#[no_mangle]
+pub extern "C" fn raven_random_shared_seed(seed: i64) {
+    SHARED_RNG_INIT.call_once(|| {});
+    SHARED_RNG.store(seed, Ordering::Relaxed);
+}
+
+/// The next splitmix64 draw of the process-wide generator, seeded from
+/// entropy on first use. Advancing the state is one atomic add, so
+/// goroutines drawing at once each get a distinct value.
+#[no_mangle]
+pub extern "C" fn raven_random_shared_next() -> i64 {
+    SHARED_RNG_INIT.call_once(|| SHARED_RNG.store(raven_random_entropy(), Ordering::Relaxed));
+    const GAMMA: i64 = 0x9E3779B97F4A7C15_u64 as i64;
+    let mut z = SHARED_RNG
+        .fetch_add(GAMMA, Ordering::Relaxed)
+        .wrapping_add(GAMMA) as u64;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+    (z ^ (z >> 31)) as i64
+}
+
 /// The message of the most recent fallible fs op, empty when it
 /// succeeded. The Raven wrapper reads this to build an `Err` only when it
 /// is non-empty.
@@ -2950,6 +2981,40 @@ pub extern "C" fn raven_regex_find_span(id: i64, text: *const object::String, fr
         .get(&id)
         .and_then(|re| re.find_at(text, from))
         .map_or(-1, |m| ((m.start() as i64) << 32) | m.end() as i64)
+}
+
+/// The group byte offsets of the first match at or after byte `from`, as
+/// `start,end,` pairs, with `-1,-1` for a group that did not take part.
+/// Empty when nothing matches.
+#[no_mangle]
+pub extern "C" fn raven_regex_captures_at(
+    id: i64,
+    text: *const object::String,
+    from: i64,
+) -> *mut object::String {
+    use std::fmt::Write as _;
+    let text = string_bytes(text);
+    let from = (from.max(0) as usize).min(text.len());
+    let value = {
+        let registry = regex_registry().lock().unwrap();
+        registry
+            .get(&id)
+            .and_then(|re| re.captures_at(text, from))
+            .map(|caps| {
+                let mut out = std::string::String::new();
+                for g in caps.iter() {
+                    match g {
+                        Some(m) => {
+                            let _ = write!(out, "{},{},", m.start(), m.end());
+                        }
+                        None => out.push_str("-1,-1,"),
+                    }
+                }
+                out
+            })
+            .unwrap_or_default()
+    };
+    object::raven_string_from_bytes(value.as_ptr(), value.len())
 }
 
 /// The names of the pattern's capture groups in group order, encoded like

@@ -684,10 +684,11 @@ impl Resource for Semaphore {
     }
 }
 
-// A flag goroutines can wait on, like Python's `threading.Event`. Once set
-// it stays set.
+// A flag goroutines can wait on, like Python's `threading.Event`. It stays
+// set until `clear`.
 class Event {
     ch: Channel[int]
+    _lock: Mutex = mutex()
 }
 
 impl Event {
@@ -695,21 +696,189 @@ impl Event {
 
     // Set the flag and wake every waiter.
     fun set(self) {
+        self._lock.lock()
         self.ch.close()
+        self._lock.unlock()
     }
 
-    fun is_set(self) -> bool = self.ch.is_closed()
+    // Reset the flag, so later `wait` calls block until the next `set`.
+    fun clear(self) {
+        self._lock.lock()
+        if self.ch.is_closed() {
+            self.ch = channel()
+        }
+        self._lock.unlock()
+    }
+
+    fun is_set(self) -> bool {
+        self._lock.lock()
+        let ch = self.ch
+        self._lock.unlock()
+        return ch.is_closed()
+    }
+
+    fun _current(self) -> Channel[int] {
+        self._lock.lock()
+        let ch = self.ch
+        self._lock.unlock()
+        return ch
+    }
 
     // Block until the flag is set.
     fun wait(self) {
-        self.ch.recv_opt()
+        self._current().recv_opt()
     }
 
     // Block until the flag is set or `ms` milliseconds pass; returns whether
-    // it is set.
+    // it was set.
     fun wait_timeout(self, ms: int) -> bool {
-        self.ch.recv_timeout(ms)
-        return self.is_set()
+        let ch = self._current()
+        ch.recv_timeout(ms)
+        return ch.is_closed()
+    }
+}
+
+// A condition variable, like Python's `threading.Condition`: goroutines
+// holding `lock` wait for another to `notify` them.
+class Condition {
+    lock: Mutex = mutex()
+    _guard: Mutex = mutex()
+    _waiters: list[Channel[int]] = []
+}
+
+impl Condition {
+    fun new() -> Condition = Condition()
+
+    // A condition over an existing lock.
+    fun with_lock(lock: Mutex) -> Condition = Condition(lock: lock)
+
+    fun acquire(self) {
+        self.lock.lock()
+    }
+
+    fun release(self) {
+        self.lock.unlock()
+    }
+
+    // Release the lock, wait for a `notify`, and take the lock again. Call
+    // only while holding the lock.
+    fun wait(self) {
+        let _ = self.wait_timeout(0)
+    }
+
+    // `wait` for at most `ms` milliseconds (0 waits forever); returns false
+    // when the time ran out.
+    fun wait_timeout(self, ms: int) -> bool {
+        let ch: Channel[int] = channel()
+        self._guard.lock()
+        self._waiters.push(ch)
+        self._guard.unlock()
+        self.lock.unlock()
+        var woke = true
+        if ms > 0 {
+            ch.recv_timeout(ms)
+            self._guard.lock()
+            woke = ch.is_closed()
+            if not woke {
+                for i in range(len(self._waiters)) {
+                    if self._waiters[i] is ch {
+                        self._waiters.remove_at(i)
+                        break
+                    }
+                }
+            }
+            self._guard.unlock()
+        } else {
+            ch.recv_opt()
+        }
+        self.lock.lock()
+        return woke
+    }
+
+    // Wait until `pred()` is true, checking it each time the condition is
+    // notified. Call while holding the lock.
+    fun wait_for(self, pred: fun() -> bool) {
+        while not pred() {
+            self.wait()
+        }
+    }
+
+    // Wake up to `n` waiting goroutines.
+    fun notify(self, n: int = 1) {
+        self._guard.lock()
+        var k = 0
+        while k < n and len(self._waiters) > 0 {
+            self._waiters.remove_at(0).close()
+            k += 1
+        }
+        self._guard.unlock()
+    }
+
+    // Wake every waiting goroutine.
+    fun notify_all(self) {
+        self._guard.lock()
+        for ch in self._waiters {
+            ch.close()
+        }
+        self._waiters.clear()
+        self._guard.unlock()
+    }
+}
+
+impl Resource for Condition {
+    fun enter(self) {
+        self.lock.lock()
+    }
+
+    fun exit(self, failed: bool) {
+        self.lock.unlock()
+    }
+}
+
+// A barrier for a fixed number of goroutines, like Python's
+// `threading.Barrier`: each `wait` blocks until `parties` goroutines are
+// waiting, then all go on and the barrier resets.
+class Barrier {
+    parties: int
+    _guard: Mutex = mutex()
+    _count: int = 0
+    _gate: Channel[int] = channel()
+}
+
+impl Barrier {
+    fun new(parties: int) -> Barrier {
+        if parties < 1 {
+            panic("Barrier needs at least one party")
+        }
+        return Barrier(parties: parties)
+    }
+
+    // Wait for the other parties; returns this goroutine's arrival index,
+    // 0 to parties - 1.
+    fun wait(self) -> int {
+        self._guard.lock()
+        let index = self._count
+        self._count += 1
+        if self._count == self.parties {
+            let gate = self._gate
+            self._gate = channel()
+            self._count = 0
+            self._guard.unlock()
+            gate.close()
+            return index
+        }
+        let gate = self._gate
+        self._guard.unlock()
+        gate.recv_opt()
+        return index
+    }
+
+    // How many goroutines are waiting now.
+    fun n_waiting(self) -> int {
+        self._guard.lock()
+        let n = self._count
+        self._guard.unlock()
+        return n
     }
 }
 

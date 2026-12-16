@@ -10,9 +10,13 @@
 // operator is arithmetic (sign-propagating), so the finalizer's logical
 // right shifts go through `_ushr` below.
 
+import std.math
+
 extern "C" {
     fun raven_int_to_float(x: int) -> float
     fun raven_random_entropy() -> int
+    fun raven_random_shared_seed(seed: int)
+    fun raven_random_shared_next() -> int
 }
 
 // Logical (zero-filling) right shift of a 64-bit value by `n` in 1..63.
@@ -24,6 +28,8 @@ fun _ushr(x: int, n: int) -> int {
 
 class Rng {
     state: int
+    // Draw from the process-wide generator instead of `state`.
+    _shared: bool = false
 }
 
 impl Rng {
@@ -37,6 +43,9 @@ impl Rng {
 
     // splitmix64: advance the state, then finalize the old sum.
     fun next_int(self) -> int {
+        if self._shared {
+            return raven_random_shared_next()
+        }
         self.state = self.state + -7046029254386353131
         let z = self.state
         let a = (z ^ _ushr(z, 30)) * -4658895280553007687
@@ -148,6 +157,127 @@ impl Rng {
         return out
     }
 
+    // Python's names. `random()` is a float in [0.0, 1.0).
+    fun random(self) -> float = self.next_float()
+
+    // An int in [a, b], both ends included.
+    fun randint(self, a: int, b: int) -> int {
+        if a > b {
+            panic("randint: empty range [${a}, ${b}]")
+        }
+        if b < 9223372036854775807 {
+            return self.gen_range(a, b + 1)
+        }
+        var v = self.next_int()
+        while v < a {
+            v = self.next_int()
+        }
+        return v
+    }
+
+    // A value from `range(start, stop, step)`.
+    fun randrange(self, start: int, stop: int, step: int = 1) -> int {
+        if step == 0 {
+            panic("randrange: step must not be zero")
+        }
+        let n = (stop - start + step - 1) div step if step > 0 else (stop - start + step + 1) div step
+        if n <= 0 {
+            panic("randrange: empty range (${start}, ${stop}, ${step})")
+        }
+        return start + step * self.gen_range(0, n)
+    }
+
+    // A float between `a` and `b`.
+    fun uniform(self, a: float, b: float) -> float = a + (b - a) * self.next_float()
+
+    // `k` elements of `xs` drawn with replacement, weighted by `weights`
+    // when it is not empty (it must then match `xs` in length).
+    fun choices[T](self, xs: list[T], weights: list[float] = [], k: int = 1) -> list[T] {
+        let out: list[T] = []
+        let n = xs.len()
+        if n == 0 {
+            if k > 0 {
+                panic("choices: cannot choose from an empty list")
+            }
+            return out
+        }
+        if len(weights) == 0 {
+            for _ in range(k) {
+                out.push(xs[self.gen_range(0, n)])
+            }
+            return out
+        }
+        if len(weights) != n {
+            panic("choices: ${len(weights)} weights for ${n} elements")
+        }
+        let cum: list[float] = []
+        var total = 0.0
+        for w in weights {
+            if w > 0.0 {
+                total += w
+            }
+            cum.push(total)
+        }
+        if total <= 0.0 {
+            panic("choices: the total weight must be positive")
+        }
+        for _ in range(k) {
+            let r = self.next_float() * total
+            var lo = 0
+            var hi = n - 1
+            while lo < hi {
+                let mid = (lo + hi) div 2
+                if r < cum[mid] {
+                    hi = mid
+                } else {
+                    lo = mid + 1
+                }
+            }
+            out.push(xs[lo])
+        }
+        return out
+    }
+
+    // An int made of `k` random bits, 0 <= k <= 63.
+    fun getrandbits(self, k: int) -> int {
+        if k < 0 or k > 63 {
+            panic("getrandbits: k must be in 0..63, got ${k}")
+        }
+        if k == 0 {
+            return 0
+        }
+        return _ushr(self.next_int(), 64 - k)
+    }
+
+    // A normal (Gaussian) draw with mean `mu` and standard deviation `sigma`.
+    fun gauss(self, mu: float = 0.0, sigma: float = 1.0) -> float {
+        let u1 = 1.0 - self.next_float()
+        let u2 = self.next_float()
+        return mu + sigma * math.sqrt(-2.0 * math.ln(u1)) * math.cos(math.TAU * u2)
+    }
+
+    fun normalvariate(self, mu: float = 0.0, sigma: float = 1.0) -> float = self.gauss(mu, sigma)
+
+    // A draw whose logarithm is normal with mean `mu` and deviation `sigma`.
+    fun lognormvariate(self, mu: float, sigma: float) -> float = math.exp(self.gauss(mu, sigma))
+
+    // An exponential draw with rate `lambd` (mean 1 / lambd).
+    fun expovariate(self, lambd: float = 1.0) -> float = -math.ln(1.0 - self.next_float()) / lambd
+
+    // A triangular draw between `low` and `high` peaking at `mode` (the
+    // midpoint when None).
+    fun triangular(self, low: float = 0.0, high: float = 1.0, mode: Option[float] = None) -> float {
+        if high == low {
+            return low
+        }
+        let u = self.next_float()
+        let c = ((mode or (low + high) / 2.0) - low) / (high - low)
+        if u > c {
+            return high + (low - high) * math.sqrt((1.0 - u) * (1.0 - c))
+        }
+        return low + (high - low) * math.sqrt(u * c)
+    }
+
     // Choose an element of `xs` with probability proportional to the matching
     // entry of `weights`. Returns `None` when the lists are empty or the total
     // positive weight is zero.
@@ -196,3 +326,62 @@ impl Rng {
         return None
     }
 }
+
+// The process-wide generator behind the module functions, seeded from
+// entropy on first use. Drawing is one atomic step, so goroutines can share it.
+let _shared: Rng = Rng(state: 0, _shared: true)
+
+// Seed the module functions' generator, so the draws that follow repeat.
+fun seed(n: int) {
+    raven_random_shared_seed(n)
+}
+
+fun random() -> float = _shared.next_float()
+
+fun randint(a: int, b: int) -> int = _shared.randint(a, b)
+
+fun randrange(start: int, stop: int, step: int = 1) -> int = _shared.randrange(start, stop, step)
+
+fun uniform(a: float, b: float) -> float = _shared.uniform(a, b)
+
+// An element of `xs`; panics on an empty list, as Python raises.
+fun choice[T](xs: list[T]) -> T {
+    if xs.len() == 0 {
+        panic("choice: cannot choose from an empty list")
+    }
+    return xs[_shared.gen_range(0, xs.len())]
+}
+
+fun choices[T](xs: list[T], weights: list[float] = [], k: int = 1) -> list[T] = _shared.choices(
+    xs,
+    weights,
+    k,
+)
+
+fun shuffle[T](xs: list[T]) {
+    _shared.shuffle(xs)
+}
+
+// `k` distinct elements of `xs`; panics when `k` is larger than the list.
+fun sample[T](xs: list[T], k: int) -> list[T] {
+    if k < 0 or k > xs.len() {
+        panic("sample: k=${k} is larger than the list (${xs.len()})")
+    }
+    return _shared.sample(xs, k)
+}
+
+fun getrandbits(k: int) -> int = _shared.getrandbits(k)
+
+fun gauss(mu: float = 0.0, sigma: float = 1.0) -> float = _shared.gauss(mu, sigma)
+
+fun normalvariate(mu: float = 0.0, sigma: float = 1.0) -> float = _shared.gauss(mu, sigma)
+
+fun lognormvariate(mu: float, sigma: float) -> float = _shared.lognormvariate(mu, sigma)
+
+fun expovariate(lambd: float = 1.0) -> float = _shared.expovariate(lambd)
+
+fun triangular(low: float = 0.0, high: float = 1.0, mode: Option[float] = None) -> float = _shared.triangular(
+    low,
+    high,
+    mode,
+)

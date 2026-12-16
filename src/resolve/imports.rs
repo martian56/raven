@@ -150,6 +150,7 @@ pub const STDLIB_MODULES: &[&str] = &[
     "cli",
     "glob",
     "shutil",
+    "shlex",
     "tempfile",
     "secrets",
     "websocket",
