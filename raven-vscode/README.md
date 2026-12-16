@@ -12,7 +12,7 @@
 - **Snippets** for common patterns (bindings, functions, control flow, classes, enums, traits, impls, `match`, comprehensions, lambdas, concurrency, `defer`, imports, `main`, printing)
 - **Comments & brackets**: line comments (`//`), block comments, sensible bracket/indent behavior for `.rv` files
 - **Language server** (`raven lsp`): errors as you type, hover with types and signatures, go to definition (into the standard library too), find references, completion for members after `.` and for `std` modules, the document outline, and formatting
-- **Run Raven File**: runs the current file with `raven run` in a terminal (see below)
+- **Run Raven File**: runs the current file or its package in a terminal (see below)
 
 The extension does not embed the compiler; the language server is the `raven` you have installed. When it is turned off, or that `raven` has no `lsp` command, the extension falls back to hovers and completions for built-in functions, keywords, and types.
 
@@ -35,15 +35,18 @@ If `raven` is not installed, you still get highlighting and snippets.
    - **Command Palette** (`Ctrl+Shift+P` / `Cmd+Shift+P`) → **Raven: Run Raven File**, or  
    - **Right-click** the file in the editor or Explorer → **Run Raven File**.
 
-The extension runs `raven run <file>` in a terminal, which compiles the file
-and runs it without leaving a binary next to the source. Compiler errors and
-program output both appear in that terminal.
+What it runs depends on the file:
+
+- in a package (a folder with an `rv.toml`), a file under `src/` runs the package with `rvpm run`, so its dependencies resolve, and a `*_test.rv` file runs `rvpm test`
+- any other file, including a package's examples, runs on its own with `raven run <file>`
+
+Compiler errors and program output both appear in that terminal.
 
 ## Settings
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
-| `raven.path` | `raven` | The `raven` executable used by Run Raven File and the language server. |
+| `raven.path` | `raven` | The `raven` executable used by Run Raven File and the language server. With a full path, the `rvpm` next to it is used for packages. |
 | `raven.languageServer.enabled` | `true` | Start the language server (`raven lsp`). |
 
 To format on save, add `"[raven]": { "editor.formatOnSave": true }` to your settings.

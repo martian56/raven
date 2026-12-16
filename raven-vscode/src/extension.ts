@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as fs from 'fs';
 import * as path from 'path';
 import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
 
@@ -104,22 +105,24 @@ const types = [
 export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(vscode.commands.registerCommand('raven.runFile', async (uri?: vscode.Uri) => {
         let file: string;
-        let document: vscode.TextDocument | undefined;
         if (uri) {
             file = uri.fsPath;
-            document = vscode.workspace.textDocuments.find(doc => doc.uri.fsPath === file);
         } else {
             const editor = vscode.window.activeTextEditor;
             if (!editor || editor.document.languageId !== 'raven') {
                 vscode.window.showErrorMessage('No Raven file is currently open.');
                 return;
             }
-            document = editor.document;
-            file = document.fileName;
+            file = editor.document.fileName;
         }
-        // Save first so the compiler sees the buffer, not stale disk contents.
-        if (document && document.isDirty) {
-            await document.save();
+        // Save first so the compiler sees the buffers, not stale disk contents.
+        // A package run compiles its other modules too.
+        const root = packageRoot(file);
+        for (const doc of vscode.workspace.textDocuments) {
+            const name = doc.uri.fsPath;
+            if (doc.isDirty && doc.uri.scheme === 'file' && (name === file || (root && name.endsWith('.rv') && isInside(root, name)))) {
+                await doc.save();
+            }
         }
         runRavenFile(file);
     }));
@@ -268,23 +271,68 @@ function inStringOrComment(text: string, offset: number): boolean {
     return false;
 }
 
-function runRavenFile(filePath: string) {
+// The nearest folder above `file` that has an rv.toml.
+function packageRoot(file: string): string | undefined {
+    let dir = path.dirname(file);
+    while (!fs.existsSync(path.join(dir, 'rv.toml'))) {
+        const parent = path.dirname(dir);
+        if (parent === dir) {
+            return undefined;
+        }
+        dir = parent;
+    }
+    return dir;
+}
+
+function isInside(dir: string, file: string): boolean {
+    const relative = path.relative(dir, file);
+    return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+// The rvpm installed next to the configured raven, or the one on PATH.
+function rvpmPath(raven: string): string {
+    if (path.isAbsolute(raven)) {
+        const sibling = path.join(path.dirname(raven), process.platform === 'win32' ? 'rvpm.exe' : 'rvpm');
+        if (fs.existsSync(sibling)) {
+            return sibling;
+        }
+    }
+    return 'rvpm';
+}
+
+// `raven run` compiles one file and does not read rv.toml, so a package's own
+// code goes through rvpm, which resolves its dependencies. Other files in a
+// package, such as examples, are programs of their own.
+function runCommand(file: string): { command: string; args: string[]; cwd: string; name: string } {
     const raven = vscode.workspace.getConfiguration('raven').get<string>('path') || 'raven';
-    // ProcessExecution starts raven directly with no shell, so a file name
+    const root = packageRoot(file);
+    if (root) {
+        const rvpm = rvpmPath(raven);
+        if (file.endsWith('_test.rv')) {
+            return { command: rvpm, args: ['test'], cwd: root, name: `Test ${path.basename(root)}` };
+        }
+        if (isInside(path.join(root, 'src'), file) || path.relative(root, file) === 'lib.rv') {
+            return { command: rvpm, args: ['run'], cwd: root, name: `Run ${path.basename(root)}` };
+        }
+    }
+    return { command: raven, args: ['run', file], cwd: path.dirname(file), name: `Run ${path.basename(file)}` };
+}
+
+function runRavenFile(filePath: string) {
+    const { command, args, cwd, name } = runCommand(filePath);
+    // ProcessExecution starts the tool directly with no shell, so a file name
     // with shell metacharacters is passed through as a plain argument.
-    const execution = new vscode.ProcessExecution(raven, ['run', filePath], {
-        cwd: path.dirname(filePath)
-    });
+    const execution = new vscode.ProcessExecution(command, args, { cwd });
     const task = new vscode.Task(
         { type: 'raven-run' },
         vscode.TaskScope.Workspace,
-        `Run ${path.basename(filePath)}`,
+        name,
         'raven',
         execution
     );
     task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, clear: true };
     vscode.tasks.executeTask(task).then(undefined, err => {
-        vscode.window.showErrorMessage(`Could not start ${raven}: ${err}`);
+        vscode.window.showErrorMessage(`Could not start ${command}: ${err}`);
     });
 }
 
