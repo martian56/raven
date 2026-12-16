@@ -222,6 +222,14 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
                     .collect()
             };
             let own_methods = methods_for(cx, &concrete_t);
+            // A generic class reached only through the trait object still
+            // needs its methods instantiated for the vtable.
+            if matches!(&concrete_t, crate::tycheck::Ty::Struct { args, .. } if !args.is_empty()) {
+                for m in &own_methods {
+                    let _ =
+                        queue_generic_method(cx, &concrete_t, m, &[], &crate::tycheck::Ty::Error);
+                }
+            }
             let dst = cx.builder.fresh_temp("dyn", ty);
             // A base-class value may hold a subclass; the trait object takes
             // the vtable of the class the object really is.

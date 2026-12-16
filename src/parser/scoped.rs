@@ -534,6 +534,9 @@ fn lower_try(
     finally: Option<Block>,
     span: &Span,
 ) -> Result<Stmt, RavenError> {
+    // When the body and every handler end in `return` or `raise`, so does
+    // the whole statement; the checker sees that through a final `panic`.
+    let diverges = ends_diverging(&body) && handlers.iter().all(|h| ends_diverging(&h.body));
     let flag = name("try_how");
     let error = name("try_error");
     let cleanup = || finally.as_ref().map(copy_stmts).unwrap_or_default();
@@ -685,7 +688,34 @@ fn lower_try(
             ));
         }
     }
+    if diverges && !broke && !continued {
+        stmts.push(expr_stmt(Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(ident("panic", span)),
+                args: vec![Expr {
+                    kind: ExprKind::Str("unreachable".into()),
+                    span: fresh(span),
+                }],
+            },
+            span: fresh(span),
+        }));
+    }
     Ok(expr_stmt(block_expr(stmts, None, span)))
+}
+
+/// Whether a block always leaves through `return`, `raise` or `panic`.
+fn ends_diverging(b: &Block) -> bool {
+    if b.trailing.is_some() {
+        return false;
+    }
+    match b.stmts.last().map(|s| &s.kind) {
+        Some(StmtKind::Return(_) | StmtKind::Raise(_)) => true,
+        Some(StmtKind::Expr(Expr {
+            kind: ExprKind::Call { callee, .. },
+            ..
+        })) => matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "panic"),
+        _ => false,
+    }
 }
 
 /// One `except` clause as a `match` arm on the error. The cleanup runs in

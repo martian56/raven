@@ -71,6 +71,7 @@ pub(crate) fn lower_expr_as_block(
 /// future hints (e.g. `if`-as-expression target type).
 pub(crate) fn lower_expr(expr: &Expr, hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExpr, RavenError> {
     let e = crate::stack::guard(|| lower_expr_inner(expr, hint, cx))?;
+    let e = coerce_to_dyn(e, cx)?;
     // An operator call lowers through here again under the same span, so
     // a value already tested is left alone.
     if cx.typed.types.is_truthy(&expr.span) && e.ty != Ty::Bool {
@@ -1126,10 +1127,16 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
             }
         }
     };
-    let inner = HirExpr { kind, ty, span };
-    // If the type checker recorded a `dyn Trait` coercion at this site,
-    // wrap the concrete value in a `DynCoerce` node so MIR materializes
-    // the fat pointer. The wrapper's type is the trait object type.
+    Ok(HirExpr { kind, ty, span })
+}
+
+/// If the type checker recorded a `dyn Trait` coercion at this site, wrap
+/// the concrete value in a `DynCoerce` node so MIR materializes the fat
+/// pointer. The wrapper's type is the trait object type.
+fn coerce_to_dyn(inner: HirExpr, cx: &LowerCtx<'_>) -> Result<HirExpr, RavenError> {
+    if matches!(inner.kind, HirExprKind::DynCoerce { .. }) {
+        return Ok(inner);
+    }
     if let Some(c) = cx.typed.types.lookup_coercion(&inner.span) {
         let dyn_ty = Ty::Dyn {
             name: c.trait_name.clone(),

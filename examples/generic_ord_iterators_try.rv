@@ -1,0 +1,62 @@
+// Comparisons on a T: Ord, std.iter iterators as Iterator[T], and a
+// try whose every branch returns.
+
+fun drain(it: Iterator[int]) -> int {
+    var n = 0
+    for x in it {
+        n += x
+    }
+    return n
+}
+
+fun gen() -> Iterator[int] {
+    yield 1
+    yield 2
+}
+
+fun evens(xs: list[int]) -> Iterator[int] {
+    return xs.iter()
+}
+
+class Bag {
+    items: list[int] = []
+
+    fun iter(self) -> Iterator[int] = self.items.iter()
+}
+
+fun largest[T: Ord](xs: list[T]) -> T {
+    var best = xs[0]
+    for x in xs {
+        if x > best {
+            best = x
+        }
+    }
+    return best
+}
+
+fun between[T: Ord](lo: T, x: T, hi: T) -> bool = lo <= x < hi
+
+fun parse(s: str) -> Result[int, Error] {
+    return s.parse_int().ok_or(error("bad"))
+}
+
+fun safe(s: str) -> int {
+    try {
+        return parse(s)?
+    } except e {
+        print("failed: ${e.message}")
+        return -1
+    }
+}
+
+fun main() {
+    print(drain(gen()), drain(gen().map(x => x * 2)), drain(evens([1, 2, 3])))
+    var total = 0
+    for x in Bag([4, 5]) {
+        total += x
+    }
+    print(total)
+    print(largest([3, 9, 2]), largest(["b", "z", "a"]), between(1, 2, 3), between("a", "z", "m"))
+    print(safe("4"), safe("x"))
+    print(drain(gen().take(5)), drain(gen().filter(x => x > 1)), drain([1, 2].iter().map(x => x * 10)))
+}
