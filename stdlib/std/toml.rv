@@ -101,6 +101,9 @@ fun _key(p: _Parser) -> Result[list[str], Error] {
         if p.peek() != 46 {
             return Ok(parts)
         }
+        if len(parts) >= _MAX_DEPTH {
+            return Err(p.fail("key has more than ${_MAX_DEPTH} parts"))
+        }
         p.i += 1
     }
     return Ok(parts)
@@ -701,11 +704,21 @@ fun _insert(
     return Ok(true)
 }
 
+// A table path as one string, each segment prefixed with its length so no
+// two paths collide and a parent's name is a prefix of its children's.
+fun _path_name(path: list[str]) -> str {
+    let parts: list[str] = []
+    for seg in path {
+        parts.push("${__str_len(seg)}:${seg}")
+    }
+    return "".join(parts)
+}
+
 // Fails when one of the first `upto` prefixes of `path` is an inline table
 // or array, which cannot be extended.
 fun _check_open(p: _Parser, closed: set[str], path: list[str], upto: int) -> Result[bool, Error] {
     for k in range(1, upto + 1) {
-        if "\u{1f}".join(path[0..k]) in closed {
+        if _path_name(path[0..k]) in closed {
             return Err(p.fail("${".".join(path[0..k])} is an inline value and cannot be extended"))
         }
     }
@@ -741,14 +754,14 @@ fun parse(text: str) -> Result[JsonValue, Error] {
                 let last = key[-1]
                 let fresh: dict[str, JsonValue] = {}
                 // A new element starts with none of its sub-tables defined.
-                let prefix = "\u{1f}".join(key) + "\u{1f}"
-                for name in [d for d in defined if d.starts_with(prefix)] {
+                let prefix = _path_name(key)
+                for name in [d for d in defined if d.starts_with(prefix) and d != prefix] {
                     defined.remove(name)
                 }
-                for name in [d for d in dotted if d.starts_with(prefix)] {
+                for name in [d for d in dotted if d.starts_with(prefix) and d != prefix] {
                     dotted.remove(name)
                 }
-                for name in [d for d in closed if d.starts_with(prefix)] {
+                for name in [d for d in closed if d.starts_with(prefix) and d != prefix] {
                     closed.remove(name)
                 }
                 _check_open(p, closed, key, len(key))?
@@ -768,7 +781,7 @@ fun parse(text: str) -> Result[JsonValue, Error] {
                     return Err(p.fail("expected `]`"))
                 }
                 p.i += 1
-                let name = "\u{1f}".join(key)
+                let name = _path_name(key)
                 if name in defined or name in dotted {
                     return Err(p.fail("table [${".".join(key)}] is defined twice"))
                 }
@@ -787,7 +800,7 @@ fun parse(text: str) -> Result[JsonValue, Error] {
             let full = here + key
             _check_open(p, closed, full, len(full) - 1)?
             for k in range(len(here) + 1, len(full)) {
-                let name = "\u{1f}".join(full[0..k])
+                let name = _path_name(full[0..k])
                 if name in defined {
                     return Err(p.fail("table [${".".join(full[0..k])}] is already defined"))
                 }
@@ -795,7 +808,7 @@ fun parse(text: str) -> Result[JsonValue, Error] {
             }
             let value = _value(p)?
             match value {
-                case Object(_) | Array(_) { closed.add("\u{1f}".join(full)) }
+                case Object(_) | Array(_) { closed.add(_path_name(full)) }
                 case _ {}
             }
             _insert(p, current, key, value)?

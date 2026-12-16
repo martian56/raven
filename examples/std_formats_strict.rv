@@ -69,4 +69,12 @@ fun main() {
         case Int(_) { print("Int") }
         case _ { print("other") }
     }
+    print(toml.parse("\"a\\u001fb\" = {x=1}\n[a.b]\ny=2\n").is_ok())
+    var deep_key = "a"
+    for i in range(20000) {
+        deep_key += ".a"
+    }
+    print(toml.parse(deep_key + " = 1\n").is_err())
+    print(xml.parse("<a b=\"&#000000065;\">&#x000000041;</a>").unwrap().to_string())
+    print(ini.parse("[a]\nb = 1\n[a\u{1f}b]\nc = 2\n").is_ok())
 }

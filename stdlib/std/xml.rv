@@ -369,7 +369,12 @@ fun _skip_misc(p: _Parser) -> Result[bool, Error] {
     return Ok(true)
 }
 
-fun _ref_char(digits: str, base: int) -> Option[int] {
+fun _ref_char(raw: str, base: int) -> Option[int] {
+    var z = 0
+    while z + 1 < __str_len(raw) and __str_byte_at(raw, z) == 48 {
+        z += 1
+    }
+    let digits = raw.byte_slice(z, __str_len(raw))
     if digits == "" or __str_len(digits) > 8 {
         return None
     }

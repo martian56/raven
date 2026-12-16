@@ -32,7 +32,7 @@ class ConfigParser {
         var key = ""
         var key_indent = 0
         var line_no = 0
-        let seen: set[str] = set()
+        let seen: dict[str, set[str]] = {}
         for raw in text.lines() {
             line_no += 1
             let line = raw.trim_end()
@@ -55,7 +55,8 @@ class ConfigParser {
                 if self.strict and section in seen {
                     return Err(_ini_error(line_no, "section ${repr(section)} already exists"))
                 }
-                seen.add(section)
+                let names: set[str] = set()
+                seen[section] = names
                 if section != DEFAULTSECT and section not in self._sections {
                     self._sections[section] = {}
                 }
@@ -81,13 +82,13 @@ class ConfigParser {
                 return Err(_ini_error(line_no, "expected `=` or `:` in ${repr(body)}"))
             }
             name = name.to_lower()
-            let seen_key = section + "\u{1f}" + name
-            if self.strict and seen_key in seen {
+            let names = seen[section]
+            if self.strict and name in names {
                 return Err(
                     _ini_error(line_no, "option ${repr(name)} in section ${repr(section)} already exists"),
                 )
             }
-            seen.add(seen_key)
+            names.add(name)
             let target = self.defaults if section == DEFAULTSECT else self._sections[section]
             target[name] = value
             key = name

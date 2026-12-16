@@ -238,8 +238,9 @@ passes through unchanged.
 
 A `float` uses the shortest form that reads back as the same float, the
 way Python's `json.dumps` writes it: `1.0`, `0.15`, `1e+300`, `5e-324`. A
-whole-number float keeps its `.0`, so it parses back as a `Number` rather
-than an `Int`. Infinity and NaN serialize as `null`.
+whole-number float in fixed notation keeps its `.0` (`2.0`, not `2`), and a
+very large or small one uses an exponent (`1e+16`), so either way it parses
+back as a `Number` rather than an `Int`. Infinity and NaN serialize as `null`.
 
 A `JsonValue` also implements `ToString` (the compact text, so `print(v)`
 shows JSON) and `Eq` (structural, with objects compared by key whatever the
