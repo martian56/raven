@@ -2738,7 +2738,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 self.check_reflection_builtin(name, generics, callee_span, args, span)
             }
             "__ptr_alloc" | "__ptr_free" | "__ptr_load" | "__ptr_store" | "__ptr_offset"
-            | "__ptr_is_null" | "__ptr_null" => {
+            | "__ptr_is_null" | "__ptr_null" | "__ptr_keep" | "__ptr_release" => {
                 self.check_ptr_builtin(name, generics, callee_span, args, span)
             }
             "to_any" | "cast" | "type_name_of" | "field_names_of" | "get_field" | "set_field"
@@ -3212,7 +3212,8 @@ impl<'a, 'b> Checker<'a, 'b> {
             ));
         }
         let pointee = self.resolve_ast_ty(&generics[0])?;
-        if !is_ptr_pointee(pointee.strip_self()) {
+        let pins = matches!(name, "__ptr_keep" | "__ptr_release");
+        if !pins && !is_ptr_pointee(pointee.strip_self()) {
             return Err(ty_custom(
                 &format!(
                     "`{}` pointee must be a C scalar (CInt, CLong, CSize, CFloat, CDouble, CStr) or int/float, got `{}`",
@@ -3224,7 +3225,8 @@ impl<'a, 'b> Checker<'a, 'b> {
         let cptr = Ty::Ffi(FfiTy::CPtr(Box::new(pointee.clone())));
         let expected_args = match name {
             "__ptr_null" => 0,
-            "__ptr_alloc" | "__ptr_free" | "__ptr_load" | "__ptr_is_null" => 1,
+            "__ptr_alloc" | "__ptr_free" | "__ptr_load" | "__ptr_is_null" | "__ptr_keep"
+            | "__ptr_release" => 1,
             _ => 2, // __ptr_store, __ptr_offset
         };
         if args.len() != expected_args {
@@ -3241,6 +3243,13 @@ impl<'a, 'b> Checker<'a, 'b> {
         self.record(callee_span, pointee.clone());
         match name {
             "__ptr_null" => Ok(cptr),
+            // Pin or unpin any value as a GC root; a value that is not a heap
+            // object is left alone when the call is lowered.
+            "__ptr_keep" | "__ptr_release" => {
+                let v = self.check_expr(&args[0])?;
+                self.unify(&pointee, &v, &args[0].span)?;
+                Ok(Ty::Unit)
+            }
             "__ptr_alloc" => {
                 let n = self.check_expr(&args[0])?;
                 self.unify(&Ty::Int, &n, &args[0].span)?;

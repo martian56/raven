@@ -1006,6 +1006,8 @@ fn is_builtin_ctor_name(name: &str) -> bool {
             | "__ptr_offset"
             | "__ptr_is_null"
             | "__ptr_null"
+            | "__ptr_keep"
+            | "__ptr_release"
             | "__io_print_str"
             | "__io_println_str"
             | "__io_read_line"

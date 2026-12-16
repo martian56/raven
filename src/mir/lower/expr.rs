@@ -1062,6 +1062,15 @@ fn lower_ptr_builtin(
             cx.builder.emit(cx.current, MirStatement::PtrFree { addr });
             MirOperand::Const(MirConstant::Unit)
         }
+        PtrBuiltinOp::Keep | PtrBuiltinOp::Release => {
+            let value = ops.remove(0);
+            if crate::codegen::layout::is_gc_pointer(&pointee) {
+                let keep = op == PtrBuiltinOp::Keep;
+                cx.builder
+                    .emit(cx.current, MirStatement::GcPin { value, keep });
+            }
+            MirOperand::Const(MirConstant::Unit)
+        }
     }
 }
 

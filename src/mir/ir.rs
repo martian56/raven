@@ -387,6 +387,12 @@ pub enum MirStatement {
     PtrFree {
         addr: MirOperand,
     },
+    /// Pin (`keep`) or unpin a heap value as a GC root through the runtime's
+    /// `raven_gc_keep` / `raven_gc_release`.
+    GcPin {
+        value: MirOperand,
+        keep: bool,
+    },
     /// Store `value` into a mutable module-level global's data slot. `name` is
     /// the global's mangled symbol. The slot is registered as a permanent GC
     /// root at startup, so storing a heap value into it keeps that value

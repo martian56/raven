@@ -89,6 +89,10 @@ pub enum PtrBuiltinOp {
     IsNull,
     /// `__ptr_null<T>()`: the null `CPtr<T>`.
     Null,
+    /// `__ptr_keep<T>(value)`: pin a heap value as a GC root.
+    Keep,
+    /// `__ptr_release<T>(value)`: undo one `Keep`.
+    Release,
 }
 
 /// The runtime reflection operations carried by

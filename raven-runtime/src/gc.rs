@@ -1015,6 +1015,37 @@ pub extern "C" fn raven_gc_push_root(slot: *mut *mut u8) {
     shadow_guard_exit();
 }
 
+/// Objects the program pinned with `raven_gc_keep`, each with its pin
+/// count. A pinned object is a root until it is released as often as it
+/// was kept, so a closure handed to C stays alive after its Raven caller
+/// returns.
+fn pinned() -> &'static Mutex<HashMap<usize, usize>> {
+    static PINNED: std::sync::OnceLock<Mutex<HashMap<usize, usize>>> = std::sync::OnceLock::new();
+    PINNED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Pin `obj` (a GC object pointer) as a root. Null is ignored.
+#[no_mangle]
+pub extern "C" fn raven_gc_keep(obj: *mut u8) {
+    if obj.is_null() {
+        return;
+    }
+    *lock(pinned()).entry(obj as usize).or_insert(0) += 1;
+}
+
+/// Undo one `raven_gc_keep` of `obj`. Releasing an object that is not
+/// pinned does nothing.
+#[no_mangle]
+pub extern "C" fn raven_gc_release(obj: *mut u8) {
+    let mut map = lock(pinned());
+    if let Some(n) = map.get_mut(&(obj as usize)) {
+        *n -= 1;
+        if *n == 0 {
+            map.remove(&(obj as usize));
+        }
+    }
+}
+
 /// Pop the last `n` root slots off the shadow stack.
 ///
 /// Popping more slots than are registered clears the stack rather than
@@ -1682,6 +1713,9 @@ fn mark() {
     let masks = Masks::snapshot();
     let mut m = Marker::<false>::new(epoch, &masks, Work::default());
     for_each_root(|object| m.mark(object));
+    for &obj in lock(pinned()).keys() {
+        m.mark(obj as *mut ObjectHeader);
+    }
     // Roots of every parked goroutine and every buffered channel value. The
     // running goroutine's frames are in its registered root context (marked
     // above); the hook is set only after a scheduler starts.

@@ -81,3 +81,16 @@ fun is_null[T](p: CPtr[T]) -> bool {
 fun null_ptr[T]() -> CPtr[T] {
     return __ptr_null[T]()
 }
+
+// Keep `value` alive while C holds it. A closure passed to C as a callback is
+// otherwise collected once nothing in Raven refers to it, so a C library that
+// stores the callback (an event loop, a signal handler, a GUI toolkit) must be
+// given a value kept here. Each `keep` needs a matching `release`.
+fun keep[T](value: T) {
+    __ptr_keep[T](value)
+}
+
+// Undo one `keep` of `value`, letting the collector reclaim it again.
+fun release[T](value: T) {
+    __ptr_release[T](value)
+}

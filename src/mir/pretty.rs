@@ -157,6 +157,11 @@ fn pretty_stmt(buf: &mut String, s: &MirStatement, depth: usize) {
             pretty_operand(buf, addr);
             buf.push_str(")\n");
         }
+        MirStatement::GcPin { value, keep } => {
+            buf.push_str(if *keep { "(gc-keep " } else { "(gc-release " });
+            pretty_operand(buf, value);
+            buf.push_str(")\n");
+        }
         MirStatement::StorageLive(l) => writeln!(buf, "(storage-live _{})", l.0).unwrap(),
         MirStatement::StorageDead(l) => writeln!(buf, "(storage-dead _{})", l.0).unwrap(),
         MirStatement::Nop => writeln!(buf, "(nop)").unwrap(),

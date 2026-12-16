@@ -447,6 +447,20 @@ fn lower_stmt(
             pointee,
         } => lower_ptr_store(cx, builder, addr, value, pointee, slots),
         MirStatement::PtrFree { addr } => lower_ptr_free(cx, builder, addr, slots),
+        MirStatement::GcPin { value, keep } => {
+            let v = require_value(lower_operand(cx, builder, value, slots)?, "pinned value")?;
+            let name = if *keep {
+                intrinsics::RUNTIME_GC_KEEP
+            } else {
+                intrinsics::RUNTIME_GC_RELEASE
+            };
+            let func_id = cx
+                .runtime_id(name)
+                .expect("gc pin runtime symbol declared at module init");
+            let local_ref = cx.module().declare_func_in_func(func_id, builder.func);
+            builder.ins().call(local_ref, &[v]);
+            Ok(())
+        }
         MirStatement::StoreGlobal { name, value } => {
             if let Some(v) = lower_operand(cx, builder, value, slots)? {
                 let data_id = cx

@@ -30,6 +30,7 @@ Bring in just the helpers you use:
 ```rust
 from std.ffi import to_cstr, from_cstr
 from std.ffi import alloc, free, load, store, offset, is_null, null_ptr
+from std.ffi import keep, release
 ```
 
 ## Memory lives outside the GC
@@ -154,6 +155,47 @@ fun main() {
     print(is_null[CInt](buf)) // false
 
     free[CInt](buf)
+}
+```
+
+## Callbacks C keeps
+
+A closure passed to C as a callback lives as long as Raven code refers to it.
+That covers a C function that calls the callback before it returns. A C
+library that stores the callback and calls it later (an event loop, a signal
+handler, a GUI toolkit) needs the closure kept alive after the Raven caller
+returns: pass it to `keep` when handing it over and to `release` when C is
+done with it.
+
+### `keep[T](value: T)`
+
+Pin `value` as a garbage collection root. A value that is not a heap object
+(an `int`, a `bool`) is left alone. Calls nest: a value kept twice needs two
+`release` calls.
+
+### `release[T](value: T)`
+
+Undo one `keep`. Releasing a value that is not kept does nothing.
+
+```rust
+from std.ffi import keep, release
+
+extern "C" {
+    fun raven_ffi_store_cb(cb: CFnPtr, data: CPtr[Unit])
+    fun raven_ffi_call_stored(x: CLong) -> CLong
+}
+
+fun install(base: CLong) -> fun(CLong) -> CLong {
+    let handler = (x: CLong) -> CLong => x + base
+    keep(handler)
+    raven_ffi_store_cb(handler, handler)
+    return handler
+}
+
+fun main() {
+    let handler = install(100)
+    print(raven_ffi_call_stored(5)) // 105
+    release(handler)
 }
 ```
 
