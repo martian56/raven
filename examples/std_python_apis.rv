@@ -86,7 +86,7 @@ fun main() {
         shlex.join(["ls", "-l", "my dir"]),
     )
     print(
-        shlex.split("a 'b c' \"d \\\"e\\\"\" f\\ g # x", comments: true),
+        "|".join(shlex.split("a 'b c' \"d \\\"e\\\"\" f\\ g # x", comments: true).unwrap()),
         shlex.split("'open").is_err(),
     )
 
