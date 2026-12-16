@@ -6,7 +6,7 @@ import std.math
 import std.regex
 import std.shlex
 from std.regex import Match
-from std.string import Template
+from std.template import Template
 from std.sync import (
     Event,
     Condition,

@@ -99,6 +99,7 @@ pub const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("glob", include_str!("../../stdlib/std/glob.rv")),
     ("shutil", include_str!("../../stdlib/std/shutil.rv")),
     ("shlex", include_str!("../../stdlib/std/shlex.rv")),
+    ("template", include_str!("../../stdlib/std/template.rv")),
     ("tempfile", include_str!("../../stdlib/std/tempfile.rv")),
     ("secrets", include_str!("../../stdlib/std/secrets.rv")),
     ("websocket", include_str!("../../stdlib/std/websocket.rv")),
