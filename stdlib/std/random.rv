@@ -168,6 +168,15 @@ impl Rng {
         if b < 9223372036854775807 {
             return self.gen_range(a, b + 1)
         }
+        let span = b - a
+        if span >= 0 {
+            // [a, MAX] without overflow: draw an offset in [0, span].
+            if span < 9223372036854775807 {
+                return a + self.gen_range(0, span + 1)
+            }
+            return _ushr(self.next_int(), 1)
+        }
+        // Wider than an int can count: most full-width draws land in range.
         var v = self.next_int()
         while v < a {
             v = self.next_int()

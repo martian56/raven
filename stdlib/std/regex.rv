@@ -199,12 +199,15 @@ impl Regex {
     )
 
     // Every match in order, empty ones included, as Python's `finditer`.
-    fun finditer(self, text: str) -> list[Match] {
+    fun finditer(self, text: str) -> list[Match] = self._matches(text, 0)
+
+    // The first `limit` matches (all when 0).
+    fun _matches(self, text: str, limit: int) -> list[Match] {
         let out: list[Match] = []
         let names = self.capture_names()
         let n = __str_len(text)
         var from = 0
-        while from <= n {
+        while from <= n and (limit <= 0 or len(out) < limit) {
             match _match_at(self, text, from, names) {
                 case None {
                     break
@@ -263,10 +266,7 @@ impl Regex {
         let out: list[str] = []
         var last = 0
         var done = 0
-        for m in self.finditer(text) {
-            if count > 0 and done >= count {
-                break
-            }
+        for m in self._matches(text, count) {
             out.push(__str_substring(text, last, m._spans[0]))
             out.push(f(m))
             last = m._spans[1]
@@ -283,10 +283,7 @@ impl Regex {
         let out: list[str] = []
         var last = 0
         var done = 0
-        for m in self.finditer(text) {
-            if maxsplit > 0 and done >= maxsplit {
-                break
-            }
+        for m in self._matches(text, maxsplit) {
             out.push(__str_substring(text, last, m._spans[0]))
             for i in range(1, m.group_count() + 1) {
                 out.push(m.group(i))
@@ -455,7 +452,31 @@ fun _cached(pattern: str) -> Regex {
 
 fun _anchored(pattern: str, full: bool) -> Regex {
     // `\A` pins the match to the start, so a miss does not scan the text.
-    return _cached("\\A(?:" + pattern + ")" + ("\\z" if full else ""))
+    // A verbose pattern may end in a `#` comment, which would swallow the
+    // closing `)`; a newline ends it (and is ignored in verbose mode).
+    let close = "\n)" if _verbose(pattern) and pattern.contains("#") else ")"
+    return _cached("\\A(?:" + pattern + close + ("\\z" if full else ""))
+}
+
+// Whether a `(?...)` flag group in `pattern` turns on `x` (verbose mode).
+fun _verbose(pattern: str) -> bool {
+    let n = __str_len(pattern)
+    var k = raven_str_find(pattern, "(?", 0)
+    while k >= 0 {
+        var j = k + 2
+        while j < n {
+            let b = __str_byte_at(pattern, j)
+            if b == 120 {
+                return true
+            }
+            if b == 45 or b == 58 or b == 41 or not ((b >= 97 and b <= 122) or (b >= 65 and b <= 90)) {
+                break
+            }
+            j += 1
+        }
+        k = raven_str_find(pattern, "(?", k + 2)
+    }
+    return false
 }
 
 fun _get(pattern: str, flags: int) -> Regex = _cached(_flag_prefix(flags) + pattern)

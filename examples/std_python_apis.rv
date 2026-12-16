@@ -128,4 +128,8 @@ fun main() {
     }
     wg.wait()
     print(sorted([idx.recv(), idx.recv(), idx.recv()]))
+    let edge = random.Rng.new(0)
+    print(edge.randint(9223372036854775807, 9223372036854775807))
+    print(regex.compile("a # comment", regex.VERBOSE).unwrap().fullmatch("a").is_some())
+    print(regex.split(",", "a,b,c,d", maxsplit: 2), regex.subn("x", "y", "xxxx", count: 2))
 }

@@ -55,6 +55,12 @@ A `Match` gives `group(i = 0)`, `named(name)`, `groups()`, `groupdict()`,
 groups returns group 1 for each match where Python returns tuples; use
 `findall_groups` for every group.
 
+Matches follow the engine's leftmost-first rule, so a pattern whose first
+alternative can match empty differs from Python in one case: after an empty
+match, Python also tries a non-empty match at the same position (`|a` on
+`"a"` finds `""`, `"a"`, `""`), while Raven moves on (`""`, `""`). Put the
+non-empty alternative first (`a|`) to get Python's result.
+
 ```rust
 import std.regex
 from std.regex import Match
