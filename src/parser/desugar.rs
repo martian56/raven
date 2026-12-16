@@ -25,6 +25,7 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
                 decl.span.clone(),
             ));
         }
+        rename_dunders(&mut decl)?;
         if let DeclKind::Enum(e) = &mut decl.kind {
             for v in &mut e.variants {
                 if let VariantPayload::Struct(fields) = &mut v.payload {
@@ -384,8 +385,43 @@ fn enum_methods(decl: &mut Decl) -> Vec<Decl> {
     if e.methods.is_empty() {
         return Vec::new();
     }
+    // As in a class, writing `to_string`, `equals` or `hash` implements the
+    // matching trait.
+    let mut groups: Vec<(Option<&str>, Vec<crate::ast::Function>)> = Vec::new();
+    for (method, arity, trait_name) in IMPLIED_TRAITS {
+        let found = e
+            .methods
+            .iter()
+            .position(|f| f.name == method && f.params.len() == arity);
+        if let Some(i) = found {
+            groups.push((Some(trait_name), vec![e.methods.remove(i)]));
+        }
+    }
+    groups.push((None, std::mem::take(&mut e.methods)));
+    groups
+        .into_iter()
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(of_trait, items)| enum_impl(e, &decl.span, of_trait, items))
+        .collect()
+}
+
+/// The methods a class or enum can write itself to implement a trait, with
+/// their parameter counts.
+const IMPLIED_TRAITS: [(&str, usize, &str); 3] = [
+    ("to_string", 1, "ToString"),
+    ("equals", 2, "Eq"),
+    ("hash", 1, "Hash"),
+];
+
+/// One impl of enum `e`: of `of_trait`, or inherent.
+fn enum_impl(
+    e: &crate::ast::Enum,
+    span: &Span,
+    of_trait: Option<&str>,
+    items: Vec<crate::ast::Function>,
+) -> Decl {
     let id = crate::span::next_copy_id();
-    let sp = decl.span.in_copy(id);
+    let sp = span.in_copy(id);
     let path = TypePath {
         segments: vec![TypePathSegment {
             name: e.name.clone(),
@@ -420,21 +456,76 @@ fn enum_methods(decl: &mut Decl) -> Vec<Decl> {
             g
         })
         .collect();
-    vec![Decl {
+    let trait_path = of_trait.map(|name| {
+        let at = span.in_copy(crate::span::next_copy_id());
+        TypePath {
+            segments: vec![TypePathSegment {
+                name: name.to_string(),
+                generics: Vec::new(),
+                span: at.clone(),
+            }],
+            span: at,
+        }
+    });
+    let (trait_or_type, for_type) = match trait_path {
+        Some(t) => (t, Some(path)),
+        None => (path, None),
+    };
+    Decl {
         kind: DeclKind::Impl(Impl {
             generics,
-            trait_or_type: path,
-            for_type: None,
-            items: std::mem::take(&mut e.methods),
+            trait_or_type,
+            for_type,
+            items,
             from_class: false,
             span: sp.clone(),
         }),
         span: sp,
-    }]
+    }
+}
+
+/// Give Python's dunder methods their Raven names, and reject the ones with
+/// no Raven meaning, which nothing would ever call.
+fn rename_dunders(decl: &mut Decl) -> Result<(), RavenError> {
+    let class = matches!(decl.kind, DeclKind::Struct(_));
+    let methods = match &mut decl.kind {
+        DeclKind::Struct(s) => &mut s.methods,
+        DeclKind::Enum(e) => &mut e.methods,
+        DeclKind::Impl(i) => &mut i.items,
+        DeclKind::Trait(t) => &mut t.members,
+        _ => return Ok(()),
+    };
+    for m in methods {
+        if m.name == "__eq__" && !class {
+            m.name = "equals".into();
+        } else if let Some(alias) = dunder_alias(&m.name) {
+            m.name = alias.to_string();
+        } else if m.name.len() > 4
+            && m.name.starts_with("__")
+            && m.name.ends_with("__")
+            && m.name != "__bool__"
+            && !m.span.file.to_string_lossy().starts_with('<')
+        {
+            let hint = if m.name == "__ne__" {
+                "`!=` is the negation of `__eq__`; define that one"
+            } else {
+                "Raven understands `__str__`, `__repr__`, `__eq__`, `__lt__`, `__hash__`, `__len__`, `__iter__`, `__contains__`, `__getitem__`, `__setitem__`, `__call__`, `__enter__`, `__exit__`, `__bool__` and the arithmetic dunders"
+            };
+            return Err(RavenError::parse(
+                ParseError::Custom(format!(
+                    "`{}` has no meaning in Raven, so it would never be called",
+                    m.name
+                )),
+                m.span.clone(),
+            )
+            .with_hint(hint));
+        }
+    }
+    Ok(())
 }
 
 /// The Raven protocol method a Python dunder method stands for.
-pub(super) fn dunder_alias(name: &str) -> Option<&'static str> {
+fn dunder_alias(name: &str) -> Option<&'static str> {
     Some(match name {
         "__str__" => "to_string",
         "__repr__" => "repr",
@@ -487,11 +578,6 @@ fn split_class(decl: &mut Decl) -> Vec<Decl> {
         return Vec::new();
     }
     let mut methods = std::mem::take(&mut s.methods);
-    for m in &mut methods {
-        if let Some(alias) = dunder_alias(&m.name) {
-            m.name = alias.to_string();
-        }
-    }
     let mut traits = std::mem::take(&mut s.implements);
     let span = decl.span.clone();
     // `fun eq(self, other)` is the Python spelling (`__eq__`, next to the `lt`
@@ -533,11 +619,7 @@ fn split_class(decl: &mut Decl) -> Vec<Decl> {
     }
     // A class that writes `to_string`, `equals`, or `hash` itself implements
     // the matching trait with it, the way `__str__` works in Python.
-    for (method, arity, trait_name) in [
-        ("to_string", 1, "ToString"),
-        ("equals", 2, "Eq"),
-        ("hash", 1, "Hash"),
-    ] {
+    for (method, arity, trait_name) in IMPLIED_TRAITS {
         let listed = traits
             .iter()
             .any(|t| t.segments.last().is_some_and(|g| g.name == trait_name))
@@ -802,6 +884,10 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
             name: dunder_alias(&name).expect("alias").to_string(),
             generics,
             args,
+        },
+        ExprKind::Field { receiver, name } if dunder_alias(&name).is_some() => ExprKind::Field {
+            receiver,
+            name: dunder_alias(&name).expect("alias").to_string(),
         },
         // `s.startswith(("a", "b"))` takes the tuple as a list.
         ExprKind::MethodCall {
@@ -1176,6 +1262,12 @@ pub(super) fn destructure(p: &Pattern, init: Expr, mutable: bool, out: &mut Vec<
                 span: el.span.clone(),
             }),
             PatternKind::Tuple { name: None, .. } => destructure(el, field, mutable, out),
+            // Reading the first item of a list checks its length, so `_`
+            // there still reads it.
+            _ if i == 0 => out.push(Stmt {
+                kind: StmtKind::Expr(field),
+                span: el.span.in_copy(crate::span::next_copy_id()),
+            }),
             _ => {}
         }
     }
@@ -1258,6 +1350,9 @@ fn lower_let_tuple(b: &mut Block) -> Result<(), RavenError> {
                     },
                     span: at(&stmt.span),
                 });
+                // Every item is read before the first target is written, which
+                // may be an item of the same list (`xs[1], xs[0] = xs`).
+                let mut assigns = Vec::new();
                 for (i, target) in args.into_iter().enumerate() {
                     let part = Expr {
                         kind: ExprKind::Field {
@@ -1272,15 +1367,26 @@ fn lower_let_tuple(b: &mut Block) -> Result<(), RavenError> {
                         },
                         span: at(&target.span),
                     };
+                    let item = format!("__item_of${}", crate::span::next_copy_id());
                     out.push(Stmt {
+                        kind: StmtKind::Let {
+                            name: item.clone(),
+                            ty: None,
+                            init: Some(part),
+                            mutable: false,
+                        },
+                        span: at(&target.span),
+                    });
+                    assigns.push(Stmt {
                         span: at(&target.span),
                         kind: StmtKind::Assign {
+                            value: ident(&item, &at(&target.span)),
                             target,
                             op: crate::ast::AssignOp::Assign,
-                            value: part,
                         },
                     });
                 }
+                out.append(&mut assigns);
             }
             StmtKind::LetTuple {
                 pattern,

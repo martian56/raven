@@ -3037,7 +3037,8 @@ fn split_formatted(e: &Expr) -> (&Expr, Option<String>) {
         ..
     } = &e.kind
     {
-        if let (true, [w, fill]) = (name == "__fmt_width", args.as_slice()) {
+        let made = e.span.copy_id() != 0 && name == "__fmt_width";
+        if let (true, [w, fill]) = (made, args.as_slice()) {
             if let (Some(w), Some(' ')) = (int(w), text(fill)) {
                 return (receiver, Some(w.to_string()));
             }

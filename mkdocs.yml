@@ -154,6 +154,8 @@ nav:
       - std.env: guide/stdlib/env.md
       - std.cli: guide/stdlib/cli.md
       - std.process: guide/stdlib/process.md
+      - std.shlex: guide/stdlib/shlex.md
+      - std.template: guide/stdlib/template.md
       - std.time: guide/stdlib/time.md
     - Networking:
       - std.net: guide/stdlib/net.md
