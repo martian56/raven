@@ -2,9 +2,9 @@
 import std.time
 
 fun main() {
-    let start = time.now_millis()
+    let start = time.Instant.now()
     time.sleep(0.02)
     time.sleep_for(time.milliseconds(20))
     time.sleep_millis(0)
-    print(time.now_millis() - start >= 40)
+    print(start.elapsed().as_millis() >= 40)
 }

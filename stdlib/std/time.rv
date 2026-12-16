@@ -127,7 +127,11 @@ fun sleep(seconds: float) {
 
 // Sleep for the span `d`, rounded up to the millisecond.
 fun sleep_for(d: Duration) {
-    raven_time_sleep_millis((d.nanos + 999999) div 1000000)
+    if d.nanos <= 0 {
+        return
+    }
+    let ms = d.nanos div 1000000
+    raven_time_sleep_millis(ms if d.nanos % 1000000 == 0 else ms + 1)
 }
 
 // Left-pad the base-ten text of `n` with zeros to at least `width` digits.

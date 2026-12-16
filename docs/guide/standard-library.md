@@ -112,11 +112,13 @@ their docs point to the name to use.
   blank line, so loops that must tell the two apart use `read_line_opt`.
 - **Time spans.** `time.sleep(seconds)` takes a float like Python's, and
   `time.sleep_for(d)` takes a `Duration`. `time.sleep_millis` and
-  `sync.sleep_millis` are the same function; both park a goroutine without
-  blocking its thread.
-- **Handles are garbage collected.** Files, sockets, channels, locks,
-  atomics, and wait groups release what they hold when the collector frees
-  them; call `close()` to release a file or socket early. `Regex`,
+  `sync.sleep_millis` are the same function. Inside a goroutine a sleep parks
+  the goroutine and frees its worker thread; on the main thread it blocks the
+  thread.
+- **Release handles you open.** Channels, locks, atomics, and wait groups
+  release what they hold when the collector frees them. Files and sockets do
+  not: call `close()` on each one, or it keeps its descriptor until the
+  program exits. `Regex`,
   `TlsConfig`, `TlsServerConfig`, and `process.Child` still hold native
   memory until `free()` is called, so free them when you are done.
 - **Internal helpers start with `_`.** A module function or class whose name

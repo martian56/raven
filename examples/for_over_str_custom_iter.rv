@@ -1,0 +1,10 @@
+// A program's own str.iter still drives `for x in s`.
+impl str {
+    fun iter(self) -> list[str] = ["custom"]
+}
+
+fun main() {
+    for x in "ab" {
+        print(x)
+    }
+}

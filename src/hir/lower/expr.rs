@@ -1699,7 +1699,12 @@ fn lower_for(
     // `for ch in s` over a `str` walks byte offsets instead of building the
     // list of characters first.
     if let ExprKind::MethodCall { receiver, name, .. } = &iter.kind {
-        if name == "__for_iter" {
+        let on_str = cx
+            .typed
+            .types
+            .lookup(&receiver.span)
+            .is_some_and(|t| matches!(t.strip_self(), Ty::Str));
+        if name == "__for_iter" && on_str && cx.str_iter_bundled() {
             let source = lower_expr(receiver, &Ty::Error, cx)?;
             if matches!(source.ty.strip_self(), Ty::Str) {
                 let s_name = cx.fresh("str");
@@ -2223,7 +2228,7 @@ fn lower_counter_for(
             let char_at = make_expr(
                 HirExprKind::Call {
                     callee: Box::new(make_expr(
-                        HirExprKind::Ident("raven_str_char_at".into()),
+                        HirExprKind::FnRef("raven_str_char_at".into()),
                         Ty::Function {
                             params: vec![Ty::Str, Ty::Int],
                             ret: Box::new(Ty::Str),
