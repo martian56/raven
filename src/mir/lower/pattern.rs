@@ -198,7 +198,12 @@ fn lower_fallback_match(
     // pattern literal (when possible) and branch on the result. Bind
     // patterns (the trivial binding case) directly when matched.
     let mut next_test = cx.current;
-    for arm in arms {
+    let tree = string_dispatch(cx, &scrut, scrut_ty, arms, cont);
+    for (i, arm) in arms.iter().enumerate() {
+        if let Some(blocks) = &tree {
+            lower_fallback_arm(cx, &scrut, scrut_ty, arm, blocks[i], result, cont);
+            continue;
+        }
         let arm_block = cx.builder.new_block();
         let test_next = cx.builder.new_block();
 
@@ -256,21 +261,7 @@ fn lower_fallback_match(
             }
         }
 
-        cx.current = arm_block;
-        cx.push_scope();
-        // Bind whatever the pattern introduces: a plain `Binding` name, or the
-        // field bindings of a struct destructure. Without this a struct pattern
-        // arm reached its body with its fields unbound, so they read as Unit.
-        // The scope keeps those bindings from leaking past the arm.
-        bind_pattern(cx, &arm.pattern, scrut_ty, &scrut);
-        let v = super::expr::lower_expr(cx, &arm.body);
-        cx.builder.assign(cx.current, result, MirRvalue::Use(v));
-        cx.pop_scope();
-        if !cx.builder.is_closed(cx.current) {
-            cx.builder
-                .close_block(cx.current, MirTerminator::Goto(cont));
-        }
-
+        lower_fallback_arm(cx, &scrut, scrut_ty, arm, arm_block, result, cont);
         next_test = test_next;
     }
     // Trailing chain: if no arm matched, fall through to continuation
@@ -278,6 +269,100 @@ fn lower_fallback_match(
     if !cx.builder.is_closed(next_test) {
         cx.builder.close_block(next_test, MirTerminator::Goto(cont));
     }
+}
+
+/// The body of one arm, entered at `arm_block`.
+fn lower_fallback_arm(
+    cx: &mut LowerCx<'_>,
+    scrut: &MirOperand,
+    scrut_ty: &Ty,
+    arm: &HirArm,
+    arm_block: MirBlockId,
+    result: super::super::ir::MirLocal,
+    cont: MirBlockId,
+) {
+    cx.current = arm_block;
+    cx.push_scope();
+    // Bind whatever the pattern introduces: a plain `Binding` name, or the
+    // field bindings of a struct destructure. Without this a struct pattern
+    // arm reached its body with its fields unbound, so they read as Unit.
+    // The scope keeps those bindings from leaking past the arm.
+    bind_pattern(cx, &arm.pattern, scrut_ty, scrut);
+    let v = super::expr::lower_expr(cx, &arm.body);
+    cx.builder.assign(cx.current, result, MirRvalue::Use(v));
+    cx.pop_scope();
+    if !cx.builder.is_closed(cx.current) {
+        cx.builder
+            .close_block(cx.current, MirTerminator::Goto(cont));
+    }
+}
+
+/// Dispatch a match with many string arms by binary search, so it costs a
+/// few comparisons instead of one per arm, and compiles in linear time (a
+/// chain of thousands of blocks does not). Returns the block of each arm.
+fn string_dispatch(
+    cx: &mut LowerCx<'_>,
+    scrut: &MirOperand,
+    scrut_ty: &Ty,
+    arms: &[HirArm],
+    cont: MirBlockId,
+) -> Option<Vec<MirBlockId>> {
+    const MIN_ARMS: usize = 8;
+    if !matches!(scrut_ty, Ty::Str) || arms.len() < MIN_ARMS {
+        return None;
+    }
+    let mut literals: Vec<(&str, usize)> = Vec::with_capacity(arms.len());
+    let mut rest = None;
+    for (i, arm) in arms.iter().enumerate() {
+        match &arm.pattern.kind {
+            HirPatternKind::Literal(HirLiteralPat::Str(s)) => literals.push((s, i)),
+            HirPatternKind::Wildcard | HirPatternKind::Binding(_) => {
+                rest = Some(i);
+                break;
+            }
+            _ => return None,
+        }
+    }
+    literals.sort();
+    let blocks: Vec<MirBlockId> = arms.iter().map(|_| cx.builder.new_block()).collect();
+    let miss = rest.map_or(cont, |i| blocks[i]);
+    let mut work = vec![(cx.current, 0, literals.len())];
+    while let Some((at, lo, hi)) = work.pop() {
+        if lo == hi {
+            cx.builder.close_block(at, MirTerminator::Goto(miss));
+            continue;
+        }
+        let mid = lo + (hi - lo) / 2;
+        let (text, arm) = literals[mid];
+        let order = cx.builder.fresh_temp("strcmp", MirType::Int);
+        cx.builder.assign(
+            at,
+            order,
+            MirRvalue::Call {
+                callee: super::super::ir::MirFnRef {
+                    mangled: super::super::intrinsics::STR_CMP.into(),
+                    origin: None,
+                },
+                args: vec![
+                    scrut.clone(),
+                    MirOperand::Const(MirConstant::Str(text.to_string())),
+                ],
+            },
+        );
+        let less = cx.builder.new_block();
+        let more = cx.builder.new_block();
+        cx.builder.close_block(
+            at,
+            MirTerminator::SwitchInt {
+                discriminant: MirOperand::Copy(order),
+                targets: vec![(0, blocks[arm]), (-1, less)],
+                otherwise: more,
+            },
+        );
+        work.push((less, lo, mid));
+        work.push((more, mid + 1, hi));
+    }
+    Some(blocks)
 }
 
 /// Lower a match where at least one arm has a guard. Guards need a sequential

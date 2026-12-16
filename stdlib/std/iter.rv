@@ -891,7 +891,7 @@ class EnumeratePairs[T, S: Iterator[T]] {
     src: S
 }
 
-impl[T, S: Iterator[T]] EnumeratePairs[T, S] {
+impl[T, S: Iterator[T]] Iterator[(int, T)] for EnumeratePairs[T, S] {
     fun next(self) -> Option[(int, T)] {
         return match self.src.next() {
             case None { None }

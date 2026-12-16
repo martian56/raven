@@ -73,11 +73,11 @@ fun _index(hashes: list[int], n: int) -> list[int] {
 }
 
 class Set[T: Eq + Hash] {
-    items: list[T]
-    hashes: list[int]
-    slots: list[int]
-    used: int
-    count: int
+    _items: list[T]
+    _hashes: list[int]
+    _slots: list[int]
+    _used: int
+    _count: int
 }
 
 // Superseded by `set()` and set literals `{1, 2}`. Kept for selective imports.
@@ -89,24 +89,30 @@ impl[T: Eq + Hash] set[T] {
     fun new() -> set[T] {
         let items: list[T] = []
         let hashes: list[int] = []
-        return Set(items: items, hashes: hashes, slots: _empty_slots(8), used: 0, count: 0)
+        return Set(
+            _items: items,
+            _hashes: hashes,
+            _slots: _empty_slots(8),
+            _used: 0,
+            _count: 0,
+        )
     }
 
     fun len(self) -> int {
-        return self.count
+        return self._count
     }
 
     fun is_empty(self) -> bool {
-        return self.count == 0
+        return self._count == 0
     }
 
     // The items in insertion order.
     fun to_list(self) -> list[T] {
         let out: list[T] = []
         var i = 0
-        while i < self.items.len() {
-            if self.hashes[i] != _DEAD or self._live(i) {
-                out.push(self.items[i])
+        while i < self._items.len() {
+            if self._hashes[i] != _DEAD or self._live(i) {
+                out.push(self._items[i])
             }
             i += 1
         }
@@ -182,16 +188,16 @@ impl[T: Eq + Hash] set[T] {
 
     // The table slot holding `x`, or -1.
     fun _find(self, x: T, h: int) -> int {
-        let mask = self.slots.len() - 1
+        let mask = self._slots.len() - 1
         var i = _start(h) & mask
         var p = h
         var step = 0
         loop {
-            let s = self.slots[i]
+            let s = self._slots[i]
             if s == -1 {
                 return -1
             }
-            if s >= 0 and self.hashes[s] == h and self.items[s].equals(x) {
+            if s >= 0 and self._hashes[s] == h and self._items[s].equals(x) {
                 return i
             }
             step += 1
@@ -206,14 +212,14 @@ impl[T: Eq + Hash] set[T] {
 
     // Whether position `i`, whose hash reads `_DEAD`, still holds an item.
     fun _live(self, i: int) -> bool {
-        let slot = self._find(self.items[i], _DEAD)
-        return slot >= 0 and self.slots[slot] == i
+        let slot = self._find(self._items[i], _DEAD)
+        return slot >= 0 and self._slots[slot] == i
     }
 
     // The items in insertion order, for `for x in s`.
     fun iter(self) -> list[T] {
-        if self.count == self.items.len() {
-            return self.items
+        if self._count == self._items.len() {
+            return self._items
         }
         return self.to_list()
     }
@@ -225,13 +231,13 @@ impl[T: Eq + Hash] set[T] {
     // Add `x` if it is not already present.
     fun add(self, x: T) {
         let h = x.hash()
-        let mask = self.slots.len() - 1
+        let mask = self._slots.len() - 1
         var i = _start(h) & mask
         var p = h
         var step = 0
         var free = -1
         loop {
-            let s = self.slots[i]
+            let s = self._slots[i]
             if s == -1 {
                 break
             }
@@ -239,7 +245,7 @@ impl[T: Eq + Hash] set[T] {
                 if free < 0 {
                     free = i
                 }
-            } else if self.hashes[s] == h and self.items[s].equals(x) {
+            } else if self._hashes[s] == h and self._items[s].equals(x) {
                 return
             }
             step += 1
@@ -253,13 +259,13 @@ impl[T: Eq + Hash] set[T] {
         if free >= 0 {
             i = free
         } else {
-            self.used += 1
+            self._used += 1
         }
-        self.slots[i] = self.items.len()
-        self.items.push(x)
-        self.hashes.push(h)
-        self.count += 1
-        if self.used * 4 >= self.slots.len() * 3 {
+        self._slots[i] = self._items.len()
+        self._items.push(x)
+        self._hashes.push(h)
+        self._count += 1
+        if self._used * 4 >= self._slots.len() * 3 {
             self._rebuild()
         }
     }
@@ -270,15 +276,15 @@ impl[T: Eq + Hash] set[T] {
         if slot < 0 {
             return false
         }
-        let idx = self.slots[slot]
-        self.slots[slot] = -2
-        self.count -= 1
-        if idx == self.items.len() - 1 {
-            self.items.pop()
-            self.hashes.pop()
+        let idx = self._slots[slot]
+        self._slots[slot] = -2
+        self._count -= 1
+        if idx == self._items.len() - 1 {
+            self._items.pop()
+            self._hashes.pop()
         } else {
-            self.hashes[idx] = _DEAD
-            if self.items.len() - self.count > self.count {
+            self._hashes[idx] = _DEAD
+            if self._items.len() - self._count > self._count {
                 self._rebuild()
             }
         }
@@ -287,23 +293,23 @@ impl[T: Eq + Hash] set[T] {
 
     // Drop the holes and rebuild the index table.
     fun _rebuild(self) {
-        if self.count < self.items.len() {
+        if self._count < self._items.len() {
             let items: list[T] = []
             let hashes: list[int] = []
             var i = 0
-            while i < self.items.len() {
-                let h = self.hashes[i]
+            while i < self._items.len() {
+                let h = self._hashes[i]
                 if h != _DEAD or self._live(i) {
-                    items.push(self.items[i])
+                    items.push(self._items[i])
                     hashes.push(h)
                 }
                 i += 1
             }
-            self.items = items
-            self.hashes = hashes
+            self._items = items
+            self._hashes = hashes
         }
-        self.slots = _index(self.hashes, _table_size(self.count))
-        self.used = self.count
+        self._slots = _index(self._hashes, _table_size(self._count))
+        self._used = self._count
     }
 }
 
@@ -313,12 +319,12 @@ class Entry[K, V] {
 }
 
 class Map[K: Eq + Hash, V] {
-    keys_: list[K]
-    vals: list[V]
-    hashes: list[int]
-    slots: list[int]
-    used: int
-    count: int
+    _keys: list[K]
+    _vals: list[V]
+    _hashes: list[int]
+    _slots: list[int]
+    _used: int
+    _count: int
 }
 
 // Superseded by dict literals `{"a": 1}` and `{}`. Kept for selective imports.
@@ -332,12 +338,12 @@ impl[K: Eq + Hash, V] dict[K, V] {
         let vals: list[V] = []
         let hashes: list[int] = []
         return Map(
-            keys_: keys_,
-            vals: vals,
-            hashes: hashes,
-            slots: _empty_slots(8),
-            used: 0,
-            count: 0,
+            _keys: keys_,
+            _vals: vals,
+            _hashes: hashes,
+            _slots: _empty_slots(8),
+            _used: 0,
+            _count: 0,
         )
     }
 
@@ -350,21 +356,21 @@ impl[K: Eq + Hash, V] dict[K, V] {
         vals.reserve(n)
         hashes.reserve(n)
         return Map(
-            keys_: keys_,
-            vals: vals,
-            hashes: hashes,
-            slots: _empty_slots(_table_size(n)),
-            used: 0,
-            count: 0,
+            _keys: keys_,
+            _vals: vals,
+            _hashes: hashes,
+            _slots: _empty_slots(_table_size(n)),
+            _used: 0,
+            _count: 0,
         )
     }
 
     fun len(self) -> int {
-        return self.count
+        return self._count
     }
 
     fun is_empty(self) -> bool {
-        return self.count == 0
+        return self._count == 0
     }
 
     fun get_or(self, k: K, default: V) -> V {
@@ -372,16 +378,16 @@ impl[K: Eq + Hash, V] dict[K, V] {
         if slot < 0 {
             return default
         }
-        return self.vals[self.slots[slot]]
+        return self._vals[self._slots[slot]]
     }
 
     // The entries in insertion order.
     fun entries(self) -> list[Entry[K, V]] {
         let out: list[Entry[K, V]] = []
         var i = 0
-        while i < self.keys_.len() {
-            if self.hashes[i] != _DEAD or self._live(i) {
-                out.push(Entry(key: self.keys_[i], value: self.vals[i]))
+        while i < self._keys.len() {
+            if self._hashes[i] != _DEAD or self._live(i) {
+                out.push(Entry(key: self._keys[i], value: self._vals[i]))
             }
             i += 1
         }
@@ -392,26 +398,26 @@ impl[K: Eq + Hash, V] dict[K, V] {
         let keys_: list[K] = []
         let vals: list[V] = []
         let hashes: list[int] = []
-        self.keys_ = keys_
-        self.vals = vals
-        self.hashes = hashes
-        self.slots = _empty_slots(8)
-        self.used = 0
-        self.count = 0
+        self._keys = keys_
+        self._vals = vals
+        self._hashes = hashes
+        self._slots = _empty_slots(8)
+        self._used = 0
+        self._count = 0
     }
 
     // The table slot holding `k`, or -1.
     fun _find(self, k: K, h: int) -> int {
-        let mask = self.slots.len() - 1
+        let mask = self._slots.len() - 1
         var i = _start(h) & mask
         var p = h
         var step = 0
         loop {
-            let s = self.slots[i]
+            let s = self._slots[i]
             if s == -1 {
                 return -1
             }
-            if s >= 0 and self.hashes[s] == h and self.keys_[s].equals(k) {
+            if s >= 0 and self._hashes[s] == h and self._keys[s].equals(k) {
                 return i
             }
             step += 1
@@ -426,8 +432,8 @@ impl[K: Eq + Hash, V] dict[K, V] {
 
     // Whether position `i`, whose hash reads `_DEAD`, still holds an entry.
     fun _live(self, i: int) -> bool {
-        let slot = self._find(self.keys_[i], _DEAD)
-        return slot >= 0 and self.slots[slot] == i
+        let slot = self._find(self._keys[i], _DEAD)
+        return slot >= 0 and self._slots[slot] == i
     }
 
     // The keys in insertion order, for `for k in d`.
@@ -437,9 +443,9 @@ impl[K: Eq + Hash, V] dict[K, V] {
     fun items(self) -> list[(K, V)] {
         let out: list[(K, V)] = []
         var i = 0
-        while i < self.keys_.len() {
-            if self.hashes[i] != _DEAD or self._live(i) {
-                out.push((self.keys_[i], self.vals[i]))
+        while i < self._keys.len() {
+            if self._hashes[i] != _DEAD or self._live(i) {
+                out.push((self._keys[i], self._vals[i]))
             }
             i += 1
         }
@@ -453,7 +459,7 @@ impl[K: Eq + Hash, V] dict[K, V] {
         if slot < 0 {
             panic("key not found in dict")
         }
-        return self.vals[self.slots[slot]]
+        return self._vals[self._slots[slot]]
     }
 
     // `del d[k]`.
@@ -480,19 +486,19 @@ impl[K: Eq + Hash, V] dict[K, V] {
         if slot < 0 {
             return None
         }
-        return Some(self.vals[self.slots[slot]])
+        return Some(self._vals[self._slots[slot]])
     }
 
     // Insert `k` with `v`, or overwrite the value if `k` is present.
     fun set(self, k: K, v: V) {
         let h = k.hash()
-        let mask = self.slots.len() - 1
+        let mask = self._slots.len() - 1
         var i = _start(h) & mask
         var p = h
         var step = 0
         var free = -1
         loop {
-            let s = self.slots[i]
+            let s = self._slots[i]
             if s == -1 {
                 break
             }
@@ -500,8 +506,8 @@ impl[K: Eq + Hash, V] dict[K, V] {
                 if free < 0 {
                     free = i
                 }
-            } else if self.hashes[s] == h and self.keys_[s].equals(k) {
-                self.vals[s] = v
+            } else if self._hashes[s] == h and self._keys[s].equals(k) {
+                self._vals[s] = v
                 return
             }
             step += 1
@@ -515,14 +521,14 @@ impl[K: Eq + Hash, V] dict[K, V] {
         if free >= 0 {
             i = free
         } else {
-            self.used += 1
+            self._used += 1
         }
-        self.slots[i] = self.keys_.len()
-        self.keys_.push(k)
-        self.vals.push(v)
-        self.hashes.push(h)
-        self.count += 1
-        if self.used * 4 >= self.slots.len() * 3 {
+        self._slots[i] = self._keys.len()
+        self._keys.push(k)
+        self._vals.push(v)
+        self._hashes.push(h)
+        self._count += 1
+        if self._used * 4 >= self._slots.len() * 3 {
             self._rebuild()
         }
     }
@@ -569,9 +575,9 @@ impl[K: Eq + Hash, V] dict[K, V] {
     fun keys(self) -> list[K] {
         let out: list[K] = []
         var i = 0
-        while i < self.keys_.len() {
-            if self.hashes[i] != _DEAD or self._live(i) {
-                out.push(self.keys_[i])
+        while i < self._keys.len() {
+            if self._hashes[i] != _DEAD or self._live(i) {
+                out.push(self._keys[i])
             }
             i += 1
         }
@@ -582,9 +588,9 @@ impl[K: Eq + Hash, V] dict[K, V] {
     fun values(self) -> list[V] {
         let out: list[V] = []
         var i = 0
-        while i < self.keys_.len() {
-            if self.hashes[i] != _DEAD or self._live(i) {
-                out.push(self.vals[i])
+        while i < self._keys.len() {
+            if self._hashes[i] != _DEAD or self._live(i) {
+                out.push(self._vals[i])
             }
             i += 1
         }
@@ -597,16 +603,16 @@ impl[K: Eq + Hash, V] dict[K, V] {
         if slot < 0 {
             return false
         }
-        let idx = self.slots[slot]
-        self.slots[slot] = -2
-        self.count -= 1
-        if idx == self.keys_.len() - 1 {
-            self.keys_.pop()
-            self.vals.pop()
-            self.hashes.pop()
+        let idx = self._slots[slot]
+        self._slots[slot] = -2
+        self._count -= 1
+        if idx == self._keys.len() - 1 {
+            self._keys.pop()
+            self._vals.pop()
+            self._hashes.pop()
         } else {
-            self.hashes[idx] = _DEAD
-            if self.keys_.len() - self.count > self.count {
+            self._hashes[idx] = _DEAD
+            if self._keys.len() - self._count > self._count {
                 self._rebuild()
             }
         }
@@ -615,26 +621,26 @@ impl[K: Eq + Hash, V] dict[K, V] {
 
     // Drop the holes and rebuild the index table.
     fun _rebuild(self) {
-        if self.count < self.keys_.len() {
+        if self._count < self._keys.len() {
             let keys_: list[K] = []
             let vals: list[V] = []
             let hashes: list[int] = []
             var i = 0
-            while i < self.keys_.len() {
-                let h = self.hashes[i]
+            while i < self._keys.len() {
+                let h = self._hashes[i]
                 if h != _DEAD or self._live(i) {
-                    keys_.push(self.keys_[i])
-                    vals.push(self.vals[i])
+                    keys_.push(self._keys[i])
+                    vals.push(self._vals[i])
                     hashes.push(h)
                 }
                 i += 1
             }
-            self.keys_ = keys_
-            self.vals = vals
-            self.hashes = hashes
+            self._keys = keys_
+            self._vals = vals
+            self._hashes = hashes
         }
-        self.slots = _index(self.hashes, _table_size(self.count))
-        self.used = self.count
+        self._slots = _index(self._hashes, _table_size(self._count))
+        self._used = self._count
     }
 }
 

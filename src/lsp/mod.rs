@@ -5,6 +5,7 @@
 //! parse still resolve and type check while another one is broken.
 
 pub mod analysis;
+mod symbols;
 pub mod text;
 
 use std::collections::HashMap;
@@ -137,7 +138,24 @@ impl Server {
                     .pointer("/context/includeDeclaration")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                Ok(self.at(&params, &mut out, |a, off| references(a, off, include)))
+                Ok(self.at(&params, &mut out, |a, off| {
+                    symbols::references(a, off, include)
+                }))
+            }
+            "textDocument/signatureHelp" => Ok(self.at(&params, &mut out, symbols::signature_help)),
+            "textDocument/rename" => {
+                let name = params.get("newName").and_then(Value::as_str).unwrap_or("");
+                let edits = match self.analysis_at(&params, &mut out) {
+                    Some((a, off)) => symbols::rename(a, off, name),
+                    None => Err("the document is not open".into()),
+                };
+                match edits {
+                    Ok(v) => Ok(v),
+                    Err(why) => {
+                        out.push(error(id, -32803, &why));
+                        return out;
+                    }
+                }
             }
             "textDocument/completion" => Ok(self.completion(&params, &mut out)),
             "textDocument/documentSymbol" => Ok(self.symbols(&params, &mut out)),
@@ -376,6 +394,8 @@ fn initialize_result() -> Value {
             "hoverProvider": true,
             "definitionProvider": true,
             "referencesProvider": true,
+            "renameProvider": true,
+            "signatureHelpProvider": { "triggerCharacters": ["(", ","] },
             "documentSymbolProvider": true,
             "documentFormattingProvider": true,
             "completionProvider": { "triggerCharacters": ["."] },
@@ -613,8 +633,15 @@ fn member_completion(a: &Analysis, recv_end: usize) -> Option<Vec<Value>> {
         return None;
     }
     let ty = a.type_ending_at(recv_end)?;
+    let on_type = a.binding_at(recv_end).is_some_and(|((_, e), b)| {
+        e == recv_end
+            && matches!(
+                b,
+                Binding::Struct(_) | Binding::Enum(_) | Binding::ImportedItem { .. }
+            )
+    });
     Some(
-        a.members(ty)
+        a.members(ty, on_type)
             .into_iter()
             .map(|(name, method, detail)| {
                 json!({ "label": name, "kind": if method { 2 } else { 5 }, "detail": detail })
@@ -655,8 +682,12 @@ fn bundled_on_disk(module: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-/// The location of `t`, narrowed to its name when it has one.
-fn location(a: &Analysis, t: &Target, fallback_name: &str) -> Option<Value> {
+/// The file of `t` with its source, and the byte range of its name there.
+fn resolve_location(
+    a: &Analysis,
+    t: &Target,
+    fallback_name: &str,
+) -> Option<(PathBuf, String, usize, usize)> {
     let (file, start, end) = match t.span.interpolation_origin() {
         Some((f, off)) => (f, off, off + t.span.len()),
         None => (
@@ -676,6 +707,12 @@ fn location(a: &Analysis, t: &Target, fallback_name: &str) -> Option<Value> {
         Some(i) => (start + i, start + i + name.len()),
         None => (start, start),
     };
+    Some((file, src, s, e))
+}
+
+/// The location of `t`, narrowed to its name when it has one.
+fn location(a: &Analysis, t: &Target, fallback_name: &str) -> Option<Value> {
+    let (file, src, s, e) = resolve_location(a, t, fallback_name)?;
     let index = LineIndex::new(&src);
     let range = range_json(&index, &src, s, e);
     if file == *a.path {
@@ -718,9 +755,9 @@ fn hover(a: &Analysis, off: usize) -> Option<Value> {
     if let Some((r, b)) = a.binding_at(off) {
         range = r;
         md = match b {
-            Binding::Local(_) | Binding::Param(_) | Binding::PatternBinding(_) => {
-                a.type_at(r.0).map(|(_, t)| code(&format!("{name}: {t}")))
-            }
+            Binding::Local(_) | Binding::Param(_) | Binding::PatternBinding(_) => a
+                .type_at(r.0)
+                .map(|(_, t)| code(&crate::tycheck::tidy(&format!("{name}: {t}")))),
             _ => a.binding_target(b).and_then(|t| describe(a, &t)),
         };
     } else if let Some(m) = member_at(a, word) {
@@ -846,32 +883,6 @@ fn definition(a: &Analysis, off: usize) -> Option<Value> {
         },
     };
     location(a, &target, &name)
-}
-
-fn references(a: &Analysis, off: usize, include_decl: bool) -> Option<Value> {
-    let (r, b) = a.binding_at(off)?;
-    let name = a.text[r.0..r.1].to_string();
-    let index = LineIndex::new(&a.text);
-    let uri = a.uri.clone();
-    let mut ranges: Vec<(usize, usize)> = a
-        .uses
-        .uses
-        .iter()
-        .filter(|(k, other)| *other == b && k.file == a.path && k.start >> 40 == 0)
-        .map(|(k, _)| (k.start, k.end))
-        .collect();
-    ranges.sort();
-    ranges.dedup();
-    let mut out: Vec<Value> = Vec::new();
-    if include_decl {
-        if let Some(loc) = a.binding_target(b).and_then(|t| location(a, &t, &name)) {
-            out.push(loc);
-        }
-    }
-    for (s, e) in ranges {
-        out.push(json!({ "uri": uri, "range": range_json(&index, &a.text, s, e) }));
-    }
-    Some(Value::Array(out))
 }
 
 fn decl_symbols(a: &Analysis, index: &LineIndex, items: &[Decl]) -> Vec<Value> {

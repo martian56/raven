@@ -29,12 +29,125 @@ enum Site {
     Other(String),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Made {
+    Builtin,
+    For,
+    IsNone,
+}
+
+/// What the parser made the call `e` from, if the user did not write it as a
+/// method call: a builtin's call starts before the value it is on.
+fn made_from(e: &Expr) -> Option<(Made, String)> {
+    let ExprKind::MethodCall { receiver, name, .. } = &e.kind else {
+        return None;
+    };
+    let made = match name.as_str() {
+        "__for_iter" => Made::For,
+        "is_none" | "is_some" => Made::IsNone,
+        _ if e.span.file == receiver.span.file
+            && e.span.source_start() < receiver.span.source_start() =>
+        {
+            Made::Builtin
+        }
+        _ => return None,
+    };
+    Some((made, expr_text(receiver)))
+}
+
+/// The builtin whose call becomes the method `m`.
+fn builtin_of(m: &str) -> Option<&'static str> {
+    Some(match m {
+        "len" => "len",
+        "sorted" | "sorted_by_key" | "__sorted_by_key_desc" => "sorted",
+        "min" | "min_by_key" => "min",
+        "max" | "max_by_key" => "max",
+        "sum" | "fold" => "sum",
+        "reversed" => "reversed",
+        "enumerate" | "__enumerate_from" => "enumerate",
+        "zip" => "zip",
+        "map" => "map",
+        "filter" => "filter",
+        "to_list" => "list",
+        "__to_set" => "set",
+        "__to_dict" => "dict",
+        "as_int" => "int",
+        "as_float" => "float",
+        "abs" => "abs",
+        "round" | "__round_to" => "round",
+        "hash" => "hash",
+        _ => return None,
+    })
+}
+
+/// "`int` has no method `len`" in terms of the `len(5)` the user wrote.
+fn made_call_error(
+    made: Made,
+    on: &str,
+    ty: &str,
+    method: &str,
+) -> Option<(TypeError, Option<String>)> {
+    let head = ty.split('[').next().unwrap_or(ty);
+    let iterable = matches!(head, "str" | "list" | "dict" | "set" | "Iterator");
+    let class_hint =
+        || "a class can be iterated when it has `iter(self)` or `next(self)`".to_string();
+    let scalar = matches!(
+        head,
+        "int" | "float" | "bool" | "char" | "Option" | "Result" | "()"
+    );
+    let (msg, hint) = match made {
+        Made::For => (
+            format!("`{ty}` is not iterable"),
+            match ty {
+                "int" => Some(format!("did you mean `range({on})`?")),
+                _ if scalar => None,
+                _ => Some(class_hint()),
+            },
+        ),
+        Made::IsNone => (
+            format!("`{on}` is `{ty}`, not an `Option`, so it is never `None`"),
+            Some("drop the test, or make the value an `Option`".into()),
+        ),
+        Made::Builtin => {
+            let b = builtin_of(method)?;
+            match b {
+                "len" => (
+                    format!("`len()` needs a str, list, dict, set or a class with a `len` method, but got `{ty}`"),
+                    None,
+                ),
+                "int" | "float" | "abs" | "round" | "hash" => {
+                    (format!("`{b}()` does not take a value of type `{ty}`"), None)
+                }
+                _ if iterable => (
+                    format!("`{b}()` does not work on a `{ty}`"),
+                    (b == "sum" && ty == "list[str]")
+                        .then(|| format!("join strings with `\"\".join({on})`")),
+                ),
+                _ => (
+                    format!("`{b}()` needs an iterable, but got `{ty}`"),
+                    (!scalar).then(class_hint),
+                ),
+            }
+        }
+    };
+    Some((TypeError::Custom(msg), hint))
+}
+
+/// The type and method names in a message as the user knows them: an
+/// inference variable (`?16`) is `_`, a generator is an `Iterator`.
+pub(crate) fn tidy(s: &str) -> String {
+    hide_vars(s).replace("__Gen[", "Iterator[")
+}
+
 #[derive(Default)]
 struct Facts {
     sites: HashMap<Key, Site>,
     negated: HashSet<Key>,
     returns: HashSet<Key>,
     compound: HashMap<Key, String>,
+    /// Method calls the parser made from a builtin (`len(x)`), a `for` loop
+    /// or a test for `None`, with the text of the value they are on.
+    made: HashMap<Key, (Made, String)>,
     /// `(span, name, declared return type)` for every function and method.
     functions: Vec<(Span, String, Option<String>)>,
 }
@@ -60,10 +173,14 @@ impl Facts {
         let mut negated = HashSet::new();
         let mut returns = HashSet::new();
         let mut compound = HashMap::new();
+        let mut made = HashMap::new();
         for decl in &mut items {
             visit::walk_decl(
                 decl,
                 &mut |e: &mut Expr| {
+                    if let Some(m) = made_from(e) {
+                        made.insert(key(&e.span), m);
+                    }
                     let site = match &e.kind {
                         ExprKind::Binary {
                             op: BinaryOp::Div,
@@ -128,6 +245,7 @@ impl Facts {
         f.negated = negated;
         f.returns = returns;
         f.compound = compound;
+        f.made = made;
         f
     }
 
@@ -207,7 +325,7 @@ fn improve_one(
     let site = facts.sites.get(&key(span));
     match te {
         TypeError::TypeMismatch { expected, actual } => {
-            let (expected, actual) = (hide_vars(&expected), hide_vars(&actual));
+            let (expected, actual) = (tidy(&expected), tidy(&actual));
             let k = key(span);
             if let Some(target) = facts.compound.get(&k) {
                 if expected == "int" && actual == "float" {
@@ -295,10 +413,20 @@ fn improve_one(
             receiver_ty,
             method,
         } => {
+            let receiver_ty = tidy(&receiver_ty);
+            if let Some((made, on)) = facts.made.get(&key(span)) {
+                if let Some(better) = made_call_error(*made, on, &receiver_ty, &method) {
+                    return better;
+                }
+            }
             let h = if receiver_ty == "str" && method == "format" {
                 Some("`str.format` takes one to six arguments; for more, interpolate: \"${a} and ${b}\"".to_string())
             } else {
-                let names = methods_of(env, &receiver_ty);
+                // `le` or `add` is never what someone meant by another name.
+                let names: Vec<String> = methods_of(env, &receiver_ty)
+                    .into_iter()
+                    .filter(|n| !n.starts_with('_') && !is_operator_method(n))
+                    .collect();
                 closest_match(&method, names.iter().map(String::as_str))
                     .map(|m| format!("did you mean `{m}`?"))
             };
@@ -311,7 +439,11 @@ fn improve_one(
         TypeError::UndefinedField { struct_name, field } => {
             let methods = methods_of(env, &struct_name);
             let h = if methods.contains(&field) {
-                Some(format!("`{field}` is a method; call it with `{field}()`"))
+                let call = match site {
+                    Some(Site::Other(text)) => format!("{text}()"),
+                    _ => format!("{field}()"),
+                };
+                Some(format!("`{field}` is a method; call it with `{call}`"))
             } else {
                 let head = struct_name.split('[').next().unwrap_or(&struct_name);
                 let fields: Vec<String> = env
@@ -332,8 +464,53 @@ fn improve_one(
             };
             (TypeError::UndefinedField { struct_name, field }, h.or(hint))
         }
+        TypeError::Custom(msg) => (TypeError::Custom(tidy(&msg)), hint),
+        TypeError::BoundNotSatisfied { ty, trait_name } => (
+            TypeError::BoundNotSatisfied {
+                ty: tidy(&ty),
+                trait_name,
+            },
+            hint,
+        ),
+        TypeError::NotCallable(ty) => (TypeError::NotCallable(tidy(&ty)), hint),
         other => (other, hint),
     }
+}
+
+/// Methods that exist for an operator or a subscript, not to be called.
+pub(crate) fn is_operator_method(name: &str) -> bool {
+    matches!(
+        name,
+        "add"
+            | "sub"
+            | "mul"
+            | "div"
+            | "floordiv"
+            | "mod"
+            | "neg"
+            | "pow"
+            | "radd"
+            | "rsub"
+            | "rmul"
+            | "rdiv"
+            | "rfloordiv"
+            | "rmod"
+            | "lt"
+            | "le"
+            | "gt"
+            | "ge"
+            | "eq"
+            | "equals"
+            | "compare"
+            | "bitor"
+            | "bitand"
+            | "bitxor"
+            | "bitnot"
+            | "shl"
+            | "shr"
+            | "index"
+            | "set_index"
+    )
 }
 
 /// `if n` on a non-bool: name the comparison Raven wants.

@@ -1813,7 +1813,7 @@ extern "C" {
 }
 
 fun main() {
-    print(sqrtf(16.0)) // 4
+    print(sqrtf(16.0)) // 4.0
 }
 ```
 

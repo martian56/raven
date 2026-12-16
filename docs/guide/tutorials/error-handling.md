@@ -170,7 +170,7 @@ fun main() {
     print(unwrap_or(labeled(8080), 80)) // 8080
     match labeled(-1) {
         case Ok(p) { print("port ${p}") }
-        case Err(e) { print(e.to_string()) } // read port: port must be positive
+        case Err(e) { print(e.to_string()) } // config: read port: port must be positive
     }
 }
 ```

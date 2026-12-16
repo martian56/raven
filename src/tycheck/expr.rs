@@ -4739,7 +4739,10 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
             }
             other => Err(RavenError::ty(
-                TypeError::Custom(format!("type `{}` has no field `{}`", other, name)),
+                TypeError::UndefinedField {
+                    struct_name: other.to_string(),
+                    field: name.to_string(),
+                },
                 span.clone(),
             )),
         }
@@ -4819,13 +4822,21 @@ impl<'a, 'b> Checker<'a, 'b> {
         };
         let (here, there) = (file(span), file(decl));
         let generated = |f: &std::path::PathBuf| f.to_string_lossy().starts_with('<');
-        if generated(&here) || generated(&there) || here == there {
+        // Code the compiler writes into a user's file may reach into the
+        // standard library; the user's own code may not.
+        let lowered = there.to_string_lossy().starts_with("<bundled>") && span.copy_id() != 0;
+        let derived = generated(&there) && !there.to_string_lossy().starts_with("<bundled>");
+        if generated(&here) || lowered || derived || here == there {
             return Ok(());
         }
+        let shown = match class.rsplit('.').next().unwrap_or(class) {
+            "Map" => "dict",
+            "Set" => "set",
+            c => c,
+        };
         Err(RavenError::ty(
             TypeError::Custom(format!(
-                "`{name}` is private to the module that declares `{}`",
-                class.rsplit('.').next().unwrap_or(class)
+                "`{name}` is private to the module that declares `{shown}`"
             )),
             span.clone(),
         )

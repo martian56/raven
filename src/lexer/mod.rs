@@ -249,6 +249,64 @@ impl Lexer {
         Ok(out)
     }
 
+    /// Like [`Lexer::tokenize`], but goes on after an error, for tools that
+    /// work on files being edited: an open quote ends at its line, a stray
+    /// character is skipped, and `#` reads as a comment.
+    pub fn tokenize_recover(&mut self) -> (Vec<Token>, Vec<RavenError>) {
+        let mut out = Vec::new();
+        let mut errors = Vec::new();
+        loop {
+            let before = (self.pos, self.line, self.col);
+            match self.next_token() {
+                Ok(Some(t)) => {
+                    let eof = matches!(t.kind, TokenKind::Eof);
+                    out.push(t);
+                    if eof {
+                        return (out, errors);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let at = e.span().start.max(before.0);
+                    errors.push(e);
+                    (self.pos, self.line, self.col) = before;
+                    while self.pos < at && self.peek().is_some() {
+                        self.bump();
+                    }
+                    self.skip_bad_token(&mut out);
+                }
+            }
+        }
+    }
+
+    /// Pass over what could not be lexed at the cursor, leaving an empty
+    /// string token for a broken string.
+    fn skip_bad_token(&mut self, out: &mut Vec<Token>) {
+        let (start, line, col) = (self.pos, self.line, self.col);
+        let Some(first) = self.peek() else {
+            return;
+        };
+        self.bump();
+        if !matches!(first, '"' | '\'' | '#' | '/') {
+            return;
+        }
+        while let Some(c) = self.peek() {
+            if c == '\n' || c == '\r' {
+                break;
+            }
+            self.bump();
+            if c == '\\' && !matches!(self.peek(), None | Some('\n' | '\r')) {
+                self.bump();
+            } else if c == first && matches!(first, '"' | '\'') {
+                break;
+            }
+        }
+        if matches!(first, '"' | '\'') {
+            let span = self.make_span(start, line, col);
+            out.push(Token::new(TokenKind::StringLit(String::new()), span));
+        }
+    }
+
     /// Produce the next token, or `Ok(None)` if the current step consumed
     /// whitespace or a comment and the caller should retry.
     pub fn next_token(&mut self) -> Result<Option<Token>, RavenError> {

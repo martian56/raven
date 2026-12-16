@@ -299,6 +299,197 @@ fn finds_references_in_the_document() {
     });
 }
 
+/// The text at each range of a references reply, as `line:word`.
+fn found(text: &str, refs: &Value) -> Vec<String> {
+    let mut out: Vec<String> = refs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let at = |k: &str| {
+                let p = &r["range"][k];
+                let line = p["line"].as_u64().unwrap() as usize;
+                (line, p["character"].as_u64().unwrap() as usize)
+            };
+            let ((line, s), (_, e)) = (at("start"), at("end"));
+            format!("{}:{}", line + 1, &text.lines().nth(line).unwrap()[s..e])
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+const SHAPES: &str = "class Point {
+    x: int
+
+    fun norm(self) -> int = self.x
+}
+
+fun helper(p: Point, scale: int = 1) -> int {
+    return p.norm() * scale
+}
+
+fun main() {
+    let n = helper(Point(x: 2), scale: 3)
+    print(\"${n}\", n, helper(Point(1)))
+}
+";
+
+#[test]
+fn finds_references_from_declarations_and_items() {
+    with_stack(|| {
+        let mut c = Client::new();
+        let uri = c.open("refs_items.rv", SHAPES);
+        let mut refs = |needle: &str, nth: usize| {
+            found(
+                SHAPES,
+                &c.at("textDocument/references", &uri, SHAPES, needle, nth),
+            )
+        };
+        assert_eq!(refs("n = helper", 0), ["12:n", "13:n", "13:n"]);
+        assert_eq!(refs("norm", 0), ["4:norm", "8:norm"]);
+        assert_eq!(refs("norm", 1), ["4:norm", "8:norm"]);
+        assert_eq!(refs("helper", 0), ["12:helper", "13:helper", "7:helper"]);
+        assert_eq!(
+            refs("Point", 1),
+            ["12:Point", "13:Point", "1:Point", "7:Point"]
+        );
+        assert_eq!(refs("x: int", 0), ["12:x", "2:x", "4:x"]);
+        assert_eq!(refs("scale", 0), ["12:scale", "7:scale", "8:scale"]);
+    });
+}
+
+#[test]
+fn renames_a_symbol_or_says_why_not() {
+    with_stack(|| {
+        let mut c = Client::new();
+        let uri = c.open("rename.rv", SHAPES);
+        let mut rename = |needle: &str, new: &str| {
+            let (line, character) = position_of(SHAPES, needle, 0);
+            let out = c.server.handle(json!({
+                "jsonrpc": "2.0", "id": 99, "method": "textDocument/rename",
+                "params": {
+                    "textDocument": { "uri": uri },
+                    "position": { "line": line, "character": character },
+                    "newName": new,
+                },
+            }));
+            out.into_iter().find(|m| m["id"] == 99).unwrap()
+        };
+        let edits = rename("scale", "factor");
+        assert_eq!(
+            edits["result"]["changes"][&uri].as_array().unwrap().len(),
+            3
+        );
+        assert_eq!(rename("scale", "1x")["error"]["code"], -32803);
+        assert_eq!(rename("scale", "class")["error"]["code"], -32803);
+        assert_eq!(rename("print", "show")["error"]["code"], -32803);
+        assert_eq!(rename("helper", "Point")["error"]["code"], -32803);
+    });
+}
+
+#[test]
+fn shows_the_signature_of_the_call_being_written() {
+    with_stack(|| {
+        let mut c = Client::new();
+        let mut help = |call: &str| {
+            let text = SHAPES.replace(
+                "    print(\"${n}\", n, helper(Point(1)))\n",
+                &format!("    {call}\n"),
+            );
+            let uri = c.open("signature.rv", &text);
+            let (line, _) = position_of(&text, call, 0);
+            let r = c.request(
+                "textDocument/signatureHelp",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": { "line": line, "character": 4 + call.len() },
+                }),
+            );
+            (
+                r["signatures"][0]["label"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+                r["activeParameter"].as_u64().unwrap_or(99),
+            )
+        };
+        let helper = "helper(p: Point, scale: int = 1) -> int".to_string();
+        assert_eq!(help("helper("), (helper.clone(), 0));
+        assert_eq!(help("helper(Point(1), "), (helper.clone(), 1));
+        assert_eq!(help("helper(scale: "), (helper, 1));
+        assert_eq!(help("helper(Point("), ("Point(x: int)".into(), 0));
+        assert_eq!(help("\"abc\".replace(\"a\", ").1, 1);
+        assert_eq!(help("(1, ").0, "");
+    });
+}
+
+#[test]
+fn an_open_quote_keeps_the_rest_of_the_file() {
+    with_stack(|| {
+        let mut c = Client::new();
+        for bad in ["print(\"abc", "# a comment", "let h\u{e9}llo = 1"] {
+            let text = SHAPES.replace(
+                "    let n = helper(Point(x: 2), scale: 3)",
+                &format!("    {bad}"),
+            );
+            let uri = c.open("open_quote.rv", &text);
+            assert!(!c.diagnostics(&uri).is_empty());
+            let hover = c.at("textDocument/hover", &uri, &text, "norm", 1);
+            let value = hover["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            assert!(value.contains("fun norm(self) -> int"), "{bad}: {hover}");
+            let syms = c.request(
+                "textDocument/documentSymbol",
+                json!({ "textDocument": { "uri": uri } }),
+            );
+            assert_eq!(
+                labels_of(&syms, "name"),
+                ["Point", "helper", "main"],
+                "{bad}"
+            );
+        }
+    });
+}
+
+#[test]
+fn completion_leaves_out_internals() {
+    with_stack(|| {
+        let mut c = Client::new();
+        for value in ["{\"a\": 1}", "{1, 2}", "[1]", "\"s\""] {
+            let text = format!("fun main() {{\n    let d = {value}\n    d.\n}}\n");
+            let uri = c.open("internals.rv", &text);
+            let (line, character) = position_of(&text, "d.\n", 0);
+            let items = c.request(
+                "textDocument/completion",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": { "line": line, "character": character + 2 },
+                }),
+            );
+            let names = labels(&items);
+            assert!(names.iter().any(|n| n == "len"), "{value}: {names:?}");
+            for no in [
+                "slots",
+                "used",
+                "vals",
+                "hashes",
+                "new",
+                "with_capacity",
+                "add_",
+                "le",
+                "index",
+                "set_index",
+                "equals",
+            ] {
+                assert!(!names.iter().any(|n| n == no), "{value}: {no} in {names:?}");
+            }
+        }
+    });
+}
+
 #[test]
 fn lists_document_symbols() {
     with_stack(|| {
