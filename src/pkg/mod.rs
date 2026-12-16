@@ -14,6 +14,8 @@
 //!
 //! See `docs/guide/rvpm.md` for the cache layout and fetch strategy.
 
+pub mod index;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;

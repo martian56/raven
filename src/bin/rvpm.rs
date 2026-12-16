@@ -108,6 +108,7 @@ fn dispatch() -> ExitCode {
             }
         },
         Some("add") => run(cmd_add(&args[1..])),
+        Some("search") => run(cmd_search(&args[1..])),
         Some("remove") => run(cmd_remove(&args[1..])),
         Some("install") => run(cmd_install(&args[1..])),
         Some("update") => run(cmd_update(&args[1..])),
@@ -611,9 +612,69 @@ fn cmd_add(args: &[String]) -> Result<Vec<String>, String> {
         Some((p, v)) => (p, Some(v)),
         None => (spec.as_str(), None),
     };
+    let mut lines = Vec::new();
+    let resolved;
+    let path = if GithubPath::parse(path).is_none() && !path.contains('/') {
+        resolved = index_path(path)?;
+        lines.push(format!("Using {} for `{}`", resolved, path));
+        resolved.as_str()
+    } else {
+        path
+    };
     let report =
         with_fetch_progress(|| ops::add(&project, path, version)).map_err(|e| e.to_string())?;
-    Ok(report.outcome_lines)
+    lines.extend(report.outcome_lines);
+    Ok(lines)
+}
+
+/// The repository path of the package the index lists as `name`, or an error
+/// that suggests what to try instead.
+fn index_path(name: &str) -> Result<String, String> {
+    let index = pkg::index::load_index()?;
+    if let Some(e) = pkg::index::find_by_name(&index, name) {
+        return Ok(e.path.clone());
+    }
+    let mut msg = format!("no package named `{}` in the package index", name);
+    let hints = pkg::index::suggestions(&index, name);
+    match hints.as_slice() {
+        [] => msg.push_str(
+            "; run `rvpm search` to list packages, or pass a full github.com/<user>/<repo> path",
+        ),
+        [one] => msg.push_str(&format!("; did you mean `{}`?", one.path)),
+        many => {
+            msg.push_str("; did you mean one of these?");
+            for e in many {
+                msg.push_str(&format!("\n  {}  {}", e.path, e.description));
+            }
+        }
+    }
+    Err(msg)
+}
+
+/// List the index entries that match the query words.
+fn cmd_search(args: &[String]) -> Result<Vec<String>, String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return Ok(vec![search_usage()]);
+    }
+    reject_unknown_options(args, "search", &[])?;
+    let index = pkg::index::load_index()?;
+    let query = args.join(" ");
+    let hits = pkg::index::search(&index, &query);
+    if hits.is_empty() {
+        return Ok(vec![format!(
+            "No packages match `{}`. The standard library may cover it: https://martian56.github.io/raven/guide/standard-library/",
+            query
+        )]);
+    }
+    let width = hits.iter().map(|e| e.name.len()).max().unwrap_or(0);
+    let mut lines = Vec::new();
+    for e in &hits {
+        lines.push(format!("{:width$}  {}", e.name, e.path));
+        lines.push(format!("{:width$}  {}", "", e.description));
+    }
+    lines.push(String::new());
+    lines.push("Add one with `rvpm add <name>`.".to_string());
+    Ok(lines)
 }
 
 /// Remove a dependency from rv.toml and drop what only it needed from rv.lock.
@@ -1089,10 +1150,50 @@ fn cmd_doc(args: &[String]) -> Result<Vec<String>, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return Ok(vec![doc_usage()]);
     }
-    let (project, args) = package_dir(args)?;
-    reject_extra_args(&args, "doc", &["--help", "-h"], 0)?;
-    let report = raven::doc::generate(&project).map_err(|e| e.to_string())?;
+    let open = args.iter().any(|a| a == "--open");
+    let html = open || args.iter().any(|a| a == "--html");
+    let report = if args.iter().any(|a| a == "--std") {
+        reject_extra_args(args, "doc", &["--std", "--html", "--open"], 0)?;
+        let dir = pkg::cache_root()
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(pkg::cache_root)
+            .join("doc")
+            .join(format!("std-{}", env!("CARGO_PKG_VERSION")));
+        raven::doc::generate_std(&dir).map_err(|e| e.to_string())?
+    } else {
+        let (project, args) = package_dir(args)?;
+        reject_extra_args(&args, "doc", &["--help", "-h", "--html", "--open"], 0)?;
+        let format = if html {
+            raven::doc::DocFormat::Html
+        } else {
+            raven::doc::DocFormat::Markdown
+        };
+        raven::doc::generate_as(&project, format).map_err(|e| e.to_string())?
+    };
+    if open {
+        open_in_browser(&report.output)?;
+    }
     Ok(report.outcome_lines)
+}
+
+/// Open `path` with the system's default program for it.
+fn open_in_browser(path: &Path) -> Result<(), String> {
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    cmd.arg(path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("cannot open {}: {}", path.display(), e))
 }
 
 /// Format Raven sources in place, or check formatting with `--check`.
@@ -1363,11 +1464,29 @@ fn workspace_usage() -> String {
 }
 
 fn doc_usage() -> String {
-    "Usage: rvpm doc [-p <package>]".to_string()
+    "Usage: rvpm doc [--html] [--open] [-p <package>]
+       rvpm doc --std [--open]
+
+Writes the package's API docs to target/doc/<name>.md, or with --html a site
+at target/doc/<name>/index.html. --open opens the site in a browser (implies
+--html). --std writes the standard library's docs instead, under the rvpm
+home directory, for reading offline."
+        .to_string()
 }
 
 fn add_usage() -> String {
-    "Usage: rvpm add github.com/<user>/<repo>[@<version>] [-p <package>]".to_string()
+    "Usage: rvpm add <name | github.com/<user>/<repo>>[@<version>] [-p <package>]
+
+A bare name is looked up in the package index (see `rvpm search`)."
+        .to_string()
+}
+
+fn search_usage() -> String {
+    "Usage: rvpm search [words...]
+
+Lists the packages in the index whose name, tags, or description match every
+word; with no words, lists them all."
+        .to_string()
 }
 
 fn remove_usage() -> String {
@@ -1380,6 +1499,7 @@ fn command_usage(cmd: &str) -> Option<String> {
         "init" => init_usage(),
         "new" => new_usage(),
         "add" => add_usage(),
+        "search" => search_usage(),
         "remove" => remove_usage(),
         "install" => install_usage(),
         "update" => update_usage(),
@@ -1417,6 +1537,7 @@ fn print_usage() {
     println!("  init [name]    Scaffold a new package here (--lib for a library, lib.rv)");
     println!("  new <name>     Scaffold a new package in a fresh <name>/ directory (--lib)");
     println!("  add <pkg>      Add a dependency to rv.toml, then resolve and write rv.lock");
+    println!("  search [words] Find packages in the package index");
     println!("  remove <pkg>   Remove a dependency from rv.toml and prune rv.lock");
     println!("  install        Resolve rv.toml against rv.lock and fill the cache");
     println!("  update [pkg]   Re-resolve rv.toml and rewrite rv.lock for one package or all");
@@ -1424,7 +1545,7 @@ fn print_usage() {
     println!("  dist           Package the built application (tar, zip, deb, rpm, msi, inno)");
     println!("  run [args]     Build the application then run it, forwarding args");
     println!("  test [NAME]    Run fun test_*() tests in *_test.rv files (NAME filters)");
-    println!("  doc            Generate Markdown API docs into target/doc");
+    println!("  doc            Generate API docs into target/doc (--html, --open, --std)");
     println!("  fmt [paths]    Format .rv files in place (--check to verify only)");
     println!("  fetch <pkg>    Fetch 'github.com/<user>/<repo>@<version>' into the shared cache");
     println!("  lock           Generate or validate rv.lock for the current package");
@@ -1433,7 +1554,8 @@ fn print_usage() {
     println!("  help [cmd]     Print this message, or one command's usage");
     println!("  version        Print the rvpm version (also --version, -V)");
     println!();
-    println!("Package arguments use the 'github.com/<user>/<repo>' form. Commands act on");
+    println!("Package arguments use the 'github.com/<user>/<repo>' form ('add' also takes a");
+    println!("name from 'rvpm search'). Commands act on");
     println!("the package around the current directory; -p <name> selects a workspace member.");
     println!("For 'add', append '@<version>' to pin a git tag or branch; without it");
     println!("the newest semver release tag is used.");

@@ -35,12 +35,13 @@ fun main() {
 
 A test lives in a `*_test.rv` file and imports the function under test from its
 module. Each check is a `test_*` function that calls assertions from
-`std.test`:
+`std.test`. `rvpm new` already wrote `src/main_test.rv` with a test of its
+starter `greeting` function; replace its contents with tests for `add`:
 
 <!-- check: skip -->
 
 ```rust
-// src/add_test.rv
+// src/main_test.rv
 from std.test import assert_eq_int
 from "./main" import add
 
@@ -101,7 +102,7 @@ message, so a failure tells you what it expected. Add a deliberately wrong test:
 <!-- check: skip -->
 
 ```rust
-// src/add_test.rv
+// src/main_test.rv
 from std.test import assert_eq_int
 from "./main" import add
 

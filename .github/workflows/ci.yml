@@ -44,6 +44,8 @@ jobs:
             - "tests/**"
             - "raven-runtime/**"
             - "benchmarks/**"
+            - "packages/**"
+            - "docs/guide/libraries.md"
             - "Cargo.toml"
             - "Cargo.lock"
             - ".github/workflows/ci.yml"

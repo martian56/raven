@@ -29,6 +29,7 @@ You get a small tree:
 raven-slug/
   rv.toml          # the manifest: name, version, edition, dependencies
   lib.rv           # the API others import
+  lib_test.rv      # a first test for it
   .gitignore       # ignores the generated target/ directory
 ```
 
@@ -206,6 +207,9 @@ fun slugify(text: str) -> str
 Turn arbitrary text into a URL slug: lowercased, with runs of
 non-alphanumeric characters collapsed to a single separator.
 ````
+
+`rvpm doc --open` writes the same docs as a small static site
+(`target/doc/raven-slug/index.html`) and opens it in your browser.
 
 Because the comments you already wrote in Step 2 are the docs, keeping them
 accurate is the whole job. Note that `_is_alnum` does not appear: internal items
