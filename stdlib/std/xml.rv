@@ -2,11 +2,14 @@
 // xml.etree.ElementTree. See docs/guide/stdlib/xml.md.
 
 import std.error
-from std.html import escape, unescape
+from std.html import escape
 
 extern "C" {
     fun raven_str_find(s: str, needle: str, start: int) -> int
+    fun raven_str_from_code_point(n: int) -> str
 }
+
+let _MAX_DEPTH: int = 256
 
 fun _xml_error(msg: str, at: int) -> Error = Error(kind: "xml", message: msg + " at byte ${at}")
 
@@ -288,6 +291,7 @@ fun _select(root: Element, path: str) -> list[Element] {
 class _Parser {
     src: str
     pos: int = 0
+    depth: int = 0
 }
 
 fun _is_name_byte(b: int) -> bool {
@@ -321,6 +325,12 @@ fun _skip_past(p: _Parser, end: str, what: str) -> Result[bool, Error] {
 fun _name(p: _Parser) -> Result[str, Error] {
     let start = p.pos
     let n = __str_len(p.src)
+    if p.pos < n {
+        let b = __str_byte_at(p.src, p.pos)
+        if (b >= 48 and b <= 57) or b == 45 or b == 46 {
+            return Err(_xml_error("invalid name start", start))
+        }
+    }
     while p.pos < n and _is_name_byte(__str_byte_at(p.src, p.pos)) {
         p.pos += 1
     }
@@ -359,10 +369,100 @@ fun _skip_misc(p: _Parser) -> Result[bool, Error] {
     return Ok(true)
 }
 
+fun _ref_char(digits: str, base: int) -> Option[int] {
+    if digits == "" or __str_len(digits) > 8 {
+        return None
+    }
+    var v = 0
+    for k in range(__str_len(digits)) {
+        let c = __str_byte_at(digits, k)
+        let d = if c >= 48 and c <= 57 {
+            c - 48
+        } else if base == 16 and c >= 97 and c <= 102 {
+            c - 87
+        } else if base == 16 and c >= 65 and c <= 70 {
+            c - 55
+        } else {
+            return None
+        }
+        v = v * base + d
+    }
+    let ok = v == 9 or v == 10 or v == 13 or (v >= 32 and v <= 55295) or (v >= 57344 and v <= 65533) or (v >= 65536 and v <= 1114111)
+    if not ok {
+        return None
+    }
+    return Some(v)
+}
+
+// `raw` with its references decoded. Only the five XML entities and
+// character references are allowed; anything else is an error.
+fun _decode(raw: str, at: int) -> Result[str, Error] {
+    if not raw.contains("&") {
+        return Ok(raw)
+    }
+    let parts: list[str] = []
+    var seg = 0
+    var k = 0
+    let n = __str_len(raw)
+    while k < n {
+        if __str_byte_at(raw, k) != 38 {
+            k += 1
+            continue
+        }
+        let semi = raven_str_find(raw, ";", k)
+        if semi < 0 {
+            return Err(_xml_error("unterminated entity reference", at + k))
+        }
+        let body = __str_substring(raw, k + 1, semi)
+        var rep = ""
+        if body == "lt" {
+            rep = "<"
+        } else if body == "gt" {
+            rep = ">"
+        } else if body == "amp" {
+            rep = "&"
+        } else if body == "quot" {
+            rep = "\""
+        } else if body == "apos" {
+            rep = "'"
+        } else if body.starts_with("#x") {
+            match _ref_char(body.byte_slice(2, __str_len(body)), 16) {
+                case Some(c) {
+                    rep = raven_str_from_code_point(c)
+                }
+                case None {
+                    return Err(_xml_error("invalid character reference &" + body + ";", at + k))
+                }
+            }
+        } else if body.starts_with("#") {
+            match _ref_char(body.byte_slice(1, __str_len(body)), 10) {
+                case Some(c) {
+                    rep = raven_str_from_code_point(c)
+                }
+                case None {
+                    return Err(_xml_error("invalid character reference &" + body + ";", at + k))
+                }
+            }
+        } else {
+            return Err(_xml_error("undefined entity &" + body + ";", at + k))
+        }
+        parts.push(__str_substring(raw, seg, k))
+        parts.push(rep)
+        k = semi + 1
+        seg = k
+    }
+    parts.push(__str_substring(raw, seg, n))
+    return Ok("".join(parts))
+}
+
 fun _element(p: _Parser) -> Result[Element, Error] {
     let n = __str_len(p.src)
     if p.pos >= n or __str_byte_at(p.src, p.pos) != 60 {
         return Err(_xml_error("expected an element", p.pos))
+    }
+    p.depth += 1
+    if p.depth > _MAX_DEPTH {
+        return Err(_xml_error("maximum nesting depth exceeded", p.pos))
     }
     p.pos += 1
     let tag = _name(p)?
@@ -378,13 +478,18 @@ fun _element(p: _Parser) -> Result[Element, Error] {
                 return Err(_xml_error("expected />", p.pos))
             }
             p.pos += 2
+            p.depth -= 1
             return Ok(e)
         }
         if b == 62 {
             p.pos += 1
             break
         }
+        let key_at = p.pos
         let key = _name(p)?
+        if key in e.attrs {
+            return Err(_xml_error("duplicate attribute " + key, key_at))
+        }
         _skip_ws(p)
         if p.pos >= n or __str_byte_at(p.src, p.pos) != 61 {
             return Err(_xml_error("expected = after attribute " + key, p.pos))
@@ -399,7 +504,11 @@ fun _element(p: _Parser) -> Result[Element, Error] {
         if close < 0 {
             return Err(_xml_error("unterminated attribute value", p.pos))
         }
-        e.attrs[key] = unescape(__str_substring(p.src, p.pos + 1, close))
+        let raw = __str_substring(p.src, p.pos + 1, close)
+        if raw.contains("<") {
+            return Err(_xml_error("< in attribute value", p.pos))
+        }
+        e.attrs[key] = _decode(raw, p.pos + 1)?
         p.pos = close + 1
     }
     var into_text = true
@@ -409,7 +518,7 @@ fun _element(p: _Parser) -> Result[Element, Error] {
         if lt < 0 {
             return Err(_xml_error("missing </" + tag + ">", p.pos))
         }
-        let chunk = unescape(__str_substring(p.src, start, lt))
+        let chunk = _decode(__str_substring(p.src, start, lt), start)?
         if into_text {
             e.text += chunk
         } else {
@@ -428,6 +537,7 @@ fun _element(p: _Parser) -> Result[Element, Error] {
                 return Err(_xml_error("expected > after </" + end, p.pos))
             }
             p.pos += 1
+            p.depth -= 1
             return Ok(e)
         }
         if _starts(p, "<!--") {

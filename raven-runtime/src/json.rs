@@ -401,18 +401,11 @@ pub(crate) fn push_json_quoted(out: &mut Vec<u8>, bytes: &[u8]) {
     out.push(b'"');
 }
 
-/// The JSON text of a float: an integral value that fits an int prints as
-/// plain digits (`3`), anything else in its shortest round-trip form, and a
-/// non-finite value as `null`.
+/// The JSON text of a float in its shortest round-trip form, keeping `.0` on
+/// integral values as Python's `json.dumps` does; a non-finite value is `null`.
 pub(crate) fn push_json_number(out: &mut Vec<u8>, value: f64) {
     if !value.is_finite() {
         out.extend_from_slice(b"null");
-    } else if value.fract() == 0.0 && value.abs() < 9.2e18 {
-        if value == 0.0 && value.is_sign_negative() {
-            out.extend_from_slice(b"-0.0");
-        } else {
-            push_int(out, value as i64);
-        }
     } else {
         out.extend_from_slice(float_repr(value).as_bytes());
     }
@@ -553,6 +546,6 @@ mod tests {
         raven_sb_push_json_number(h, 3.0);
         raven_sb_push_json_number(h, 0.1);
         raven_sb_push_json_number(h, f64::NAN);
-        assert_eq!(read(raven_sb_finish(h)), "[\"a\\\"b\\u0001é\"-4230.1null");
+        assert_eq!(read(raven_sb_finish(h)), "[\"a\\\"b\\u0001é\"-423.00.1null");
     }
 }

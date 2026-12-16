@@ -70,7 +70,8 @@ for a double parses to infinity. An integer that does not fit in a 64-bit
 
 `as_number()` accepts both variants and `as_int()` returns an `Int` exactly
 (and truncates a `Number`). `stringify` writes an `Int` as plain digits and
-a whole-number `Number` without a fraction (`Number(7.0)` prints as `7`).
+keeps the fraction on a whole-number `Number` (`Number(7.0)` prints as
+`7.0`), so a value reads back as the variant it was written from.
 
 ```rust
 import std.json
@@ -235,10 +236,10 @@ emitted in insertion order. String escaping is the reverse of parsing:
 shorthands where they exist and `\u00XX` otherwise, and every other byte
 passes through unchanged.
 
-A whole-number `float` that fits an `int` serializes as plain digits, so `1.0`
-serializes as `1`. Any other number uses the shortest form that reads back as
-the same float: `0.15`, `1e+300`, `5e-324`. Infinity and NaN serialize as
-`null`.
+A `float` uses the shortest form that reads back as the same float, the
+way Python's `json.dumps` writes it: `1.0`, `0.15`, `1e+300`, `5e-324`. A
+whole-number float keeps its `.0`, so it parses back as a `Number` rather
+than an `Int`. Infinity and NaN serialize as `null`.
 
 A `JsonValue` also implements `ToString` (the compact text, so `print(v)`
 shows JSON) and `Eq` (structural, with objects compared by key whatever the

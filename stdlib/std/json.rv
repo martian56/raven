@@ -129,7 +129,7 @@ fun number_to_json(n: float) -> str {
     return raven_sb_finish(h)
 }
 
-// Compact serialization. An integral float prints without a fraction (`1`).
+// Compact serialization. A float keeps its fraction (`1.0`), so it reads back as a `Number`.
 fun stringify(value: JsonValue) -> str {
     let h = raven_sb_new()
     _write(h, value, -1, 0)

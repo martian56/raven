@@ -1,0 +1,30 @@
+true
+true
+true
+ERR duplicate attribute x at byte 9
+ERR undefined entity &foo; at byte 3
+ERR invalid character reference &#xD800; at byte 3
+ERR < in attribute value at byte 5
+ERR invalid name start at byte 1
+OK <a b="&lt;éA">x &amp; y</a>
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+{"d":"1979-05-27T07:32:00Z","d2":"1979-05-27 07:32:00.999-07:00","t":"07:32:00","ld":"2024-02-29","f":1500.0,"g":-0.5,"fruit":{"apple":{"color":"red","texture":{"smooth":true}}},"arr":[{"x":[1]},{"x":[2]}],"a":{"b":{"q":1},"r":2}}
+false
+true
+true
+true
+Some("")
+Some("2")
+[1.0,2,1500.0]
+3.0
+Number

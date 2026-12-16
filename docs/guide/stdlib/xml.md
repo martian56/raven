@@ -24,6 +24,13 @@ instructions, and the DOCTYPE are skipped. External entities are never
 loaded. Namespace prefixes stay part of tag and attribute names
 (`atom:link`).
 
+Like ElementTree, the parser rejects a document that is not well formed: a
+duplicate attribute, an entity other than the five XML ones (`&lt;`, `&gt;`,
+`&amp;`, `&quot;`, `&apos;`), a character reference to a character XML does
+not allow (`&#0;`, a surrogate), a raw `<` in an attribute value, or a name
+starting with a digit, `-` or `.`. Elements may nest 256 deep; a deeper
+document is an error rather than a stack overflow.
+
 ## Element
 
 | Field | Holds |

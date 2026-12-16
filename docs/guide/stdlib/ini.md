@@ -31,6 +31,10 @@ The format follows configparser's defaults:
 - A line indented deeper than its option continues the value on a new line.
 - Lines starting with `#` or `;` are comments.
 - `%(name)s` interpolation is not done; values come back as written.
+- A section or option that appears twice in one file is an error, and so is
+  a line with no `=` or `:`. `parse(text, strict: false)` lets later
+  duplicates win, and `allow_no_value: true` reads a bare `flag` line as an
+  option with an empty value. Both are also fields on `ConfigParser`.
 
 | Method | Returns |
 |---|---|
@@ -39,7 +43,7 @@ The format follows configparser's defaults:
 | `options(s)`, `items(s)` | option names, or `(name, value)` pairs, defaults included |
 | `get(s, o)` | `Option[str]` |
 | `getint`, `getfloat`, `getboolean` | `Option` of the parsed value; `1`, `yes`, `true`, `on` and `0`, `no`, `false`, `off` are booleans |
-| `set(s, o, value)`, `add_section(s)` | change the configuration |
+| `set(s, o, value)`, `add_section(s)` | change the configuration; `set` panics when the section does not exist |
 | `remove_option(s, o)`, `remove_section(s)` | `bool`: whether it was there |
 
 `str(cfg)` (or printing it) writes the configuration back as INI text, the way
