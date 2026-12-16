@@ -427,7 +427,9 @@ impl Logger {
                 break
             }
             match l.parent {
-                case Some(p) { l = p }
+                case Some(p) {
+                    l = p
+                }
                 case None {
                     // The top logger writes to stderr until it has handlers.
                     if len(l.handlers) == 0 {
