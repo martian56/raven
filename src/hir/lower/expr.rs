@@ -894,15 +894,16 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                         )
                     };
                     if !lowered.iter().all(simple) {
-                        let mut name_of = |e: HirExpr| {
+                        let name_of = |e: HirExpr| {
                             let tmp = cx.fresh("arg");
                             let read = ident_expr(&tmp, e.ty.clone(), e.span.clone());
                             let at = e.span.clone();
                             staged.push(let_stmt(&tmp, e.ty.clone(), e, at));
                             read
                         };
-                        r = name_of(r);
+                        lowered.insert(0, r);
                         lowered = lowered.into_iter().map(name_of).collect();
+                        r = lowered.remove(0);
                     }
                     let items = make_expr(
                         HirExprKind::MethodCall {

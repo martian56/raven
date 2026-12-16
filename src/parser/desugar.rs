@@ -2385,7 +2385,31 @@ fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) -> Opt
             let a = pos.remove(0);
             method(a, "zip", items_of(pos, &span), &span)
         }
-        "zip" if n == 3 => call("__zip3", items_of(pos, &span), &span),
+        "zip" if n == 3 => {
+            // All three are evaluated before any is listed: a later one may
+            // change an earlier one.
+            let mut stmts = Vec::new();
+            let mut names = Vec::new();
+            for a in pos {
+                let tmp = format!("__zip${}", crate::span::next_copy_id());
+                names.push(ident(&tmp, &inner(&a.span)));
+                stmts.push(Stmt {
+                    span: inner(&a.span),
+                    kind: StmtKind::Let {
+                        name: tmp,
+                        ty: None,
+                        init: Some(a),
+                        mutable: false,
+                    },
+                });
+            }
+            let at = inner(&span);
+            block_expr(Block {
+                stmts,
+                trailing: Some(Box::new(call("__zip3", items_of(names, &at), &at))),
+                span: span.clone(),
+            })
+        }
         "min" | "max" if n == 1 || key.is_some() => {
             let xs = if n == 1 {
                 pos.remove(0)
