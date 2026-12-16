@@ -21,6 +21,10 @@ const KIND_CHANNEL: u32 = 3;
 const KIND_WAITGROUP: u32 = 4;
 const KIND_CORE: u32 = 5;
 const KIND_SELECT: u32 = 6;
+const KIND_REGEX: u32 = 7;
+const KIND_TLS_CONFIG: u32 = 8;
+const KIND_TLS_SERVER_CONFIG: u32 = 9;
+const KIND_CHILD: u32 = 10;
 
 #[repr(C)]
 pub struct Resource {
@@ -91,6 +95,62 @@ pub(crate) fn take_released() -> Vec<(u32, i64)> {
     std::mem::take(&mut *q)
 }
 
+/// Registry handles (regexes, TLS configs, child processes) whose owners were
+/// collected. The sweep cannot take a registry lock, so the next new handle
+/// releases them.
+static HANDLES: Mutex<Vec<(u32, i64)>> = Mutex::new(Vec::new());
+
+fn release_handle(kind: u32, id: i64) {
+    match kind {
+        KIND_REGEX => crate::raven_regex_free(id),
+        KIND_TLS_CONFIG => crate::tls::raven_tls_config_free(id),
+        KIND_TLS_SERVER_CONFIG => crate::tls::raven_tls_server_config_free(id),
+        KIND_CHILD => crate::raven_process_spawn_free(id),
+        _ => {}
+    }
+}
+
+fn new_handle(kind: u32, id: i64) -> *mut Resource {
+    let queued = std::mem::take(&mut *HANDLES.lock().unwrap_or_else(|e| e.into_inner()));
+    for (kind, id) in queued {
+        release_handle(kind, id);
+    }
+    new_resource(kind, id)
+}
+
+/// Tie regex `id` to a GC object that frees it when collected.
+#[no_mangle]
+pub extern "C" fn raven_regex_owner(id: i64) -> *mut Resource {
+    new_handle(KIND_REGEX, id)
+}
+
+#[no_mangle]
+pub extern "C" fn raven_tls_config_owner(id: i64) -> *mut Resource {
+    new_handle(KIND_TLS_CONFIG, id)
+}
+
+#[no_mangle]
+pub extern "C" fn raven_tls_server_config_owner(id: i64) -> *mut Resource {
+    new_handle(KIND_TLS_SERVER_CONFIG, id)
+}
+
+#[no_mangle]
+pub extern "C" fn raven_child_owner(id: i64) -> *mut Resource {
+    new_handle(KIND_CHILD, id)
+}
+
+/// Free what a handle owner holds now. Later calls, and the collector, then
+/// do nothing.
+#[no_mangle]
+pub extern "C" fn raven_handle_free(r: *const Resource) {
+    // SAFETY: Raven passes a live resource it holds.
+    let kind = unsafe { (*r).header.cap };
+    let id = cell(r).swap(0, Ordering::AcqRel);
+    if id != 0 {
+        release_handle(kind, id);
+    }
+}
+
 pub(crate) fn is_channel_kind(kind: u32) -> bool {
     kind == KIND_CHANNEL
 }
@@ -116,6 +176,12 @@ pub(crate) unsafe fn finalize(r: *mut Resource) {
         KIND_SELECT if value != 0 => {
             // SAFETY: the value came from Box::into_raw in raven_select_set_new.
             unsafe { crate::chan::release_select(value) };
+        }
+        KIND_REGEX | KIND_TLS_CONFIG | KIND_TLS_SERVER_CONFIG | KIND_CHILD if value != 0 => {
+            HANDLES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((kind, value));
         }
         KIND_CHANNEL | KIND_WAITGROUP if value != 0 => {
             RELEASED
@@ -271,5 +337,24 @@ mod tests {
         // SAFETY: r came from the constructor and is freed once.
         unsafe { crate::gc::free_for_test(r as *mut ObjectHeader) };
         assert!(take_released().contains(&(KIND_CHANNEL, 987_654)));
+    }
+
+    #[test]
+    fn freed_handle_is_not_released_again() {
+        let r = raven_regex_owner(876_543);
+        raven_handle_free(r);
+        raven_handle_free(r);
+        assert_eq!(value(r), 0);
+        // SAFETY: r came from the constructor and is freed once.
+        unsafe { crate::gc::free_for_test(r as *mut ObjectHeader) };
+        assert!(!HANDLES.lock().unwrap().contains(&(KIND_REGEX, 876_543)));
+    }
+
+    #[test]
+    fn collected_handle_is_queued() {
+        let r = raven_child_owner(765_432);
+        // SAFETY: r came from the constructor and is freed once.
+        unsafe { crate::gc::free_for_test(r as *mut ObjectHeader) };
+        assert!(HANDLES.lock().unwrap().contains(&(KIND_CHILD, 765_432)));
     }
 }

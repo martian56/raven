@@ -26,11 +26,13 @@ class TlsStream {
 // connect_with. The id keys the runtime's TLS config registry.
 class TlsConfig {
     id: int
+    _owner: str
 }
 
 // A server certificate and key, loaded once and used for every `accept`.
 class TlsServerConfig {
     id: int
+    _owner: str
 }
 
 extern "C" {
@@ -39,7 +41,8 @@ extern "C" {
     fun raven_tls_config_add_ca_file(cfg: int, path: str) -> int
     fun raven_tls_config_client_cert(cfg: int, cert_path: str, key_path: str) -> int
     fun raven_tls_config_insecure_skip_verify(cfg: int, on: bool)
-    fun raven_tls_config_free(cfg: int)
+    fun raven_tls_config_owner(id: int) -> str
+    fun raven_handle_free(owner: str)
     fun raven_tls_connect(addr: str, server_name: str, cfg: int) -> int
     fun raven_tls_upgrade(net_stream_id: int, server_name: str, cfg: int) -> int
     fun raven_tls_read(stream_id: int, max: int) -> str
@@ -50,7 +53,7 @@ extern "C" {
     fun raven_tls_set_read_timeout_ms(stream_id: int, ms: int)
     fun raven_tls_set_write_timeout_ms(stream_id: int, ms: int)
     fun raven_tls_server_config(cert_path: str, key_path: str) -> int
-    fun raven_tls_server_config_free(cfg: int)
+    fun raven_tls_server_config_owner(id: int) -> str
     fun raven_tls_accept(net_stream_id: int, cfg: int) -> int
     fun raven_tls_accept_ctx(net_stream_id: int, cfg: int, chan: str) -> int
     fun raven_tls_self_signed(names: str, cert_path: str, key_path: str) -> int
@@ -136,13 +139,14 @@ fun server_config(cert_path: str, key_path: str) -> Result[TlsServerConfig, Erro
     if id == 0 {
         return Err(tls_error("server_config"))
     }
-    return Ok(TlsServerConfig(id: id))
+    return Ok(TlsServerConfig(id: id, _owner: raven_tls_server_config_owner(id)))
 }
 
 impl TlsServerConfig {
-    // Release the config. Connections already accepted keep working.
+    // Release the config now instead of when it is collected. Connections
+    // already accepted keep working.
     fun free(self) {
-        raven_tls_server_config_free(self.id)
+        raven_handle_free(self._owner)
     }
 }
 
@@ -173,7 +177,8 @@ fun accept_ctx(ctx: Context, stream: TcpStream, cfg: TlsServerConfig) -> Result[
 // Start a new client TLS configuration. It verifies against the bundled root
 // store until you change that with a builder method below.
 fun config() -> TlsConfig {
-    return TlsConfig(id: raven_tls_config_new())
+    let id = raven_tls_config_new()
+    return TlsConfig(id: id, _owner: raven_tls_config_owner(id))
 }
 
 impl TlsConfig {
@@ -231,10 +236,11 @@ impl TlsConfig {
         return self
     }
 
-    // Release the config's runtime registry entry. A connect copies what it
-    // needs, so a config can be freed once no more connects will use it.
+    // Release the config now instead of when it is collected. A connect
+    // copies what it needs, so a config can be freed once no more connects
+    // will use it.
     fun free(self) {
-        raven_tls_config_free(self.id)
+        raven_handle_free(self._owner)
     }
 }
 

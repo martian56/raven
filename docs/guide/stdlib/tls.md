@@ -47,6 +47,8 @@ development-only skip of certificate verification.
 ### `config() -> TlsConfig`
 
 Create a TLS client configuration. It starts with the bundled public roots.
+The config is released when it is garbage collected; `free()` releases it
+earlier.
 
 ### `add_ca_file(path: str) -> TlsConfig`
 
@@ -108,7 +110,8 @@ The configured form of `upgrade`.
 
 Load a PEM certificate chain and its private key (PKCS#8, PKCS#1, or SEC1)
 once for a server. A missing or malformed file is an `Err` of kind `"tls"`.
-`free()` releases it; streams already accepted keep working.
+It is released when collected, or at once with `free()`; streams already
+accepted keep working.
 
 ### `accept_ctx(ctx: Context, stream: TcpStream, cfg: TlsServerConfig) -> Result[TlsStream, Error]`
 
