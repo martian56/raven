@@ -702,7 +702,10 @@ impl<'a, 'b> Checker<'a, 'b> {
         {
             let act_resolved = self.infer.resolve(actual);
             let concrete = act_resolved.strip_self().clone();
-            if self.implements_trait(&concrete, name)
+            // A trait object is already boxed; one of another trait upcasts
+            // below.
+            if !matches!(concrete, Ty::Dyn { .. })
+                && self.implements_trait(&concrete, name)
                 && self.impl_trait_args_match(&concrete, name, args)
             {
                 self.types.record_coercion(
