@@ -4,6 +4,10 @@
 import std.error
 from std.html import escape, unescape
 
+extern "C" {
+    fun raven_str_find(s: str, needle: str, start: int) -> int
+}
+
 fun _xml_error(msg: str, at: int) -> Error = Error(kind: "xml", message: msg + " at byte ${at}")
 
 // One XML element: its tag, attributes, children, the text before its first

@@ -20,7 +20,7 @@ from std.time import format_timestamp, parse_timestamp
 from std.sync import wait_group, AtomicInt, sleep_millis, catch_panic, mutex, Mutex
 from std.sync import Context, background, join_ctx
 from std.encoding import url_decode, url_encode, base64_decode
-from std.io import eprintln
+from std.io import eprintln, Reader
 from std.websocket import WebSocket, server_socket, accept_key
 
 class HttpResponse {

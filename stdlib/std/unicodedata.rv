@@ -4,6 +4,7 @@
 extern "C" {
     fun raven_unicode_normalize(form: str, s: str) -> str
     fun raven_unicode_is_normalized(form: str, s: str) -> bool
+    fun raven_str_is_ascii(s: str) -> bool
 }
 
 fun _check_form(form: str) {

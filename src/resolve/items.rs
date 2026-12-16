@@ -49,7 +49,15 @@ fn collect_decl(decl: &Decl, id: DeclId, scope: &mut ScopeStack) -> Result<(), R
             // sites, and that lookup is the type checker's job.
         }
         DeclKind::Extern(ext) => {
+            // A bundled module's C functions bind as `std.<module>.<name>`, so
+            // they never reach a user's scope under the bare C name.
+            let module = super::stdlib::bundled_module_of(&decl.span)
+                .filter(|m| super::stdlib::namespaces_externs(m));
             for (item_index, item) in ext.items.iter().enumerate() {
+                let key = match &module {
+                    Some(m) => super::stdlib::mangle_stdlib_fn(m, &item.name),
+                    None => item.name.clone(),
+                };
                 // Two bundled modules may declare the same C symbol (for
                 // example several stdlib modules each declare
                 // `raven_int_to_float`). Redeclaring an extern name is benign:
@@ -57,13 +65,13 @@ fn collect_decl(decl: &Decl, id: DeclId, scope: &mut ScopeStack) -> Result<(), R
                 // linker function, and codegen keys externs by name. Skip the
                 // duplicate rather than reporting a conflict, while still
                 // rejecting a clash with a non-extern declaration.
-                if let Some(existing) = scope.lookup(&item.name) {
+                if let Some(existing) = scope.lookup(&key) {
                     if matches!(existing.binding, Binding::Extern { .. }) {
                         continue;
                     }
                 }
                 scope.insert(
-                    &item.name,
+                    &key,
                     Binding::Extern {
                         decl_id: id,
                         item_index,

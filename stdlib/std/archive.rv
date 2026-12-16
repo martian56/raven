@@ -9,6 +9,10 @@ from std.compress import deflate, inflate, gzip, gunzip
 from std.fs import read, write, create_dir_all, join, dirname, walk, is_dir, is_symlink
 from std.time import DateTime
 
+extern "C" {
+    fun raven_str_find(s: str, needle: str, start: int) -> int
+}
+
 fun _arc_error(msg: str) -> Error = Error(kind: "archive", message: msg)
 
 fun _crc_table() -> list[int] {

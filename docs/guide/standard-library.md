@@ -25,6 +25,11 @@ have a `Reader`). Each stays in its own module: `import std.csv` makes `Reader`
 mean the CSV one, and when you import both modules, pick one by name with
 `from std.io import Reader` or rename with `from std.csv import Reader as CsvReader`.
 
+`import std.math` adds only the name `math`. The module's functions stay
+behind it, so `import std.math` and `import std.log` work together (`math.log`
+is the logarithm, `log` the logging module), and your own `fun exp` does not
+clash with `math.exp`.
+
 `str` methods (`split`, `strip`, `upper`, `replace`, ...), `dict` and `set`,
 and `Result`/`Option` helpers are part of the prelude, like the builtins
 `print`, `len`, `range`, and `sorted`, so they need no import:

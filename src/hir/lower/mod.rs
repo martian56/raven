@@ -115,6 +115,9 @@ pub(crate) struct LowerCtx<'a> {
     pub typed: &'a TypedFile<'a>,
     next_temp: RefCell<u32>,
     str_iter_bundled: std::cell::OnceCell<bool>,
+    /// Top-level functions named like a C function a module declares. They
+    /// get a different symbol so the two do not collide.
+    clashing_fns: std::collections::HashSet<String>,
 }
 
 impl<'a> LowerCtx<'a> {
@@ -123,12 +126,39 @@ impl<'a> LowerCtx<'a> {
         env: &'a TypeEnv,
         typed: &'a TypedFile<'a>,
     ) -> Self {
+        let mut externs = std::collections::HashSet::new();
+        for decl in &resolved.file.items {
+            if let crate::ast::DeclKind::Extern(ext) = &decl.kind {
+                externs.extend(ext.items.iter().map(|f| f.name.as_str()));
+            }
+        }
+        let clashing_fns = resolved
+            .file
+            .items
+            .iter()
+            .filter_map(|d| match &d.kind {
+                crate::ast::DeclKind::Function(f) if externs.contains(f.name.as_str()) => {
+                    Some(f.name.clone())
+                }
+                _ => None,
+            })
+            .collect();
         Self {
             resolved,
             env,
             typed,
             next_temp: RefCell::new(0),
             str_iter_bundled: std::cell::OnceCell::new(),
+            clashing_fns,
+        }
+    }
+
+    /// The symbol a top-level function lowers under.
+    pub(crate) fn fn_symbol(&self, name: &str) -> String {
+        if self.clashing_fns.contains(name) {
+            format!("__rv.{name}")
+        } else {
+            name.to_string()
         }
     }
 
@@ -211,7 +241,7 @@ impl<'a> LowerCtx<'a> {
             Binding::Function(decl_id) => {
                 let decl = self.resolved.file.items.get(decl_id.0)?;
                 if let crate::ast::DeclKind::Function(f) = &decl.kind {
-                    Some(f.name.clone())
+                    Some(self.fn_symbol(&f.name))
                 } else {
                     None
                 }
@@ -254,7 +284,8 @@ impl<'a> LowerCtx<'a> {
 fn lower_decl(decl: &Decl, cx: &LowerCtx<'_>) -> Result<Option<HirItem>, RavenError> {
     match &decl.kind {
         DeclKind::Function(f) => {
-            let lowered = lower_function(f, None, &[], None, cx)?;
+            let mut lowered = lower_function(f, None, &[], None, cx)?;
+            lowered.name = cx.fn_symbol(&lowered.name);
             Ok(Some(HirItem {
                 span: decl.span.clone(),
                 kind: HirItemKind::Function(lowered),
