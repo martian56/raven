@@ -11,3 +11,5 @@ handshake refused: HTTP/1.1 404 Not Found
 url contains a space or control character
 true
 refused with [136, 2, 3, 241]
+send_text rejects bad UTF-8: true
+bad UTF-8 closed with [136, 2, 3, 239]

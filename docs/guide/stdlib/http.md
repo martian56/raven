@@ -963,7 +963,10 @@ with a matching `If-Modified-Since` gets `304 Not Modified`.
 `static_with(prefix, dir, max_age)` adds `Cache-Control: public,
 max-age=<max_age>`. Names are percent-decoded, then parent references (`..`),
 backslashes, drive markers, control bytes, and symlinks are refused, so a
-request cannot escape `dir`. A missing file goes to the `not_found` handler.
+request cannot escape `dir`. Dotfiles and dot directories (`.env`,
+`.git/config`) are hidden by default, as in Express's `serve-static`; pass
+`static_with(prefix, dir, dotfiles: true)` to serve them, for example for
+`/.well-known/`. A missing or hidden file goes to the `not_found` handler.
 
 A route segment written `:name` matches one path segment; `*name` as the last
 segment matches the rest of the path, slashes and all

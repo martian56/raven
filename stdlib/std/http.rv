@@ -1868,17 +1868,19 @@ impl Server {
     // /static/img/logo.svg` from `public/img/logo.svg`, and a directory (or
     // the prefix itself) from its `index.html`. A prefix of "/" serves the
     // whole site. Parent references, backslashes, and drive markers are
-    // refused, so a request cannot leave `dir`. A missing file goes to the
-    // `not_found` handler (a plain 404 by default).
+    // refused, so a request cannot leave `dir`. Dotfiles and anything inside
+    // a dot directory (`.env`, `.git/config`) are hidden. A missing or hidden
+    // file goes to the `not_found` handler (a plain 404 by default).
     fun static(self, prefix: str, dir: str) {
         self.static_with(prefix, dir, 0)
     }
 
     // `static` with `Cache-Control: public, max-age=<max_age>` on each file
-    // (0 sends no Cache-Control).
-    fun static_with(self, prefix: str, dir: str, max_age: int) {
+    // (0 sends no Cache-Control). `dotfiles: true` also serves dotfiles and
+    // dot directories, for example `/.well-known/`.
+    fun static_with(self, prefix: str, dir: str, max_age: int = 0, dotfiles: bool = false) {
         let base = _join_paths(prefix, "")
-        let handler = (req: Request) -> Response => _serve_static(self, dir, max_age, req)
+        let handler = (req: Request) -> Response => _serve_static(self, dir, max_age, dotfiles, req)
         self.route(Method.Get, base, handler)
         self.route(Method.Get, _join_paths(base, "*file"), handler)
     }
@@ -3308,7 +3310,7 @@ fun reason_phrase(status: int) -> str {
 }
 
 // Serve a `Server.static` request from `dir`.
-fun _serve_static(server: Server, dir: str, max_age: int, req: Request) -> Response {
+fun _serve_static(server: Server, dir: str, max_age: int, dotfiles: bool, req: Request) -> Response {
     let missing = server.fallback
     let name = req.param("file")
     // The decoded capture may hold subdirectories (`img/a.svg`) but must stay
@@ -3321,7 +3323,7 @@ fun _serve_static(server: Server, dir: str, max_age: int, req: Request) -> Respo
     var path = dir
     if name.byte_len() > 0 {
         for segment in name.split("/") {
-            if segment == "" or segment == "." {
+            if segment == "" or segment == "." or (not dotfiles and segment.starts_with(".")) {
                 return missing(req)
             }
             path = path.concat("/").concat(segment)

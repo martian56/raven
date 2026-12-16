@@ -116,6 +116,9 @@ fun main() {
     let _ = write(dir + "/docs/index.html", "<h1>docs</h1>")
     let _ = write(dir + "/LOGO.PNG", "png bytes")
     let _ = write(dir + "/app.wasm", "wasm")
+    let _ = create_dir_all(dir + "/.git")
+    let _ = write(dir + "/.env", "SECRET=1")
+    let _ = write(dir + "/.git/config", "[core]")
 
     let app = Server.new().with_logging(false)
     app.use(cors("https://ok.example"))
@@ -139,6 +142,7 @@ fun main() {
     )
     app.get("/moved", (req: Request) -> Response => Response.redirect_with(301, "/new"))
     app.get("/limited", (req: Request) -> Response => Response.too_many_requests("slow down"))
+    app.static_with("/open", dir, dotfiles: true)
     app.static_with("/", dir, 60)
     app.not_found(custom_404)
     spawn {
@@ -199,12 +203,21 @@ fun main() {
     let lm = header(get(port, "/index.html", ""), "Last-Modified")
     print("last-modified ends in GMT: ${lm.ends_with(" GMT")}")
     print("if-modified-since: ${status(get(port, "/index.html", "If-Modified-Since: ${lm}\r\n"))}")
+    print(
+        "dotfiles hidden: ${status(get(port, "/.env", ""))} ${status(get(port, "/.git/config", ""))}",
+    )
+    print(
+        "dotfiles opt-in: ${body(get(port, "/open/.env", ""))} ${body(get(port, "/open/.git/config", ""))}",
+    )
 
     app.shutdown()
     let _ = remove_file(dir + "/index.html")
     let _ = remove_file(dir + "/docs/index.html")
     let _ = remove_file(dir + "/LOGO.PNG")
     let _ = remove_file(dir + "/app.wasm")
+    let _ = remove_file(dir + "/.env")
+    let _ = remove_file(dir + "/.git/config")
+    let _ = remove_dir(dir + "/.git")
     let _ = remove_dir(dir + "/docs")
     let _ = remove_dir(dir)
     print("done")

@@ -57,7 +57,7 @@ are done, or open the socket in a `with` block, which does it for you.
 |--------|--------|
 | `ws.recv()` | the next message |
 | `ws.recv_text()` | the next text message, skipping binary ones; Err once the peer closes |
-| `ws.send_text(text)` | send a text message |
+| `ws.send_text(text)` | send a text message; Err when `text` is not valid UTF-8 |
 | `ws.send_binary(data)` | send a binary message (`data` holds raw bytes) |
 | `ws.ping(data)` | send a ping (at most 125 bytes) |
 | `ws.close(code, reason)` | start the close handshake; keep calling `recv` to read the peer's answer |
@@ -66,7 +66,9 @@ are done, or open the socket in a `with` block, which does it for you.
 | `ws.max_message` | the largest message `recv` accepts (1 MiB by default); a larger one closes the connection with status 1009 |
 
 The send methods return `Result[bool, Error]`. Sending is safe from several
-goroutines at once; receive from one goroutine at a time.
+goroutines at once; receive from one goroutine at a time. As RFC 6455
+requires, a received text message or close reason that is not valid UTF-8
+fails the connection with status 1007, and `recv` returns an Err.
 
 ```rust
 from std.websocket import WebSocket, Message, connect

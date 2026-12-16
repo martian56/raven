@@ -22,4 +22,6 @@ wasm: application/wasm
 head: 200 OK length=13 body=0
 last-modified ends in GMT: true
 if-modified-since: 304 Not Modified
+dotfiles hidden: 404 Not Found 404 Not Found
+dotfiles opt-in: SECRET=1 [core]
 done

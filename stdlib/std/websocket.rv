@@ -14,6 +14,7 @@ import std.string
 
 extern "C" {
     fun raven_ws_mask(data: str, key: str) -> str
+    fun raven_str_is_utf8(s: str) -> bool
 }
 
 // One received message. `Close` carries the peer's status code (1005 when it
@@ -260,8 +261,14 @@ impl WebSocket {
         return Ok(true)
     }
 
-    // Send a text message.
-    fun send_text(self, text: str) -> Result[bool, Error] = self._send_frame(1, text)
+    // Send a text message. Text that is not valid UTF-8 is an Err; send raw
+    // bytes with `send_binary`.
+    fun send_text(self, text: str) -> Result[bool, Error] {
+        if not raven_str_is_utf8(text) {
+            return Err(_ws_error("text message is not valid UTF-8; use send_binary for bytes"))
+        }
+        return self._send_frame(1, text)
+    }
 
     // Send a binary message (`data` holds raw bytes).
     fun send_binary(self, data: str) -> Result[bool, Error] = self._send_frame(2, data)
@@ -278,6 +285,9 @@ impl WebSocket {
     // Keep calling `recv` until it returns `Close` or an Err to read the
     // peer's answer, or call `close_now` to drop the connection.
     fun close(self, code: int, reason: str) -> Result[bool, Error] {
+        if not raven_str_is_utf8(reason) {
+            return Err(_ws_error("close reason is not valid UTF-8"))
+        }
         let body = __str_from_byte((code >> 8) & 255) + __str_from_byte(code & 255) + reason
         if body.byte_len() > 125 {
             return Err(_ws_error("close reason over 123 bytes"))
@@ -404,6 +414,9 @@ impl WebSocket {
                         code = (__str_byte_at(payload, 0) << 8) | __str_byte_at(payload, 1)
                         reason = payload.byte_slice(2, len)
                     }
+                    if not raven_str_is_utf8(reason) {
+                        return Err(self._fail(1007, "close reason is not valid UTF-8"))
+                    }
                     self._lock.lock()
                     let answer = not self._sent_close
                     self._lock.unlock()
@@ -434,6 +447,9 @@ impl WebSocket {
                 if fin {
                     let data = "".join(parts)
                     if kind == 1 {
+                        if not raven_str_is_utf8(data) {
+                            return Err(self._fail(1007, "text message is not valid UTF-8"))
+                        }
                         return Ok(Message.Text(data))
                     }
                     return Ok(Message.Binary(data))
