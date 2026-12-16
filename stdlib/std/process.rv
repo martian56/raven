@@ -54,6 +54,10 @@ extern "C" {
     fun raven_process_timed_out(id: int) -> bool
     fun raven_process_spawn_opts(dir: str, program: str, args: str, env: str, clear_env: bool, shell: bool) -> int
     fun raven_process_pid(id: int) -> int
+    fun raven_process_read_line(id: int, which: int) -> str
+    fun raven_process_read_some(id: int, which: int, n: int) -> str
+    fun raven_process_at_eof(id: int, which: int) -> bool
+    fun raven_time_monotonic_nanos() -> int
 }
 
 // A child started with `start`, still possibly running. Output streams in:
@@ -69,7 +73,7 @@ class Child {
 
 impl Child {
     // Whatever the child wrote to stdout since the last read, "" when
-    // nothing new has arrived.
+    // nothing new has arrived. Does not wait; see `read_line` and `read`.
     fun read_stdout(self) -> str {
         return raven_process_read_stdout(self.id)
     }
@@ -78,6 +82,36 @@ impl Child {
     fun read_stderr(self) -> str {
         return raven_process_read_stderr(self.id)
     }
+
+    // The next line of the child's stdout without its line ending, waiting
+    // for it; None once stdout has ended. Other goroutines keep running
+    // while this one waits.
+    fun read_line(self) -> Option[str] = _strip_line(raven_process_read_line(self.id, 0))
+
+    // `read_line` for stderr.
+    fun read_stderr_line(self) -> Option[str] = _strip_line(raven_process_read_line(self.id, 1))
+
+    // Up to `n` bytes of stdout, waiting until at least one arrives; "" once
+    // stdout has ended (or at once when `n` is 0).
+    fun read(self, n: int = 65536) -> str = raven_process_read_some(self.id, 0, n)
+
+    // Every remaining line of stdout, read until it ends.
+    fun lines(self) -> list[str] {
+        let out: list[str] = []
+        while true {
+            match self.read_line() {
+                case Some(line) { out.push(line) }
+                case None { break }
+            }
+        }
+        return out
+    }
+
+    // True once stdout has ended and all of it was read, which tells an
+    // empty `read_stdout` at the end apart from one that found nothing yet.
+    fun stdout_eof(self) -> bool = raven_process_at_eof(self.id, 0)
+
+    fun stderr_eof(self) -> bool = raven_process_at_eof(self.id, 1)
 
     // Write `data` to the child's stdin, returning true when every byte was
     // written. False means the stdin was already closed, the child had
@@ -133,14 +167,11 @@ impl Child {
     // Wait up to `ms` milliseconds for the child to exit. Its code, or None
     // when it is still running.
     fun wait_timeout(self, ms: int) -> Option[int] {
-        var waited = 0
-        while waited < ms {
+        let start = raven_time_monotonic_nanos()
+        while (raven_time_monotonic_nanos() - start) div 1000000 < ms {
             match self.poll() {
                 case Some(c) { return Some(c) }
-                case None {
-                    sleep_millis(5)
-                    waited += 5
-                }
+                case None { sleep_millis(5) }
             }
         }
         return self.poll()
@@ -433,3 +464,17 @@ impl Command {
 
 // Run `line` through the shell (`sh -c` or `cmd /C`) and capture its output.
 fun shell(line: str) -> Result[Output, Error] = Command.shell(line).run()
+
+fun _strip_line(raw: str) -> Option[str] {
+    if raw == "" {
+        return None
+    }
+    var end = __str_len(raw)
+    if __str_byte_at(raw, end - 1) == 10 {
+        end -= 1
+        if end > 0 and __str_byte_at(raw, end - 1) == 13 {
+            end -= 1
+        }
+    }
+    return Some(__str_substring(raw, 0, end))
+}

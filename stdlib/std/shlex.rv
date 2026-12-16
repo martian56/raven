@@ -1,0 +1,118 @@
+// std.shlex: split and quote shell command lines with POSIX shell rules,
+// after Python's shlex. See docs/guide/stdlib/shlex.md.
+
+fun _safe_byte(b: int) -> bool {
+    return (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 64 or b == 37 or b == 43 or b == 61 or b == 58 or b == 44 or b == 46 or b == 47 or b == 95 or b == 45
+}
+
+// `s` quoted so a POSIX shell reads it back as one word, as Python's
+// `shlex.quote`: unchanged when it only holds safe characters, otherwise in
+// single quotes.
+fun quote(s: str) -> str {
+    if s == "" {
+        return "''"
+    }
+    var safe = true
+    for k in range(__str_len(s)) {
+        if not _safe_byte(__str_byte_at(s, k)) {
+            safe = false
+            break
+        }
+    }
+    if safe {
+        return s
+    }
+    return "'" + s.replace("'", "'\"'\"'") + "'"
+}
+
+// The words of `args` quoted and joined with spaces, as `shlex.join`.
+fun join(args: list[str]) -> str = " ".join([quote(a) for a in args])
+
+// The words of `line` the way a POSIX shell splits them: whitespace
+// separates words, single quotes keep text literally, double quotes allow
+// `\"`, `\\`, `\$` and `` \` `` escapes, and a backslash outside quotes
+// escapes the next character. With `comments`, `#` at the start of a word
+// starts a comment. An unclosed quote or a trailing backslash is an Err.
+fun split(line: str, comments: bool = false) -> Result[list[str], Error] {
+    let words: list[str] = []
+    var word = ""
+    var in_word = false
+    let n = __str_len(line)
+    var k = 0
+    while k < n {
+        let b = __str_byte_at(line, k)
+        if b == 32 or b == 9 or b == 10 or b == 13 {
+            if in_word {
+                words.push(word)
+                word = ""
+                in_word = false
+            }
+            k += 1
+        } else if b == 35 and comments and not in_word {
+            while k < n and __str_byte_at(line, k) != 10 {
+                k += 1
+            }
+        } else if b == 39 {
+            let close = _find_byte(line, 39, k + 1)
+            if close < 0 {
+                return Err(Error(kind: "shlex", message: "no closing quotation"))
+            }
+            word += __str_substring(line, k + 1, close)
+            in_word = true
+            k = close + 1
+        } else if b == 34 {
+            k += 1
+            var closed = false
+            while k < n {
+                let c = __str_byte_at(line, k)
+                if c == 34 {
+                    closed = true
+                    k += 1
+                    break
+                }
+                if c == 92 and k + 1 < n {
+                    let d = __str_byte_at(line, k + 1)
+                    if d == 34 or d == 92 or d == 36 or d == 96 or d == 10 {
+                        if d != 10 {
+                            word += __str_from_byte(d)
+                        }
+                        k += 2
+                        continue
+                    }
+                }
+                word += __str_from_byte(c)
+                k += 1
+            }
+            if not closed {
+                return Err(Error(kind: "shlex", message: "no closing quotation"))
+            }
+            in_word = true
+        } else if b == 92 {
+            if k + 1 >= n {
+                return Err(Error(kind: "shlex", message: "no escaped character"))
+            }
+            if __str_byte_at(line, k + 1) != 10 {
+                word += __str_from_byte(__str_byte_at(line, k + 1))
+                in_word = true
+            }
+            k += 2
+        } else {
+            word += __str_from_byte(b)
+            in_word = true
+            k += 1
+        }
+    }
+    if in_word {
+        words.push(word)
+    }
+    return Ok(words)
+}
+
+fun _find_byte(s: str, b: int, from: int) -> int {
+    for k in range(from, __str_len(s)) {
+        if __str_byte_at(s, k) == b {
+            return k
+        }
+    }
+    return -1
+}

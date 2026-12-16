@@ -18,8 +18,8 @@ fun main() {
 from std.math import sqrt, pow, abs_int, pi
 ```
 
-List exactly the names you use inside the `{ ... }`. The transcendental and
-rounding functions (`sqrt`, `sin`, `floor`, ...) bind to the platform C math
+List the names you use after `import`. The transcendental functions (`sqrt`,
+`sin`, `erf`, ...) bind to the platform C math
 library, so their accuracy is the host libm's. The integer helpers,
 `pow_int`, and the constants are pure Raven.
 
@@ -28,9 +28,9 @@ library, so their accuracy is the host libm's. The integer helpers,
 Raven has no implicit `int` to `float` conversion, and there is no numeric
 overloading. Integer math and float math therefore come as two distinct sets
 of functions, named apart (`min_int` vs `min`, `abs_int` vs `abs`). Pass an
-`int` to the `_int` helpers and a `float` to the float helpers. The language
-has no numeric cast yet, so the rounding functions (`floor`, `round`, and
-friends) return a whole-valued `float`, not an `int`.
+`int` to the `_int` helpers and a `float` to the float helpers. Convert with
+`float(n)` and `int(x)`; `floor`, `ceil`, and `trunc` already return an
+`int`, as in Python.
 
 ## Integer functions
 
@@ -177,13 +177,14 @@ fun main() {
 
 `e` raised to `x`.
 
-### `ln(x: float) -> float`
+### `ln(x: float) -> float` and `log(x: float, base: float = E) -> float`
 
-Natural logarithm (the C `log`).
+Natural logarithm. `log(x, base)` takes another base, as Python's
+`math.log`: `log(8.0, 2.0)` is `3.0`.
 
 ### `log_base(x: float, base: float) -> float`
 
-The logarithm of `x` in any `base`: `log_base(8.0, 2.0)` is `3.0`.
+The logarithm of `x` in any `base`, the same as `log(x, base)`.
 
 ### `log2(x: float) -> float`
 
@@ -201,14 +202,52 @@ fun main() {
 }
 ```
 
-### `floor(x: float) -> float`, `ceil(x: float) -> float`, `round(x: float) -> float`, `trunc(x: float) -> float`
+### `floor(x: float) -> int`, `ceil(x: float) -> int`, `trunc(x: float) -> int`
 
-Round toward minus infinity, toward plus infinity, to the nearest whole
-value, and toward zero. Each returns a whole-valued `float`.
+Round toward minus infinity, toward plus infinity, and toward zero, and
+return an `int`, as Python does, so `xs[floor(x)]` and `range(ceil(n / 2))`
+need no conversion. NaN, infinity, or a value outside the `int` range
+panics.
+
+### `round(x: float) -> float`
+
+Round to the nearest whole value, halves away from zero, as a `float`. The
+built-in `x.round()` returns an `int` and rounds halves to even, like
+Python's `round`.
+
+### `modf(x: float) -> (float, float)`, `frexp(x: float) -> (float, int)`
+
+`modf` splits `x` into its fractional and whole parts, both carrying the
+sign of `x`. `frexp` returns `(m, e)` with `x == m * 2**e` and
+`0.5 <= abs(m) < 1`.
+
+### `remainder(x: float, y: float) -> float`, `exp2(x: float) -> float`, `ulp(x: float) -> float`
+
+The IEEE remainder of `x / y` (rounded to the nearest quotient), `2**x`,
+and the gap between `abs(x)` and the next larger float.
+
+### `erf`, `erfc`, `gamma`, `lgamma` (all `float -> float`)
+
+The error function and its complement, the gamma function, and the natural
+log of the absolute value of gamma.
+
+```rust
+from std.math import floor, ceil, trunc, erf, gamma, modf, frexp
+
+fun main() {
+    print(floor(-2.5), ceil(-2.5), trunc(-2.7)) // -3 -2 -2
+    print(erf(0.0), gamma(5.0)) // 0.0 24.0
+    print(modf(-2.5), frexp(8.0)) // (-0.5, -2.0) (0.5, 4)
+}
+```
 
 ### `sin(x: float) -> float`, `cos(x: float) -> float`, and `tan(x: float) -> float`
 
 Sine, cosine, and tangent, with the angle in radians.
+
+### `asinh(x: float) -> float`, `acosh(x: float) -> float`, `atanh(x: float) -> float`
+
+Inverse hyperbolic sine, cosine, and tangent.
 
 ### `asin(x: float) -> float`, `acos(x: float) -> float`, `atan(x: float) -> float`
 
@@ -224,7 +263,7 @@ from std.math import asin, acos, atan, atan2
 
 fun main() {
     print(asin(1.0)) // 1.5707963267948966
-    print(acos(1.0)) // 0
+    print(acos(1.0)) // 0.0
     print(atan(1.0)) // 0.7853981633974483
     print(atan2(1.0, 1.0)) // 0.7853981633974483
 }
@@ -238,22 +277,23 @@ Hyperbolic sine, cosine, and tangent.
 from std.math import sinh, cosh, tanh
 
 fun main() {
-    print(sinh(0.0)) // 0
-    print(cosh(0.0)) // 1
-    print(tanh(0.0)) // 0
+    print(sinh(0.0)) // 0.0
+    print(cosh(0.0)) // 1.0
+    print(tanh(0.0)) // 0.0
 }
 ```
 
 ### `to_radians(deg: float) -> float` and `to_degrees(rad: float) -> float`
 
-Convert between degrees and radians.
+Convert between degrees and radians. `radians` and `degrees` are the same
+functions under Python's names.
 
 ```rust
 from std.math import to_radians, to_degrees
 
 fun main() {
     print(to_radians(180.0)) // 3.141592653589793
-    print(to_degrees(3.141592653589793)) // 180
+    print(to_degrees(3.141592653589793)) // 180.0
 }
 ```
 
@@ -266,10 +306,10 @@ fun main() {
     print(abs(0.0 - 3.5)) // 3.5
     print(min(2.5, 1.5)) // 1.5
     print(clamp(9.0, 0.0, 1.0)) // 1.0
-    print(floor(2.7)) // 2.0
-    print(ceil(2.1)) // 3.0
+    print(floor(2.7)) // 2
+    print(ceil(2.1)) // 3
     print(round(2.5)) // 3.0
-    print(trunc(0.0 - 2.7)) // -2.0
+    print(trunc(0.0 - 2.7)) // -2
 }
 ```
 

@@ -1,0 +1,135 @@
+// Python-style APIs: random module functions, math ints and special
+// functions, the re API on std.regex, shlex, string.Template, and
+// Event.clear, Condition and Barrier in std.sync.
+import std.random
+import std.math
+import std.regex
+import std.shlex
+from std.regex import Match
+from std.template import Template
+from std.sync import (
+    Event,
+    Condition,
+    Barrier,
+    WaitGroup,
+    wait_group,
+    channel,
+    channel_buffered,
+    Channel,
+)
+
+fun main() {
+    random.seed(42)
+    let a = [random.randint(1, 6), random.randrange(0, 10, 2)]
+    random.seed(42)
+    let b = [random.randint(1, 6), random.randrange(0, 10, 2)]
+    print(a == b, random.random() < 1.0)
+    let xs = [1, 2, 3, 4, 5]
+    random.shuffle(xs)
+    print(
+        sorted(xs),
+        random.choice(xs) in xs,
+        len(random.sample(xs, 3)),
+        len(random.choices(xs, weights: [0.1, 0.2, 0.3, 0.2, 0.2], k: 4)),
+    )
+    print(random.getrandbits(8) < 256, random.uniform(1.0, 2.0) >= 1.0)
+    let r = random.Rng.new(7)
+    print(r.randint(1, 1), r.gauss() == r.gauss())
+    print(math.floor(2.7), math.ceil(2.1), math.trunc(-2.7), math.floor(-2.5), math.ceil(-2.5))
+    print(math.erf(0.0), math.gamma(5.0), math.lgamma(1.0), math.log(8.0, 2.0), math.log(math.E))
+    print(
+        math.modf(-2.5),
+        math.frexp(8.0),
+        math.degrees(math.PI),
+        math.radians(180.0),
+        math.ulp(1.0),
+    )
+    print(math.asinh(0.0), math.exp2(10.0), math.remainder(10.0, 3.0))
+
+    let re2 = regex.compile("(\\w)(\\d)").unwrap()
+    print(re2.sub("\\2\\1", "a1 b2"), re2.sub("$2x", "a1"))
+    match regex.search("(?P<word>[a-z]+)(\\d)?", "  hello world") {
+        case Some(m) {
+            print(m.group(), m.named("word"), m.matched(2), m.groups(), m.groupdict(), m.span(), m)
+        }
+        case None { print("none") }
+    }
+    print(
+        regex.match_start("b", "abc").is_some(),
+        regex.match_start("a", "abc").is_some(),
+        regex.fullmatch("a.c", "abc").is_some(),
+        regex.fullmatch("a|ab", "ab").is_some(),
+    )
+    print(
+        regex.findall("\\d+", "a1 b22 c333"),
+        regex.findall("(\\w)=(\\d)", "a=1 b=2"),
+        regex.compile("(\\w)=(\\d)").unwrap().findall_groups("a=1 b=2"),
+    )
+    print(
+        regex.sub("x*", "-", "abxd"),
+        regex.subn("o", "0", "foo boo", count: 3),
+        regex.split("(,)", "a,b,c", maxsplit: 1),
+        regex.split("\\s+", "a b  c"),
+    )
+    print(regex.sub_with("\\d+", (m: Match) -> str => str(int(m.group()) * 2), "a1 b22"))
+    print(
+        regex.search("HELLO", "say hello", regex.IGNORECASE).is_some(),
+        regex.escape("a.b*c (d)"),
+        regex.sub("(?P<n>\\d)", "<\\g<n>>", "a1"),
+    )
+    print(regex.finditer("é", "aéé").len(), regex.search("é", "aé").unwrap().span())
+
+    print(
+        shlex.quote("file name's.txt"),
+        shlex.quote("safe-name.txt"),
+        shlex.quote(""),
+        shlex.join(["ls", "-l", "my dir"]),
+    )
+    print(
+        "|".join(shlex.split("a 'b c' \"d \\\"e\\\"\" f\\ g # x", comments: true).unwrap()),
+        shlex.split("'open").is_err(),
+    )
+
+    let t = Template(template: "Hi $who, \${what}s cost $$5")
+    print(
+        t.substitute({"who": "Ada", "what": "apple"}),
+        t.substitute({"who": "x"}).is_err(),
+        t.safe_substitute({"who": "Bo"}),
+    )
+
+    let ev = Event.new()
+    ev.set()
+    print(ev.is_set())
+    ev.clear()
+    print(ev.is_set(), ev.wait_timeout(10))
+    let cond = Condition.new()
+    let done: Channel[int] = channel()
+    let ready = [false]
+    spawn {
+        cond.acquire()
+        cond.wait_for(() => ready[0])
+        cond.release()
+        done.send(1)
+    }
+    cond.acquire()
+    ready[0] = true
+    cond.notify_all()
+    cond.release()
+    print(done.recv())
+    let bar = Barrier.new(3)
+    let wg = wait_group()
+    let idx: Channel[int] = channel_buffered(3)
+    for i in range(3) {
+        wg.add(1)
+        spawn {
+            idx.send(bar.wait())
+            wg.done()
+        }
+    }
+    wg.wait()
+    print(sorted([idx.recv(), idx.recv(), idx.recv()]))
+    let edge = random.Rng.new(0)
+    print(edge.randint(9223372036854775807, 9223372036854775807))
+    print(regex.compile("a # comment", regex.VERBOSE).unwrap().fullmatch("a").is_some())
+    print(regex.split(",", "a,b,c,d", maxsplit: 2), regex.subn("x", "y", "xxxx", count: 2))
+}

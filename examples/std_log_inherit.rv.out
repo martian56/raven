@@ -1,0 +1,8 @@
+["DEBUG:root:root debug", "DEBUG:app:child debug", "INFO:app:child info"]
+true 10
+["ERROR:app:to both"]
+["INFO:solo:only solo"]
+["WARN:quiet:kept", "ERROR:app:to both"]
+["line 0", "line 1", "line 2", ""]
+["line 0", "line 1", "line 2", "after close", ""]
+["record 0", "record 1", ""] ["record 2", "record 3", ""]
