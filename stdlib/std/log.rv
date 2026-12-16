@@ -14,6 +14,10 @@ extern "C" {
     fun raven_fs_exists(path: str) -> bool
     fun raven_fs_rename(from: str, to: str) -> bool
     fun raven_fs_remove_file(path: str) -> bool
+    fun raven_file_open(path: str, mode: str) -> int
+    fun raven_file_write(id: int, data: str) -> bool
+    fun raven_file_flush(id: int) -> bool
+    fun raven_file_close(id: int) -> bool
 }
 
 // Level numbers, as in Python's logging: `Level.INFO` is 20.
@@ -90,6 +94,10 @@ class Handler {
 
     fun emit(self, line: str)
 
+    // Release what the handler holds open; `configure` calls it on the
+    // handlers it replaces.
+    fun close(self) {}
+
     fun handle(self, level: int, line: str) {
         if level >= self.level {
             self.emit(line)
@@ -99,10 +107,28 @@ class Handler {
 
 // A record that cannot be written to its file goes to stderr instead, with
 // a note saying why, like Python's handleError.
-fun _append(path: str, text: str) {
-    if not raven_fs_append(path, text) {
-        raven_io_eprint("--- Logging error ---\ncannot write to ${repr(path)}\n" + text)
+fun _write_failed(path: str, text: str) {
+    raven_io_eprint("--- Logging error ---\ncannot write to ${repr(path)}\n" + text)
+}
+
+// Append `text` through the open handle `fd` (opening `path` when `fd` is
+// -1) and flush it, so each record is one write. Returns the handle to keep,
+// or -1 after a failure.
+fun _append_open(fd: int, path: str, text: str) -> int {
+    var h = fd
+    if h < 0 {
+        h = raven_file_open(path, "a")
+        if h < 0 {
+            _write_failed(path, text)
+            return -1
+        }
     }
+    if not raven_file_write(h, text) or not raven_file_flush(h) {
+        raven_file_close(h)
+        _write_failed(path, text)
+        return -1
+    }
+    return h
 }
 
 // Writes lines to stderr.
@@ -112,12 +138,22 @@ class StreamHandler: Handler {
     }
 }
 
-// Appends lines to a file, creating it when needed.
+// Appends lines to a file, creating it when needed. The file is opened on
+// the first record and kept open; each record is flushed as it is written.
 class FileHandler: Handler {
     path: str = ""
+    _fd: int = -1
 
     fun emit(self, line: str) {
-        _append(self.path, line + "\n")
+        self._fd = _append_open(self._fd, self.path, line + "\n")
+    }
+
+    // Close the file; the next record opens it again.
+    fun close(self) {
+        if self._fd >= 0 {
+            raven_file_close(self._fd)
+            self._fd = -1
+        }
     }
 
     // A handler that starts a new file once `path` would grow past
@@ -134,16 +170,32 @@ class RotatingFileHandler: Handler {
     path: str = ""
     max_bytes: int = 0
     backup_count: int = 0
+    _fd: int = -1
+    _size: int = 0
 
     fun emit(self, line: str) {
         let text = line + "\n"
-        if self.max_bytes > 0 and raven_fs_exists(self.path) and raven_fs_size(self.path) + __str_len(text) > self.max_bytes {
+        if self._fd < 0 {
+            self._size = raven_fs_size(self.path) if raven_fs_exists(self.path) else 0
+        }
+        if self.max_bytes > 0 and self._size > 0 and self._size + __str_len(text) > self.max_bytes {
             self.rotate()
         }
-        _append(self.path, text)
+        self._fd = _append_open(self._fd, self.path, text)
+        self._size += __str_len(text)
+    }
+
+    // Close the file; the next record opens it again.
+    fun close(self) {
+        if self._fd >= 0 {
+            raven_file_close(self._fd)
+            self._fd = -1
+        }
     }
 
     fun rotate(self) {
+        self.close()
+        self._size = 0
         if self.backup_count <= 0 {
             raven_fs_remove_file(self.path)
             return
@@ -187,6 +239,10 @@ class CallbackHandler: Handler {
     }
 }
 
+// A logger from `get_logger` has the root as its `parent`. Its level 0
+// (NOTSET) and empty format defer to the parent, its JSON setting follows the
+// parent until `with_json` sets one, and its lines go to its own handlers and
+// then, unless `propagate` is false, the parent's, as in Python's logging.
 class Logger {
     name: str
     level: int
@@ -194,6 +250,9 @@ class Logger {
     fields: list[LogField]
     handlers: list[Handler] = []
     format: str = ""
+    parent: Option[Logger] = None
+    propagate: bool = true
+    _own_json: bool = false
 }
 
 fun _json_str(s: str) -> str {
@@ -251,7 +310,7 @@ impl Logger {
     fun with_level(self, level: int) -> Logger = Logger(..self, level: level)
 
     // A copy that writes JSON lines (or text when `on` is false).
-    fun with_json(self, on: bool) -> Logger = Logger(..self, json: on)
+    fun with_json(self, on: bool) -> Logger = Logger(..self, json: on, _own_json: true)
 
     // A copy that writes text lines in `format`, where `%(asctime)s`,
     // `%(levelname)s`, `%(name)s`, and `%(message)s` stand for the parts of
@@ -278,7 +337,36 @@ impl Logger {
         self.handlers.push(handler)
     }
 
-    fun enabled(self, level: int) -> bool = level >= self.level
+    fun enabled(self, level: int) -> bool = level >= self.effective_level()
+
+    // The level in force: this logger's own, or its parent's while its own
+    // is 0 (NOTSET).
+    fun effective_level(self) -> int {
+        if self.level == 0 {
+            if let Some(p) = self.parent {
+                return p.effective_level()
+            }
+        }
+        return self.level
+    }
+
+    fun _format(self) -> str {
+        if self.format == "" {
+            if let Some(p) = self.parent {
+                return p._format()
+            }
+        }
+        return self.format
+    }
+
+    fun _json(self) -> bool {
+        if not self._own_json {
+            if let Some(p) = self.parent {
+                return p._json()
+            }
+        }
+        return self.json
+    }
 
     fun debug(self, msg: str) {
         self.log(10, msg)
@@ -320,29 +408,41 @@ impl Logger {
     // Log the message `make` returns, calling it only when `level` is
     // enabled.
     fun log_lazy(self, level: int, make: fun() -> str) {
-        if level >= self.level {
+        if self.enabled(level) {
             self.log(level, make())
         }
     }
 
     fun log(self, level: int, msg: str) {
-        if level < self.level {
+        if not self.enabled(level) {
             return
         }
         let line = self.format_line(level, msg, raven_time_now_millis())
-        if len(self.handlers) == 0 {
-            raven_io_eprint(line + "\n")
-            return
-        }
-        for h in self.handlers {
-            h.handle(level, line)
+        var l = self
+        while true {
+            for h in l.handlers {
+                h.handle(level, line)
+            }
+            if not l.propagate {
+                break
+            }
+            match l.parent {
+                case Some(p) { l = p }
+                case None {
+                    // The top logger writes to stderr until it has handlers.
+                    if len(l.handlers) == 0 {
+                        raven_io_eprint(line + "\n")
+                    }
+                    break
+                }
+            }
         }
     }
 
     // The line `log` would write at Unix millisecond `ms`, without the newline.
     fun format_line(self, level: int, msg: str, ms: int) -> str {
         let ts = raven_time_format_rfc3339(ms, 0)
-        if self.json {
+        if self._json() {
             var out = "{\"ts\":${_json_str(ts)},\"level\":${_json_str(_level_name(level).to_lower())},\"logger\":${_json_str(self.name)},\"msg\":${_json_str(msg)}"
             for f in self.fields {
                 out += ",${_json_str(f.key)}:${_json_str(f.value)}"
@@ -350,10 +450,11 @@ impl Logger {
             return out + "}"
         }
         var out = ""
-        if self.format == "" {
+        let format = self._format()
+        if format == "" {
             out = "${ts} ${_level_name(level)} ${self.name}: ${msg}"
         } else {
-            out = self.format.replace("%(asctime)s", ts).replace("%(levelname)s", _level_name(level)).replace(
+            out = format.replace("%(asctime)s", ts).replace("%(levelname)s", _level_name(level)).replace(
                 "%(name)s",
                 self.name,
             ).replace("%(levelno)s", str(level)).replace("%(message)s", msg)
@@ -377,6 +478,9 @@ fun configure(level: int = 20, format: str = "", json: bool = false, filename: s
     _root.level = level
     _root.format = format
     _root.json = json
+    for h in _root.handlers {
+        h.close()
+    }
     _root.handlers.clear()
     if filename != "" {
         _root.handlers.push(FileHandler(path: filename))
@@ -388,9 +492,24 @@ fun basicConfig(level: int = 20, format: str = "", json: bool = false, filename:
     configure(level, format, json, filename)
 }
 
-// A logger called `name` that shares the root logger's handlers and takes
-// its level and format.
-fun get_logger(name: str) -> Logger = Logger(.._root, name: name, fields: _root.fields.copy())
+let _loggers: dict[str, Logger] = {}
+
+// The logger called `name`, the same object on every call. Until it is given
+// its own level, format, or JSON setting it follows the root logger, even
+// when `basicConfig` runs later, and its lines also go to the root's
+// handlers.
+fun get_logger(name: str) -> Logger {
+    if name == "" or name == "root" {
+        return _root
+    }
+    if let Some(l) = _loggers.get(name) {
+        return l
+    }
+    let fields: list[LogField] = []
+    let l = Logger(name: name, level: 0, json: false, fields: fields, parent: Some(_root))
+    _loggers[name] = l
+    return l
+}
 
 // Python's name for `get_logger`.
 fun getLogger(name: str) -> Logger = get_logger(name)

@@ -1,0 +1,62 @@
+// Loggers made before basicConfig follow it later, as in Python, and file
+// handlers keep their file open across records and rotations.
+import std.log
+from std.log import Logger, MemoryHandler, FileHandler
+from std.fs import read, remove_file, exists, temp_dir
+
+let logger: Logger = log.get_logger("app")
+
+fun main() {
+    log.basicConfig(level: log.DEBUG(), format: "%(levelname)s:%(name)s:%(message)s")
+    let root_lines = MemoryHandler()
+    log.add_handler(root_lines)
+    log.debug("root debug")
+    logger.debug("child debug")
+    logger.info("child info")
+    print(root_lines.lines)
+    print(log.get_logger("app") is logger, logger.effective_level())
+
+    let quiet = log.get_logger("quiet")
+    quiet.level = log.WARN()
+    quiet.info("dropped")
+    quiet.warning("kept")
+    let own = MemoryHandler()
+    logger.add_handler(own)
+    logger.error("to both")
+    let solo = log.get_logger("solo")
+    let solo_lines = MemoryHandler()
+    solo.add_handler(solo_lines)
+    solo.propagate = false
+    solo.info("only solo")
+    print(own.lines)
+    print(solo_lines.lines)
+    print(root_lines.lines[3..len(root_lines.lines)])
+
+    let path = temp_dir() + "/raven_log_inherit.log"
+    for p in [path, path + ".1"] {
+        if exists(p) {
+            let _ = remove_file(p)
+        }
+    }
+    let fh = FileHandler(path: path)
+    let flog = Logger.new("f").with_format("%(message)s").with_handler(fh)
+    for i in range(3) {
+        flog.info("line ${i}")
+    }
+    print(read(path).unwrap().split("\n"))
+    fh.close()
+    flog.info("after close")
+    fh.close()
+    print(read(path).unwrap().split("\n"))
+    let _ = remove_file(path)
+
+    let rh = FileHandler.rotating(path, 20, 1)
+    let rlog = Logger.new("r").with_format("%(message)s").with_handler(rh)
+    for i in range(4) {
+        rlog.info("record ${i}")
+    }
+    rh.close()
+    print(read(path + ".1").unwrap().split("\n"), read(path).unwrap().split("\n"))
+    let _ = remove_file(path)
+    let _ = remove_file(path + ".1")
+}
