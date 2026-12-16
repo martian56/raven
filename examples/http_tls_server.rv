@@ -1,11 +1,11 @@
 // An HTTPS server with Server.listen_tls: requests over TLS, keep-alive, a
-// streamed response, a failed handshake that does not stop the server, and
-// a clean shutdown.
+// streamed response, a failed handshake that does not stop the server, a
+// request context cancelled by the client hanging up, and a clean shutdown.
 from std.http import Server, Request, Response, BodyWriter
 from std.net import connect
 from std.tls import self_signed, server_config, config, connect_with, TlsStream
 from std.fs import temp_dir, remove_file
-from std.sync import channel, Channel, sleep_millis
+from std.sync import channel, channel_buffered, Channel, sleep_millis
 
 fun request(port: int, ca: str, raw: str) -> str {
     let s = connect_with("127.0.0.1:${port}", "localhost", config().add_ca_file(ca)).unwrap()
@@ -29,6 +29,9 @@ fun summary(raw: str) -> str {
 }
 
 fun main() {
+    let hung_up: Channel[str] = channel()
+    let watching: Channel[bool] = channel()
+    let kept: Channel[Request] = channel_buffered(1)
     let cert = temp_dir() + "/raven_https_cert.pem"
     let key = temp_dir() + "/raven_https_key.pem"
     let _ = self_signed(["localhost", "127.0.0.1"], cert, key).unwrap()
@@ -56,6 +59,23 @@ fun main() {
             return Response.text("late")
         },
     )
+    app.get(
+        "/hang",
+        (req: Request) -> Response => {
+            let ctx = req.ctx()
+            watching.send(true)
+            ctx.done().recv_opt()
+            hung_up.send(ctx.err().unwrap().kind)
+            return Response.text("gone")
+        },
+    )
+    app.get(
+        "/keep",
+        (req: Request) -> Response => {
+            kept.send(req)
+            return Response.text("kept")
+        },
+    )
     app.get("/:name", (req: Request) -> Response => Response.text("hello over tls ${req.path}"))
     let stopped: Channel[bool] = channel()
     spawn {
@@ -78,6 +98,17 @@ fun main() {
     let _ = plain.read_all()
     plain.close()
     print("after plain:", summary(request(port, cert, "GET /again HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")))
+
+    // A client that leaves while its handler waits cancels the request context.
+    let leaving = connect_with("127.0.0.1:${port}", "localhost", config().add_ca_file(cert)).unwrap()
+    let _ = leaving.write("GET /hang HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    print("handler watching:", watching.recv_timeout(5000).is_some())
+    leaving.close()
+    print("after hang-up:", hung_up.recv_timeout(5000).unwrap_or("no cancel"))
+
+    // A task that calls ctx() after its request finished gets an ended context.
+    print(summary(request(port, cert, "GET /keep HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")))
+    print("late ctx cancelled:", kept.recv().ctx().is_cancelled())
 
     // A client that connects and never starts the handshake, and a request
     // whose handler waits for its context: shutdown ends both.

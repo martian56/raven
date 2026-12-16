@@ -53,15 +53,10 @@ fun main() {
 
 ## Freeing a handle
 
-A compiled `Regex` holds a runtime handle that lives outside the garbage
-collector: the runtime keeps the compiled pattern in a process-wide registry
-and hands Raven an opaque id. There is no destructor, so call `free()` when you
-are done with a pattern. Not freeing leaks the registry entry for the life of
-the process.
-
-For a short program with a fixed set of patterns the leak is bounded and
-harmless, but a long-running program that compiles patterns dynamically should
-free each one once it is no longer needed.
+The runtime keeps a compiled pattern in a process-wide registry. The entry is
+released after the `Regex` is garbage collected, so you do not have to free
+it. `free()` releases it right away, which is useful for a large pattern you
+are done with; calling it twice is harmless.
 
 ### `free(self)`
 

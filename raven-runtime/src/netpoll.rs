@@ -66,7 +66,13 @@ struct State {
     hung: bool,
     /// A channel to close when that happens (a request's context).
     hangup: Option<Arc<crate::chan::ChanCore>>,
+    /// Asked on readiness while `hangup` is set: true when the peer is gone.
+    /// Data that arrives while nobody reads hides a later hang-up from the
+    /// poller until a read would block, which the probe also takes care of.
+    probe: Option<Probe>,
 }
+
+pub(crate) type Probe = Arc<dyn Fn() -> bool + Send + Sync>;
 
 impl State {
     fn side(&mut self, dir: Dir) -> &mut Side {
@@ -177,13 +183,6 @@ pub(crate) fn register(source: &mut impl mio::event::Source) -> io::Result<Arc<I
     Ok(entry)
 }
 
-/// Remove `source` from the poller, for a socket that is handed to blocking
-/// code. A socket that is simply closed needs only `close`.
-pub(crate) fn deregister(source: &mut impl mio::event::Source, entry: &IoEntry) {
-    let _ = running().registry.deregister(source);
-    close(entry);
-}
-
 /// Stop tracking `entry` and wake anything still waiting on it; their
 /// operations fail with "socket closed".
 pub(crate) fn close(entry: &IoEntry) {
@@ -212,24 +211,53 @@ pub(crate) fn close(entry: &IoEntry) {
 }
 
 /// Close `core` once the peer hangs up or the socket is closed, at once if
-/// that already happened. Replaces an earlier watch.
-pub(crate) fn watch_hangup(entry: &IoEntry, core: Arc<crate::chan::ChanCore>) {
-    let fire = {
+/// that already happened or `probe` says so. Replaces an earlier watch.
+pub(crate) fn watch_hangup(entry: &IoEntry, core: Arc<crate::chan::ChanCore>, probe: Probe) {
+    let installed = {
         let mut st = lock(&entry.state);
         if st.hung || st.closed {
-            true
+            false
         } else {
             st.hangup = Some(core.clone());
-            false
+            st.probe = Some(probe.clone());
+            true
         }
     };
-    if fire {
+    // Probe after installing, so readiness that lands in between is either
+    // seen here or runs the stored probe.
+    if !installed || probe() {
+        peer_gone(entry);
+        crate::chan::close_core(&core, crate::chan::REASON_CANCELLED);
+    }
+}
+
+/// Run the watch's probe now, for a reader that may have left bytes (a TLS
+/// alert) behind after the poller's readiness event was used up.
+pub(crate) fn recheck_hangup(entry: &IoEntry) {
+    let probe = lock(&entry.state).probe.clone();
+    if probe.is_some_and(|p| p()) {
+        peer_gone(entry);
+    }
+}
+
+/// Record that the peer is gone (seen by a read rather than the poller) and
+/// fire the hang-up watch, if any.
+pub(crate) fn peer_gone(entry: &IoEntry) {
+    let hangup = {
+        let mut st = lock(&entry.state);
+        st.hung = true;
+        st.probe = None;
+        st.hangup.take()
+    };
+    if let Some(core) = hangup {
         crate::chan::close_core(&core, crate::chan::REASON_CANCELLED);
     }
 }
 
 pub(crate) fn unwatch_hangup(entry: &IoEntry) {
-    lock(&entry.state).hangup = None;
+    let mut st = lock(&entry.state);
+    st.hangup = None;
+    st.probe = None;
 }
 
 /// Run `op` until it stops returning `WouldBlock`, waiting for `dir`
@@ -437,11 +465,15 @@ fn run(mut poll: Poll, p: &Poller) {
             let broken = ev.is_error() || ev.is_read_closed() || ev.is_write_closed();
             let mut woken = Vec::new();
             let mut hangup = None;
+            let mut probe = None;
             {
                 let mut st = lock(&entry.state);
                 if ev.is_error() || ev.is_read_closed() {
                     st.hung = true;
                     hangup = st.hangup.take();
+                    st.probe = None;
+                } else if ev.is_readable() && st.read.waiters.is_empty() {
+                    probe = st.probe.clone();
                 }
                 if ev.is_readable() || broken {
                     st.read.seq += 1;
@@ -453,6 +485,12 @@ fn run(mut poll: Poll, p: &Poller) {
                 }
             }
             notify(&entry, &woken, &mut wake);
+            if probe.is_some_and(|p| p()) {
+                let mut st = lock(&entry.state);
+                st.hung = true;
+                st.probe = None;
+                hangup = st.hangup.take();
+            }
             if let Some(core) = hangup {
                 crate::chan::close_core(&core, crate::chan::REASON_CANCELLED);
             }

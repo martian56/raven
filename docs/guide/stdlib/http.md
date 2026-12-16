@@ -490,9 +490,8 @@ fun main() {
 ```
 
 A handshake counts as an idle connection, so `shutdown` ends it at once.
-Request contexts (`req.ctx()`) on a TLS connection end on a deadline, when
-the server closes the connection at shutdown, or after the response, but do
-not see the client hang up.
+Request contexts (`req.ctx()`) work the same over TLS, client hang-up
+included.
 
 `with_logging(false)` silences the server's own stderr lines: the `listening
 on` line, accept errors (the accept loop backs off from 5 ms up to 1 s while
@@ -786,7 +785,8 @@ after the handler starts. Pass it to `request_ctx`, `recv_ctx`, `ctx.sleep`,
 or a `Select` so work for a client that left stops early. A client that
 half-closes its side of the connection after sending the request counts as
 gone. The context is made on first use, so a handler that never calls `ctx()`
-pays nothing for it.
+pays nothing for it. A task that calls `ctx()` after the response was sent gets
+a context that has already ended.
 
 ```rust
 from std.http import Server, Request, Response

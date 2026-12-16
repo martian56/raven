@@ -122,7 +122,8 @@ reaped after exit.
 
 Start a child without waiting. Runtime reader threads continuously collect
 stdout and stderr so the process does not block on full pipes. Drain the
-buffers while it runs and call `free` when finished.
+buffers while it runs. The runtime entry is released when the `Child` is
+collected, or at once with `free()`; neither kills a running child.
 
 ```rust
 from std.process import start

@@ -47,6 +47,8 @@ development-only skip of certificate verification.
 ### `config() -> TlsConfig`
 
 Create a TLS client configuration. It starts with the bundled public roots.
+The config is released when it is garbage collected; `free()` releases it
+earlier.
 
 ### `add_ca_file(path: str) -> TlsConfig`
 
@@ -108,7 +110,8 @@ The configured form of `upgrade`.
 
 Load a PEM certificate chain and its private key (PKCS#8, PKCS#1, or SEC1)
 once for a server. A missing or malformed file is an `Err` of kind `"tls"`.
-`free()` releases it; streams already accepted keep working.
+It is released when collected, or at once with `free()`; streams already
+accepted keep working.
 
 ### `accept_ctx(ctx: Context, stream: TcpStream, cfg: TlsServerConfig) -> Result[TlsStream, Error]`
 
@@ -184,8 +187,11 @@ Encrypt and send all bytes in `data`, returning the count written.
 ### `read_ctx(ctx: Context, max: int) -> Result[str, Error]`
 
 Like `read`, but give up with an `Err` of kind `"cancelled"` or `"deadline"`
-once the [`Context`](sync.md) ends. A waiting read notices within about 20
-ms. Records that arrive later stay buffered for the next read.
+once the [`Context`](sync.md) ends. A waiting read stops as soon as it does.
+Records that arrive later stay buffered for the next read.
+
+A TLS stream waits the way a `std.net` stream does: a read or write that has
+to wait parks its goroutine and frees the worker thread.
 
 ### `set_read_timeout_ms(ms: int)`, `set_write_timeout_ms(ms: int)`
 

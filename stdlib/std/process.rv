@@ -48,7 +48,8 @@ extern "C" {
     fun raven_process_close_stdin(id: int) -> int
     fun raven_process_poll(id: int) -> int
     fun raven_process_kill(id: int) -> int
-    fun raven_process_spawn_free(id: int)
+    fun raven_child_owner(id: int) -> str
+    fun raven_handle_free(owner: str)
     fun raven_process_run_opts(dir: str, program: str, args: str, stdin_data: str, env: str, clear_env: bool, timeout_ms: int, shell: bool) -> int
     fun raven_process_timed_out(id: int) -> bool
     fun raven_process_spawn_opts(dir: str, program: str, args: str, env: str, clear_env: bool, shell: bool) -> int
@@ -59,9 +60,11 @@ extern "C" {
 // read_stdout and read_stderr drain whatever arrived since the last read,
 // write_stdin feeds its stdin and close_stdin sends EOF, poll and running
 // report status without blocking, wait blocks until exit, and kill stops it.
-// Call free when done with the handle; freeing does not kill a running child.
+// The handle is released when the Child is collected, or earlier with free;
+// freeing does not kill a running child.
 class Child {
     id: int
+    _owner: str
 }
 
 impl Child {
@@ -149,10 +152,11 @@ impl Child {
         return raven_process_kill(self.id) == 1
     }
 
-    // Drop the runtime entry for this child. Does not kill a running child;
-    // the runtime still reaps it when it exits.
+    // Drop the runtime entry for this child now instead of when the Child is
+    // collected. Does not kill a running child; the runtime still reaps it
+    // when it exits. Calling it again does nothing.
     fun free(self) {
-        raven_process_spawn_free(self.id)
+        raven_handle_free(self._owner)
     }
 }
 
@@ -165,7 +169,7 @@ fun start(program: str, args: list[str]) -> Result[Child, Error] {
     if id == 0 {
         return Err(Error(kind: "process", message: raven_process_last_error()))
     }
-    return Ok(Child(id: id))
+    return Ok(Child(id: id, _owner: raven_child_owner(id)))
 }
 
 impl Output {
@@ -277,7 +281,7 @@ fun start_in(dir: str, program: str, args: list[str]) -> Result[Child, Error] {
     if id == 0 {
         return Err(Error(kind: "process", message: raven_process_last_error()))
     }
-    return Ok(Child(id: id))
+    return Ok(Child(id: id, _owner: raven_child_owner(id)))
 }
 
 fun __process_dir_exists(dir: str) -> bool = raven_fs_is_dir(dir)
@@ -423,7 +427,7 @@ impl Command {
         if id == 0 {
             return Err(Error(kind: "process", message: raven_process_last_error()))
         }
-        return Ok(Child(id: id))
+        return Ok(Child(id: id, _owner: raven_child_owner(id)))
     }
 }
 

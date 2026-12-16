@@ -6,15 +6,15 @@
 // Result[Regex, Error] tagged with kind "regex" via the runtime's
 // thread-local last-error slot. `list` results cross the FFI as a single
 // length-prefixed str decoded back into a list in Raven, so an element may
-// contain any byte (a newline included). There is no destructor, so a
-// caller should `free` a pattern when done; not freeing leaks the
-// registry entry for the life of the process. See
+// contain any byte (a newline included). A pattern is released when it is
+// garbage collected; `free` releases it earlier. See
 // docs/guide/stdlib/regex.md.
 
 import std.error
 
 class Regex {
     id: int
+    _owner: str
 }
 
 extern "C" {
@@ -27,7 +27,8 @@ extern "C" {
     fun raven_regex_captures(id: int, text: str) -> str
     fun raven_regex_replace_all(id: int, text: str, repl: str) -> str
     fun raven_regex_split(id: int, text: str) -> str
-    fun raven_regex_free(id: int)
+    fun raven_regex_owner(id: int) -> str
+    fun raven_handle_free(owner: str)
     fun raven_regex_find_span(id: int, text: str, from: int) -> int
     fun raven_regex_capture_names(id: int) -> str
     fun raven_str_byte_to_char(s: str, byte: int) -> int
@@ -41,7 +42,7 @@ fun compile(pattern: str) -> Result[Regex, Error] {
     if id == 0 {
         return Err(Error(kind: "regex", message: raven_regex_last_error()))
     }
-    return Ok(Regex(id: id))
+    return Ok(Regex(id: id, _owner: raven_regex_owner(id)))
 }
 
 impl Regex {
@@ -144,10 +145,10 @@ impl Regex {
         return _decode_list(raven_regex_split(self.id, text))
     }
 
-    // Release the compiled pattern. There is no destructor, so call this
-    // when done; not freeing leaks the registry entry.
+    // Release the compiled pattern now instead of when it is collected.
+    // Calling it again does nothing.
     fun free(self) {
-        raven_regex_free(self.id)
+        raven_handle_free(self._owner)
     }
 }
 

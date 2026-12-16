@@ -447,9 +447,11 @@ class Request {
     target: str
     // The client's IP address (see `Server.with_trust_proxy`).
     ip: str
+    // The TCP stream id, or minus the TLS stream id.
     _stream_id: int = 0
     _deadline: int = 0
     _ctx: Option[Context] = None
+    _finished: bool = false
     _reader: Option[BodyReader] = None
     // Cancelled when the server closes a TLS connection.
     _conn_ctx: Option[Context] = None
@@ -458,6 +460,8 @@ class Request {
 extern "C" {
     fun raven_net_watch_hangup(stream_id: int, chan: str)
     fun raven_net_unwatch_hangup(stream_id: int)
+    fun raven_tls_watch_hangup(stream_id: int, chan: str)
+    fun raven_tls_unwatch_hangup(stream_id: int)
 }
 
 impl Request {
@@ -474,6 +478,14 @@ impl Request {
             }
             case None {}
         }
+        // A task that outlives the request gets an ended context and must
+        // not take over the connection's hang-up watch.
+        if self._finished {
+            let ended = background().with_cancel()
+            ended.cancel()
+            self._ctx = Some(ended)
+            return ended
+        }
         var root = background()
         match self._conn_ctx {
             case Some(c) {
@@ -481,8 +493,10 @@ impl Request {
             }
             case None {}
         }
-        if self._stream_id != 0 {
+        if self._stream_id > 0 {
             raven_net_watch_hangup(self._stream_id, root.done_ch.core)
+        } else if self._stream_id < 0 {
+            raven_tls_watch_hangup(-self._stream_id, root.done_ch.core)
         }
         var c = root
         if self._deadline > 0 {
@@ -493,10 +507,13 @@ impl Request {
     }
 
     fun _finish(self) {
+        self._finished = true
         match self._ctx {
             case Some(c) {
-                if self._stream_id != 0 {
+                if self._stream_id > 0 {
                     raven_net_unwatch_hangup(self._stream_id)
+                } else if self._stream_id < 0 {
+                    raven_tls_unwatch_hangup(-self._stream_id)
                 }
                 c.cancel()
             }
@@ -1951,7 +1968,7 @@ fun _serve_tls(server: Server, stream: TcpStream, cfg: TlsServerConfig, key: int
                 },
             )
             let _ = server.conns.set_idle(key, false)
-            _serve_guarded(server, t, key, 0, Some(conn))
+            _serve_guarded(server, t, key, -t.id, Some(conn))
         }
         case Err(_) {}
     }
@@ -1961,7 +1978,7 @@ fun _serve_tls(server: Server, stream: TcpStream, cfg: TlsServerConfig, key: int
 // repeat while keep-alive is in effect, then close it. The connection stays
 // open for the next request unless the client asked to close it, the server is
 // shutting down, or the request could not be read. `stream_id` is the TCP
-// stream's id for hang-up detection, 0 for TLS.
+// stream's id for hang-up detection, or minus the TLS stream's id.
 fun _serve_connection(
     server: Server,
     stream: Conn,
