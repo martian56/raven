@@ -718,8 +718,9 @@ fn render_type_path(p: &TypePath) -> String {
 /// value the field's own `to_json()`. A field-less struct is the empty
 /// object.
 fn struct_to_json_body(s: &Struct) -> String {
-    let mut body = String::from(
-        "    fun to_json(self) -> JsonValue {\n        let m: dict[str, JsonValue] = Map.new()\n",
+    let mut body = format!(
+        "    fun to_json(self) -> JsonValue {{\n        let m: dict[str, JsonValue] = Map.with_capacity({})\n",
+        s.fields.len()
     );
     for f in &s.fields {
         body.push_str(&format!(

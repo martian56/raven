@@ -16,6 +16,7 @@ extern "C" {
     fun raven_str_split(s: str, sep: str) -> list[str]
     fun raven_str_matches_at(s: str, needle: str, at: int) -> bool
     fun raven_str_chars(s: str) -> list[str]
+    fun raven_str_char_at(s: str, at: int) -> str
     fun raven_str_is_ascii(s: str) -> bool
     fun raven_str_char_len(s: str) -> int
     fun raven_str_char_index(s: str, i: int) -> str

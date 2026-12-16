@@ -214,6 +214,24 @@ pub extern "C" fn raven_str_is_ascii(s: *const String) -> bool {
     string_slice(s).is_ascii()
 }
 
+/// The character starting at byte offset `at` of `s`, as a one-character
+/// string (an ASCII character is a shared static string). A `for` loop over
+/// a string calls this and steps by the result's byte length. Out of range
+/// gives the empty string.
+#[no_mangle]
+pub extern "C" fn raven_str_char_at(s: *const String, at: i64) -> *mut String {
+    let bytes = string_slice(s);
+    if at < 0 || at as usize >= bytes.len() {
+        return string_from_parts(&[]);
+    }
+    let a = at as usize;
+    if bytes[a] < 0x80 {
+        return ascii_char(bytes[a]);
+    }
+    let w = utf8_width(bytes[a]).min(bytes.len() - a);
+    string_from_parts(&[&bytes[a..a + w]])
+}
+
 /// The characters of `s` as one-character strings. An ASCII character is a
 /// shared static string, so only the other characters allocate.
 #[no_mangle]

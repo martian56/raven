@@ -67,7 +67,7 @@ fun _build(t: _Tape) -> JsonValue {
     }
     if k == 7 {
         let n = raven_json_count(t.h, i)
-        let map: dict[str, JsonValue] = Map.new()
+        let map: dict[str, JsonValue] = Map.with_capacity(n)
         var j = 0
         while j < n {
             let key = raven_json_str(t.h, t.pos)

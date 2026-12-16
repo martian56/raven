@@ -222,6 +222,19 @@ keys, as in Python; iterate `d.items()` for `(key, value)` pairs.
 
 A new empty dict, the same as `{}`.
 
+### `with_capacity(n: int) -> dict[K, V]`
+
+A new empty dict with room for `n` entries before it grows. Use it when the
+entry count is known up front, as in a parser or a serializer.
+
+```rust
+fun main() {
+    let m: dict[str, int] = Map.with_capacity(3)
+    m["a"] = 1
+    print(len(m)) // 1
+}
+```
+
 ### `len(self) -> int`
 
 The number of entries in the map.

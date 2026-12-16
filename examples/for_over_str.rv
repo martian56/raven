@@ -1,0 +1,36 @@
+// `for ch in s` walks the characters of a string, ASCII or not, without
+// building a list first. `continue` and `break` still step correctly.
+fun main() {
+    var out: list[str] = []
+    for ch in "héllo, wörld" {
+        if ch == "," {
+            continue
+        }
+        if ch == "r" {
+            break
+        }
+        out.append(ch)
+    }
+    print("|".join(out))
+
+    var n = 0
+    for c in "日本語" {
+        n += len(c)
+    }
+    print(n)
+
+    for _ in "" {
+        print("never")
+    }
+
+    let s = "ab"
+    for (i, ch) in enumerate(s.chars()) {
+        print("${i}${ch}")
+    }
+
+    let m: dict[str, int] = Map.with_capacity(4)
+    for ch in "abca" {
+        m[ch] = m.get(ch, 0) + 1
+    }
+    print(m)
+}
