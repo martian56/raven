@@ -600,10 +600,12 @@ if n > 0 {
 let label = "big" if n > 100 else "small"
 ```
 
-`elif` is accepted for `else if`, and `for i, x in ...` for
-`for (i, x) in ...`; `raven fmt` writes the long forms, and also writes
-`let a, b = ...` as `let (a, b) = ...` and `let a, *rest = ...` as
-`let [a, *rest] = ...`. Python spellings Raven does not take (`True`,
+`elif` is the same as `else if`, and `for i, x in ...` as
+`for (i, x) in ...`. `raven fmt` keeps whichever spelling the source uses:
+`elif`, `for i, x`, `let a, b = ...`, `a, b = b, a`, `return a, b`,
+`@property`, a format spec such as `.2f`, and a number literal such as `0xff`,
+`1_000` or `1e-9`. A list written one item per line with a trailing comma
+stays one item per line. Python spellings Raven does not take (`True`,
 `f"..."`, `lambda`) are errors that name the Raven form.
 
 Loops:
