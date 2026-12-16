@@ -29,7 +29,11 @@ pub(crate) struct ChanCore {
     panicked: AtomicBool,
     observed: AtomicBool,
     goroutine: AtomicI64,
+    /// Run once when the channel closes (a socket read waiting on a context).
+    hooks: Mutex<Vec<(u64, CloseHook)>>,
 }
+
+type CloseHook = Box<dyn FnOnce() + Send>;
 
 // SAFETY: `st` is only touched with `locked` held.
 unsafe impl Sync for ChanCore {}
@@ -87,6 +91,38 @@ impl ChanCore {
             panicked: AtomicBool::new(false),
             observed: AtomicBool::new(false),
             goroutine: AtomicI64::new(0),
+            hooks: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.reason.load(Ordering::SeqCst) != 0
+    }
+
+    /// Run `f` when the channel closes. Returns its id for `remove_hook`, or
+    /// None without running it if the channel is already closed.
+    pub(crate) fn add_hook(&self, f: impl FnOnce() + Send + 'static) -> Option<u64> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut hooks = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_closed() {
+            return None;
+        }
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        hooks.push((id, Box::new(f)));
+        Some(id)
+    }
+
+    pub(crate) fn remove_hook(&self, id: u64) {
+        self.hooks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(h, _)| *h != id);
+    }
+
+    fn run_hooks(&self) {
+        let hooks = std::mem::take(&mut *self.hooks.lock().unwrap_or_else(|e| e.into_inner()));
+        for (_, f) in hooks {
+            f();
         }
     }
 
@@ -254,6 +290,9 @@ pub(crate) fn close_core(c: &ChanCore, reason: i64) -> bool {
     let was_open = !unsafe { c.state() }.closed;
     let children = close_locked(c, reason);
     c.unlock();
+    if was_open {
+        c.run_hooks();
+    }
     for child in children {
         if let Some(child) = child.upgrade() {
             close_core(&child, reason);

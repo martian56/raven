@@ -8,6 +8,7 @@
 
 from std.error import error_kind
 from std.io import Reader, Writer
+from std.sync import Context
 import std.string
 
 class TcpStream {
@@ -16,6 +17,28 @@ class TcpStream {
 
 class TcpListener {
     id: int
+}
+
+// A connected byte stream: a TcpStream, or a TlsStream from std.tls. Code
+// written against `Conn` (std.http's server, std.websocket) works over
+// either.
+trait Conn: Reader + Writer {
+    // Like `read`, but give up once `ctx` is cancelled or past its deadline,
+    // with an Err of kind "cancelled" or "deadline". Bytes not read yet stay
+    // for the next read.
+    fun read_ctx(self, ctx: Context, max: int) -> Result[str, Error]
+
+    // Set the read timeout in milliseconds. A value of 0 means no timeout.
+    fun set_read_timeout_ms(self, ms: int)
+
+    // Set the write timeout in milliseconds. A value of 0 means no timeout.
+    fun set_write_timeout_ms(self, ms: int)
+
+    // The remote end's address as "host:port".
+    fun peer_addr(self) -> Result[str, Error]
+
+    // Close the connection.
+    fun close(self)
 }
 
 // A UDP socket: datagrams to and from any address, or one fixed peer after
@@ -42,6 +65,7 @@ extern "C" {
     fun raven_net_listen(addr: str) -> int
     fun raven_net_accept(listener_id: int) -> int
     fun raven_net_read(stream_id: int, max: int) -> str
+    fun raven_net_read_ctx(stream_id: int, max: int, chan: str) -> str
     fun raven_net_write(stream_id: int, data: str) -> int
     fun raven_net_close(stream_id: int)
     fun raven_net_set_read_timeout_ms(stream_id: int, ms: int)
@@ -164,32 +188,11 @@ impl TcpStream {
         return Ok(n)
     }
 
-    // Set the read timeout in milliseconds. A value of 0 means no timeout.
-    fun set_read_timeout_ms(self, ms: int) {
-        raven_net_set_read_timeout_ms(self.id, ms)
-    }
-
-    // Set the write timeout in milliseconds. A value of 0 means no timeout.
-    fun set_write_timeout_ms(self, ms: int) {
-        raven_net_set_write_timeout_ms(self.id, ms)
-    }
-
     // This end's address as "host:port".
     fun local_addr(self) -> Result[str, Error] = _addr_result(
         raven_net_local_addr(self.id),
         "local_addr",
     )
-
-    // The remote end's address as "host:port".
-    fun peer_addr(self) -> Result[str, Error] = _addr_result(
-        raven_net_peer_addr(self.id),
-        "peer_addr",
-    )
-
-    // Close the stream, releasing the runtime-side socket.
-    fun close(self) {
-        raven_net_close(self.id)
-    }
 
     // Turn off Nagle's algorithm (`on`) so small writes go out at once, or
     // turn it back on. Accepted streams start with it off.
@@ -431,6 +434,40 @@ impl Writer for TcpStream {
 
     // Writes are not buffered, so there is nothing to flush.
     fun flush(self) -> Result[bool, Error] = Ok(true)
+}
+
+impl Conn for TcpStream {
+    fun read_ctx(self, ctx: Context, max: int) -> Result[str, Error] {
+        if ctx.is_cancelled() {
+            return Err(ctx.err().unwrap())
+        }
+        let data = raven_net_read_ctx(self.id, max, ctx.done_ch.core)
+        if raven_net_last_error().length() > 0 {
+            if ctx.is_cancelled() {
+                return Err(ctx.err().unwrap())
+            }
+            return Err(_net_error("read"))
+        }
+        return Ok(data)
+    }
+
+    fun set_read_timeout_ms(self, ms: int) {
+        raven_net_set_read_timeout_ms(self.id, ms)
+    }
+
+    fun set_write_timeout_ms(self, ms: int) {
+        raven_net_set_write_timeout_ms(self.id, ms)
+    }
+
+    fun peer_addr(self) -> Result[str, Error] = _addr_result(
+        raven_net_peer_addr(self.id),
+        "peer_addr",
+    )
+
+    // Close the stream, releasing the runtime-side socket.
+    fun close(self) {
+        raven_net_close(self.id)
+    }
 }
 
 impl Resource for TcpStream {

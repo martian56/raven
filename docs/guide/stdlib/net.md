@@ -145,6 +145,30 @@ hang. This method does not return a `Result`.
 This end's address and the remote end's address, as `"host:port"`. An IPv6
 host is bracketed, as in `"[::1]:51000"`.
 
+### `read_ctx(self, ctx: Context, max: int) -> Result[str, Error]`
+
+Like `read`, but a read waiting for data ends as soon as the
+[`Context`](sync.md) is cancelled or passes its deadline, with an `Err` of
+kind `"cancelled"` or `"deadline"`. Nothing is lost: bytes that arrive later
+are there for the next read. An already cancelled context fails at once.
+
+```rust
+from std.net import listen, connect
+from std.sync import background
+
+fun main() {
+    let server = listen("127.0.0.1:0").unwrap()
+    let client = connect(server.local_addr().unwrap()).unwrap()
+    let peer = server.accept().unwrap()
+    match client.read_ctx(background().with_timeout(50), 1024) {
+        case Ok(data) { print("got", data) }
+        case Err(e) { print(e.kind) } // deadline
+    }
+    let _ = peer.write("hello")
+    print(client.read_ctx(background(), 1024).unwrap()) // hello
+}
+```
+
 ### `set_nodelay(self, on: bool) -> Result[bool, Error]`
 
 Turn Nagle's algorithm off (`true`) so small writes go out at once, or back
@@ -185,6 +209,24 @@ fun main() {
         }
         case Err(e) { print(e.message) }
     }
+}
+```
+
+## The `Conn` trait
+
+`Conn` is a connected byte stream: `TcpStream` here, and `TlsStream` from
+[std.tls](tls.md). It has `read`, `write`, and `flush` (from `Reader` and
+`Writer` in [std.io](io.md)), `read_ctx`, `set_read_timeout_ms`,
+`set_write_timeout_ms`, `peer_addr`, and `close`. Code written against `Conn`
+serves plain and TLS connections alike; std.http's server and
+`std.websocket.server_socket` take one.
+
+```rust
+from std.net import Conn
+
+fun greet(c: Conn) {
+    let _ = c.write("hello\n")
+    c.close()
 }
 ```
 
