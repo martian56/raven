@@ -887,7 +887,20 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                         r = items;
                     }
                     Some(crate::tycheck::Member::TupleLen(n)) => {
-                        return Ok(make_expr(HirExprKind::Int(*n), Ty::Int, span));
+                        // The tuple is still evaluated, for its side effects.
+                        let count = make_expr(HirExprKind::Int(*n), Ty::Int, span.clone());
+                        let tmp = cx.fresh("tuple");
+                        let rty = r.ty.clone();
+                        return Ok(make_expr(
+                            HirExprKind::Block(HirBlock {
+                                stmts: vec![let_stmt(&tmp, rty, r, span.clone())],
+                                tail: Some(Box::new(count)),
+                                ty: Ty::Int,
+                                span: span.clone(),
+                            }),
+                            Ty::Int,
+                            span,
+                        ));
                     }
                     _ => {}
                 }

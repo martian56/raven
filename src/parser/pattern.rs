@@ -278,9 +278,12 @@ impl Parser {
                 }
                 // `Point(x: 0, y: y)`, Python's keyword class pattern, is the
                 // field pattern `Point { x: 0, y: y }`.
+                let first = (1..)
+                    .find(|&i| !matches!(self.peek_kind_at(i), TokenKind::Newline))
+                    .unwrap_or(1);
                 if matches!(self.peek_kind(), TokenKind::LParen)
-                    && matches!(self.peek_kind_at(1), TokenKind::Identifier(_))
-                    && matches!(self.peek_kind_at(2), TokenKind::Colon)
+                    && matches!(self.peek_kind_at(first), TokenKind::Identifier(_))
+                    && matches!(self.peek_kind_at(first + 1), TokenKind::Colon)
                 {
                     self.advance(); // (
                     let mut fields = Vec::new();
