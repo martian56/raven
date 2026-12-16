@@ -25,6 +25,11 @@ impl Separate {
     fun to_string(self) -> str = "sep"
 }
 
+fun grow(s: set[int]) -> list[int] {
+    s.add(3)
+    return [10, 20, 30]
+}
+
 fun adds_two(s: set[int]) -> fun(int) -> int {
     s.add(2)
     return x => x
@@ -105,4 +110,6 @@ fun main() {
     let order = sorted(late)
     late.add(3)
     print(order, "${Separate(1):5}|")
+    let two = {1, 2}
+    print(list(zip(two, grow(two), ["a", "b", "c"])))
 }
