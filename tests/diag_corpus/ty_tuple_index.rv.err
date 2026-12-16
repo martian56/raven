@@ -1,0 +1,13 @@
+error: cannot index into `(int, str)` with a computed position
+  ┌─ ty_tuple_index.rv:4:13
+  │
+4 │     print(t[i])
+  │             ^
+  │
+  help: a tuple's items can have different types, so the position must be a number written out, like `t[0]`
+
+error: index 2 is out of range for a tuple of 2 items
+  ┌─ ty_tuple_index.rv:5:13
+  │
+5 │     print(t[2])
+  │             ^

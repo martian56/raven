@@ -145,6 +145,8 @@ pub enum Member {
     /// `let a, b = xs` on a list: item `index`, and on the first item the
     /// length check against the number of names.
     ListItem { index: i64, check: Option<i64> },
+    /// `t[0]` on a tuple: its field.
+    TupleItem(String),
     /// `it.map(f)` on an iterator without its own `map`: a call of this
     /// `std.iter` function with the receiver first.
     IterAdapter(String),

@@ -557,6 +557,11 @@ impl[T] list[T] {
 
     // Remove and return the item at `i` (Python's `pop(i)`). Panics when
     // `i` is out of range.
+    // `del xs[i]`.
+    fun __delitem(self, i: int) {
+        let _ = self.remove_at(i)
+    }
+
     fun remove_at(self, i: int) -> T {
         let at = i + self.len() if i < 0 else i
         let x = self[at]
@@ -1451,6 +1456,89 @@ impl[A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord] Ord for (A, B, C, D, E, F) 
         }
         return self.5.compare(other.5)
     }
+}
+
+// `len(t)` on any tuple; `for x in t`, `x in t`, `list(t)` and `t[i]` when
+// every item has the same type, as in Python.
+
+impl[A, B] (A, B) {
+    fun len(self) -> int = 2
+}
+
+impl[T] (T, T) {
+    fun to_list(self) -> list[T] = [self.0, self.1]
+
+    fun iter(self) -> list[T] = [self.0, self.1]
+
+    fun index(self, i: int) -> T = [self.0, self.1][i]
+}
+
+impl[T: Eq] (T, T) {
+    fun contains(self, x: T) -> bool = self.0.equals(x) or self.1.equals(x)
+}
+
+impl[A, B, C] (A, B, C) {
+    fun len(self) -> int = 3
+}
+
+impl[T] (T, T, T) {
+    fun to_list(self) -> list[T] = [self.0, self.1, self.2]
+
+    fun iter(self) -> list[T] = [self.0, self.1, self.2]
+
+    fun index(self, i: int) -> T = [self.0, self.1, self.2][i]
+}
+
+impl[T: Eq] (T, T, T) {
+    fun contains(self, x: T) -> bool = self.0.equals(x) or self.1.equals(x) or self.2.equals(x)
+}
+
+impl[A, B, C, D] (A, B, C, D) {
+    fun len(self) -> int = 4
+}
+
+impl[T] (T, T, T, T) {
+    fun to_list(self) -> list[T] = [self.0, self.1, self.2, self.3]
+
+    fun iter(self) -> list[T] = [self.0, self.1, self.2, self.3]
+
+    fun index(self, i: int) -> T = [self.0, self.1, self.2, self.3][i]
+}
+
+impl[T: Eq] (T, T, T, T) {
+    fun contains(self, x: T) -> bool = self.0.equals(x) or self.1.equals(x) or self.2.equals(x) or self.3.equals(x)
+}
+
+impl[A, B, C, D, E] (A, B, C, D, E) {
+    fun len(self) -> int = 5
+}
+
+impl[T] (T, T, T, T, T) {
+    fun to_list(self) -> list[T] = [self.0, self.1, self.2, self.3, self.4]
+
+    fun iter(self) -> list[T] = [self.0, self.1, self.2, self.3, self.4]
+
+    fun index(self, i: int) -> T = [self.0, self.1, self.2, self.3, self.4][i]
+}
+
+impl[T: Eq] (T, T, T, T, T) {
+    fun contains(self, x: T) -> bool = self.0.equals(x) or self.1.equals(x) or self.2.equals(x) or self.3.equals(x) or self.4.equals(x)
+}
+
+impl[A, B, C, D, E, F] (A, B, C, D, E, F) {
+    fun len(self) -> int = 6
+}
+
+impl[T] (T, T, T, T, T, T) {
+    fun to_list(self) -> list[T] = [self.0, self.1, self.2, self.3, self.4, self.5]
+
+    fun iter(self) -> list[T] = [self.0, self.1, self.2, self.3, self.4, self.5]
+
+    fun index(self, i: int) -> T = [self.0, self.1, self.2, self.3, self.4, self.5][i]
+}
+
+impl[T: Eq] (T, T, T, T, T, T) {
+    fun contains(self, x: T) -> bool = self.0.equals(x) or self.1.equals(x) or self.2.equals(x) or self.3.equals(x) or self.4.equals(x) or self.5.equals(x)
 }
 
 // `x as int`, `x as float`: numeric conversions. A float converted to int truncates

@@ -1049,6 +1049,30 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                 }
             }
         }
+        ExprKind::Index { receiver, .. }
+            if matches!(
+                cx.typed
+                    .types
+                    .members
+                    .get(&crate::resolve::UseKey::from_span(&span)),
+                Some(crate::tycheck::Member::TupleItem(_))
+            ) =>
+        {
+            let Some(crate::tycheck::Member::TupleItem(name)) = cx
+                .typed
+                .types
+                .members
+                .get(&crate::resolve::UseKey::from_span(&span))
+                .cloned()
+            else {
+                unreachable!()
+            };
+            let r = lower_expr(receiver, &Ty::Error, cx)?;
+            HirExprKind::Field {
+                receiver: Box::new(r),
+                name,
+            }
+        }
         ExprKind::Index { receiver, index } => {
             let r = lower_expr(receiver, &Ty::Error, cx)?;
             let i = lower_expr(index, &Ty::Int, cx)?;

@@ -276,6 +276,41 @@ impl Parser {
                     name = n;
                     name_span = sp;
                 }
+                // `Point(x: 0, y: y)`, Python's keyword class pattern, is the
+                // field pattern `Point { x: 0, y: y }`.
+                if matches!(self.peek_kind(), TokenKind::LParen)
+                    && matches!(self.peek_kind_at(1), TokenKind::Identifier(_))
+                    && matches!(self.peek_kind_at(2), TokenKind::Colon)
+                {
+                    self.advance(); // (
+                    let mut fields = Vec::new();
+                    loop {
+                        self.skip_newlines();
+                        if matches!(self.peek_kind(), TokenKind::RParen) {
+                            break;
+                        }
+                        let (fname, fspan) = self.expect_ident("field name")?;
+                        self.expect(&TokenKind::Colon, "`:`")?;
+                        self.skip_newlines();
+                        let p = self.parse_pattern()?;
+                        let span = merge_spans(&fspan, &p.span);
+                        fields.push(FieldPattern {
+                            name: fname,
+                            pattern: Some(p),
+                            span,
+                        });
+                        self.skip_newlines();
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    let rparen = self.expect(&TokenKind::RParen, "`)`")?;
+                    let span = merge_spans(&name_span, &rparen.span);
+                    return Ok(Pattern {
+                        kind: PatternKind::Struct { name, fields },
+                        span,
+                    });
+                }
                 // `Name(...)` enum tuple variant.
                 if matches!(self.peek_kind(), TokenKind::LParen) {
                     self.advance(); // (

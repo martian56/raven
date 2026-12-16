@@ -1,0 +1,6 @@
+fun main() {
+    let t = (1, "a")
+    var i = 0
+    print(t[i])
+    print(t[2])
+}

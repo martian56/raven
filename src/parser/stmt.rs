@@ -7,6 +7,50 @@ use crate::lexer::TokenKind;
 use super::{merge_spans, ParseResult, Parser};
 
 impl Parser {
+    /// `del xs[i]` and `del d[k]` remove the item, as in Python; `del xs[a:b]`
+    /// assigns an empty list to the slice.
+    fn parse_del(&mut self) -> ParseResult<Stmt> {
+        let start = self.advance().span;
+        let target = self.parse_expr()?;
+        let span = merge_spans(&start, &target.span);
+        let target_span = target.span.clone();
+        let ExprKind::Index { receiver, index } = target.into_kind() else {
+            return Err(RavenError::parse(
+                ParseError::Custom(
+                    "`del` removes an item: write `del xs[i]` or `del d[key]`".into(),
+                ),
+                target_span,
+            )
+            .with_hint("a name cannot be deleted; let it go out of scope"));
+        };
+        let at = |s: &crate::span::Span| s.in_copy(crate::span::next_copy_id());
+        let kind = if matches!(index.kind, ExprKind::Range { .. }) {
+            let empty = Expr {
+                kind: ExprKind::Array(Vec::new()),
+                span: at(&span),
+            };
+            StmtKind::Assign {
+                target: Expr {
+                    kind: ExprKind::Index { receiver, index },
+                    span: target_span,
+                },
+                op: AssignOp::Assign,
+                value: empty,
+            }
+        } else {
+            StmtKind::Expr(Expr {
+                kind: ExprKind::MethodCall {
+                    receiver,
+                    name: "__delitem".into(),
+                    generics: Vec::new(),
+                    args: vec![*index],
+                },
+                span: at(&span),
+            })
+        };
+        Ok(Stmt { kind, span })
+    }
+
     /// Parse one statement.
     pub(crate) fn parse_stmt(&mut self) -> ParseResult<Stmt> {
         let start_span = self.peek().span.clone();
@@ -28,6 +72,11 @@ impl Parser {
                     span: f.span.clone(),
                     kind: StmtKind::Fun(Box::new(f)),
                 })
+            }
+            TokenKind::Identifier(w)
+                if w == "del" && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) =>
+            {
+                self.parse_del()
             }
             TokenKind::Identifier(w)
                 if w == "pass"
@@ -246,7 +295,7 @@ impl Parser {
 
     /// Parse a `let` (`mutable = true`) or `const` (`mutable = false`) local
     /// binding statement. Both require an initializer inside a function body.
-    fn parse_let_stmt(&mut self, mutable: bool) -> ParseResult<Stmt> {
+    pub(super) fn parse_let_stmt(&mut self, mutable: bool) -> ParseResult<Stmt> {
         if matches!(self.peek_kind_at(1), TokenKind::Star)
             || (matches!(
                 self.peek_kind_at(1),
@@ -729,7 +778,7 @@ impl Parser {
     }
 
     /// A `,` at bracket depth zero before an `=` on this line.
-    fn comma_before_eq(&self) -> bool {
+    pub(super) fn comma_before_eq(&self) -> bool {
         let mut depth = 0i32;
         let mut comma = false;
         let mut i = 0;

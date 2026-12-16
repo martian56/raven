@@ -4830,6 +4830,50 @@ impl<'a, 'b> Checker<'a, 'b> {
     ) -> Result<Ty, RavenError> {
         let recv = self.check_expr(receiver)?;
         let rt = self.infer.resolve(&recv);
+        // `t[0]` and `t[-1]` on a tuple read the item at that position.
+        if let Ty::Struct { name, args, .. } = rt.strip_self() {
+            let arity = name
+                .strip_prefix("Tuple")
+                .and_then(|n| n.parse::<usize>().ok());
+            let literal = match &index.kind {
+                ExprKind::Int(i) => Some(*i),
+                ExprKind::Unary {
+                    op: crate::ast::UnaryOp::Neg,
+                    operand,
+                } => match operand.kind {
+                    ExprKind::Int(i) => Some(-i),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let (Some(n), Some(i)) = (arity.filter(|&n| n == args.len()), literal) {
+                let at = if i < 0 { i + n as i64 } else { i };
+                if at < 0 || at >= n as i64 {
+                    return Err(RavenError::ty(
+                        TypeError::Custom(format!(
+                            "index {i} is out of range for a tuple of {n} items"
+                        )),
+                        index.span.clone(),
+                    ));
+                }
+                self.record(&index.span, Ty::Int);
+                self.types.members.insert(
+                    UseKey::from_span(span),
+                    super::Member::TupleItem(format!("_{at}")),
+                );
+                return Ok(args[at as usize].clone());
+            }
+            let same = args
+                .iter()
+                .all(|a| self.infer.resolve(a) == self.infer.resolve(&args[0]));
+            if arity.is_some() && !same {
+                return Err(RavenError::ty(
+                    TypeError::Custom(format!("cannot index into `{}` with a computed position", rt)),
+                    index.span.clone(),
+                )
+                .with_hint("a tuple's items can have different types, so the position must be a number written out, like `t[0]`"));
+            }
+        }
         // `s[i]` on a `str` is the `index` method from std.string, which
         // counts characters.
         if matches!(

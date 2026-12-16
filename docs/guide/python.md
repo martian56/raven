@@ -27,8 +27,11 @@ has the full rules.
 | `f(x, key=1)` | `f(x, key: 1)` | Named arguments use `:`. Defaults work as in Python. |
 | `def f(*args, flag=False, **kw)` | `fun f(*args: int, flag: bool = false, **kw: str)` | Each collector has one element type; `f(*xs)` and `f(**d)` spread. |
 | nested `def`, `nonlocal` | nested `fun`; `var` | A lambda or nested function can assign the `var`s it uses; no `nonlocal` needed. |
-| `xs[1:3]` | `xs[1..3]` | Ranges are `a..b` (exclusive) and `a..=b`; `range(n)` also works. |
-| `xs[::-1]`, `s[::2]`, `xs[1:3] = ys` | `xs[::-1]`, `s[::2]`, `xs[1..3] = ys` | Stepped slices keep Python's colons. |
+| `xs[1:3]`, `xs[::-1]`, `xs[1:3] = ys` | the same | `xs[1..3]` is the same slice; ranges are `a..b` (exclusive) and `a..=b`. |
+| `del xs[i]`, `del d[k]` | the same | `del xs[a:b]` removes a range. |
+| `t[0]`, `len(t)`, `x in (a, b)` | the same | `t.0` also reads an item; the position of `t[i]` must be a number unless every item has one type. |
+| `map(int, parts)`, `key=len` | `map(int, parts)`, `key: len` | A builtin passed as a value is the function it names. |
+| `case Point(x=0, y=y):` | `case Point(x: 0, y: y) {` | Keyword class patterns use `:`. |
 | `f"{n:,} {x=} {s!r}"` | `"${n:,} ${x=} ${s!r}"` | The whole format mini-language works. |
 | `for i, x in enumerate(xs):` | `for i, x in enumerate(xs) {` | Comprehensions are the same: `[x * 2 for x in xs if x > 0]`, with any number of `for` and `if` clauses. |
 | `sum(x * x for x in xs)` | the same | A generator expression fed to `sum`, `any`, `all` or `for` runs as one loop with no list. |
