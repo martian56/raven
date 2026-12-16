@@ -3367,6 +3367,28 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
         }
 
+        // `"${x:8}"`: numbers pad on the left, everything else on the right.
+        if name == "__fmt_width" && args.len() == 2 {
+            let t = self.check_expr(receiver)?;
+            let r = self.infer.resolve(&t);
+            let func = if matches!(r.strip_self(), Ty::Int | Ty::Float) {
+                "__fmt_right"
+            } else {
+                "__fmt_left"
+            };
+            for (arg, want) in args.iter().zip([Ty::Int, Ty::Str]) {
+                let a = self.check_expr(arg)?;
+                self.unify(&want, &a, &arg.span)?;
+            }
+            self.types.members.insert(
+                UseKey::from_span(span),
+                super::Member::IterAdapter(crate::resolve::stdlib::mangle_stdlib_fn(
+                    "string", func,
+                )),
+            );
+            return Ok(Ty::Str);
+        }
+
         // `a is b` desugars to `a.__id() == b.__id()`.
         if name == "__id" && args.is_empty() {
             let t = self.check_expr(receiver)?;

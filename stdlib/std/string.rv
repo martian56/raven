@@ -44,6 +44,22 @@ impl float {
 // `"${x:.2}"`: `x` with exactly `places` decimals.
 fun __fmt_float(x: float, places: int) -> str = raven_float_fixed(x, places)
 
+// `"${x:8}"`: a width with no alignment puts numbers on the right, as in
+// Python, and anything else on the left.
+fun __fmt_right[T: ToString](x: T, width: int, fill: str) -> str = __fmt_pad(
+    x.to_string(),
+    width,
+    ">",
+    fill,
+)
+
+fun __fmt_left[T: ToString](x: T, width: int, fill: str) -> str = __fmt_pad(
+    x.to_string(),
+    width,
+    "<",
+    fill,
+)
+
 // `"${s:>8}"`: `s` padded with `fill` to `width` characters. `align` is
 // "<", ">", or "^". Zero fill keeps a leading minus sign in front.
 fun __fmt_pad(s: str, width: int, align: str, fill: str) -> str {
