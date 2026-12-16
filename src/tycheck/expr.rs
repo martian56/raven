@@ -3754,6 +3754,40 @@ impl<'a, 'b> Checker<'a, 'b> {
                 );
                 return Ok(*ret);
             }
+            // `len(t)` on any tuple is its item count.
+            if let Ty::Struct {
+                name: tn,
+                args: targs,
+                ..
+            } = &recv_stripped
+            {
+                if name == "len" && args.is_empty() && tuple_arity(tn) == Some(targs.len()) {
+                    self.types.members.insert(
+                        UseKey::from_span(span),
+                        super::Member::TupleLen(targs.len() as i64),
+                    );
+                    return Ok(Ty::Int);
+                }
+            }
+            // The builtins over a string, set or dict work on its items.
+            if generics.is_empty() {
+                if let Some((convert, elem)) = via_list(&recv_stripped, name) {
+                    let list = Ty::List(Box::new(elem.clone()));
+                    let t = if name == "to_list" || name == "iter" {
+                        list
+                    } else {
+                        self.check_method_on(list, false, name, generics, args, span)?
+                    };
+                    self.types.members.insert(
+                        UseKey::from_span(span),
+                        super::Member::ViaList {
+                            convert: convert.to_string(),
+                            elem,
+                        },
+                    );
+                    return Ok(t);
+                }
+            }
             // The method forms take no explicit type arguments.
             let adapter = if generics.is_empty() {
                 self.iter_adapter_call(&recv_stripped, name, args, span)?
@@ -4888,6 +4922,18 @@ impl<'a, 'b> Checker<'a, 'b> {
             let same = args
                 .iter()
                 .all(|a| self.infer.resolve(a) == self.infer.resolve(&args[0]));
+            if arity.is_some() && same {
+                let idx = self.check_expr(index)?;
+                self.unify(&Ty::Int, &idx, &index.span)?;
+                self.types.members.insert(
+                    UseKey::from_span(span),
+                    super::Member::ViaList {
+                        convert: "__fields".into(),
+                        elem: args[0].clone(),
+                    },
+                );
+                return Ok(args[0].clone());
+            }
             if arity.is_some() && !same {
                 return Err(RavenError::ty(
                     TypeError::Custom(format!("cannot index into `{}` with a computed position", rt)),
@@ -5889,6 +5935,50 @@ fn structural_match(decl: &Ty, concrete: &Ty, out: &mut HashMap<ParamId, Ty>) ->
         }
         (a, b) => a == b,
     }
+}
+
+/// For a builtin's method on a string, set or dict that only lists have:
+/// the method that lists the items, and their type.
+fn via_list(recv: &Ty, method: &str) -> Option<(&'static str, Ty)> {
+    let builtin = matches!(
+        method,
+        "sorted"
+            | "min"
+            | "max"
+            | "sum"
+            | "reversed"
+            | "enumerate"
+            | "__enumerate_from"
+            | "zip"
+            | "sorted_by_key"
+            | "__sorted_by_key_desc"
+            | "min_by_key"
+            | "max_by_key"
+            | "to_list"
+    );
+    match recv {
+        Ty::Str if builtin => Some(("to_list", Ty::Str)),
+        Ty::Struct { name, args, .. } if name == "Set" && args.len() == 1 && builtin => {
+            Some(("to_list", args[0].clone()))
+        }
+        Ty::Struct { name, args, .. } if name == "Map" && args.len() == 2 && builtin => {
+            Some(("keys", args[0].clone()))
+        }
+        // A tuple whose items share one type is also a sequence.
+        Ty::Struct { name, args, .. }
+            if tuple_arity(name) == Some(args.len())
+                && args.iter().all(|a| a == &args[0])
+                && (builtin || matches!(method, "iter" | "contains")) =>
+        {
+            Some(("__fields", args[0].clone()))
+        }
+        _ => None,
+    }
+}
+
+/// The item count of a tuple class name (`Tuple3` is 3).
+fn tuple_arity(name: &str) -> Option<usize> {
+    name.strip_prefix("Tuple")?.parse().ok()
 }
 
 /// The element count of a tuple-destructuring temporary (`__tuple$<id>$<n>`,
