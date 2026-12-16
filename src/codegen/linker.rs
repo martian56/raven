@@ -91,14 +91,18 @@ pub fn cc_available() -> bool {
 }
 
 fn which_cc() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    let candidates = if cfg!(windows) {
-        vec!["cc.exe", "gcc.exe", "clang.exe"]
+    if cfg!(windows) {
+        which_tool(&["cc.exe", "gcc.exe", "clang.exe"])
     } else {
-        vec!["cc", "gcc", "clang"]
-    };
+        which_tool(&["cc", "gcc", "clang"])
+    }
+}
+
+/// The first of `candidates` found in a `PATH` directory.
+fn which_tool(candidates: &[&str]) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
-        for name in &candidates {
+        for name in candidates {
             let p = dir.join(name);
             if p.is_file() {
                 return Some(p);
@@ -138,6 +142,8 @@ pub struct NativeLink {
     pub libs: Vec<String>,
     /// Raw linker arguments passed through verbatim.
     pub link_args: Vec<String>,
+    /// Link a fully static Linux binary against musl (`raven build --static`).
+    pub static_link: bool,
 }
 
 /// The actionable error shown on a windows-msvc host when no MSVC C compiler
@@ -401,6 +407,11 @@ pub fn link(
     output: &Path,
 ) -> Result<LinkOutput, CodegenError> {
     let triple = Triple::host();
+    if native.static_link && !cfg!(target_os = "linux") {
+        return Err(CodegenError::Target(
+            "static linking (--static) is only supported on Linux".to_string(),
+        ));
+    }
     if is_windows_msvc(&triple) {
         link_msvc(object_path, runtime, native, output)
     } else if is_windows_gnu(&triple) {
@@ -596,13 +607,25 @@ fn link_unix(
     native: &NativeLink,
     output: &Path,
 ) -> Result<LinkOutput, CodegenError> {
-    let cc =
-        which_cc().ok_or_else(|| CodegenError::Target("no `cc` driver on PATH".to_string()))?;
+    let cc = if native.static_link {
+        which_tool(&["musl-gcc"]).ok_or_else(|| {
+            CodegenError::Target(
+                "static linking needs `musl-gcc` on PATH (Debian and Ubuntu: apt install musl-tools)"
+                    .to_string(),
+            )
+        })?
+    } else {
+        which_cc().ok_or_else(|| CodegenError::Target("no `cc` driver on PATH".to_string()))?
+    };
     let mut cmd = Command::new(&cc);
     cmd.arg(object_path).arg(&runtime.path);
     push_native_unix(&mut cmd, native);
     cmd.arg("-o").arg(output);
-    if cfg!(target_os = "linux") {
+    if native.static_link {
+        // musl ships pthread, dl, rt and util inside libc.a; libgcc is linked
+        // statically by `-static`, so there is no `-lgcc_s`.
+        cmd.args(["-static", "-lm"]);
+    } else if cfg!(target_os = "linux") {
         cmd.args(["-lpthread", "-ldl", "-lm", "-lrt", "-lgcc_s", "-lutil"]);
     } else if cfg!(target_os = "macos") {
         // Apple's new linker (ld-prime) asserts on some relocation

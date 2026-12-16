@@ -32,8 +32,6 @@ enum Suspend {
     /// Blocked on a channel; the goroutine must not be re-queued until a
     /// counterpart wakes it.
     Blocked,
-    /// The body finished; retire the goroutine.
-    Finished,
     /// The body panicked under a panic guard; drop the goroutine without
     /// running the rest of its stack.
     Panicked,
@@ -375,9 +373,9 @@ fn extra_roots(visit: &mut dyn FnMut(RootSlot)) {
 /// Spawn a goroutine running the closure `closure` (a `fun() -> Unit`).
 ///
 /// Creates a coroutine with its own stack that, on first resume, calls
-/// the closure through its function pointer and capture env, then yields
-/// `Finished`. The goroutine is queued ready; it does not run until the
-/// current goroutine yields or blocks.
+/// the closure through its function pointer and capture env, then returns.
+/// The goroutine is queued ready; it does not run until the current
+/// goroutine yields or blocks.
 ///
 /// # Safety
 ///
@@ -414,8 +412,9 @@ pub extern "C" fn raven_go_spawn(closure: *mut Closure) {
         // SAFETY: spawn's contract guarantees a `fun() -> Unit` lifted
         // body taking the capture env.
         let body: extern "C" fn(*mut u8) = unsafe { std::mem::transmute(fn_addr as *const u8) };
+        // Return rather than suspend: dropping a suspended coroutine unwinds
+        // its stack, which the musl build's unwinder cannot do.
         body(env_addr as *mut u8);
-        yielder.suspend(Suspend::Finished);
     });
 
     with_sched(|sched| {
@@ -680,7 +679,7 @@ fn run_goroutine(id: usize) -> Option<usize> {
                     notify_worker();
                 }
             }
-            CoroutineResult::Yield(Suspend::Finished) | CoroutineResult::Return(()) => {
+            CoroutineResult::Return(()) => {
                 sched.goroutines.remove(&id);
             }
             CoroutineResult::Yield(Suspend::Panicked) => unreachable!(),

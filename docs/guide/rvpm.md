@@ -99,6 +99,9 @@ link_args = ["-L/opt/lib"]
 indent_width = 4
 wrap_width = 100
 
+[build]
+static = false
+
 [dist]
 targets = ["zip", "deb"]
 description = "Demo application"
@@ -132,6 +135,9 @@ Sections:
   `[ffi]` sources do not.
 - `[fmt]` (optional): `indent_width` (default 4) and `wrap_width`
   (default 100) for the formatter.
+- `[build]` (optional): `static = true` links a fully static Linux binary
+  against musl, the same as `raven build --static` (see
+  [Static Linux binaries](getting-started.md#static-linux-binaries)).
 - `[dist]` (optional): package formats, output directory, application metadata,
   extra assets, Linux package dependencies, and Windows installer settings.
   See [Distributing applications](../specs/rvpm-dist.md) for the complete

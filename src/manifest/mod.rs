@@ -105,6 +105,7 @@ pub struct Manifest {
     pub dependencies: Vec<Dependency>,
     pub ffi: Ffi,
     pub fmt: Fmt,
+    pub build: Build,
     /// `Some` when the manifest has a `[dist]` section, with absent fields
     /// already filled from `[package]`. `None` means the section is absent;
     /// `rvpm dist` then acts as if it were `Dist::with_defaults`.
@@ -177,6 +178,13 @@ pub struct Ffi {
     pub libs: Vec<String>,
     /// Extra raw linker arguments.
     pub link_args: Vec<String>,
+}
+
+/// The optional `[build]` section.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Build {
+    /// `static = true`: link a fully static Linux binary against musl.
+    pub static_link: bool,
 }
 
 /// The optional `[fmt]` section. Absent fields take the documented defaults.
@@ -556,6 +564,7 @@ struct RawManifest {
     dependencies: std::collections::BTreeMap<String, String>,
     ffi: Option<RawFfi>,
     fmt: Option<RawFmt>,
+    build: Option<RawBuild>,
     dist: Option<RawDist>,
     workspace: Option<RawWorkspace>,
     #[serde(default)]
@@ -598,6 +607,13 @@ struct RawFfi {
     libs: Vec<String>,
     #[serde(default)]
     link_args: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBuild {
+    #[serde(rename = "static", default)]
+    static_link: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -908,11 +924,16 @@ impl Manifest {
             });
         }
 
+        let build = Build {
+            static_link: raw.build.is_some_and(|b| b.static_link),
+        };
+
         Ok(Manifest {
             package,
             dependencies,
             ffi,
             fmt,
+            build,
             dist,
             workspace,
             commands,
@@ -1279,6 +1300,16 @@ libs = ["ssl", "crypto"]
         let m = Manifest::from_toml_str(src).expect("parses");
         assert_eq!(m.ffi.libs, vec!["ssl", "crypto"]);
         assert!(m.ffi.link_args.is_empty());
+    }
+
+    #[test]
+    fn build_static_is_read() {
+        let base = "[package]\nname = \"x\"\nversion = \"0.1.0\"\n";
+        let m = Manifest::from_toml_str(base).expect("parses");
+        assert!(!m.build.static_link);
+        let m =
+            Manifest::from_toml_str(&format!("{base}\n[build]\nstatic = true\n")).expect("parses");
+        assert!(m.build.static_link);
     }
 
     #[test]
