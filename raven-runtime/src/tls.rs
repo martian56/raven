@@ -195,6 +195,16 @@ impl TlsConn {
     /// Return decrypted bytes the session holds, reading and decrypting
     /// whatever the socket has; `WouldBlock` once it has nothing more.
     fn read_now(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut peer_closed = false;
+        let result = self.read_locked(buf, &mut peer_closed);
+        // A close_notify seen here is a hang-up the poller cannot see.
+        if peer_closed {
+            netpoll::peer_gone(&self.entry);
+        }
+        result
+    }
+
+    fn read_locked(&self, buf: &mut [u8], peer_closed: &mut bool) -> std::io::Result<usize> {
         let mut conn = lock(&self.conn);
         loop {
             match conn.reader().read(buf) {
@@ -203,9 +213,12 @@ impl TlsConn {
             }
             flush_queued(&mut conn, &self.sock);
             let n = conn.read_tls(&mut &self.sock)?;
-            if let Err(e) = conn.process_new_packets() {
-                flush_queued(&mut conn, &self.sock);
-                return Err(tls_error(e));
+            match conn.process_new_packets() {
+                Ok(state) => *peer_closed |= state.peer_has_closed(),
+                Err(e) => {
+                    flush_queued(&mut conn, &self.sock);
+                    return Err(tls_error(e));
+                }
             }
             if n == 0 {
                 return match conn.reader().read(buf) {

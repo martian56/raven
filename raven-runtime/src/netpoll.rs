@@ -213,17 +213,34 @@ pub(crate) fn close(entry: &IoEntry) {
 /// Close `core` once the peer hangs up or the socket is closed, at once if
 /// that already happened or `probe` says so. Replaces an earlier watch.
 pub(crate) fn watch_hangup(entry: &IoEntry, core: Arc<crate::chan::ChanCore>, probe: Probe) {
-    let fire = probe() || {
+    let installed = {
         let mut st = lock(&entry.state);
         if st.hung || st.closed {
-            true
+            false
         } else {
             st.hangup = Some(core.clone());
-            st.probe = Some(probe);
-            false
+            st.probe = Some(probe.clone());
+            true
         }
     };
-    if fire {
+    // Probe after installing, so readiness that lands in between is either
+    // seen here or runs the stored probe.
+    if !installed || probe() {
+        peer_gone(entry);
+        crate::chan::close_core(&core, crate::chan::REASON_CANCELLED);
+    }
+}
+
+/// Record that the peer is gone (seen by a read rather than the poller) and
+/// fire the hang-up watch, if any.
+pub(crate) fn peer_gone(entry: &IoEntry) {
+    let hangup = {
+        let mut st = lock(&entry.state);
+        st.hung = true;
+        st.probe = None;
+        st.hangup.take()
+    };
+    if let Some(core) = hangup {
         crate::chan::close_core(&core, crate::chan::REASON_CANCELLED);
     }
 }
