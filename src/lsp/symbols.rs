@@ -67,13 +67,23 @@ fn fragments(lit: &str) -> Vec<(usize, &str)> {
     out
 }
 
+/// What the name at `word` binds to. A class being constructed is recorded
+/// for the whole call.
+fn binding_of(a: &Analysis, word: (usize, usize)) -> Option<&Binding> {
+    let (r, b) = a.binding_at(word.0)?;
+    let constructs = r.0 == word.0
+        && matches!(b, Binding::Struct(_) | Binding::ImportedItem { .. })
+        && a.text[word.1..].starts_with(['(', '[']);
+    (r == word || constructs).then_some(b)
+}
+
 /// The declaration the name at `word` refers to. A name that uses nothing is
 /// taken as a declaration itself.
 fn place_of(a: &Analysis, word: (usize, usize)) -> Option<Place> {
     let name = &a.text[word.0..word.1];
-    let target = match a.binding_at(word.0) {
-        Some((r, b)) if r == word => Some(a.binding_target(b)?),
-        _ => match member_at(a, word) {
+    let target = match binding_of(a, word) {
+        Some(b) => Some(a.binding_target(b)?),
+        None => match member_at(a, word) {
             Some(Member::Field(n, _, span)) => Some(Target {
                 span,
                 name: Some(n),
@@ -107,10 +117,7 @@ fn named_argument(a: &Analysis, word: (usize, usize)) -> Option<Target> {
         span: span.clone(),
         name: Some(name.to_string()),
     };
-    let (r, b) = a.binding_at(call.callee.0)?;
-    if r != call.callee {
-        return None;
-    }
+    let b = binding_of(a, call.callee)?;
     match (b, a.item_of(b)?) {
         (Binding::Struct(_), DeclKind::Struct(s)) => s
             .fields
@@ -266,11 +273,20 @@ fn enclosing_call(text: &str, off: usize) -> Option<Call> {
 pub fn signature_help(a: &Analysis, off: usize) -> Option<Value> {
     let call = enclosing_call(&a.text, off)?;
     let shown = signature_of(a, call.callee).or_else(|| {
-        // The unfinished call does not parse; close it and look again.
-        let line_end = a.text[off..].find('\n').map_or(a.text.len(), |i| off + i);
-        let patched = format!("{}(){}", &a.text[..call.open], &a.text[line_end..]);
+        // The unfinished call does not parse; put only what it calls in its
+        // place and look again.
+        let start = expr_start(&a.text, call.callee.0);
+        let line = a.text[..start].rfind('\n').map_or(0, |i| i + 1);
+        let end = a.text[off..].find('\n').map_or(a.text.len(), |i| off + i);
+        let patched = format!(
+            "{}    {}{}",
+            &a.text[..line],
+            &a.text[start..call.open],
+            &a.text[end..]
+        );
+        let shift = |at: usize| at - start + line + 4;
         let b = analysis::analyze(&patched, &a.path, super::package_context(&a.path).as_ref());
-        signature_of(&b, call.callee)
+        signature_of(&b, (shift(call.callee.0), shift(call.callee.1)))
     })?;
     let (head, params, tail) = shown;
     let current = call.args.len().checked_sub(1)?;
@@ -298,6 +314,30 @@ pub fn signature_help(a: &Analysis, off: usize) -> Option<Value> {
     }))
 }
 
+/// Where the expression `a.b(c).name` starts, given the start of its last
+/// name.
+fn expr_start(text: &str, name: usize) -> usize {
+    let b = text.as_bytes();
+    let mut at = name;
+    while at > 0 && b[at - 1] == b'.' {
+        at -= 1;
+        let mut depth = 0;
+        while at > 0 {
+            match b[at - 1] {
+                b')' | b']' | b'}' => depth += 1,
+                b'(' | b'[' | b'{' if depth > 0 => depth -= 1,
+                b'"' if depth == 0 => {
+                    at = text[..at - 1].rfind('"').unwrap_or(0) + 1;
+                }
+                c if depth == 0 && !(c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80) => break,
+                _ => {}
+            }
+            at -= 1;
+        }
+    }
+    at
+}
+
 fn param_name(p: &str) -> &str {
     p.split(':').next().unwrap_or(p).trim()
 }
@@ -305,8 +345,8 @@ fn param_name(p: &str) -> &str {
 /// The name, parameters and return type of what is called at `callee`.
 fn signature_of(a: &Analysis, callee: (usize, usize)) -> Option<(String, Vec<String>, String)> {
     let name = a.text.get(callee.0..callee.1)?.to_string();
-    let target = match a.binding_at(callee.0) {
-        Some((r, b)) if r == callee => {
+    let target = match binding_of(a, callee) {
+        Some(b) => {
             if let Some(DeclKind::Struct(s)) = a.item_of(b) {
                 let fields = s
                     .fields
@@ -326,7 +366,7 @@ fn signature_of(a: &Analysis, callee: (usize, usize)) -> Option<(String, Vec<Str
             }
             a.binding_target(b)?
         }
-        _ => match member_at(a, callee)? {
+        None => match member_at(a, callee)? {
             Member::Method(n, sig) => {
                 let target = Target {
                     span: sig.span.clone(),

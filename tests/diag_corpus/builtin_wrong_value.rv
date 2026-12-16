@@ -1,0 +1,28 @@
+class Bag {
+    x: int
+}
+
+fun gen() -> Iterator[int] {
+    yield 1
+}
+
+fun main() {
+    for i in 10 {
+        print(i)
+    }
+    for x in Bag(1) {
+        print(x)
+    }
+    print(len(5))
+    print(sorted(2.5))
+    print(sum(["a", "b"]))
+    print(int([1]))
+    let b = 3
+    if b is not None {
+        print(b)
+    }
+    let s = "abc"
+    print(s.upper)
+    print(gen().nothing())
+    print([1].ad(2))
+}

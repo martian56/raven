@@ -298,8 +298,7 @@ fn lower_fallback_arm(
 }
 
 /// Dispatch a match with many string arms by binary search, so it costs a
-/// few comparisons instead of one per arm, and compiles in linear time (a
-/// chain of thousands of blocks does not). Returns the block of each arm.
+/// few comparisons instead of one per arm. Returns the block of each arm.
 fn string_dispatch(
     cx: &mut LowerCx<'_>,
     scrut: &MirOperand,

@@ -1,0 +1,69 @@
+error: `int` is not iterable
+   ┌─ builtin_wrong_value.rv:10:14
+   │
+10 │     for i in 10 {
+   │              ^^
+   │
+   help: did you mean `range(10)`?
+
+error: `Bag` is not iterable
+   ┌─ builtin_wrong_value.rv:13:14
+   │
+13 │     for x in Bag(1) {
+   │              ^^^^^^
+   │
+   help: a class can be iterated when it has `iter(self)` or `next(self)`
+
+error: `len()` needs a str, list, dict, set or a class with a `len` method, but got `int`
+   ┌─ builtin_wrong_value.rv:16:11
+   │
+16 │     print(len(5))
+   │           ^^^^^^
+
+error: `sorted()` needs an iterable, but got `float`
+   ┌─ builtin_wrong_value.rv:17:11
+   │
+17 │     print(sorted(2.5))
+   │           ^^^^^^^^^^^
+
+error: `sum()` does not work on a `list[str]`
+   ┌─ builtin_wrong_value.rv:18:11
+   │
+18 │     print(sum(["a", "b"]))
+   │           ^^^^^^^^^^^^^^^
+   │
+   help: join strings with `"".join(["a", "b"])`
+
+error: `int()` does not take a value of type `list[int]`
+   ┌─ builtin_wrong_value.rv:19:11
+   │
+19 │     print(int([1]))
+   │           ^^^^^^^^
+
+error: `b` is `int`, not an `Option`, so it is never `None`
+   ┌─ builtin_wrong_value.rv:21:8
+   │
+21 │     if b is not None {
+   │        ^^^^^^^^^^^^^
+   │
+   help: drop the test, or make the value an `Option`
+
+error: `str` has no field `upper`
+   ┌─ builtin_wrong_value.rv:25:11
+   │
+25 │     print(s.upper)
+   │           ^^^^^^^ no such field
+   │
+   help: `upper` is a method; call it with `s.upper()`
+
+error: `Iterator[int]` has no method `nothing`
+   ┌─ builtin_wrong_value.rv:26:11
+   │
+26 │     print(gen().nothing())
+   │           ^^^^^^^^^^^^^^^ no such method
+
+error: `list[int]` has no method `ad`
+   ┌─ builtin_wrong_value.rv:27:11
+   │
+27 │     print([1].ad(2))
+   │           ^^^^^^^^^ no such method

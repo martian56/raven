@@ -1,0 +1,43 @@
+// `@staticmethod` and `@dataclass` change nothing, so pasted Python code
+// keeps them. A match with many string arms searches them.
+
+@dataclass
+class Counter {
+    count: int = 0
+
+    @staticmethod
+    fun make() -> Counter = Counter()
+
+    @property
+    fun double(self) -> int = self.count * 2
+}
+
+fun name(n: int) -> str {
+    match n {
+        case 1 | 2 { return "low" }
+        case 3 { return "three" }
+        case 10..20 { return "teens" }
+        case _ { return "other" }
+    }
+}
+
+fun opcode(s: str) -> int {
+    match s {
+        case "add" { return 1 }
+        case "sub" { return 2 }
+        case "" { return 3 }
+        case "mul" { return 4 }
+        case "div" { return 5 }
+        case "é" { return 6 }
+        case "addi" { return 7 }
+        case "jmp" { return 8 }
+        case "ret" { return 9 }
+        case other { return -other.len() }
+    }
+}
+
+fun main() {
+    print([opcode(s) for s in ["add", "sub", "", "mul", "div", "é", "addi", "jmp", "ret", "nope", "ad"]])
+    print(Counter.make(), Counter(2) == Counter(2), Counter(4).double)
+    print(name(2), name(3), name(15), name(99))
+}

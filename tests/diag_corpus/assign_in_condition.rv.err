@@ -1,0 +1,7 @@
+error: expected `{`, found `=`
+  ┌─ assign_in_condition.rv:3:10
+  │
+3 │     if x = 1 {
+  │          ^
+  │
+  help: use `==` to compare; `=` assigns

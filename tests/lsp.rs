@@ -398,7 +398,7 @@ fn shows_the_signature_of_the_call_being_written() {
                 &format!("    {call}\n"),
             );
             let uri = c.open("signature.rv", &text);
-            let (line, _) = position_of(&text, call, 0);
+            let (line, _) = position_of(&text, &format!("    {call}"), 0);
             let r = c.request(
                 "textDocument/signatureHelp",
                 json!({
