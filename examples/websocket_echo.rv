@@ -114,6 +114,30 @@ fun main() {
     print("refused with", codes)
     raw.close()
 
+    // Text that is not UTF-8 is refused when sent, and a peer that sends it
+    // anyway is closed with 1007.
+    let bad = ByteWriter.new().u8(104).u8(255).u8(254).finish()
+    let ws2 = connect(url + "/ws").unwrap()
+    print("send_text rejects bad UTF-8:", ws2.send_text(bad).is_err())
+    ws2.close_now()
+    let raw2 = tcp_connect("127.0.0.1:${port}").unwrap()
+    raw2.set_read_timeout_ms(5000)
+    let _ = raw2.write(
+        hello + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+    )
+    var head2 = ""
+    while not head2.contains("\r\n\r\n") {
+        head2 += raw2.read(4096).unwrap()
+    }
+    let _ = raw2.write(ByteWriter.new().u8(129).u8(131).u32_be(0).bytes(bad).finish())
+    let reply2 = raw2.read_all().unwrap_or("")
+    let codes2: list[int] = []
+    for i in range(reply2.byte_len()) {
+        codes2.push(__str_byte_at(reply2, i))
+    }
+    print("bad UTF-8 closed with", codes2)
+    raw2.close()
+
     app.shutdown()
     let _ = done.recv()
 }

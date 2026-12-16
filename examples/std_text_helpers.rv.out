@@ -7,19 +7,13 @@
 ["ab", "cdefghijklmnop"]
 Hello [...]
 Hello world
-"a
-  b
-
-c"
-"> a
-
-> b"
+"a\n  b\n\nc"
+"> a\n\n> b"
 ["The quick", "[...]"]
 &lt;a href=&quot;x&quot;&gt;Tom &amp; &#x27;Jerry&#x27;&lt;/a&gt;
 &lt;b&gt; plain
 <p> &amp; 'x' © &bogus; & 😀
-0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ 32 " 	
-"
+0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ 32 " \t\n\r\x0b\x0c"
 true 007 **x** ab..
 [...] ["one two", "three [...]"]
 [] a

@@ -106,14 +106,14 @@ impl ToString for bool {
 impl ToString for char {
     fun to_string(self) -> str = "${self}"
 
-    fun repr(self) -> str = "'${self}'"
+    fun repr(self) -> str = raven_str_repr("${self}", 39)
 }
 
 // `str` is already text: `to_string` is the identity.
 impl ToString for str {
     fun to_string(self) -> str = self
 
-    fun repr(self) -> str = "\"" + self + "\""
+    fun repr(self) -> str = raven_str_repr(self, 34)
 }
 
 // ----- Eq for the built-in scalar types -----
@@ -330,6 +330,7 @@ extern "C" {
     fun raven_str_hash(s: str) -> int
     fun raven_repr_enter(id: int) -> bool
     fun raven_repr_leave(id: int)
+    fun raven_str_repr(s: str, quote: int) -> str
 }
 
 // A derived `to_string` on a class that can hold itself brackets its work

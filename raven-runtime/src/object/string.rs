@@ -737,6 +737,48 @@ pub extern "C" fn raven_json_number(value: f64) -> *mut String {
     raven_string_from_bytes(out.as_ptr(), out.len())
 }
 
+/// `s` quoted with `quote` (`"` or `'`) the way Python's `repr` writes a
+/// string: backslash, the quote, and control characters are escaped.
+#[no_mangle]
+pub extern "C" fn raven_str_repr(s: *const String, quote: i64) -> *mut String {
+    let bytes = string_slice(s);
+    let q = quote as u8;
+    let mut out = Vec::with_capacity(bytes.len() + 2);
+    out.push(q);
+    let needs = |b: u8| b < 0x20 || b == 0x7f || b == b'\\' || b == q || b == 0xc2;
+    if !bytes.iter().any(|&b| needs(b)) {
+        out.extend_from_slice(bytes);
+    } else {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            // U+0080..U+009F (C1 controls) are encoded as C2 80..C2 9F.
+            let c1 = b == 0xc2 && i + 1 < bytes.len() && (0x80..0xa0).contains(&bytes[i + 1]);
+            let code = if c1 { bytes[i + 1] } else { b };
+            match b {
+                b'\n' => out.extend_from_slice(b"\\n"),
+                b'\r' => out.extend_from_slice(b"\\r"),
+                b'\t' => out.extend_from_slice(b"\\t"),
+                b'\\' => out.extend_from_slice(b"\\\\"),
+                _ if b == q => {
+                    out.push(b'\\');
+                    out.push(q);
+                }
+                _ if b < 0x20 || b == 0x7f || c1 => {
+                    out.extend_from_slice(b"\\x");
+                    out.push(HEX[(code >> 4) as usize]);
+                    out.push(HEX[(code & 15) as usize]);
+                }
+                _ => out.push(b),
+            }
+            i += if c1 { 2 } else { 1 };
+        }
+    }
+    out.push(q);
+    raven_string_from_bytes(out.as_ptr(), out.len())
+}
+
 /// Allocate `s` as a quoted JSON string; see [`crate::json::push_json_quoted`].
 #[no_mangle]
 pub extern "C" fn raven_json_quote(s: *const String) -> *mut String {
@@ -1106,6 +1148,24 @@ mod tests {
             drop_string_for_test(whole);
             drop_string_for_test(frac);
             drop_string_for_test(neg);
+        }
+    }
+
+    #[test]
+    fn str_repr_escapes() {
+        let cases: &[(&str, u8, &str)] = &[
+            ("plain", b'"', "\"plain\""),
+            ("a\nb", b'"', "\"a\\nb\""),
+            ("q\"x\\", b'"', "\"q\\\"x\\\\\""),
+            ("it's", b'\'', "'it\\'s'"),
+            ("\u{1}\u{7f}\u{85}é", b'"', "\"\\x01\\x7f\\x85é\""),
+        ];
+        for (input, q, want) in cases {
+            let r = raven_str_repr(
+                raven_string_from_bytes(input.as_ptr(), input.len()),
+                *q as i64,
+            );
+            assert_eq!(string_slice(r), want.as_bytes(), "{input:?}");
         }
     }
 

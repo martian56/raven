@@ -45,7 +45,10 @@ print.
 
 `repr` is the text shown for a value inside a list, dict, set, tuple, or
 `Option`. Its default returns `to_string()`; `str` and `char` override it to
-quote the value, which is why `print(["a"])` shows `["a"]`.
+quote the value, which is why `print(["a"])` shows `["a"]`. As in Python, the
+quoted form escapes backslashes, the quote character, `\n`, `\r`, `\t`, and
+other control characters (`\x01`), so the text reads back as a literal and
+stays on one line: `print(["a\nb"])` shows `["a\nb"]`.
 
 Built in for `int`, `float`, `bool`, `char`, and `str`. The scalar impls
 render through interpolation (`"${self}"`); `ToString for str` returns the

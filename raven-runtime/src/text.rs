@@ -214,6 +214,11 @@ pub extern "C" fn raven_str_is_ascii(s: *const String) -> bool {
     string_slice(s).is_ascii()
 }
 
+#[no_mangle]
+pub extern "C" fn raven_str_is_utf8(s: *const String) -> bool {
+    std::str::from_utf8(string_slice(s)).is_ok()
+}
+
 /// The character starting at byte offset `at` of `s`, as a one-character
 /// string (an ASCII character is a shared static string). A `for` loop over
 /// a string calls this and steps by the result's byte length. Out of range
