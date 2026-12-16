@@ -222,6 +222,14 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
                     .collect()
             };
             let own_methods = methods_for(cx, &concrete_t);
+            // A generic class reached only through the trait object still
+            // needs its methods instantiated for the vtable.
+            if matches!(&concrete_t, crate::tycheck::Ty::Struct { args, .. } if !args.is_empty()) {
+                for m in &own_methods {
+                    let _ =
+                        queue_generic_method(cx, &concrete_t, m, &[], &crate::tycheck::Ty::Error);
+                }
+            }
             let dst = cx.builder.fresh_temp("dyn", ty);
             // A base-class value may hold a subclass; the trait object takes
             // the vtable of the class the object really is.
@@ -1979,6 +1987,30 @@ fn lower_method_call(
 ) -> MirOperand {
     let name = trait_method(cx, &receiver.ty, name);
     let recv_ty = mir_ty(&receiver.ty, cx.subst);
+
+    // `a < b` on a `T: Ord` that turned out to be a number, str or char is
+    // the plain comparison, with its NaN rules.
+    let compare = match name {
+        "lt" => Some(HirBinaryOp::Lt),
+        "le" => Some(HirBinaryOp::Le),
+        "gt" => Some(HirBinaryOp::Gt),
+        "ge" => Some(HirBinaryOp::Ge),
+        _ => None,
+    };
+    if let (Some(op), [rhs], MirType::Int | MirType::Float | MirType::Str | MirType::Char) =
+        (compare, args, &recv_ty)
+    {
+        let e = HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(receiver.clone()),
+                rhs: Box::new(rhs.clone()),
+            },
+            ty: crate::tycheck::Ty::Bool,
+            span: receiver.span.clone(),
+        };
+        return lower_expr(cx, &e);
+    }
 
     // `a is b`: a heap object's identity is its address.
     if name == "__id" {

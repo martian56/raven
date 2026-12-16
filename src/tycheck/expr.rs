@@ -702,7 +702,10 @@ impl<'a, 'b> Checker<'a, 'b> {
         {
             let act_resolved = self.infer.resolve(actual);
             let concrete = act_resolved.strip_self().clone();
-            if self.implements_trait(&concrete, name)
+            // A trait object is already boxed; one of another trait upcasts
+            // below.
+            if !matches!(concrete, Ty::Dyn { .. })
+                && self.implements_trait(&concrete, name)
                 && self.impl_trait_args_match(&concrete, name, args)
             {
                 self.types.record_coercion(
@@ -1336,7 +1339,13 @@ impl<'a, 'b> Checker<'a, 'b> {
                     }
                     None => Ty::Unit,
                 };
-                self.unify_recover(&ret, &actual, &stmt.span);
+                // A coercion to a trait object is recorded where the value
+                // is, so lowering wraps the returned value.
+                let at = match e {
+                    Some(expr) if self.infer.resolve(&ret).has_dyn() => &expr.span,
+                    _ => &stmt.span,
+                };
+                self.unify_recover(&ret, &actual, at);
                 self.diverges = true;
             }
             StmtKind::Break(e) => {
@@ -1712,8 +1721,15 @@ impl<'a, 'b> Checker<'a, 'b> {
                 let l = self.check_expr(lhs)?;
                 if let Some(name) = op.method_name() {
                     let lr = self.infer.resolve(&l);
+                    let ord_param = match lr.strip_self() {
+                        Ty::Param(p) => self
+                            .param_bounds
+                            .get(p)
+                            .is_some_and(|b| b.iter().any(|(t, _)| t == "Ord")),
+                        _ => false,
+                    };
                     if operator_overloadable(lr.strip_self(), *op)
-                        && self.type_has_method(lr.strip_self(), name)
+                        && (ord_param || self.type_has_method(lr.strip_self(), name))
                     {
                         let t = self.check_method_call(
                             lhs,
@@ -4353,9 +4369,9 @@ impl<'a, 'b> Checker<'a, 'b> {
         else {
             return Ok(None);
         };
-        if self.iterator_elem_ty(recv, span).is_none() {
+        let Some(elem) = self.iterator_elem_ty(recv, span) else {
             return Ok(None);
-        }
+        };
         let Ty::Function { params, ret } =
             self.type_of_binding(&Binding::Function(decl), span, &[])?
         else {
@@ -4372,6 +4388,11 @@ impl<'a, 'b> Checker<'a, 'b> {
             ));
         }
         self.unify(&params[0], recv, span)?;
+        // The adapter's element type comes from the receiver now, so a
+        // lambda argument and the result type see it.
+        let source = self.infer.resolve(recv);
+        self.infer
+            .solve_iterator_links(&|t: &Ty| (*t == source).then(|| elem.clone()))?;
         self.check_fixed_args(&params[1..], args, false)?;
         self.types
             .members
@@ -4809,6 +4830,40 @@ impl<'a, 'b> Checker<'a, 'b> {
             span.clone(),
         )
         .with_hint("a name that starts with `_` is only visible in its own module"))
+    }
+
+    /// A private field given a value by a constructor call written in
+    /// another module, including a standard library class's.
+    fn check_private_init(
+        &self,
+        field: &str,
+        value: &Span,
+        decl: &Span,
+        class: &str,
+    ) -> Result<(), RavenError> {
+        // Tuple items are the fields `_0`, `_1`, ...
+        let tuple_item = class
+            .strip_prefix("Tuple")
+            .is_some_and(|n| n.parse::<u8>().is_ok());
+        if !field.starts_with('_') || field.starts_with("__") || tuple_item {
+            return Ok(());
+        }
+        let file = |s: &Span| match s.interpolation_origin() {
+            Some((f, _)) => f,
+            None => (*s.file).clone(),
+        };
+        let (here, there) = (file(value), file(decl));
+        if here.to_string_lossy().starts_with('<') || here == there {
+            return Ok(());
+        }
+        Err(RavenError::ty(
+            TypeError::Custom(format!(
+                "`{field}` is private to the module that declares `{}`",
+                class.rsplit('.').next().unwrap_or(class)
+            )),
+            value.clone(),
+        )
+        .with_hint("a field that starts with `_` can only be set in its own module; build the value with a function from that module, or leave the field out if it has a default"))
     }
 
     /// If `receiver` is a bare enum name and `name` is one of its
@@ -5315,6 +5370,7 @@ impl<'a, 'b> Checker<'a, 'b> {
 
         let mut seen = std::collections::HashSet::new();
         for fi in fields {
+            self.check_private_init(&fi.name, &fi.value.span, &sig.span, &sig.name)?;
             let (_, field_ty) = sig.field(&fi.name).ok_or_else(|| {
                 RavenError::ty(
                     TypeError::UndefinedField {
@@ -5673,6 +5729,12 @@ fn binary_op_error(op: BinaryOp, ls: &Ty, rs: &Ty, accepts: &str, span: &Span) -
         (a, b) if a == b && matches!(a, Ty::Struct { .. } | Ty::Enum { .. }) => {
             err.with_hint(user_type_operator_hint(op, a))
         }
+        (Ty::Param(p), Ty::Param(q)) if p == q && matches!(op, Lt | Le | Gt | Ge) => {
+            err.with_hint(format!(
+                "add a bound so `{}` can be compared: `[{}: Ord]`",
+                p.name, p.name
+            ))
+        }
         _ => err,
     }
 }
@@ -5720,6 +5782,11 @@ fn unpacks_pair(p: &crate::ast::Pattern) -> bool {
 fn operator_overloadable(t: &Ty, op: BinaryOp) -> bool {
     match t {
         Ty::Struct { .. } | Ty::Enum { .. } => true,
+        // A `T: Ord` compares through the bound's `lt`, `le`, `gt` and `ge`.
+        Ty::Param(_) => matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        ),
         Ty::Str => op == BinaryOp::Mul,
         Ty::List(_) => matches!(
             op,
@@ -6010,7 +6077,7 @@ pub(crate) fn implements_trait_in(
     if concrete.is_error() || depth > 16 {
         return true;
     }
-    if matches!(concrete, Ty::Dyn { .. }) && matches!(trait_name, "ToString" | "Eq" | "Hash") {
+    if super::ty::dyn_satisfies(concrete, trait_name) {
         return true;
     }
     let found = env.impls_of_trait(trait_name).iter().copied().find(|&idx| {

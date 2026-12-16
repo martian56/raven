@@ -9,7 +9,7 @@ class ListIter[T] {
     pos: int
 }
 
-impl[T] ListIter[T] {
+impl[T] Iterator[T] for ListIter[T] {
     fun next(self) -> Option[T] {
         if self.pos >= self.items.len() {
             return None
@@ -18,7 +18,9 @@ impl[T] ListIter[T] {
         self.pos = self.pos + 1
         return Some(v)
     }
+}
 
+impl[T] ListIter[T] {
     fun map[U](self, f: fun(T) -> U) -> MapIter[T, U, ListIter[T]] {
         return MapIter(f: f, src: self)
     }
@@ -80,14 +82,16 @@ class MapIter[T, U, S: Iterator[T]] {
     src: S
 }
 
-impl[T, U, S: Iterator[T]] MapIter[T, U, S] {
+impl[T, U, S: Iterator[T]] Iterator[U] for MapIter[T, U, S] {
     fun next(self) -> Option[U] {
         return match self.src.next() {
             case None { None }
             case Some(v) { Some((self.f)(v)) }
         }
     }
+}
 
+impl[T, U, S: Iterator[T]] MapIter[T, U, S] {
     fun map[V](self, g: fun(U) -> V) -> MapIter[U, V, MapIter[T, U, S]] {
         return MapIter(f: g, src: self)
     }
@@ -137,7 +141,7 @@ class Filter[T, S: Iterator[T]] {
     src: S
 }
 
-impl[T, S: Iterator[T]] Filter[T, S] {
+impl[T, S: Iterator[T]] Iterator[T] for Filter[T, S] {
     fun next(self) -> Option[T] {
         let done = false
         while done == false {
@@ -154,7 +158,9 @@ impl[T, S: Iterator[T]] Filter[T, S] {
         }
         return None
     }
+}
 
+impl[T, S: Iterator[T]] Filter[T, S] {
     fun map[U](self, f: fun(T) -> U) -> MapIter[T, U, Filter[T, S]] {
         return MapIter(f: f, src: self)
     }
@@ -204,7 +210,7 @@ class Take[T, S: Iterator[T]] {
     src: S
 }
 
-impl[T, S: Iterator[T]] Take[T, S] {
+impl[T, S: Iterator[T]] Iterator[T] for Take[T, S] {
     fun next(self) -> Option[T] {
         if self.left <= 0 {
             return None
@@ -212,7 +218,9 @@ impl[T, S: Iterator[T]] Take[T, S] {
         self.left = self.left - 1
         return self.src.next()
     }
+}
 
+impl[T, S: Iterator[T]] Take[T, S] {
     fun map[U](self, f: fun(T) -> U) -> MapIter[T, U, Take[T, S]] {
         return MapIter(f: f, src: self)
     }
@@ -262,7 +270,7 @@ class Skip[T, S: Iterator[T]] {
     src: S
 }
 
-impl[T, S: Iterator[T]] Skip[T, S] {
+impl[T, S: Iterator[T]] Iterator[T] for Skip[T, S] {
     fun next(self) -> Option[T] {
         while self.left > 0 {
             self.left = self.left - 1
@@ -276,7 +284,9 @@ impl[T, S: Iterator[T]] Skip[T, S] {
         }
         return self.src.next()
     }
+}
 
+impl[T, S: Iterator[T]] Skip[T, S] {
     fun map[U](self, f: fun(T) -> U) -> MapIter[T, U, Skip[T, S]] {
         return MapIter(f: f, src: self)
     }
@@ -332,7 +342,7 @@ class Enumerate[T, S: Iterator[T]] {
     src: S
 }
 
-impl[T, S: Iterator[T]] Enumerate[T, S] {
+impl[T, S: Iterator[T]] Iterator[Indexed[T]] for Enumerate[T, S] {
     fun next(self) -> Option[Indexed[T]] {
         return match self.src.next() {
             case None { None }
@@ -343,7 +353,9 @@ impl[T, S: Iterator[T]] Enumerate[T, S] {
             }
         }
     }
+}
 
+impl[T, S: Iterator[T]] Enumerate[T, S] {
     fun map[V](self, f: fun(Indexed[T]) -> V) -> MapIter[Indexed[T], V, Enumerate[T, S]] {
         return MapIter(f: f, src: self)
     }
@@ -396,7 +408,7 @@ class Zip[A, B, S: Iterator[A], R: Iterator[B]] {
     b: R
 }
 
-impl[A, B, S: Iterator[A], R: Iterator[B]] Zip[A, B, S, R] {
+impl[A, B, S: Iterator[A], R: Iterator[B]] Iterator[(A, B)] for Zip[A, B, S, R] {
     fun next(self) -> Option[(A, B)] {
         return match self.a.next() {
             case None { None }
@@ -408,7 +420,9 @@ impl[A, B, S: Iterator[A], R: Iterator[B]] Zip[A, B, S, R] {
             }
         }
     }
+}
 
+impl[A, B, S: Iterator[A], R: Iterator[B]] Zip[A, B, S, R] {
     fun map[V](self, f: fun((A, B)) -> V) -> MapIter[(A, B), V, Zip[A, B, S, R]] {
         return MapIter(f: f, src: self)
     }
@@ -459,7 +473,7 @@ class Chain[T, S: Iterator[T], R: Iterator[T]] {
     first_done: bool
 }
 
-impl[T, S: Iterator[T], R: Iterator[T]] Chain[T, S, R] {
+impl[T, S: Iterator[T], R: Iterator[T]] Iterator[T] for Chain[T, S, R] {
     fun next(self) -> Option[T] {
         if not self.first_done {
             match self.first.next() {
@@ -473,7 +487,9 @@ impl[T, S: Iterator[T], R: Iterator[T]] Chain[T, S, R] {
         }
         return self.second.next()
     }
+}
 
+impl[T, S: Iterator[T], R: Iterator[T]] Chain[T, S, R] {
     fun map[V](self, f: fun(T) -> V) -> MapIter[T, V, Chain[T, S, R]] {
         return MapIter(f: f, src: self)
     }
@@ -524,7 +540,7 @@ class TakeWhile[T, S: Iterator[T]] {
     done: bool
 }
 
-impl[T, S: Iterator[T]] TakeWhile[T, S] {
+impl[T, S: Iterator[T]] Iterator[T] for TakeWhile[T, S] {
     fun next(self) -> Option[T] {
         if self.done {
             return None
@@ -540,7 +556,9 @@ impl[T, S: Iterator[T]] TakeWhile[T, S] {
         self.done = true
         return None
     }
+}
 
+impl[T, S: Iterator[T]] TakeWhile[T, S] {
     fun map[V](self, f: fun(T) -> V) -> MapIter[T, V, TakeWhile[T, S]] {
         return MapIter(f: f, src: self)
     }
@@ -592,7 +610,7 @@ class FlatMap[T, U, S: Iterator[T]] {
     pos: int
 }
 
-impl[T, U, S: Iterator[T]] FlatMap[T, U, S] {
+impl[T, U, S: Iterator[T]] Iterator[U] for FlatMap[T, U, S] {
     fun next(self) -> Option[U] {
         while self.pos >= self.buf.len() {
             match self.src.next() {
@@ -609,7 +627,9 @@ impl[T, U, S: Iterator[T]] FlatMap[T, U, S] {
         self.pos += 1
         return Some(v)
     }
+}
 
+impl[T, U, S: Iterator[T]] FlatMap[T, U, S] {
     fun map[V](self, f: fun(U) -> V) -> MapIter[U, V, FlatMap[T, U, S]] {
         return MapIter(f: f, src: self)
     }

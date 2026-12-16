@@ -1657,6 +1657,18 @@ class Box[T] {
 
 Type arguments are inferred at call sites; write them when needed, as in
 `decode[User](text)`. Generic code is compiled once per concrete type.
+A bound gives the operators that go with it: two values of a `T: Ord`
+compare with `<`, `<=`, `>` and `>=` (and in a chain, `lo <= x < hi`), and
+`T: Eq` values with `==`.
+
+```rust
+fun clamp[T: Ord](x: T, lo: T, hi: T) -> T {
+    if x < lo {
+        return lo
+    }
+    return hi if x > hi else x
+}
+```
 
 ## Concurrency
 
@@ -1750,7 +1762,8 @@ import "github.com/martian56/raven-http" as http
   `set`) is always available.
 
 A top-level name, field, or method that starts with one `_` is private to
-the module that declares it: importing it or reaching it from another module
+the module that declares it: importing it, reaching it from another module,
+or giving a private field a value in a constructor call from another module
 is an error. Every other name is public. `pub` is accepted but has no effect,
 and the compiler warns about it.
 

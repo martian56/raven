@@ -89,7 +89,10 @@ method. `from_list(xs)` and `xs.iter()` produce the same `ListIter[T]`.
 Each adapter is a generic class over its element type(s) and a bounded source
 `S: Iterator[T]`. The adapter methods are defined on every concrete iterator
 type, so chaining is uniform: `xs.iter().map(f).filter(g).take(n)`. Each
-adapter's `next` pulls from its source on demand.
+adapter's `next` pulls from its source on demand. `ListIter` and every
+adapter implement `Iterator[T]`, so a function can return one as
+`Iterator[T]` (`fun evens(xs: list[int]) -> Iterator[int] { return xs.iter() }`)
+and a class can implement `iter()` by handing out its list's iterator.
 
 ### `map`
 
