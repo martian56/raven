@@ -82,7 +82,9 @@ fun main() {
 Send `value`, blocking until the channel can accept it. On an unbuffered
 channel it blocks until a receiver is ready; on a buffered channel it blocks
 only when the buffer is full. When a `send` blocks, the goroutine yields to the
-scheduler so other goroutines can run.
+scheduler so other goroutines can run. A blocked sender leaves its value with
+the channel, so the receiver that takes it does not wait for the sender to
+wake up first; waiting senders are served in the order they arrived.
 
 ### `recv(self) -> T`
 
@@ -202,7 +204,9 @@ fun main() {
 `close()` tells receivers no more values are coming. Values already sent can
 still be received; after that, `for v in ch` ends and `recv_opt()` returns
 `None`. Sending on a closed channel panics, `recv()` on a closed and drained
-channel panics, and closing twice does nothing.
+channel panics, and closing twice does nothing. A `send` that was already
+waiting when the channel closed returns normally, and receivers still get its
+value.
 
 ```rust
 from std.sync import channel_buffered
@@ -388,6 +392,8 @@ ready, the one added first wins.
 - `sel.after(ms)`, `sel.timer(t)`, and `sel.ticker(t)` fire on time.
   Timers made by `after` stop once any arm fires.
 - `sel.done(ctx)` fires when a context ends (see below).
+- `sel.signal(sub)` fires on a stop request for an `Interrupts` subscription
+  from [std.signal](signal.md).
 
 ```rust
 from std.sync import channel, channel_buffered, Select

@@ -1,0 +1,9 @@
+waiting senders, len 0
+0 1 2
+handed over
+after close Some(42) None true
+buffered len 2 third sent false
+1 true 2 3
+stop arm fired true false false
+wait_timeout true
+quiet wait_timeout false
