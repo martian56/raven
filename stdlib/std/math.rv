@@ -10,11 +10,7 @@ extern "C" {
     fun sin(x: float) -> float
     fun cos(x: float) -> float
     fun tan(x: float) -> float
-    fun floor(x: float) -> float
-    fun ceil(x: float) -> float
-    fun trunc(x: float) -> float
     fun round(x: float) -> float
-    fun log(x: float) -> float
     fun fabs(x: float) -> float
     fun atan2(y: float, x: float) -> float
     fun asin(x: float) -> float
@@ -31,6 +27,16 @@ extern "C" {
     fun log1p(x: float) -> float
     fun copysign(x: float, y: float) -> float
     fun nextafter(x: float, y: float) -> float
+    fun erf(x: float) -> float
+    fun erfc(x: float) -> float
+    fun tgamma(x: float) -> float
+    fun lgamma(x: float) -> float
+    fun exp2(x: float) -> float
+    fun remainder(x: float, y: float) -> float
+    fun asinh(x: float) -> float
+    fun acosh(x: float) -> float
+    fun atanh(x: float) -> float
+    fun raven_float_ln(x: float) -> float
 }
 
 let PI: float = 3.141592653589793
@@ -91,8 +97,80 @@ fun clamp_int(x: int, lo: int, hi: int) -> int {
 
 // Natural logarithm. C names this `log`; `ln` is the conventional spelling.
 fun ln(x: float) -> float {
-    return log(x)
+    return raven_float_ln(x)
 }
+
+// The logarithm of `x`, natural unless `base` is given, as Python's
+// `math.log(x, base)`.
+fun log(x: float, base: float = 2.718281828459045) -> float {
+    if base == E {
+        return raven_float_ln(x)
+    }
+    return raven_float_ln(x) / raven_float_ln(base)
+}
+
+// The largest int not above `x`, as in Python; panics on NaN or infinity.
+fun floor(x: float) -> int {
+    let t = x.as_int()
+    return t - 1 if float(t) > x else t
+}
+
+// The smallest int not below `x`; panics on NaN or infinity.
+fun ceil(x: float) -> int {
+    let t = x.as_int()
+    return t + 1 if float(t) < x else t
+}
+
+// `x` with its fraction dropped, as an int; panics on NaN or infinity.
+fun trunc(x: float) -> int = x.as_int()
+
+// The gamma function, as Python's `math.gamma`. C names it `tgamma`.
+fun gamma(x: float) -> float = tgamma(x)
+
+// The fractional and integer parts of `x`, both floats with the sign of `x`.
+fun modf(x: float) -> (float, float) {
+    if is_nan(x) {
+        return (x, x)
+    }
+    // From 2**52 up every float is whole (infinity included).
+    if fabs(x) >= 4503599627370496.0 {
+        return (copysign(0.0, x), x)
+    }
+    let whole = copysign(float(x.as_int()), x)
+    return (x - whole, whole)
+}
+
+// `(m, e)` with `x == m * 2**e` and `0.5 <= abs(m) < 1` (or `m` 0).
+fun frexp(x: float) -> (float, int) {
+    if x == 0.0 or is_nan(x) or is_inf(x) {
+        return (x, 0)
+    }
+    var m = x
+    var e = 0
+    while fabs(m) >= 1.0 {
+        m /= 2.0
+        e += 1
+    }
+    while fabs(m) < 0.5 {
+        m *= 2.0
+        e -= 1
+    }
+    return (m, e)
+}
+
+// The gap between `abs(x)` and the next larger float.
+fun ulp(x: float) -> float {
+    let a = fabs(x)
+    if is_nan(a) or is_inf(a) {
+        return a
+    }
+    return nextafter(a, INF) - a
+}
+
+// Python's names for `to_degrees` and `to_radians`.
+fun degrees(rad: float) -> float = to_degrees(rad)
+
+fun radians(deg: float) -> float = to_radians(deg)
 
 // `float` absolute value. C names this `fabs`.
 fun abs(x: float) -> float {
