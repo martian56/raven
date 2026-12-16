@@ -92,7 +92,7 @@ impl Child {
     fun read_stderr_line(self) -> Option[str] = _strip_line(raven_process_read_line(self.id, 1))
 
     // Up to `n` bytes of stdout, waiting until at least one arrives; "" once
-    // stdout has ended.
+    // stdout has ended (or at once when `n` is 0).
     fun read(self, n: int = 65536) -> str = raven_process_read_some(self.id, 0, n)
 
     // Every remaining line of stdout, read until it ends.
@@ -167,8 +167,8 @@ impl Child {
     // Wait up to `ms` milliseconds for the child to exit. Its code, or None
     // when it is still running.
     fun wait_timeout(self, ms: int) -> Option[int] {
-        let deadline = raven_time_monotonic_nanos() + ms * 1000000
-        while raven_time_monotonic_nanos() < deadline {
+        let start = raven_time_monotonic_nanos()
+        while (raven_time_monotonic_nanos() - start) div 1000000 < ms {
             match self.poll() {
                 case Some(c) { return Some(c) }
                 case None { sleep_millis(5) }

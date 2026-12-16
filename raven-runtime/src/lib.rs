@@ -68,7 +68,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::alloc::{self, Layout};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::process;
@@ -269,17 +269,23 @@ fn spawn_registry() -> &'static Mutex<HashMap<i64, SpawnEntry>> {
 
 /// One child output stream as the reader thread has pumped it so far:
 /// the bytes not yet read, and whether the pipe reached end of file.
-/// `ready` wakes a blocked reader when either changes.
+/// `ready` wakes a blocked reader when either changes. A ring buffer, so
+/// taking a line off the front does not move the rest.
 #[derive(Default)]
 struct PipeBuf {
-    state: Mutex<(Vec<u8>, bool)>,
+    state: Mutex<(VecDeque<u8>, bool)>,
     ready: std::sync::Condvar,
 }
 
 /// Drain a spawned child's accumulated output buffer into a fresh Vec.
 fn spawn_drain(buf: &PipeBuf) -> Vec<u8> {
     let mut guard = buf.state.lock().unwrap();
-    std::mem::take(&mut guard.0)
+    guard.0.drain(..).collect()
+}
+
+fn find_newline(data: &VecDeque<u8>) -> Option<usize> {
+    let (a, b) = data.as_slices();
+    memchr::memchr(b'\n', a).or_else(|| memchr::memchr(b'\n', b).map(|i| a.len() + i))
 }
 
 /// Block until `buf` holds a full line (returned with its `\n`), or the
@@ -287,11 +293,11 @@ fn spawn_drain(buf: &PipeBuf) -> Vec<u8> {
 fn spawn_read_line(buf: &PipeBuf) -> Vec<u8> {
     let mut guard = buf.state.lock().unwrap();
     loop {
-        if let Some(at) = memchr::memchr(b'\n', &guard.0) {
+        if let Some(at) = find_newline(&guard.0) {
             return guard.0.drain(..=at).collect();
         }
         if guard.1 {
-            return std::mem::take(&mut guard.0);
+            return guard.0.drain(..).collect();
         }
         guard = buf.ready.wait(guard).unwrap();
     }
@@ -317,7 +323,7 @@ const SPAWN_BUFFER_MAX: usize = 8 * 1024 * 1024;
 /// bytes past `SPAWN_BUFFER_MAX`.
 fn spawn_append(buf: &PipeBuf, bytes: &[u8]) {
     let mut guard = buf.state.lock().unwrap();
-    guard.0.extend_from_slice(bytes);
+    guard.0.extend(bytes);
     if guard.0.len() > SPAWN_BUFFER_MAX {
         let excess = guard.0.len() - SPAWN_BUFFER_MAX;
         guard.0.drain(..excess);
@@ -3498,7 +3504,8 @@ pub extern "C" fn raven_process_read_line(id: i64, which: i64) -> *mut object::S
 #[no_mangle]
 pub extern "C" fn raven_process_read_some(id: i64, which: i64, n: i64) -> *mut object::String {
     let out = match spawn_pipe(id, which) {
-        Some(buf) => gc::blocking(|| spawn_read_some(&buf, n.max(1) as usize)),
+        Some(_) if n <= 0 => Vec::new(),
+        Some(buf) => gc::blocking(|| spawn_read_some(&buf, n as usize)),
         None => Vec::new(),
     };
     object::raven_string_from_bytes(out.as_ptr(), out.len())
