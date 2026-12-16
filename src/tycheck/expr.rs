@@ -1097,6 +1097,11 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
             self.types.types.insert(k, resolved);
         }
+        for member in self.types.members.values_mut() {
+            if let super::Member::ViaList { elem, .. } = member {
+                *elem = infer.resolve(elem);
+            }
+        }
         // Judge deferred bounds on non-simple, fully concrete resolved types.
         // The eager check only judged simple types; a concrete instantiation
         // like `List<Int>` or `Pair<Int>` whose constructor has no impl of the
@@ -3370,11 +3375,28 @@ impl<'a, 'b> Checker<'a, 'b> {
         // `"${x:8}"`: a prelude function, which picks the side by type.
         if name == "__fmt_width" && args.len() == 2 {
             let t = self.check_expr(receiver)?;
-            if self.infer.resolve(&t).has_var() {
+            let r = self.infer.resolve(&t);
+            let known = r.strip_self();
+            if r.has_var() {
                 self.deferred_to_string.push((t, receiver.span.clone()));
-            } else {
+            } else if !self.type_has_method(known, "to_string") {
                 self.require_to_string(&t, &receiver.span)?;
             }
+            // Only a generic type leaves the side to the prelude function.
+            let func =
+                match known {
+                    Ty::Var(_) | Ty::Param(_) => "__fmt_width",
+                    Ty::Int | Ty::Float => "__fmt_right",
+                    t if is_int_ffi(t) || is_float_ffi(t) => "__fmt_right",
+                    Ty::Struct { id, .. }
+                        if self.env.structs.get(id).is_some_and(|s| {
+                            s.span.file.as_os_str() == "<bundled>/std/bigint.rv"
+                        }) =>
+                    {
+                        "__fmt_right"
+                    }
+                    _ => "__fmt_left",
+                };
             for (arg, want) in args.iter().zip([Ty::Int, Ty::Str]) {
                 let a = self.check_expr(arg)?;
                 self.unify(&want, &a, &arg.span)?;
@@ -3382,8 +3404,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             self.types.members.insert(
                 UseKey::from_span(span),
                 super::Member::IterAdapter(crate::resolve::stdlib::mangle_stdlib_fn(
-                    "string",
-                    "__fmt_width",
+                    "string", func,
                 )),
             );
             return Ok(Ty::Str);
@@ -3756,9 +3777,12 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
             // The builtins over a string, set or dict work on its items.
             if generics.is_empty() {
-                if let Some((convert, elem)) = via_list(&recv_stripped, name) {
+                let items_only = matches!(name, "to_list" | "__items");
+                let found =
+                    via_list(&recv_stripped, name).filter(|_| !items_only || args.is_empty());
+                if let Some((convert, elem)) = found {
                     let list = Ty::List(Box::new(elem.clone()));
-                    let t = if name == "to_list" {
+                    let t = if items_only {
                         list
                     } else {
                         self.check_method_on(list, false, name, generics, args, span)?
@@ -5893,7 +5917,11 @@ fn via_list(recv: &Ty, method: &str) -> Option<(&'static str, Ty)> {
             | "__sorted_by_key_desc"
             | "min_by_key"
             | "max_by_key"
+            | "fold"
+            | "map"
+            | "filter"
             | "to_list"
+            | "__items"
     )
     .then_some((convert, elem))
 }

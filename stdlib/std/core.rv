@@ -711,6 +711,9 @@ impl[T] list[T] {
         return out
     }
 
+    // What `zip`, `any` and `all` read: a list is its own items.
+    fun __items(self) -> list[T] = self
+
     // The length check behind `let a, *rest = xs` and `let [a, b] = xs`.
     fun __unpack(self, n: int, star: bool) {
         let got = self.len()

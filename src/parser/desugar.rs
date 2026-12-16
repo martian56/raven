@@ -515,6 +515,16 @@ fn rename_dunders(decl: &mut Decl) -> Result<(), RavenError> {
     Ok(())
 }
 
+/// The method a use of the dunder `name` calls. Every type compares through
+/// `equals`, also a class that wrote `eq`.
+fn called_alias(name: &str) -> String {
+    match name {
+        "__eq__" => "equals",
+        _ => dunder_alias(name).unwrap_or(name),
+    }
+    .to_string()
+}
+
 /// The Raven protocol method a Python dunder method stands for.
 fn dunder_alias(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -872,13 +882,13 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
             args,
         } if dunder_alias(&name).is_some() => ExprKind::MethodCall {
             receiver,
-            name: dunder_alias(&name).expect("alias").to_string(),
+            name: called_alias(&name),
             generics,
             args,
         },
         ExprKind::Field { receiver, name } if dunder_alias(&name).is_some() => ExprKind::Field {
             receiver,
-            name: dunder_alias(&name).expect("alias").to_string(),
+            name: called_alias(&name),
         },
         // `s.startswith(("a", "b"))` takes the tuple as a list.
         ExprKind::MethodCall {
@@ -1788,6 +1798,17 @@ fn needs_builtins_module(e: &Expr) -> bool {
     )
 }
 
+/// Each argument as a list: a list is itself, a set, dict or string lists
+/// its items.
+fn items_of(args: Vec<Expr>, span: &Span) -> Vec<Expr> {
+    args.into_iter()
+        .map(|a| {
+            let at = span.in_copy(crate::span::next_copy_id());
+            method(a, "__items", Vec::new(), &at)
+        })
+        .collect()
+}
+
 /// A tuple literal, which has already become a `TupleN(...)` call.
 fn is_tuple_call(e: &Expr) -> bool {
     let ExprKind::Call { callee, .. } = &e.kind else {
@@ -2322,8 +2343,8 @@ fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) -> Opt
             },
             span: span.clone(),
         },
-        "any" if n == 1 => call("__any", pos, &span),
-        "all" if n == 1 => call("__all", pos, &span),
+        "any" if n == 1 => call("__any", items_of(pos, &span), &span),
+        "all" if n == 1 => call("__all", items_of(pos, &span), &span),
         "map" | "filter" if n == 2 => {
             let xs = pos.pop().expect("xs");
             method(xs, &name, pos, &span)
@@ -2362,9 +2383,9 @@ fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) -> Opt
         }
         "zip" if n == 2 => {
             let a = pos.remove(0);
-            method(a, "zip", pos, &span)
+            method(a, "zip", items_of(pos, &span), &span)
         }
-        "zip" if n == 3 => call("__zip3", pos, &span),
+        "zip" if n == 3 => call("__zip3", items_of(pos, &span), &span),
         "min" | "max" if n == 1 || key.is_some() => {
             let xs = if n == 1 {
                 pos.remove(0)
