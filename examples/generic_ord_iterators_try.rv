@@ -65,7 +65,19 @@ fun less[T: Ord](a: T, b: T) -> bool = a < b
 
 fun at_least[T: Ord](a: T, b: T) -> bool = a >= b
 
+fun own_panic() {
+    let panic = (s: str) => print(s)
+    try {
+        panic("body")
+    } except e {
+        panic("handler")
+    }
+    print("after")
+}
+
 fun main() {
+    own_panic()
+    print((0.0).lt(0.0 / 0.0))
     print(strict("3"), drain(mapped([1, 2].iter())))
     let nan = 0.0 / 0.0
     print(less(nan, 1.0), at_least(nan, 1.0), less('a', 'b'), less((1, 2), (1, 3)))

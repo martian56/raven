@@ -460,6 +460,16 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
             };
             return lower_expr(&call, _hint, cx);
         }
+        ExprKind::Binary { op, lhs, rhs }
+            if cx.typed.types.is_operator(&span)
+                && matches!(cx.ty_at(&lhs.span).strip_self(), Ty::Param(_)) =>
+        {
+            HirExprKind::Binary {
+                op: lower_binop(*op),
+                lhs: Box::new(lower_expr(lhs, &Ty::Error, cx)?),
+                rhs: Box::new(lower_expr(rhs, &Ty::Error, cx)?),
+            }
+        }
         ExprKind::Binary { op, lhs, rhs } if cx.typed.types.is_operator(&span) => {
             let call = Expr {
                 kind: ExprKind::MethodCall {

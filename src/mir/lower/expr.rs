@@ -102,6 +102,24 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             // rather than a plain binary op so a guard like
             // `i < xs.len() && xs[i] == x` never evaluates the index when the
             // bound check fails.
+            // `a < b` on a `T: Ord`: the plain comparison when `T` turned out
+            // to be a number, str or char, the trait's method otherwise.
+            if matches!(lhs.ty.strip_self(), crate::tycheck::Ty::Param(_)) {
+                let method = match op {
+                    HirBinaryOp::Lt => Some("lt"),
+                    HirBinaryOp::Le => Some("le"),
+                    HirBinaryOp::Gt => Some("gt"),
+                    HirBinaryOp::Ge => Some("ge"),
+                    _ => None,
+                };
+                let plain = matches!(
+                    mir_ty(&lhs.ty, cx.subst),
+                    MirType::Int | MirType::Float | MirType::Str | MirType::Char
+                );
+                if let (Some(m), false) = (method, plain) {
+                    return lower_method_call(cx, lhs, m, std::slice::from_ref(rhs), ty, &expr.ty);
+                }
+            }
             if matches!(op, HirBinaryOp::And | HirBinaryOp::Or) {
                 return lower_short_circuit(cx, matches!(op, HirBinaryOp::And), lhs, rhs, ty);
             }
@@ -1987,30 +2005,6 @@ fn lower_method_call(
 ) -> MirOperand {
     let name = trait_method(cx, &receiver.ty, name);
     let recv_ty = mir_ty(&receiver.ty, cx.subst);
-
-    // `a < b` on a `T: Ord` that turned out to be a number, str or char is
-    // the plain comparison, with its NaN rules.
-    let compare = match name {
-        "lt" => Some(HirBinaryOp::Lt),
-        "le" => Some(HirBinaryOp::Le),
-        "gt" => Some(HirBinaryOp::Gt),
-        "ge" => Some(HirBinaryOp::Ge),
-        _ => None,
-    };
-    if let (Some(op), [rhs], MirType::Int | MirType::Float | MirType::Str | MirType::Char) =
-        (compare, args, &recv_ty)
-    {
-        let e = HirExpr {
-            kind: HirExprKind::Binary {
-                op,
-                lhs: Box::new(receiver.clone()),
-                rhs: Box::new(rhs.clone()),
-            },
-            ty: crate::tycheck::Ty::Bool,
-            span: receiver.span.clone(),
-        };
-        return lower_expr(cx, &e);
-    }
 
     // `a is b`: a heap object's identity is its address.
     if name == "__id" {

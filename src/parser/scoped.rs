@@ -26,9 +26,10 @@ pub(super) fn lower(items: &mut [Decl]) -> Result<bool, RavenError> {
     if !super::seen().scoped {
         return Ok(false);
     }
-    OWN_PANIC.with(|p| p.set(declares_panic(items)));
+    let own_panic = declares_panic(items);
     let mut used = false;
     for decl in items.iter_mut() {
+        OWN_PANIC.with(|p| p.set(own_panic || binds_panic(decl)));
         let mut found = false;
         crate::ast::visit::walk_decl(decl, &mut |_| {}, &mut |b: &mut Block| {
             found |= b.stmts.iter().any(|s| {
@@ -719,7 +720,8 @@ fn ends_diverging(b: &Block) -> bool {
 }
 
 thread_local! {
-    /// Whether the file being lowered has its own `panic`, which may return.
+    /// Whether `panic` is the program's own in the declaration being lowered,
+    /// and so may return.
     static OWN_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -731,6 +733,18 @@ fn declares_panic(items: &[Decl]) -> bool {
         DeclKind::Extern(x) => x.items.iter().any(|f| f.name == "panic"),
         _ => false,
     })
+}
+
+/// Whether a function in `d` has a local or parameter named `panic`.
+fn binds_panic(d: &Decl) -> bool {
+    let local = |f: &Function| crate::resolve::sugar::local_names(f).contains("panic");
+    match &d.kind {
+        DeclKind::Function(f) => local(f),
+        DeclKind::Impl(i) => i.items.iter().any(local),
+        DeclKind::Struct(s) => s.methods.iter().any(local),
+        DeclKind::Trait(t) => t.members.iter().any(local),
+        _ => false,
+    }
 }
 
 /// One `except` clause as a `match` arm on the error. The cleanup runs in
