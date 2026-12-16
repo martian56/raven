@@ -1039,3 +1039,73 @@ impl[T: Ord] Eq for PriorityQueue[T] {
 impl[T: Ord + Hash] Hash for PriorityQueue[T] {
     fun hash(self) -> int = self.to_list().hash()
 }
+
+// `sorted`, `min`, `max`, `sum`, `reversed`, `enumerate` and `zip` take a
+// set or a dict (its keys) as well as a list.
+impl[K: Eq + Hash, V] dict[K, V] {
+    fun to_list(self) -> list[K] = self.keys()
+}
+
+impl[T: Eq + Hash] set[T] {
+    fun enumerate(self) -> list[(int, T)] = self.to_list().enumerate()
+
+    fun __enumerate_from(self, start: int) -> list[(int, T)] = self.to_list().__enumerate_from(start)
+
+    fun reversed(self) -> list[T] = self.to_list().reversed()
+
+    fun zip[U](self, other: list[U]) -> list[(T, U)] = self.to_list().zip(other)
+
+    fun sorted_by_key[O: Ord](self, key: fun(T) -> O) -> list[T] = self.to_list().sorted_by_key(key)
+
+    fun __sorted_by_key_desc[O: Ord](self, key: fun(T) -> O) -> list[T] = self.to_list().__sorted_by_key_desc(
+        key,
+    )
+
+    fun min_by_key[O: Ord](self, key: fun(T) -> O) -> Option[T] = self.to_list().min_by_key(key)
+
+    fun max_by_key[O: Ord](self, key: fun(T) -> O) -> Option[T] = self.to_list().max_by_key(key)
+}
+
+impl[K: Eq + Hash, V] dict[K, V] {
+    fun enumerate(self) -> list[(int, K)] = self.keys().enumerate()
+
+    fun __enumerate_from(self, start: int) -> list[(int, K)] = self.keys().__enumerate_from(start)
+
+    fun reversed(self) -> list[K] = self.keys().reversed()
+
+    fun zip[U](self, other: list[U]) -> list[(K, U)] = self.keys().zip(other)
+
+    fun sorted_by_key[O: Ord](self, key: fun(K) -> O) -> list[K] = self.keys().sorted_by_key(key)
+
+    fun __sorted_by_key_desc[O: Ord](self, key: fun(K) -> O) -> list[K] = self.keys().__sorted_by_key_desc(
+        key,
+    )
+
+    fun min_by_key[O: Ord](self, key: fun(K) -> O) -> Option[K] = self.keys().min_by_key(key)
+
+    fun max_by_key[O: Ord](self, key: fun(K) -> O) -> Option[K] = self.keys().max_by_key(key)
+}
+
+impl[T: Eq + Hash + Ord] set[T] {
+    fun sorted(self) -> list[T] = self.to_list().sorted()
+
+    fun min(self) -> Option[T] = self.to_list().min()
+
+    fun max(self) -> Option[T] = self.to_list().max()
+}
+
+impl[K: Eq + Hash + Ord, V] dict[K, V] {
+    fun sorted(self) -> list[K] = self.keys().sorted()
+
+    fun min(self) -> Option[K] = self.keys().min()
+
+    fun max(self) -> Option[K] = self.keys().max()
+}
+
+impl set[int] {
+    fun sum(self) -> int = self.to_list().sum()
+}
+
+impl[V] dict[int, V] {
+    fun sum(self) -> int = self.keys().sum()
+}

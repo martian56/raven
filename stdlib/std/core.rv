@@ -490,6 +490,16 @@ impl[T, E] Result[T, E] {
 
 impl[T] list[T] {
     // Each item with its position: `for (i, x) in xs.enumerate()`.
+    fun __enumerate_from(self, start: int) -> list[(int, T)] {
+        let out: list[(int, T)] = []
+        var i = 0
+        while i < self.len() {
+            out.push((start + i, self[i]))
+            i += 1
+        }
+        return out
+    }
+
     fun enumerate(self) -> list[(int, T)] {
         let out: list[(int, T)] = []
         var i = 0

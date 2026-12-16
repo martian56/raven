@@ -862,3 +862,48 @@ fun __flat_map[T, V, S: Iterator[T]](it: S, f: fun(T) -> list[V]) -> FlatMap[T, 
     let buf: list[V] = []
     return FlatMap(f: f, src: it, buf: buf, pos: 0)
 }
+
+// ----- What the builtins do with an iterator -----
+
+// `enumerate(it)`: `(index, item)` pairs, counting from `idx`.
+class EnumeratePairs[T, S: Iterator[T]] {
+    idx: int
+    src: S
+}
+
+impl[T, S: Iterator[T]] EnumeratePairs[T, S] {
+    fun next(self) -> Option[(int, T)] {
+        return match self.src.next() {
+            case None { None }
+            case Some(v) {
+                let here = self.idx
+                self.idx = self.idx + 1
+                Some((here, v))
+            }
+        }
+    }
+}
+
+fun __enumerate_from[T, S: Iterator[T]](it: S, start: int) -> EnumeratePairs[T, S] {
+    return EnumeratePairs(idx: start, src: it)
+}
+
+fun __sorted[T: Ord, S: Iterator[T]](it: S) -> list[T] = collect(it).sorted()
+
+fun __reversed[T, S: Iterator[T]](it: S) -> list[T] = collect(it).reversed()
+
+fun __sorted_by_key[T, K: Ord, S: Iterator[T]](it: S, key: fun(T) -> K) -> list[T] = collect(
+    it,
+).sorted_by_key(key)
+
+fun __sorted_by_key_desc[T, K: Ord, S: Iterator[T]](it: S, key: fun(T) -> K) -> list[T] = collect(
+    it,
+).__sorted_by_key_desc(key)
+
+fun __min_by_key[T, K: Ord, S: Iterator[T]](it: S, key: fun(T) -> K) -> Option[T] = collect(
+    it,
+).min_by_key(key)
+
+fun __max_by_key[T, K: Ord, S: Iterator[T]](it: S, key: fun(T) -> K) -> Option[T] = collect(
+    it,
+).max_by_key(key)

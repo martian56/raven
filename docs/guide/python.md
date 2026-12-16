@@ -30,7 +30,7 @@ has the full rules.
 | `xs[1:3]` | `xs[1..3]` | Ranges are `a..b` (exclusive) and `a..=b`; `range(n)` also works. |
 | `xs[::-1]`, `s[::2]`, `xs[1:3] = ys` | `xs[::-1]`, `s[::2]`, `xs[1..3] = ys` | Stepped slices keep Python's colons. |
 | `f"{n:,} {x=} {s!r}"` | `"${n:,} ${x=} ${s!r}"` | The whole format mini-language works. |
-| `for i, x in enumerate(xs):` | `for i, x in xs.enumerate() {` | Comprehensions are the same: `[x * 2 for x in xs if x > 0]`, with any number of `for` and `if` clauses. |
+| `for i, x in enumerate(xs):` | `for i, x in enumerate(xs) {` | Comprehensions are the same: `[x * 2 for x in xs if x > 0]`, with any number of `for` and `if` clauses. |
 | `sum(x * x for x in xs)` | the same | A generator expression fed to `sum`, `any`, `all` or `for` runs as one loop with no list. |
 | `def gen(): yield x` | `fun gen() -> Iterator[int] { yield x }` | Compiled to a state machine, not a thread. `yield from xs` works. |
 | `a, b = b, a`, `first, *rest = xs` | the same | Use `let a, b = ...` or `var` for new names. `x = y = 0` chains. |
@@ -41,6 +41,8 @@ has the full rules.
 | `pip install`, `venv` | `rvpm add`, `rv.toml` | Dependencies are git tags; see [rvpm](rvpm.md). |
 | `pytest` | `rvpm test` | `test_*` functions in `*_test.rv` files. |
 | `try:` / `except E as e:` / `finally:` / `raise` | `try { } except e { } finally { }`, `raise e` | Sugar over `Result` and `?`; see Errors below. |
+| `def __str__(self)`, `__eq__`, `__len__`, `__add__`, ... | `fun __str__(self) -> str`, ... | Dunder methods are the Raven protocol methods (`to_string`, `eq`, `len`, `add`); an unknown dunder is an error. |
+| `key, value = line.split("=")` | the same | Unpacking a list panics on a length mismatch, like Python's `ValueError`. |
 | a class inside a class | the same, with braces | `Outer.Inner` outside, `Inner` inside; no access to an outer instance. |
 | `with open(p) as f:` | `with open(p)? as f { }` | The class implements `Resource`. |
 | `threading`, `asyncio` | `spawn`, channels | Goroutines run in parallel on every core. |

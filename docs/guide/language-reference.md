@@ -165,7 +165,10 @@ var b = 2
 
 As in Python, the parentheses are optional when unpacking, assigning, or
 returning: `let q, r = divmod(17, 5)`, `a, b = b, a`, and `return a, b`.
-Swapping or permuting names this way builds no tuple. `*name` collects the
+Swapping or permuting names this way builds no tuple. When the value is a
+list, the names take its items, as in Python's `key, value = line.split("=")`,
+and the program panics with the counts when the list has a different length.
+`*name` collects the
 rest of a list into a new list, and the list must hold at least as many
 items as the names around the star (otherwise the program panics with the
 counts):
@@ -178,6 +181,8 @@ fun main() {
     let first, *rest = [1, 2, 3, 4]
     let *init, last = [1, 2, 3, 4]
     print(a, b, first, rest, init, last) // 2 1 1 [2, 3, 4] [1, 2, 3] 4
+    let key, value = "port=8080".split("=")
+    print(key, value) // port 8080
     var x = 0
     var y = 0
     x = y = 5 // the value is computed once, then assigned left to right
@@ -207,7 +212,9 @@ A format spec after `:` follows Python's mini-language,
 `>`, `^`, or `=` (pad after the sign), the sign is `+`, `-`, or a space, `#`
 adds `0x`/`0o`/`0b`, `,` and `_` group digits, and the type is one of
 `d x X o b c` for integers and `f F e E g G %` for numbers. A precision with
-no type gives that many decimals (`${x:.2}` is `3.14`). `${x!r}` formats the
+no type gives that many decimals (`${x:.2}` is `3.14`). A width with no
+alignment puts numbers on the right and everything else on the left, so
+`${n:5}` lines up a column of numbers. `${x!r}` formats the
 `repr` (strings in quotes) and `${x=}` writes the expression, `=`, and the
 value, as in Python. The spec is read at compile time, so a bad one is a
 compile error that lists these parts.
@@ -308,6 +315,30 @@ fun main() {
     print(sum([Money(1), Money(2)], Money(0)).cents) // 3
     let add5 = Adder(5)
     print(add5(10)) // 15
+}
+```
+
+Python's dunder names work too: a method spelled `__str__`, `__repr__`,
+`__eq__`, `__lt__` (and `__le__`, `__gt__`, `__ge__`), `__hash__`, `__len__`,
+`__iter__`, `__next__`, `__contains__`, `__getitem__`, `__setitem__`,
+`__call__`, `__enter__`, `__exit__`, `__add__` and the other arithmetic and
+bitwise dunders (`__truediv__` is `div`, `__floordiv__` is `floordiv`,
+`__radd__` is `radd`, `__invert__` is `bitnot`) is the Raven method of the
+same meaning, so `print(p)`, `p == q`, `len(p)` and `x in p` call it. A dunder
+Raven has no use for (`__del__`, `__ne__`) is an error rather than a method
+that is never called.
+
+```rust
+class Temp {
+    c: float
+
+    fun __str__(self) -> str = "${self.c} C"
+    fun __lt__(self, o: Temp) -> bool = self.c < o.c
+    fun __len__(self) -> int = 1
+}
+
+fun main() {
+    print(Temp(21.5), Temp(3.0) < Temp(4.0), len(Temp(0.0))) // 21.5 C true 1
 }
 ```
 
@@ -1257,7 +1288,10 @@ Python's builtins work on these types: `len`, `sum`, `min`, `max`, `sorted`,
 with the usual extras such as `key:`, `reverse:`, `start`, and `round(x, n)`.
 Each is an ordinary method or prelude call underneath (`len(x)` is
 `x.len()`), so a file can still define its own function by one of these
-names. The [std.core page](stdlib/core.md#builtin-functions) lists every form.
+names. `sorted`, `min`, `max`, `sum`, `reversed`, `enumerate`, `zip` and
+`list` also take a set, a dict (its keys), a string (its characters), or any
+iterator, and `enumerate` yields `(index, item)` tuples for each of them.
+The [std.core page](stdlib/core.md#builtin-functions) lists every form.
 
 Lists carry `push`, `pop`, `insert(i, x)`, `remove_at(i)`, `clear`, `copy`,
 `len`, `map`, `filter`, `fold`, `each`, `any`, `all`, `find`, `position`,

@@ -448,6 +448,7 @@ pub(super) fn dunder_alias(name: &str) -> Option<&'static str> {
         "__floordiv__" => "floordiv",
         "__mod__" => "mod",
         "__neg__" => "neg",
+        "__invert__" => "bitnot",
         "__and__" => "bitand",
         "__or__" => "bitor",
         "__xor__" => "bitxor",
@@ -1676,7 +1677,6 @@ fn needs_builtins_module(e: &Expr) -> bool {
             | "__round_to"
             | "__to_set"
             | "__to_dict"
-            | "__enumerate_from"
             | "__sorted_by_key_desc"
             | "__sort_by_key_desc"
     )
@@ -2185,9 +2185,14 @@ fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) -> Opt
         "list" if n == 1 => one("to_list", &mut pos),
         "set" if n == 1 => one("__to_set", &mut pos),
         "dict" if n == 1 => one("__to_dict", &mut pos),
-        "enumerate" if n == 1 && start.is_none() => one("enumerate", &mut pos),
-        "enumerate" if n + usize::from(start.is_some()) == 2 => {
-            let from = start.unwrap_or_else(|| pos.pop().expect("start"));
+        // Through `__enumerate_from`, so an iterator also yields tuples.
+        "enumerate" if n + usize::from(start.is_some()) <= 2 && n >= 1 => {
+            let from = start
+                .or_else(|| (n == 2).then(|| pos.pop().expect("start")))
+                .unwrap_or_else(|| Expr {
+                    kind: ExprKind::Int(0),
+                    span: inner(&span),
+                });
             method(pos.remove(0), "__enumerate_from", vec![from], &span)
         }
         "str" if n == 1 => one("to_string", &mut pos),

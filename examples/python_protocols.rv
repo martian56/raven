@@ -1,0 +1,52 @@
+// Python spellings: list unpacking, dunder methods, number widths, and the
+// builtins over any iterable.
+
+class V {
+    x: int
+    y: int
+
+    fun __str__(self) -> str = "V(${self.x}, ${self.y})"
+    fun __eq__(self, o: V) -> bool = self.x == o.x
+    fun __len__(self) -> int = 2
+    fun __add__(self, o: V) -> V = V(self.x + o.x, self.y + o.y)
+    fun __neg__(self) -> V = V(-self.x, -self.y)
+    fun __lt__(self, o: V) -> bool = self.x < o.x
+    fun __contains__(self, n: int) -> bool = n == self.x or n == self.y
+    fun __getitem__(self, i: int) -> int = self.x if i == 0 else self.y
+    fun __hash__(self) -> int = self.x
+    fun __call__(self, k: int) -> int = self.x * k
+}
+
+fun gen() -> Iterator[int] {
+    yield 2
+    yield 1
+}
+
+fun main() {
+    let key, value = "port=8080".split("=")
+    print(key, value)
+    var a = ""
+    var b = ""
+    a, b = "x-y".split("-")
+    print(b, a)
+    for i, j in [[1, 2], [3, 4]] {
+        print(i + j)
+    }
+
+    let v = V(1, 2)
+    let w = V(1, 5)
+    print(v, v == w, len(v), v + w, -v, v < V(3, 0))
+    print(2 in v, 7 in v, v[1], v(10), v.__str__())
+
+    print("[${-5:5d}] [${5:5}] [${-2.5:6}] [${"ab":5}] [${5:<5}]")
+
+    let d = {"b": 2, "a": 1}
+    let s = {3, 1, 2}
+    for i, x in enumerate(gen()) {
+        print(i, x)
+    }
+    print(sorted(d), max(d, key: k => d[k]), list(d))
+    print(sorted(s), max(s), sum(s))
+    print(sorted("cba"), min("hello"), list(reversed("abc")))
+    print(list(enumerate("ab")), sorted(gen()), list(enumerate(gen(), 1)))
+}

@@ -4277,7 +4277,11 @@ impl<'a, 'b> Checker<'a, 'b> {
     ) -> Result<Option<Ty>, RavenError> {
         let func = match name {
             "map" | "filter" | "take" | "skip" | "enumerate" | "zip" | "chain" | "take_while"
-            | "flat_map" => format!("__{name}"),
+            | "flat_map" | "sorted" | "reversed" | "sorted_by_key" | "min_by_key"
+            | "max_by_key" => {
+                format!("__{name}")
+            }
+            "__enumerate_from" | "__sorted_by_key_desc" => name.to_string(),
             "to_list" | "collect" => "collect".to_string(),
             "count" | "fold" | "any" | "all" | "find" | "for_each" | "sum" | "product" | "min"
             | "max" | "position" | "nth" | "last" => name.to_string(),
