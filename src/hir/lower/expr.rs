@@ -1386,6 +1386,8 @@ fn ptr_builtin_op(name: &str) -> Option<PtrBuiltinOp> {
         "__ptr_offset" => PtrBuiltinOp::Offset,
         "__ptr_is_null" => PtrBuiltinOp::IsNull,
         "__ptr_null" => PtrBuiltinOp::Null,
+        "__ptr_keep" => PtrBuiltinOp::Keep,
+        "__ptr_release" => PtrBuiltinOp::Release,
         _ => return None,
     })
 }
@@ -1686,12 +1688,61 @@ fn lower_for(
             end_lowered,
             *inclusive,
             None,
-            None,
+            LoopElem::Counter,
             Ty::Int,
             body,
             span,
             cx,
         ));
+    }
+
+    // `for ch in s` over a `str` walks byte offsets instead of building the
+    // list of characters first.
+    if let ExprKind::MethodCall { receiver, name, .. } = &iter.kind {
+        let on_str = cx
+            .typed
+            .types
+            .lookup(&receiver.span)
+            .is_some_and(|t| matches!(t.strip_self(), Ty::Str));
+        if name == "__for_iter" && on_str && cx.str_iter_bundled() {
+            let source = lower_expr(receiver, &Ty::Error, cx)?;
+            if matches!(source.ty.strip_self(), Ty::Str) {
+                let s_name = cx.fresh("str");
+                let s_let = let_stmt(&s_name, Ty::Str, source, span.clone());
+                let len = make_expr(
+                    HirExprKind::Call {
+                        callee: Box::new(make_expr(
+                            HirExprKind::Ident("__str_len".into()),
+                            Ty::Error,
+                            span.clone(),
+                        )),
+                        args: vec![ident_expr(&s_name, Ty::Str, span.clone())],
+                        type_args: Vec::new(),
+                    },
+                    Ty::Int,
+                    span.clone(),
+                );
+                let counter_loop = lower_counter_for(
+                    pat,
+                    make_expr(HirExprKind::Int(0), Ty::Int, span.clone()),
+                    len,
+                    false,
+                    None,
+                    LoopElem::Str(&s_name),
+                    Ty::Str,
+                    body,
+                    span,
+                    cx,
+                );
+                let block = HirBlock {
+                    stmts: vec![s_let],
+                    tail: Some(Box::new(counter_loop)),
+                    ty: Ty::Unit,
+                    span: span.clone(),
+                };
+                return Ok(make_expr(HirExprKind::Block(block), Ty::Unit, span.clone()));
+            }
+        }
     }
 
     let via_iter;
@@ -1728,7 +1779,7 @@ fn lower_for(
             end_lowered,
             *inclusive,
             None,
-            None,
+            LoopElem::Counter,
             Ty::Int,
             body,
             span,
@@ -1748,7 +1799,7 @@ fn lower_for(
                     end_lowered,
                     false,
                     Some(step),
-                    None,
+                    LoopElem::Counter,
                     Ty::Int,
                     body,
                     span,
@@ -1787,7 +1838,7 @@ fn lower_for(
                 end_lowered,
                 *inclusive,
                 Some(step),
-                None,
+                LoopElem::Counter,
                 Ty::Int,
                 body,
                 span,
@@ -1828,7 +1879,7 @@ fn lower_for(
         end_lowered,
         false,
         None,
-        Some(&list_name),
+        LoopElem::List(&list_name),
         element_ty,
         body,
         span,
@@ -1962,6 +2013,16 @@ fn lower_iterator_for(
     make_expr(HirExprKind::Block(block), Ty::Unit, span.clone())
 }
 
+/// What a counter loop binds each iteration: the counter itself, the list
+/// element at the counter, or the character starting at the counter's byte
+/// offset in a string (the counter then advances by that character's width).
+#[derive(Clone, Copy)]
+enum LoopElem<'a> {
+    Counter,
+    List(&'a str),
+    Str(&'a str),
+}
+
 /// Build the counter-loop body shared by the range and list for-loop
 /// forms. `start`/`end` are the already-lowered bounds, `inclusive`
 /// selects `>` over `>=` for the break test, and `list_name` (when
@@ -1974,7 +2035,7 @@ fn lower_counter_for(
     end: HirExpr,
     inclusive: bool,
     step: Option<HirExpr>,
-    list_name: Option<&str>,
+    elem: LoopElem<'_>,
     element_ty: Ty,
     body: &AstBlock,
     span: &Span,
@@ -2159,6 +2220,50 @@ fn lower_counter_for(
         );
         bin(HirBinaryOp::Or, up, down_wrap, Ty::Bool)
     });
+    // A string loop reads the character once into `__ch` and steps by its
+    // byte length.
+    let str_char = match elem {
+        LoopElem::Str(s_name) => {
+            let ch_name = cx.fresh("ch");
+            let char_at = make_expr(
+                HirExprKind::Call {
+                    callee: Box::new(make_expr(
+                        HirExprKind::FnRef("raven_str_char_at".into()),
+                        Ty::Function {
+                            params: vec![Ty::Str, Ty::Int],
+                            ret: Box::new(Ty::Str),
+                        },
+                        span.clone(),
+                    )),
+                    args: vec![var(s_name, Ty::Str), var(&i_name, Ty::Int)],
+                    type_args: Vec::new(),
+                },
+                Ty::Str,
+                span.clone(),
+            );
+            Some((
+                ch_name.clone(),
+                let_stmt(&ch_name, Ty::Str, char_at, span.clone()),
+            ))
+        }
+        _ => None,
+    };
+    let step_expr = match &str_char {
+        Some((ch_name, _)) => make_expr(
+            HirExprKind::Call {
+                callee: Box::new(make_expr(
+                    HirExprKind::Ident("__str_len".into()),
+                    Ty::Error,
+                    span.clone(),
+                )),
+                args: vec![var(ch_name, Ty::Str)],
+                type_args: Vec::new(),
+            },
+            Ty::Int,
+            span.clone(),
+        ),
+        None => step_expr,
+    };
     let inc = assign_stmt(
         HirAssignTarget::Ident {
             name: i_name.clone(),
@@ -2210,8 +2315,8 @@ fn lower_counter_for(
     };
 
     // The per-iteration element: `__list[__i]` for a list, else `__i`.
-    let element_init = match list_name {
-        Some(name) => make_expr(
+    let element_init = match elem {
+        LoopElem::List(name) => make_expr(
             HirExprKind::Index {
                 receiver: Box::new(ident_expr(
                     name,
@@ -2223,7 +2328,14 @@ fn lower_counter_for(
             element_ty.clone(),
             span.clone(),
         ),
-        None => ident_expr(&i_name, element_ty.clone(), span.clone()),
+        LoopElem::Str(_) => {
+            let ch = &str_char
+                .as_ref()
+                .expect("a string loop reads its character")
+                .0;
+            ident_expr(ch, Ty::Str, span.clone())
+        }
+        LoopElem::Counter => ident_expr(&i_name, element_ty.clone(), span.clone()),
     };
 
     // The user body becomes the trailing statements of the loop body.
@@ -2318,6 +2430,7 @@ fn lower_counter_for(
     };
 
     let mut loop_stmts = vec![stmt(break_guard)];
+    loop_stmts.extend(str_char.map(|(_, read)| read));
     let mut bind_and_body = bind_and_body.into_iter();
     loop_stmts.extend(bind_and_body.next());
     loop_stmts.push(advance);

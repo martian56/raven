@@ -114,6 +114,7 @@ pub(crate) struct LowerCtx<'a> {
     pub env: &'a TypeEnv,
     pub typed: &'a TypedFile<'a>,
     next_temp: RefCell<u32>,
+    str_iter_bundled: std::cell::OnceCell<bool>,
 }
 
 impl<'a> LowerCtx<'a> {
@@ -127,7 +128,33 @@ impl<'a> LowerCtx<'a> {
             env,
             typed,
             next_temp: RefCell::new(0),
+            str_iter_bundled: std::cell::OnceCell::new(),
         }
+    }
+
+    /// Whether `str.iter` is the bundled one, so a `for` over a string may
+    /// walk byte offsets instead of calling it. A program can define its own.
+    pub(crate) fn str_iter_bundled(&self) -> bool {
+        *self.str_iter_bundled.get_or_init(|| {
+            self.resolved.file.items.iter().all(|d| match &d.kind {
+                crate::ast::DeclKind::Impl(i) if i.for_type.is_none() => {
+                    let on_str = i
+                        .trait_or_type
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.name == "str" || s.name == "String");
+                    !on_str
+                        || i.items.iter().all(|f| {
+                            f.name != "iter"
+                                || f.span
+                                    .file
+                                    .to_str()
+                                    .is_some_and(|p| p.starts_with("<bundled>"))
+                        })
+                }
+                _ => true,
+            })
+        })
     }
 
     /// Allocate a fresh local name, prefixed with `__hir`. The names

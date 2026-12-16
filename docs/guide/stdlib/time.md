@@ -184,6 +184,26 @@ fun main() {
 }
 ```
 
+`std.sync.sleep_millis` is the same function.
+
+### `sleep(seconds: float)`
+
+Pause for `seconds`, as Python's `time.sleep`. The pause is rounded to the
+nearest millisecond.
+
+### `sleep_for(d: Duration)`
+
+Pause for the span `d`, rounded up to the millisecond.
+
+```rust
+import std.time
+
+fun main() {
+    time.sleep(0.05)
+    time.sleep_for(time.milliseconds(20))
+}
+```
+
 ## RFC 3339 and UTC offsets
 
 RFC 3339 (`2026-11-23T09:30:00Z`) is the timestamp format of JSON APIs and

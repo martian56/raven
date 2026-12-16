@@ -957,6 +957,8 @@ impl ModuleCx {
         // raven_ffi_free(p: ptr)
         sig = self.make_sig(&[ptr], &[]);
         self.declare_runtime(intrinsics::RUNTIME_FFI_FREE, &sig)?;
+        self.declare_runtime(intrinsics::RUNTIME_GC_KEEP, &sig)?;
+        self.declare_runtime(intrinsics::RUNTIME_GC_RELEASE, &sig)?;
 
         // Runtime reflection. See `docs/guide/language-reference.md`.
         // raven_type_register(type_id: u32, name: ptr, is_struct: u32,

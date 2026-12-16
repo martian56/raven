@@ -245,6 +245,10 @@ pub const RUNTIME_CLOSURE_CAPTURES: &str = "raven_closure_captures";
 pub const RUNTIME_FFI_ALLOC: &str = "raven_ffi_alloc";
 /// Runtime symbol: `raven_ffi_free(p: ptr)`. Backs the `__ptr_free` builtin.
 pub const RUNTIME_FFI_FREE: &str = "raven_ffi_free";
+/// Runtime symbols pinning and unpinning a GC object as a root. Back the
+/// `__ptr_keep` and `__ptr_release` builtins (`ffi.keep`, `ffi.release`).
+pub const RUNTIME_GC_KEEP: &str = "raven_gc_keep";
+pub const RUNTIME_GC_RELEASE: &str = "raven_gc_release";
 
 /// Runtime reflection symbols. See `docs/guide/language-reference.md`.
 ///

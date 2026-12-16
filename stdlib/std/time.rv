@@ -120,6 +120,20 @@ fun sleep_millis(ms: int) {
     raven_time_sleep_millis(ms)
 }
 
+// Sleep for `seconds`, as Python's `time.sleep`; rounded to the millisecond.
+fun sleep(seconds: float) {
+    raven_time_sleep_millis((seconds * 1000.0).round())
+}
+
+// Sleep for the span `d`, rounded up to the millisecond.
+fun sleep_for(d: Duration) {
+    if d.nanos <= 0 {
+        return
+    }
+    let ms = d.nanos div 1000000
+    raven_time_sleep_millis(ms if d.nanos % 1000000 == 0 else ms + 1)
+}
+
 // Left-pad the base-ten text of `n` with zeros to at least `width` digits.
 // Negative values are not expected for the calendar fields used here, so
 // the sign is not handled specially.
