@@ -60,17 +60,18 @@ built in, so no `ca-certificates` package is needed.
 
 It needs `musl-gcc` (`apt install musl-tools` on Debian and Ubuntu) and the
 runtime library built for musl, `libraven_runtime_musl.a`, which the Linux
-release ships next to the regular one. From a source checkout, build it with:
+release ships next to the regular one. From a source checkout, build it with
+the script CI uses, which also merges in Rust's own unwinder (the `libgcc_eh`
+that `musl-gcc` would pick is built for glibc):
 
 ```bash
 rustup target add x86_64-unknown-linux-musl
-cargo build --release -p raven-runtime --target x86_64-unknown-linux-musl
+bash .github/tools/musl_runtime.sh release target/release/libraven_runtime_musl.a
 ```
 
-and point `RAVEN_RUNTIME_LIB_MUSL` at
-`target/x86_64-unknown-linux-musl/release/libraven_runtime.a` (a build in the
-current directory is found without it). Bundled `[ffi]` C sources must be
-compiled for musl too: set `CC=musl-gcc`.
+The compiler then finds it next to `target/release/raven`; elsewhere, point
+`RAVEN_RUNTIME_LIB_MUSL` at it. Bundled `[ffi]` C sources must be compiled
+for musl too: set `CC=musl-gcc`.
 
 A two-stage Dockerfile:
 

@@ -94,9 +94,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y musl-tools
           rustup target add x86_64-unknown-linux-musl
-          CC_x86_64_unknown_linux_musl=musl-gcc \
-            cargo build --release --locked --target x86_64-unknown-linux-musl -p raven-runtime
-          cp target/x86_64-unknown-linux-musl/release/libraven_runtime.a \
+          bash .github/tools/musl_runtime.sh release \
             target/${{ matrix.target }}/release/libraven_runtime_musl.a
 
       - name: Strip runtime debug info (Linux)
@@ -126,9 +124,10 @@ jobs:
                                runtime library for static builds (raven build --static)
 
           Keep libraven_runtime.a next to the raven binary, or set
-          RAVEN_RUNTIME_LIB to its path. A static build also needs musl-gcc. A C toolchain (cc) must be on PATH so
-          raven can link compiled programs. The standard library is embedded in
-          the binaries, so no .rv files ship separately.
+          RAVEN_RUNTIME_LIB to its path. A C toolchain (cc) must be on PATH so
+          raven can link compiled programs, and raven build --static also needs
+          musl-gcc. The standard library is embedded in the binaries, so no .rv
+          files ship separately.
           EOF
           tar -C stage -czf "$dir.tar.gz" "$dir"
 
