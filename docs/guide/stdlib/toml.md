@@ -46,6 +46,13 @@ escapes and line-ending backslashes in `"""` strings), integers with `_`,
 across lines, and comments. A duplicate key, a table defined twice, or a
 malformed value is an `Error` of kind `toml` that names the line.
 
+The parser rejects what `tomllib` rejects: extending an inline table or a
+static array (`a = {b = 1}` then `a.c = 2`, `[a.c]` or `[[a]]`), reopening a
+table made by dotted keys with a `[header]`, floats without digits on both
+sides of the dot (`.5`, `5.`), raw control characters in strings, and dates
+or times whose fields are out of range (`2021-02-30`, `25:99:00`). Arrays and
+inline tables may nest 256 deep.
+
 `stringify` writes a table's plain keys first, then its sub-tables as
 `[a.b]` sections and lists of tables as `[[a]]` sections. A `Null` has no TOML
 form and is left out. The top-level value must be an `Object`.

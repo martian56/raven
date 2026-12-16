@@ -21,6 +21,10 @@ fun _bool_value(v: str) -> Option[bool] {
 class ConfigParser {
     defaults: dict[str, str] = {}
     _sections: dict[str, dict[str, str]] = {}
+    // Reject a section or option that appears twice in one source.
+    strict: bool = true
+    // Accept an option line with no `=` or `:`, giving it an empty value.
+    allow_no_value: bool = false
 
     // Read `text` into this parser, adding to what it already holds.
     fun read_string(self, text: str) -> Result[ConfigParser, Error] {
@@ -28,6 +32,7 @@ class ConfigParser {
         var key = ""
         var key_indent = 0
         var line_no = 0
+        let seen: dict[str, set[str]] = {}
         for raw in text.lines() {
             line_no += 1
             let line = raw.trim_end()
@@ -47,6 +52,11 @@ class ConfigParser {
                     return Err(_ini_error(line_no, "unclosed section header ${repr(body)}"))
                 }
                 section = body[1..len(body) - 1].trim()
+                if self.strict and section in seen {
+                    return Err(_ini_error(line_no, "section ${repr(section)} already exists"))
+                }
+                let names: set[str] = set()
+                seen[section] = names
                 if section != DEFAULTSECT and section not in self._sections {
                     self._sections[section] = {}
                 }
@@ -68,8 +78,17 @@ class ConfigParser {
             if let Some(at) = cut {
                 name = body[0..at].trim()
                 value = body[at + 1..len(body)].trim()
+            } else if not self.allow_no_value {
+                return Err(_ini_error(line_no, "expected `=` or `:` in ${repr(body)}"))
             }
             name = name.to_lower()
+            let names = seen[section]
+            if self.strict and name in names {
+                return Err(
+                    _ini_error(line_no, "option ${repr(name)} in section ${repr(section)} already exists"),
+                )
+            }
+            names.add(name)
             let target = self.defaults if section == DEFAULTSECT else self._sections[section]
             target[name] = value
             key = name
@@ -139,12 +158,20 @@ class ConfigParser {
     // The `(name, value)` pairs of `section`, defaults included.
     fun items(self, section: str) -> list[(str, str)] = [(k, self.get(section, k).unwrap()) for k in self.options(section)]
 
+    // Set `option` in `section`; panics when the section does not exist,
+    // like configparser's NoSectionError.
     fun set(self, section: str, option: str, value: str) {
+        if section != DEFAULTSECT and section not in self._sections {
+            panic("No section: ${repr(section)}")
+        }
         let target = self.defaults if section == DEFAULTSECT else self._sections[section]
         target[option.to_lower()] = value
     }
 
     fun remove_option(self, section: str, option: str) -> bool {
+        if section != DEFAULTSECT and section not in self._sections {
+            return false
+        }
         let target = self.defaults if section == DEFAULTSECT else self._sections[section]
         return target.pop(option.to_lower()).is_some()
     }
@@ -171,4 +198,10 @@ fun _section_text(name: str, opts: dict[str, str]) -> str {
 }
 
 // Parse INI text into a new `ConfigParser`.
-fun parse(text: str) -> Result[ConfigParser, Error] = ConfigParser().read_string(text)
+fun parse(
+    text: str,
+    strict: bool = true,
+    allow_no_value: bool = false,
+) -> Result[ConfigParser, Error] = ConfigParser(strict: strict, allow_no_value: allow_no_value).read_string(
+    text,
+)

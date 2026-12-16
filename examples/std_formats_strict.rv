@@ -1,0 +1,80 @@
+import std.xml
+import std.toml
+import std.ini
+import std.json
+from std.json import JsonValue
+
+fun main() {
+    var x = ""
+    for i in range(200000) {
+        x += "<a>"
+    }
+    print(xml.parse(x).is_err())
+    var t = "a = "
+    for i in range(200000) {
+        t += "["
+    }
+    print(toml.parse(t).is_err())
+    var t2 = "a = "
+    for i in range(200000) {
+        t2 += "{b="
+    }
+    print(toml.parse(t2).is_err())
+    for src in [
+        "<a x=\"1\" x=\"2\"/>",
+        "<a>&foo;</a>",
+        "<a>&#xD800;&#0;</a>",
+        "<a x=\"<\"/>",
+        "<1a/>",
+        "<a b=\"&lt;&#233;&#x41;\">x &amp; y</a>",
+    ] {
+        match xml.parse(src) {
+            case Ok(e) { print("OK ${e.to_string()}") }
+            case Err(e) { print("ERR ${e.message}") }
+        }
+    }
+    for src in [
+        "a = {b = 1}\na.c = 2\n",
+        "a = {b = 1}\n[a.c]\n",
+        "a.b = 1\n[a]\nc = 2\n",
+        "a = [1]\n[[a]]\nx = 1\n",
+        "a = .5\n",
+        "a = 5.\n",
+        "a = \"x\u{1}y\"\n",
+        "a = 1979-13-45\n",
+        "a = 2021-02-30\n",
+        "a = 25:99:00\n",
+        "a = 1979-05-27Tfoo\n",
+    ] {
+        print(toml.parse(src).is_ok())
+    }
+    let good = "d = 1979-05-27T07:32:00Z\nd2 = 1979-05-27 07:32:00.999-07:00\nt = 07:32:00\nld = 2024-02-29\nf = 1.5e3\ng = -0.5\n[fruit]\napple.color = \"red\"\n[fruit.apple.texture]\nsmooth = true\n[[arr]]\nx = [1]\n[[arr]]\nx = [2]\n[a.b]\nq = 1\n[a]\nr = 2\n"
+    match toml.parse(good) {
+        case Ok(v) { print(v) }
+        case Err(e) { print("ERR ${e.message}") }
+    }
+    let cp = ini.parse("[s]\nkey = 1\n").unwrap()
+    print(cp.remove_option("nosuch", "key"))
+    print(ini.parse("[s]\nkey = 1\n[s]\nkey = 2\n").is_err())
+    print(ini.parse("[s]\nkey = 1\nKEY = 2\n").is_err())
+    print(ini.parse("[s]\nflag\n").is_err())
+    print(ini.parse("[s]\nflag\n", allow_no_value: true).unwrap().get("s", "flag"))
+    print(ini.parse("[s]\nkey = 1\n[s]\nkey = 2\n", strict: false).unwrap().get("s", "key"))
+    let v = json.parse("[1.0, 2, 1.5e3]").unwrap()
+    print(json.stringify(v))
+    let f: float = 3.0
+    print(json.stringify(f.to_json()))
+    match json.parse(json.stringify(JsonValue.Number(1.0))).unwrap() {
+        case Number(_) { print("Number") }
+        case Int(_) { print("Int") }
+        case _ { print("other") }
+    }
+    print(toml.parse("\"a\\u001fb\" = {x=1}\n[a.b]\ny=2\n").is_ok())
+    var deep_key = "a"
+    for i in range(20000) {
+        deep_key += ".a"
+    }
+    print(toml.parse(deep_key + " = 1\n").is_err())
+    print(xml.parse("<a b=\"&#000000065;\">&#x000000041;</a>").unwrap().to_string())
+    print(ini.parse("[a]\nb = 1\n[a\u{1f}b]\nc = 2\n").is_ok())
+}
