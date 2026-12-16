@@ -2,6 +2,54 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.15.0] - 2026-12-16
+
+A language server for editors, package search and HTML docs in rvpm, static Linux binaries, an HTTPS server, and faster channels.
+
+### Breaking changes
+
+- After only `import std.math`, a bare `sqrt(x)` no longer compiles. Write `math.sqrt(x)`, or bring the name in with `from std.math import sqrt`. In return, two std modules can no longer clash on names you never imported (`std.math` and `std.log` both define `log`), and your own function may share a name with a stdlib C function.
+- Since 3.14.0, `trim`, `trim_start`, `trim_end` and `strip` remove Unicode whitespace, and `parse_int` and `parse_float` trim first, so `"8080\u{a0}".parse_int()` is `Some(8080)`, as in Python. The 3.14.0 notes did not say so. Parsers that must accept only ASCII whitespace should trim it themselves.
+
+### Tooling
+
+- `raven lsp` is a language server: errors as you type, hover with types and doc comments, go to definition (into the stdlib too), references, completion after `.` and in imports, the document outline, and formatting. It keeps working on files with syntax errors. The VS Code extension starts it by default; set `raven.languageServer.enabled` to `false` to turn it off.
+- `rvpm search <words>` finds published Raven libraries, and `rvpm add <name>` accepts a library name from that index.
+- `rvpm doc --html` writes a static documentation site, and `rvpm doc --std` writes the whole standard library's docs for offline reading.
+- `rvpm new` and `rvpm init` write a starter test.
+- `raven build --static` (or `static = true` under `[build]` in `rv.toml`) links a fully static Linux binary against musl, which runs in a `FROM scratch` image.
+- Every pull request gets a comment with compile-time and runtime benchmark results against main.
+
+### Language
+
+- Macros can be imported from another module with `from "./m" import name`.
+- `ffi.keep(value)` and `ffi.release(value)` keep a value alive while C code holds it, for callbacks stored on the C side.
+
+### Networking
+
+- `Server.listen_tls` serves HTTPS. TLS connections run on the event loop like plain TCP, so they no longer hold a thread each, and `req.ctx()` is cancelled when an HTTPS client hangs up.
+- `TcpStream.read_ctx` and `TlsStream.read_ctx` return as soon as their context is cancelled.
+- Streaming uploads: `route_stream`, `post_stream` and `put_stream` hand the handler `req.body_reader()`, with a size limit per route.
+- `tls.self_signed` generates a certificate for tests and local development.
+- `std.signal` subscriptions can be `Select` arms.
+
+### Standard library
+
+- `compress.open_gzip(path)` and `create_gzip(path)` stream gzip files without loading them whole.
+- `Regex`, `TlsConfig`, `TlsServerConfig` and `process.Child` are released by the garbage collector; `free()` is optional.
+- `time.sleep(seconds)`, `time.sleep_for(duration)` and `Map.with_capacity(n)`.
+
+### Performance
+
+- Channels hand a value straight from a waiting sender to a receiver: the channel benchmark runs in 0.41x the time on Linux.
+- `for ch in s` walks the string without building a list of characters, about a third faster.
+
+### Fixes
+
+- A function taking a trait object declared before its trait no longer crashes with an empty vtable.
+- Closing a server-side TLS stream on Windows wakes a blocked read at once.
+- Stdlib modules no longer depend on other modules' C functions without importing them, so combinations like `std.http` with `std.csv` compile.
+
 ## [3.14.0] - 2026-12-16
 
 Networking (WebSockets, streaming responses, UDP, a TLS server), another round of standard library modules, a parallel garbage collector, and a formatter that never changes what code means.
