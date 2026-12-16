@@ -65,7 +65,7 @@ fn builtin_of(m: &str) -> Option<&'static str> {
         "sum" | "fold" => "sum",
         "reversed" => "reversed",
         "enumerate" | "__enumerate_from" => "enumerate",
-        "zip" => "zip",
+        "zip" | "__items" => "zip",
         "map" => "map",
         "filter" => "filter",
         "to_list" => "list",

@@ -4848,7 +4848,11 @@ impl<'a, 'b> Checker<'a, 'b> {
         let generated = |f: &std::path::PathBuf| f.to_string_lossy().starts_with('<');
         // Code the compiler writes into a user's file may reach into the
         // standard library; the user's own code may not.
-        let lowered = there.to_string_lossy().starts_with("<bundled>") && span.copy_id() != 0;
+        let tuple = class
+            .strip_prefix("Tuple")
+            .is_some_and(|n| n.parse::<u8>().is_ok());
+        let lowered =
+            there.to_string_lossy().starts_with("<bundled>") && (tuple || span.copy_id() != 0);
         let derived = generated(&there) && !there.to_string_lossy().starts_with("<bundled>");
         if generated(&here) || lowered || derived || here == there {
             return Ok(());

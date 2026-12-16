@@ -298,6 +298,11 @@ by one of these names uses its own instead.
 | `input()`, `input(prompt)` | print `prompt`, then read a line without its newline |
 | `print(a, b, sep: ", ", end: "")` | print the arguments, separated by `sep` |
 
+Where the table says `xs`, a set, a dict (its keys), a string (its
+characters) or a tuple whose items share a type works like a list. `sorted`,
+`min`, `max`, `sum`, `reversed`, `enumerate`, `list`, `map` and `filter`, and
+the first argument of `zip`, also take an iterator.
+
 A call that matches none of the forms is reported with the forms the builtin
 takes.
 

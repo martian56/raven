@@ -832,7 +832,8 @@ the success path costs the same branch a plain `?` does.
 ## Classes
 
 A class has fields and methods. Fields may have default values. Methods take
-`self` explicitly; a function without `self` is static.
+`self` explicitly; a function without `self` is static (Python's `@staticmethod` above
+it is accepted and changes nothing).
 
 ```rust
 class Counter {

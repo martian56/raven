@@ -267,11 +267,24 @@ impl Lexer {
                 }
                 Ok(None) => {}
                 Err(e) => {
-                    let at = e.span().start.max(before.0);
                     errors.push(e);
+                    // Back to the start of the token.
                     (self.pos, self.line, self.col) = before;
-                    while self.pos < at && self.peek().is_some() {
-                        self.bump();
+                    loop {
+                        match (self.peek(), self.peek_at(1)) {
+                            (Some(' ' | '\t'), _) => {
+                                self.bump();
+                            }
+                            (Some('/'), Some('/')) => self.consume_line_comment(),
+                            (Some('/'), Some('*')) => {
+                                let at = (self.pos, self.line, self.col);
+                                if self.consume_block_comment().is_err() {
+                                    (self.pos, self.line, self.col) = at;
+                                    break;
+                                }
+                            }
+                            _ => break,
+                        }
                     }
                     self.skip_bad_token(&mut out);
                 }
