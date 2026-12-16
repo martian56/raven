@@ -1,0 +1,10 @@
+tcp deadline: err deadline
+tcp cancelled: err cancelled
+tcp already cancelled: err cancelled
+tcp data: ok late data
+tcp eof: ok 
+tls deadline: err deadline
+tls cancelled: err cancelled
+tls already cancelled: err cancelled
+tls data: ok late secret
+tls eof: ok 

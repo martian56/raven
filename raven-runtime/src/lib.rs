@@ -1963,6 +1963,22 @@ pub extern "C" fn raven_net_accept(listener_id: i64) -> i64 {
 /// On error sets the last error and returns an empty `String`.
 #[no_mangle]
 pub extern "C" fn raven_net_read(stream_id: i64, max: i64) -> *mut object::String {
+    net_read(stream_id, max, None)
+}
+
+/// Like `raven_net_read`, but give up with the error "cancelled" once the
+/// channel `chan` (a context's done channel) closes.
+#[no_mangle]
+pub extern "C" fn raven_net_read_ctx(
+    stream_id: i64,
+    max: i64,
+    chan: *const object::resource::Resource,
+) -> *mut object::String {
+    let cancel = chan::core_arc(chan);
+    net_read(stream_id, max, Some(&*cancel))
+}
+
+fn net_read(stream_id: i64, max: i64, cancel: Option<&chan::ChanCore>) -> *mut object::String {
     // A negative limit is a caller error, not a zero-length read: returning
     // Ok("") would be indistinguishable from a clean EOF.
     if max < 0 {
@@ -1987,7 +2003,7 @@ pub extern "C" fn raven_net_read(stream_id: i64, max: i64) -> *mut object::Strin
     // string allocation can switch goroutines on this thread) and kept across
     // readiness retries, so a large read limit is allocated once per call.
     let mut owned: Option<Vec<u8>> = None;
-    let result = netpoll::retry(&stream.entry, netpoll::Dir::Read, deadline, || {
+    let op = || {
         let buf = owned.get_or_insert_with(read_buf_take);
         if buf.len() < cap {
             // A very large `max` must fail gracefully rather than abort on a
@@ -2003,7 +2019,11 @@ pub extern "C" fn raven_net_read(stream_id: i64, max: i64) -> *mut object::Strin
         }
         let read = stream.io.read(&mut buf[..cap]);
         read.map(|n| object::raven_string_from_bytes(buf.as_ptr(), n))
-    });
+    };
+    let result = match cancel {
+        Some(c) => netpoll::retry_cancel(&stream.entry, netpoll::Dir::Read, deadline, c, op),
+        None => netpoll::retry(&stream.entry, netpoll::Dir::Read, deadline, op),
+    };
     if let Some(buf) = owned {
         if buf.len() <= 1 << 20 {
             read_buf_put(buf);

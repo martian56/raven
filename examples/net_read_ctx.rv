@@ -1,0 +1,67 @@
+// Context-aware socket reads: a read waiting for data ends when its context
+// is cancelled or passes its deadline, and bytes that arrive later are still
+// there for the next read. Covers TcpStream and TlsStream.
+from std.net import listen, connect, TcpStream, Conn
+from std.sync import background, channel, Channel, sleep_millis
+from std.tls import self_signed, server_config, accept as tls_accept, config, connect_with
+from std.fs import temp_dir, remove_file
+
+fun show(label: str, got: Result[str, Error]) {
+    match got {
+        case Ok(data) { print(label, "ok", data) }
+        case Err(e) { print(label, "err", e.kind) }
+    }
+}
+
+// Read from `c` under three contexts: one that times out, one cancelled from
+// another goroutine, and one already cancelled. Then let the peer send.
+fun exercise(name: str, c: Conn, go: Channel[int]) {
+    show("${name} deadline:", c.read_ctx(background().with_timeout(50), 100))
+    let ctx = background().with_cancel()
+    spawn {
+        sleep_millis(30)
+        ctx.cancel()
+    }
+    show("${name} cancelled:", c.read_ctx(ctx, 100))
+    show("${name} already cancelled:", c.read_ctx(ctx, 100))
+    go.send(1)
+    show("${name} data:", c.read_ctx(background().with_timeout(5000), 100))
+    go.send(1)
+    show("${name} eof:", c.read_ctx(background(), 100))
+}
+
+fun main() {
+    let l = listen("127.0.0.1:0").unwrap()
+    let addr = l.local_addr().unwrap()
+    let go: Channel[int] = channel()
+    spawn {
+        let s = l.accept().unwrap()
+        go.recv()
+        let _ = s.write("late data")
+        go.recv()
+        s.close()
+    }
+    let c = connect(addr).unwrap()
+    exercise("tcp", c, go)
+    c.close()
+
+    let cert = temp_dir() + "/raven_read_ctx_cert.pem"
+    let key = temp_dir() + "/raven_read_ctx_key.pem"
+    let _ = self_signed(["localhost", "127.0.0.1"], cert, key).unwrap()
+    let cfg = server_config(cert, key).unwrap()
+    let tl = listen("127.0.0.1:0").unwrap()
+    let taddr = tl.local_addr().unwrap()
+    let tgo: Channel[int] = channel()
+    spawn {
+        let s = tls_accept(tl.accept().unwrap(), cfg).unwrap()
+        tgo.recv()
+        let _ = s.write("late secret")
+        tgo.recv()
+        s.close()
+    }
+    let t = connect_with(taddr, "localhost", config().add_ca_file(cert)).unwrap()
+    exercise("tls", t, tgo)
+    t.close()
+    let _ = remove_file(cert)
+    let _ = remove_file(key)
+}

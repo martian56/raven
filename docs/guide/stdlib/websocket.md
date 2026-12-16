@@ -93,7 +93,9 @@ f)` upgrades from inside an ordinary handler. For a server you write yourself
 on [std.net](net.md), answer the handshake with `accept_key(key)` (the
 `Sec-WebSocket-Accept` value for a client's `Sec-WebSocket-Key`) and wrap the
 stream with `server_socket(stream, pending)`, passing any bytes already read
-past the request.
+past the request. `stream` is any [`Conn`](net.md#the-conn-trait): a
+`TcpStream`, or a `TlsStream` for `wss://` (an HTTPS server from
+`listen_tls` upgrades over TLS the same way).
 
 ## See also
 

@@ -41,6 +41,15 @@ struct TlsConn {
     sock: TcpStream,
     read_lock: Mutex<()>,
     write_lock: Mutex<()>,
+    /// The read timeout set from Raven, in milliseconds (0 for none).
+    read_ms: AtomicI64,
+    /// Held while the socket's read timeout changes, so a read restoring it
+    /// cannot undo a newer `set_read_timeout_ms`.
+    timeout_lock: Mutex<()>,
+    /// Set by `close`. A blocked read checks it between waits: on Windows,
+    /// shutting down a socket that came from the poller does not wake a
+    /// blocking read on it.
+    closed: std::sync::atomic::AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -48,8 +57,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl TlsConn {
-    fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let _reader = lock(&self.read_lock);
+    fn read(
+        &self,
+        buf: &mut [u8],
+        cancel: Option<&crate::chan::ChanCore>,
+    ) -> std::io::Result<usize> {
+        let _reader = match cancel {
+            None => lock(&self.read_lock),
+            Some(c) => self.lock_reader(c)?,
+        };
         loop {
             {
                 let mut conn = lock(&self.conn);
@@ -60,8 +76,7 @@ impl TlsConn {
             }
             // Wait for the peer without holding the session; the bytes stay
             // queued, and only this reader takes them.
-            let mut probe = [0u8; 1];
-            self.sock.peek(&mut probe)?;
+            self.wait_readable(cancel)?;
             let wants_write = {
                 let mut conn = lock(&self.conn);
                 conn.read_tls(&mut &self.sock)?;
@@ -73,6 +88,79 @@ impl TlsConn {
                 self.write(&[])?;
             }
         }
+    }
+
+    /// Wait for the reader lock unless `cancel` closes first.
+    fn lock_reader(&self, cancel: &crate::chan::ChanCore) -> std::io::Result<MutexGuard<'_, ()>> {
+        loop {
+            match self.read_lock.try_lock() {
+                Ok(g) => return Ok(g),
+                Err(std::sync::TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            if cancel.is_closed() {
+                return Err(crate::netpoll::cancelled());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn set_read_timeout(&self, ms: i64) {
+        let _guard = lock(&self.timeout_lock);
+        self.read_ms.store(ms.max(0), Ordering::Relaxed);
+        let _ = self.sock.set_read_timeout(timeout(ms));
+    }
+
+    /// Block until the socket has bytes (or EOF). The wait goes in short
+    /// slices so a close, or a `cancel` that closes, ends it; the read
+    /// timeout set from Raven bounds the whole wait.
+    fn wait_readable(&self, cancel: Option<&crate::chan::ChanCore>) -> std::io::Result<()> {
+        let mut probe = [0u8; 1];
+        let deadline =
+            timeout(self.read_ms.load(Ordering::Relaxed)).map(|t| std::time::Instant::now() + t);
+        let poll = if cancel.is_some() {
+            CANCEL_POLL
+        } else {
+            CLOSE_POLL
+        };
+        let result = loop {
+            if self.closed.load(Ordering::SeqCst) {
+                break Err(std::io::Error::new(
+                    ErrorKind::NotConnected,
+                    "socket closed",
+                ));
+            }
+            if cancel.is_some_and(|c| c.is_closed()) {
+                break Err(crate::netpoll::cancelled());
+            }
+            let mut slice = poll;
+            if let Some(d) = deadline {
+                let left = d.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break Err(std::io::Error::new(ErrorKind::TimedOut, "timed out"));
+                }
+                slice = slice.min(left);
+            }
+            let set = {
+                let _guard = lock(&self.timeout_lock);
+                self.sock.set_read_timeout(Some(slice))
+            };
+            if let Err(e) = set {
+                break Err(e);
+            }
+            match self.sock.peek(&mut probe) {
+                Ok(_) => break Ok(()),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(e) => break Err(e),
+            }
+        };
+        {
+            let _guard = lock(&self.timeout_lock);
+            let _ = self
+                .sock
+                .set_read_timeout(timeout(self.read_ms.load(Ordering::Relaxed)));
+        }
+        result
     }
 
     /// Encrypt `data` and send it along with any records the session has
@@ -102,6 +190,7 @@ impl TlsConn {
     }
 
     fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         // A writer stuck on a peer that stopped reading must not hold up the
         // close, so close_notify is best effort.
         if let Ok(_writer) = self.write_lock.try_lock() {
@@ -115,6 +204,8 @@ impl TlsConn {
                     }
                 }
             }
+            // A peer that stopped reading can leave the send buffer full.
+            let _ = self.sock.set_write_timeout(Some(Duration::from_secs(1)));
             let _ = (&self.sock).write_all(&out);
         }
         let _ = self.sock.shutdown(std::net::Shutdown::Both);
@@ -321,14 +412,62 @@ fn drive_handshake(conn: &mut Connection, tcp: &mut TcpStream) -> Result<(), std
     Ok(())
 }
 
+/// `drive_handshake` that gives up once `cancel` closes, waiting for the
+/// peer in short slices. The socket's read timeout still bounds the whole
+/// handshake and is restored after.
+fn drive_handshake_cancel(
+    conn: &mut Connection,
+    tcp: &mut TcpStream,
+    cancel: &crate::chan::ChanCore,
+) -> Result<(), std::string::String> {
+    let user = tcp.read_timeout().ok().flatten();
+    let deadline = user.map(|t| std::time::Instant::now() + t);
+    let result = loop {
+        if !conn.is_handshaking() {
+            break Ok(());
+        }
+        if cancel.is_closed() {
+            break Err("cancelled".to_string());
+        }
+        let mut slice = CANCEL_POLL;
+        if let Some(d) = deadline {
+            let left = d.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break Err("tls handshake timed out".to_string());
+            }
+            slice = slice.min(left);
+        }
+        if let Err(e) = tcp.set_read_timeout(Some(slice)) {
+            break Err(e.to_string());
+        }
+        match conn.complete_io(tcp) {
+            Ok((0, 0)) if conn.is_handshaking() => break Err("tls handshake stalled".to_string()),
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(e) => break Err(e.to_string()),
+        }
+    };
+    let _ = tcp.set_read_timeout(user);
+    result
+}
+
 /// Register an established stream and return its id.
 fn register_stream((conn, sock): TlsStream) -> i64 {
     let id = next_id();
+    // A stream upgraded from std.net keeps the read timeout it had there.
+    let read_ms = sock
+        .read_timeout()
+        .ok()
+        .flatten()
+        .map_or(0, |t| t.as_millis().min(i64::MAX as u128) as i64);
     let entry = Arc::new(TlsConn {
         conn: Mutex::new(conn),
         sock,
         read_lock: Mutex::new(()),
         write_lock: Mutex::new(()),
+        read_ms: AtomicI64::new(read_ms),
+        timeout_lock: Mutex::new(()),
+        closed: std::sync::atomic::AtomicBool::new(false),
     });
     lock(tls_registry()).insert(id, entry);
     id
@@ -492,6 +631,67 @@ pub extern "C" fn raven_tls_server_config(
     }
 }
 
+/// Write a new self-signed certificate for `names` (comma-separated DNS
+/// names or IP addresses) and its private key, both PEM, to `cert_path` and
+/// `key_path`. Returns 1, or 0 with the last error set.
+#[no_mangle]
+pub extern "C" fn raven_tls_self_signed(
+    names: *const object::String,
+    cert_path: *const object::String,
+    key_path: *const object::String,
+) -> i64 {
+    let (Some(names), Some(cert_path), Some(key_path)) =
+        (read_str(names), read_str(cert_path), read_str(key_path))
+    else {
+        set_error("names and paths must be UTF-8".to_string());
+        return 0;
+    };
+    let result = crate::gc::blocking(|| -> Result<(), std::string::String> {
+        let names: Vec<std::string::String> = names
+            .split(',')
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect();
+        if names.is_empty() {
+            return Err("at least one name is needed".to_string());
+        }
+        let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
+        let cert = rcgen::CertificateParams::new(names)
+            .map_err(|e| e.to_string())?
+            .self_signed(&key)
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&cert_path, cert.pem()).map_err(|e| format!("{cert_path}: {e}"))?;
+        write_private(&key_path, key.serialize_pem().as_bytes())
+            .map_err(|e| format!("{key_path}: {e}"))?;
+        Ok(())
+    });
+    match result {
+        Ok(()) => {
+            clear_error();
+            1
+        }
+        Err(e) => {
+            set_error(e);
+            0
+        }
+    }
+}
+
+/// Write `data` to a file only its owner can read (on Unix).
+fn write_private(path: &str, data: &[u8]) -> std::io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut file = opts.open(path)?;
+    // An existing file keeps its mode through `open`.
+    #[cfg(unix)]
+    file.set_permissions(
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600),
+    )?;
+    file.write_all(data)
+}
+
 #[no_mangle]
 pub extern "C" fn raven_tls_server_config_free(cfg: i64) {
     lock(server_cfg_registry()).remove(&cfg);
@@ -503,6 +703,23 @@ pub extern "C" fn raven_tls_server_config_free(cfg: i64) {
 /// stream usable.
 #[no_mangle]
 pub extern "C" fn raven_tls_accept(net_stream_id: i64, cfg: i64) -> i64 {
+    tls_accept(net_stream_id, cfg, None)
+}
+
+/// Like `raven_tls_accept`, but the handshake fails with "cancelled" once the
+/// channel `chan` (a context's done channel) closes: the close shuts the
+/// socket down.
+#[no_mangle]
+pub extern "C" fn raven_tls_accept_ctx(
+    net_stream_id: i64,
+    cfg: i64,
+    chan: *const object::resource::Resource,
+) -> i64 {
+    let cancel = crate::chan::core_arc(chan);
+    tls_accept(net_stream_id, cfg, Some(&cancel))
+}
+
+fn tls_accept(net_stream_id: i64, cfg: i64, cancel: Option<&crate::chan::ChanCore>) -> i64 {
     let Some(config) = lock(server_cfg_registry()).get(&cfg).cloned() else {
         set_error("unknown tls server config id".to_string());
         return 0;
@@ -514,14 +731,42 @@ pub extern "C" fn raven_tls_accept(net_stream_id: i64, cfg: i64) -> i64 {
             return 0;
         }
     };
+    let hook = match cancel {
+        Some(c) => {
+            let Ok(clone) = tcp.try_clone() else {
+                set_error("could not watch the handshake for cancellation".to_string());
+                return 0;
+            };
+            match c.add_hook(move || {
+                let _ = clone.shutdown(std::net::Shutdown::Both);
+            }) {
+                Some(id) => Some((c, id)),
+                None => {
+                    set_error("cancelled".to_string());
+                    return 0;
+                }
+            }
+        }
+        None => None,
+    };
     let result = crate::gc::blocking(|| -> Result<TlsStream, std::string::String> {
         let mut conn: Connection = ServerConnection::new(config)
             .map_err(|e| e.to_string())?
             .into();
         let mut tcp = tcp;
-        drive_handshake(&mut conn, &mut tcp)?;
+        match cancel {
+            Some(c) => drive_handshake_cancel(&mut conn, &mut tcp, c)?,
+            None => drive_handshake(&mut conn, &mut tcp)?,
+        }
         Ok((conn, tcp))
     });
+    if let Some((c, id)) = hook {
+        c.remove_hook(id);
+        if c.is_closed() {
+            set_error("cancelled".to_string());
+            return 0;
+        }
+    }
     match result {
         Ok(stream) => {
             clear_error();
@@ -536,6 +781,34 @@ pub extern "C" fn raven_tls_accept(net_stream_id: i64, cfg: i64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn raven_tls_read(stream_id: i64, max: i64) -> *mut object::String {
+    tls_read(stream_id, max, None)
+}
+
+/// Like `raven_tls_read`, but give up with the error "cancelled" soon after
+/// the channel `chan` (a context's done channel) closes. Records already
+/// received stay buffered for the next read.
+#[no_mangle]
+pub extern "C" fn raven_tls_read_ctx(
+    stream_id: i64,
+    max: i64,
+    chan: *const object::resource::Resource,
+) -> *mut object::String {
+    let cancel = crate::chan::core_arc(chan);
+    tls_read(stream_id, max, Some(&*cancel))
+}
+
+/// How often a cancellable TLS read checks its context.
+const CANCEL_POLL: Duration = Duration::from_millis(20);
+
+/// How often any other waiting TLS read (or a cancellable handshake) checks
+/// whether its stream was closed.
+const CLOSE_POLL: Duration = Duration::from_millis(100);
+
+fn tls_read(
+    stream_id: i64,
+    max: i64,
+    cancel: Option<&crate::chan::ChanCore>,
+) -> *mut object::String {
     if max < 0 {
         set_error("read size must be non-negative".to_string());
         return empty_string();
@@ -550,7 +823,7 @@ pub extern "C" fn raven_tls_read(stream_id: i64, max: i64) -> *mut object::Strin
         buf.try_reserve_exact(cap)
             .map_err(|_| "read size too large to allocate".to_string())?;
         buf.resize(cap, 0);
-        let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
+        let n = entry.read(&mut buf, cancel).map_err(|e| e.to_string())?;
         buf.truncate(n);
         Ok(buf)
     });
@@ -614,7 +887,27 @@ fn timeout(ms: i64) -> Option<Duration> {
 #[no_mangle]
 pub extern "C" fn raven_tls_set_read_timeout_ms(stream_id: i64, ms: i64) {
     if let Some(entry) = tls_entry(stream_id) {
-        let _ = entry.sock.set_read_timeout(timeout(ms));
+        entry.set_read_timeout(ms);
+    }
+}
+
+/// The remote address as "host:port", or "" with the last error set.
+#[no_mangle]
+pub extern "C" fn raven_tls_peer_addr(stream_id: i64) -> *mut object::String {
+    let Some(entry) = tls_entry(stream_id) else {
+        set_error("unknown tls stream id".to_string());
+        return empty_string();
+    };
+    match entry.sock.peer_addr() {
+        Ok(addr) => {
+            clear_error();
+            let text = addr.to_string();
+            object::raven_string_from_bytes(text.as_ptr(), text.len())
+        }
+        Err(e) => {
+            set_error(e.to_string());
+            empty_string()
+        }
     }
 }
 

@@ -422,6 +422,7 @@ in its own goroutine, so connections are handled concurrently.
 | `app.listen(port)` | `127.0.0.1:port` |
 | `app.listen_on(host, port)` | `host:port`; use `"0.0.0.0"` for every interface, and an IPv6 host such as `"::"` needs no brackets |
 | `app.listen_addr(addr)` | an address string, `"host:port"` or `"[v6]:port"` |
+| `app.listen_tls(port, cfg)`, `app.listen_tls_on(host, port, cfg)`, `app.listen_tls_addr(addr, cfg)` | the same, serving HTTPS with a `TlsServerConfig` from [std.tls](tls.md) |
 
 Each returns `Result[Listening, Error]`. A failed bind (the port is taken, the
 host is not local) is an `Err` right away. Once bound, the server prints
@@ -432,10 +433,11 @@ returns `Ok` with where it listened:
 class Listening {
     host: str
     port: int
+    secure: bool = false
 }
 ```
 
-`Listening.url()` gives the base URL. Port `0` asks the system for a free port.
+`Listening.url()` gives the base URL (`https://` for a TLS server). Port `0` asks the system for a free port.
 Since `listen` blocks, read the real port from another goroutine with
 `app.wait_listening()`, which waits for the bind and returns the same
 `Listening` (or the bind error):
@@ -461,6 +463,36 @@ fun main() {
     app.shutdown()
 }
 ```
+
+An HTTPS server loads its certificate chain and key once and runs each
+connection's TLS handshake on that connection's goroutine, bounded by the
+read timeout (10 seconds when there is none). A client that fails the
+handshake is dropped without disturbing the others. For local development,
+`std.tls.self_signed` makes a certificate:
+
+```rust
+from std.http import Server, Request, Response
+from std.tls import server_config
+
+fun main() {
+    let app = Server.new()
+    app.get("/", (req: Request) -> Response => Response.text("secure"))
+    match server_config("cert.pem", "key.pem") {
+        case Ok(cfg) {
+            match app.listen_tls(8443, cfg) {
+                case Ok(at) { print("stopped serving", at.url()) }
+                case Err(e) { print(e.message) }
+            }
+        }
+        case Err(e) { print(e.message) }
+    }
+}
+```
+
+A handshake counts as an idle connection, so `shutdown` ends it at once.
+Request contexts (`req.ctx()`) on a TLS connection end on a deadline, when
+the server closes the connection at shutdown, or after the response, but do
+not see the client hang up.
 
 `with_logging(false)` silences the server's own stderr lines: the `listening
 on` line, accept errors (the accept loop backs off from 5 ms up to 1 s while
@@ -1130,10 +1162,63 @@ The read and write timeouts do not apply to an upgraded connection; use
 WebSockets unless `with_shutdown_timeout` is set, which closes them at the
 deadline.
 
+## Streaming request bodies
+
+A route registered with `post_stream`, `put_stream`, or
+`route_stream(method, pattern, max_bytes, handler)` gets its body as a
+stream instead of in `req.body`: `req.body_reader()` returns a `BodyReader`
+whose `read(n)` gives up to `n` bytes and `""` at the end, so an upload of
+any size is handled a piece at a time. `read_all()` and `bytes_read()` are
+there too, and a `BodyReader` is a `Reader` from [std.io](io.md).
+
+```rust
+from std.http import Server, Request, Response
+
+fun save(req: Request) -> Response {
+    let body = req.body_reader()
+    var total = 0
+    while true {
+        match body.read(65536) {
+            case Ok(piece) {
+                if piece.byte_len() == 0 {
+                    break
+                }
+                total += piece.byte_len() // write `piece` to a file here
+            }
+            case Err(e) { return Response.with_body(413, e.message) }
+        }
+    }
+    return Response.text("stored ${total} bytes")
+}
+
+fun main() {
+    let app = Server.new().with_max_stream_body(1073741824)
+    app.post_stream("/upload", save)
+}
+```
+
+- The limit is `max_bytes` for `route_stream` (0 means the server's
+  `with_max_stream_body`, 1 GiB unless set). A `Content-Length` over it is
+  answered with 413 before the handler runs; a chunked body over it makes
+  `read` return an `Err` of kind `"http"` once it gets there.
+- Chunked and `Content-Length` bodies both work, and `Expect: 100-continue`
+  is answered when the handler first reads.
+- The request timeout does not cover a streamed body; each read still waits
+  at most the read timeout.
+- What the handler leaves unread is discarded after the response, so the
+  connection can serve the next request. More than 1 MiB left over closes
+  the connection instead.
+- On other routes `req.body_reader()` reads the buffered `req.body`.
+- The route the request line names decides whether the body streams. If
+  middleware changes `req.path` or `req.method` so that a buffered route
+  handles a streamed body, the body is read into `req.body` first, under
+  `with_max_body`.
+
 ## Limits and compression
 
 `with_max_body(bytes)` answers a larger request body with 413 Payload Too
-Large; the default is 10 MiB. `with_gzip()` compresses text, JSON,
+Large; the default is 10 MiB. It does not apply to streaming routes (see
+above). `with_gzip()` compresses text, JSON,
 JavaScript, XML, and SVG responses of 1 KiB or more when the client sends
 `Accept-Encoding: gzip` (not `gzip;q=0`), and adds `Vary: Accept-Encoding`.
 

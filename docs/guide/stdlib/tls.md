@@ -110,6 +110,33 @@ Load a PEM certificate chain and its private key (PKCS#8, PKCS#1, or SEC1)
 once for a server. A missing or malformed file is an `Err` of kind `"tls"`.
 `free()` releases it; streams already accepted keep working.
 
+### `accept_ctx(ctx: Context, stream: TcpStream, cfg: TlsServerConfig) -> Result[TlsStream, Error]`
+
+Like `accept`, but the handshake gives up with an `Err` of kind
+`"cancelled"` or `"deadline"` once the [`Context`](sync.md) ends, so a client
+that connects and never finishes the handshake cannot hold a server's
+shutdown.
+
+### `self_signed(names: list[str], cert_path: str, key_path: str) -> Result[bool, Error]`
+
+Write a new self-signed certificate for `names` (DNS names such as
+`"localhost"` or IP addresses such as `"127.0.0.1"`) and its private key, both
+PEM, for tests and local development. On Unix the key file is readable by its
+owner only. A client trusts it by passing
+`cert_path` to `add_ca_file`.
+
+```rust
+from std.tls import self_signed, server_config
+from std.fs import temp_dir
+
+fun main() {
+    let cert = temp_dir() + "/dev-cert.pem"
+    let key = temp_dir() + "/dev-key.pem"
+    let _ = self_signed(["localhost", "127.0.0.1"], cert, key).unwrap()
+    print(server_config(cert, key).is_ok()) // true
+}
+```
+
 ### `accept(stream: TcpStream, cfg: TlsServerConfig) -> Result[TlsStream, Error]`
 
 Run the server side of the handshake on a connection accepted with
@@ -154,10 +181,23 @@ Read decrypted bytes until the peer closes the connection.
 
 Encrypt and send all bytes in `data`, returning the count written.
 
+### `read_ctx(ctx: Context, max: int) -> Result[str, Error]`
+
+Like `read`, but give up with an `Err` of kind `"cancelled"` or `"deadline"`
+once the [`Context`](sync.md) ends. A waiting read notices within about 20
+ms. Records that arrive later stay buffered for the next read.
+
 ### `set_read_timeout_ms(ms: int)`, `set_write_timeout_ms(ms: int)`
 
 Set per-stream read or write timeouts. `0` disables the timeout.
 
+### `peer_addr() -> Result[str, Error]`
+
+The remote end's address as `"host:port"`.
+
 ### `close()`
 
 Send TLS close-notify and release the runtime-side connection.
+
+`TlsStream` implements [`std.net.Conn`](net.md#the-conn-trait), so code
+written for a `Conn` works over TLS too.
