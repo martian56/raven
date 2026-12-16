@@ -1988,6 +1988,30 @@ fn lower_method_call(
     let name = trait_method(cx, &receiver.ty, name);
     let recv_ty = mir_ty(&receiver.ty, cx.subst);
 
+    // `a < b` on a `T: Ord` that turned out to be a number, str or char is
+    // the plain comparison, with its NaN rules.
+    let compare = match name {
+        "lt" => Some(HirBinaryOp::Lt),
+        "le" => Some(HirBinaryOp::Le),
+        "gt" => Some(HirBinaryOp::Gt),
+        "ge" => Some(HirBinaryOp::Ge),
+        _ => None,
+    };
+    if let (Some(op), [rhs], MirType::Int | MirType::Float | MirType::Str | MirType::Char) =
+        (compare, args, &recv_ty)
+    {
+        let e = HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(receiver.clone()),
+                rhs: Box::new(rhs.clone()),
+            },
+            ty: crate::tycheck::Ty::Bool,
+            span: receiver.span.clone(),
+        };
+        return lower_expr(cx, &e);
+    }
+
     // `a is b`: a heap object's identity is its address.
     if name == "__id" {
         let recv = lower_expr(cx, receiver);

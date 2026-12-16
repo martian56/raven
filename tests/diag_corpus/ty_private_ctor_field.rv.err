@@ -4,4 +4,4 @@ error: `_owner` is private to the module that declares `Child`
 4 │     let c = process.Child(id: 0, _owner: "")
   │                                          ^^
   │
-  help: a field that starts with `_` can only be set in its own module; leave it out to use its default
+  help: a field that starts with `_` can only be set in its own module; build the value with a function from that module, or leave the field out if it has a default

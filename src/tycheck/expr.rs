@@ -4752,9 +4752,10 @@ impl<'a, 'b> Checker<'a, 'b> {
         class: &str,
     ) -> Result<(), RavenError> {
         // Tuple items are the fields `_0`, `_1`, ...
-        let tuple_item = field[1..].chars().all(|c| c.is_ascii_digit());
-        if !field.starts_with('_') || field.starts_with("__") || tuple_item || value.copy_id() != 0
-        {
+        let tuple_item = class
+            .strip_prefix("Tuple")
+            .is_some_and(|n| n.parse::<u8>().is_ok());
+        if !field.starts_with('_') || field.starts_with("__") || tuple_item {
             return Ok(());
         }
         let file = |s: &Span| match s.interpolation_origin() {
@@ -4772,7 +4773,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             )),
             value.clone(),
         )
-        .with_hint("a field that starts with `_` can only be set in its own module; leave it out to use its default"))
+        .with_hint("a field that starts with `_` can only be set in its own module; build the value with a function from that module, or leave the field out if it has a default"))
     }
 
     /// If `receiver` is a bare enum name and `name` is one of its
@@ -5886,7 +5887,7 @@ pub(crate) fn implements_trait_in(
     if concrete.is_error() || depth > 16 {
         return true;
     }
-    if matches!(concrete, Ty::Dyn { .. }) && matches!(trait_name, "ToString" | "Eq" | "Hash") {
+    if super::ty::dyn_satisfies(concrete, trait_name) {
         return true;
     }
     let found = env.impls_of_trait(trait_name).iter().copied().find(|&idx| {

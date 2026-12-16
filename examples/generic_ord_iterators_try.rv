@@ -49,7 +49,26 @@ fun safe(s: str) -> int {
     }
 }
 
+fun strict(s: str) -> int {
+    try {
+        return parse(s)?
+    } except e {
+        panic("bad")
+    }
+}
+
+fun mapped(it: Iterator[int]) -> Iterator[int] {
+    return it.map((x: int) -> int => x + 1)
+}
+
+fun less[T: Ord](a: T, b: T) -> bool = a < b
+
+fun at_least[T: Ord](a: T, b: T) -> bool = a >= b
+
 fun main() {
+    print(strict("3"), drain(mapped([1, 2].iter())))
+    let nan = 0.0 / 0.0
+    print(less(nan, 1.0), at_least(nan, 1.0), less('a', 'b'), less((1, 2), (1, 3)))
     print(drain(gen()), drain(gen().map(x => x * 2)), drain(evens([1, 2, 3])))
     var total = 0
     for x in Bag([4, 5]) {

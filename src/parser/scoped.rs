@@ -26,6 +26,7 @@ pub(super) fn lower(items: &mut [Decl]) -> Result<bool, RavenError> {
     if !super::seen().scoped {
         return Ok(false);
     }
+    OWN_PANIC.with(|p| p.set(declares_panic(items)));
     let mut used = false;
     for decl in items.iter_mut() {
         let mut found = false;
@@ -689,33 +690,47 @@ fn lower_try(
         }
     }
     if diverges && !broke && !continued {
+        // Never reached; a loop with no `break` has no name a program could
+        // redefine.
         stmts.push(expr_stmt(Expr {
-            kind: ExprKind::Call {
-                callee: Box::new(ident("panic", span)),
-                args: vec![Expr {
-                    kind: ExprKind::Str("unreachable".into()),
-                    span: fresh(span),
-                }],
-            },
+            kind: ExprKind::Loop(block(Vec::new(), None, span)),
             span: fresh(span),
         }));
     }
     Ok(expr_stmt(block_expr(stmts, None, span)))
 }
 
-/// Whether a block always leaves through `return`, `raise` or `panic`.
+/// Whether a block always leaves through `return`, `raise` or the builtin
+/// `panic`.
 fn ends_diverging(b: &Block) -> bool {
-    if b.trailing.is_some() {
-        return false;
+    let panics = |e: &Expr| {
+        !OWN_PANIC.with(|p| p.get())
+            && matches!(&e.kind, ExprKind::Call { callee, .. }
+                if matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "panic"))
+    };
+    if let Some(t) = &b.trailing {
+        return panics(t);
     }
     match b.stmts.last().map(|s| &s.kind) {
         Some(StmtKind::Return(_) | StmtKind::Raise(_)) => true,
-        Some(StmtKind::Expr(Expr {
-            kind: ExprKind::Call { callee, .. },
-            ..
-        })) => matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "panic"),
+        Some(StmtKind::Expr(e)) => panics(e),
         _ => false,
     }
+}
+
+thread_local! {
+    /// Whether the file being lowered has its own `panic`, which may return.
+    static OWN_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn declares_panic(items: &[Decl]) -> bool {
+    items.iter().any(|d| match &d.kind {
+        DeclKind::Function(f) => f.name == "panic",
+        DeclKind::Let(l) => l.name == "panic",
+        DeclKind::Import(i) => i.selectors.iter().any(|s| s.local() == "panic"),
+        DeclKind::Extern(x) => x.items.iter().any(|f| f.name == "panic"),
+        _ => false,
+    })
 }
 
 /// One `except` clause as a `match` arm on the error. The cleanup runs in
