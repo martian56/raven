@@ -437,6 +437,17 @@ impl StreamIo {
         }
     }
 
+    /// Peek without taking bytes: true when the peer has closed.
+    fn peer_gone(&self) -> bool {
+        let mut probe = [0u8; 1];
+        let peeked = match self {
+            StreamIo::Tcp(s) => s.peek(&mut probe),
+            #[cfg(unix)]
+            StreamIo::Unix(_) => return false,
+        };
+        matches!(peeked, Ok(0))
+    }
+
     fn is_tcp(&self) -> bool {
         matches!(self, StreamIo::Tcp(_))
     }
@@ -2131,7 +2142,12 @@ pub extern "C" fn raven_net_close(stream_id: i64) {
 pub extern "C" fn raven_net_watch_hangup(stream_id: i64, chan: *const object::resource::Resource) {
     let core = chan::core_arc(chan);
     match net_get_stream(stream_id) {
-        Ok(s) => netpoll::watch_hangup(&s.entry, core),
+        Ok(s) => {
+            let weak = Arc::downgrade(&s);
+            let probe: netpoll::Probe =
+                Arc::new(move || weak.upgrade().is_none_or(|s| s.io.peer_gone()));
+            netpoll::watch_hangup(&s.entry, core, probe);
+        }
         Err(_) => {
             chan::close_core(&core, chan::REASON_CANCELLED);
         }

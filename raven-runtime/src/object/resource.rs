@@ -339,8 +339,12 @@ mod tests {
         assert!(take_released().contains(&(KIND_CHANNEL, 987_654)));
     }
 
+    /// The handle tests share the HANDLES queue.
+    static HANDLE_TESTS: Mutex<()> = Mutex::new(());
+
     #[test]
     fn freed_handle_is_not_released_again() {
+        let _serial = HANDLE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let r = raven_regex_owner(876_543);
         raven_handle_free(r);
         raven_handle_free(r);
@@ -352,6 +356,7 @@ mod tests {
 
     #[test]
     fn collected_handle_is_queued() {
+        let _serial = HANDLE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let r = raven_child_owner(765_432);
         // SAFETY: r came from the constructor and is freed once.
         unsafe { crate::gc::free_for_test(r as *mut ObjectHeader) };

@@ -30,6 +30,7 @@ fun summary(raw: str) -> str {
 
 fun main() {
     let hung_up: Channel[str] = channel()
+    let watching: Channel[bool] = channel()
     let cert = temp_dir() + "/raven_https_cert.pem"
     let key = temp_dir() + "/raven_https_key.pem"
     let _ = self_signed(["localhost", "127.0.0.1"], cert, key).unwrap()
@@ -61,6 +62,7 @@ fun main() {
         "/hang",
         (req: Request) -> Response => {
             let ctx = req.ctx()
+            watching.send(true)
             ctx.done().recv_opt()
             hung_up.send(ctx.err().unwrap().kind)
             return Response.text("gone")
@@ -92,9 +94,9 @@ fun main() {
     // A client that leaves while its handler waits cancels the request context.
     let leaving = connect_with("127.0.0.1:${port}", "localhost", config().add_ca_file(cert)).unwrap()
     let _ = leaving.write("GET /hang HTTP/1.1\r\nHost: localhost\r\n\r\n")
-    sleep_millis(100)
+    print("handler watching:", watching.recv_timeout(5000).is_some())
     leaving.close()
-    print("after hang-up:", hung_up.recv())
+    print("after hang-up:", hung_up.recv_timeout(5000).unwrap_or("no cancel"))
 
     // A client that connects and never starts the handshake, and a request
     // whose handler waits for its context: shutdown ends both.

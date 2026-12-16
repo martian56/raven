@@ -41,6 +41,19 @@ struct TlsConn {
     read_ms: AtomicI64,
     write_ms: AtomicI64,
     closed: AtomicBool,
+    /// One writer at a time, so each write's bytes reach the peer together.
+    /// A semaphore rather than a mutex: its holder may park and resume on
+    /// another thread.
+    writer: crate::sched::Sema,
+}
+
+/// Holds the writer permit until dropped.
+struct WriterTurn<'a>(&'a crate::sched::Sema);
+
+impl Drop for WriterTurn<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -81,18 +94,30 @@ fn tls_error(e: rustls::Error) -> std::io::Error {
     std::io::Error::new(ErrorKind::InvalidData, e)
 }
 
+fn timed_out() -> std::io::Error {
+    std::io::Error::new(ErrorKind::TimedOut, "timed out")
+}
+
 /// Run the handshake on a registered socket. `deadline` bounds the whole
-/// handshake; `cancel` ends it with "cancelled".
+/// handshake, `write_ms` each wait to send; `cancel` ends it with "cancelled".
 fn handshake(
     conn: &mut Connection,
     sock: &mio::net::TcpStream,
     entry: &Arc<IoEntry>,
     deadline: Option<Instant>,
+    write_ms: i64,
     cancel: Option<&crate::chan::ChanCore>,
 ) -> std::io::Result<()> {
     loop {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return Err(timed_out());
+        }
         if conn.wants_write() {
-            let n = wait_io(entry, Dir::Write, deadline, cancel, || {
+            let send_by = match (deadline, timeout(write_ms).map(|t| Instant::now() + t)) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let n = wait_io(entry, Dir::Write, send_by, cancel, || {
                 conn.write_tls(&mut &*sock)
             })?;
             if n == 0 {
@@ -134,7 +159,19 @@ impl TlsConn {
             read_ms: AtomicI64::new(read_ms),
             write_ms: AtomicI64::new(write_ms),
             closed: AtomicBool::new(false),
+            writer: crate::sched::Sema::new(1),
         }
+    }
+
+    fn writer_turn(&self) -> WriterTurn<'_> {
+        while !self.writer.try_acquire() {
+            if crate::sched::on_goroutine() {
+                crate::sched::sema_acquire_slow(&self.writer);
+                break;
+            }
+            crate::gc::blocking(|| std::thread::sleep(Duration::from_millis(1)));
+        }
+        WriterTurn(&self.writer)
     }
 
     fn read(
@@ -144,6 +181,13 @@ impl TlsConn {
     ) -> std::io::Result<usize> {
         let deadline = deadline(&self.read_ms);
         wait_io(&self.entry, Dir::Read, deadline, cancel, || {
+            // A read woken by the cancel must leave newly arrived records
+            // for the next read.
+            // `netpoll::cancelled()` is `Interrupted`, which the retry loop
+            // retries, so this one has its own kind.
+            if cancel.is_some_and(|c| c.is_closed()) {
+                return Err(std::io::Error::other("cancelled"));
+            }
             self.read_now(buf)
         })
     }
@@ -175,17 +219,54 @@ impl TlsConn {
     }
 
     /// Encrypt `data` and send it. The write timeout bounds each wait for
-    /// progress, as on a `std/net` stream.
+    /// progress, as on a `std/net` stream. A failed write may leave part of a
+    /// record queued or sent, so it breaks the stream: later calls fail.
     fn write(&self, data: &[u8]) -> std::io::Result<()> {
+        let _turn = self.writer_turn();
         let mut rest = data;
         loop {
             let deadline = deadline(&self.write_ms);
-            let done = netpoll::retry(&self.entry, Dir::Write, deadline, || {
+            let step = netpoll::retry(&self.entry, Dir::Write, deadline, || {
                 self.write_now(&mut rest)
-            })?;
-            if done {
-                return Ok(());
+            });
+            match step {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(e) => {
+                    self.abort();
+                    return Err(e);
+                }
             }
+        }
+    }
+
+    /// Take in whatever the socket holds, keeping it decrypted for the next
+    /// read, until it would block. The poller only reports a later hang-up
+    /// once a read has hit `WouldBlock`. Returns true when the peer is gone or sent close_notify.
+    fn drain_socket(&self) -> bool {
+        let mut conn = lock(&self.conn);
+        loop {
+            if self.closed.load(Ordering::SeqCst) {
+                return true;
+            }
+            match conn.read_tls(&mut &self.sock) {
+                Ok(0) => return true,
+                Ok(_) => match conn.process_new_packets() {
+                    Ok(state) if state.peer_has_closed() => return true,
+                    Ok(_) => {}
+                    Err(_) => return false,
+                },
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return false,
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// Shut the stream down without close_notify.
+    fn abort(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            let _ = self.sock.shutdown(std::net::Shutdown::Both);
+            netpoll::close(&self.entry);
         }
     }
 
@@ -437,7 +518,7 @@ fn establish(
     cancel: Option<&crate::chan::ChanCore>,
 ) -> Result<i64, std::string::String> {
     let deadline = timeout(timeouts.0).map(|t| Instant::now() + t);
-    if let Err(e) = handshake(&mut conn, &sock, &entry, deadline, cancel) {
+    if let Err(e) = handshake(&mut conn, &sock, &entry, deadline, timeouts.1, cancel) {
         let _ = sock.shutdown(std::net::Shutdown::Both);
         netpoll::close(&entry);
         return Err(e.to_string());
@@ -708,7 +789,10 @@ fn tls_accept(net_stream_id: i64, cfg: i64, cancel: Option<&crate::chan::ChanCor
     };
     let timeouts = (tcp.read_ms, tcp.write_ms);
     let result = establish(conn, tcp.io, tcp.entry, timeouts, cancel);
-    if result.is_err() && cancel.is_some_and(|c| c.is_closed()) {
+    if cancel.is_some_and(|c| c.is_closed()) {
+        if let Ok(id) = result {
+            raven_tls_close(id);
+        }
         set_error("cancelled".to_string());
         return 0;
     }
@@ -813,7 +897,12 @@ pub extern "C" fn raven_tls_close(stream_id: i64) {
 pub extern "C" fn raven_tls_watch_hangup(stream_id: i64, chan: *const object::resource::Resource) {
     let core = crate::chan::core_arc(chan);
     match tls_entry(stream_id) {
-        Some(s) => netpoll::watch_hangup(&s.entry, core),
+        Some(s) => {
+            let weak = Arc::downgrade(&s);
+            let probe: netpoll::Probe =
+                Arc::new(move || weak.upgrade().is_none_or(|s| s.drain_socket()));
+            netpoll::watch_hangup(&s.entry, core, probe);
+        }
         None => {
             crate::chan::close_core(&core, crate::chan::REASON_CANCELLED);
         }
