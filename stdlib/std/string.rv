@@ -708,33 +708,3 @@ let octdigits = "01234567"
 let punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
 let whitespace = " \t\n\r\u{b}\u{c}"
 let printable = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ \t\n\r\u{b}\u{c}"
-
-// The builtins `sorted`, `min`, `max`, `reversed`, `enumerate` and `zip` on a
-// string work on its characters.
-impl str {
-    fun enumerate(self) -> list[(int, str)] = self.to_list().enumerate()
-
-    fun __enumerate_from(self, start: int) -> list[(int, str)] = self.to_list().__enumerate_from(start)
-
-    fun reversed(self) -> list[str] = self.to_list().reversed()
-
-    fun zip[U](self, other: list[U]) -> list[(str, U)] = self.to_list().zip(other)
-
-    fun sorted_by_key[O: Ord](self, key: fun(str) -> O) -> list[str] = self.to_list().sorted_by_key(key)
-
-    fun __sorted_by_key_desc[O: Ord](self, key: fun(str) -> O) -> list[str] = self.to_list().__sorted_by_key_desc(
-        key,
-    )
-
-    fun min_by_key[O: Ord](self, key: fun(str) -> O) -> Option[str] = self.to_list().min_by_key(key)
-
-    fun max_by_key[O: Ord](self, key: fun(str) -> O) -> Option[str] = self.to_list().max_by_key(key)
-}
-
-impl str {
-    fun sorted(self) -> list[str] = self.to_list().sorted()
-
-    fun min(self) -> Option[str] = self.to_list().min()
-
-    fun max(self) -> Option[str] = self.to_list().max()
-}

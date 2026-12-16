@@ -873,6 +873,24 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                     Some(alt) => alt.to_string(),
                     None => name.clone(),
                 };
+                match cx
+                    .typed
+                    .types
+                    .members
+                    .get(&crate::resolve::UseKey::from_span(&span))
+                {
+                    Some(crate::tycheck::Member::ViaList { convert, elem }) => {
+                        let items = list_of_items(r, convert, elem, cx);
+                        if name == "to_list" || name == "iter" {
+                            return Ok(items);
+                        }
+                        r = items;
+                    }
+                    Some(crate::tycheck::Member::TupleLen(n)) => {
+                        return Ok(make_expr(HirExprKind::Int(*n), Ty::Int, span));
+                    }
+                    _ => {}
+                }
                 if let Some(crate::tycheck::Member::IterAdapter(func)) = cx
                     .typed
                     .types
@@ -1074,7 +1092,15 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
             }
         }
         ExprKind::Index { receiver, index } => {
-            let r = lower_expr(receiver, &Ty::Error, cx)?;
+            let mut r = lower_expr(receiver, &Ty::Error, cx)?;
+            if let Some(crate::tycheck::Member::ViaList { convert, elem }) = cx
+                .typed
+                .types
+                .members
+                .get(&crate::resolve::UseKey::from_span(&span))
+            {
+                r = list_of_items(r, convert, elem, cx);
+            }
             let i = lower_expr(index, &Ty::Int, cx)?;
             HirExprKind::Index {
                 receiver: Box::new(r),
@@ -1246,6 +1272,56 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
 /// A closure of function type `fn_ty` that calls `method`: on `bound`
 /// (`x.method` as a value), or on its first argument or as a static
 /// function of `owner` (`Type.method`).
+/// The items of `r` as a list: `r.to_list()`, `r.keys()`, or for a tuple
+/// a list of its fields.
+fn list_of_items(r: HirExpr, convert: &str, elem: &Ty, cx: &LowerCtx<'_>) -> HirExpr {
+    let list = Ty::List(Box::new(elem.clone()));
+    let span = r.span.clone();
+    if convert != "__fields" {
+        return make_expr(
+            HirExprKind::MethodCall {
+                receiver: Box::new(r),
+                name: convert.to_string(),
+                args: Vec::new(),
+            },
+            list,
+            span,
+        );
+    }
+    let n = match r.ty.strip_self() {
+        Ty::Struct { args, .. } => args.len(),
+        _ => 0,
+    };
+    let tmp = cx.fresh("tuple");
+    let rty = r.ty.clone();
+    let items = (0..n)
+        .map(|i| {
+            make_expr(
+                HirExprKind::Field {
+                    receiver: Box::new(ident_expr(&tmp, rty.clone(), span.clone())),
+                    name: format!("_{i}"),
+                },
+                elem.clone(),
+                span.clone(),
+            )
+        })
+        .collect();
+    make_expr(
+        HirExprKind::Block(HirBlock {
+            stmts: vec![let_stmt(&tmp, rty, r, span.clone())],
+            tail: Some(Box::new(make_expr(
+                HirExprKind::Array(items),
+                list.clone(),
+                span.clone(),
+            ))),
+            ty: list.clone(),
+            span: span.clone(),
+        }),
+        list,
+        span,
+    )
+}
+
 fn method_lambda(
     cx: &LowerCtx<'_>,
     fn_ty: &Ty,

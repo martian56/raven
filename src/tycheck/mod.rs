@@ -147,6 +147,12 @@ pub enum Member {
     ListItem { index: i64, check: Option<i64> },
     /// `t[0]` on a tuple: its field.
     TupleItem(String),
+    /// `sorted(s)` on a str, set, dict or one-type tuple: the list method on
+    /// the value's items, which `convert` (`to_list`, `keys`, or `__fields`
+    /// for a tuple's fields) produces.
+    ViaList { convert: String, elem: Ty },
+    /// `len(t)` on a tuple: its item count.
+    TupleLen(i64),
     /// `it.map(f)` on an iterator without its own `map`: a call of this
     /// `std.iter` function with the receiver first.
     IterAdapter(String),
