@@ -142,6 +142,9 @@ pub enum Member {
     Reflected(String),
     /// `obj(args)` calling the class's `call` method.
     CallOp,
+    /// `let a, b = xs` on a list: item `index`, and on the first item the
+    /// length check against the number of names.
+    ListItem { index: i64, check: Option<i64> },
     /// `it.map(f)` on an iterator without its own `map`: a call of this
     /// `std.iter` function with the receiver first.
     IterAdapter(String),

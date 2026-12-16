@@ -804,7 +804,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             {
                 Some(args.len())
             }
-            Ty::Var(_) | Ty::Error | Ty::Param(_) => return ty,
+            Ty::Var(_) | Ty::Error | Ty::Param(_) | Ty::List(_) => return ty,
             _ => None,
         };
         if actual == Some(n) {
@@ -4630,6 +4630,33 @@ impl<'a, 'b> Checker<'a, 'b> {
                 span.clone(),
             )),
             Ty::Error => Ok(Ty::Error),
+            Ty::List(elem) => {
+                let arity = match &receiver.kind {
+                    ExprKind::Ident { name: tmp, .. } => destructure_arity(tmp),
+                    _ => None,
+                };
+                let index = name.strip_prefix('_').and_then(|i| i.parse::<i64>().ok());
+                match (arity, index) {
+                    (Some(n), Some(index)) => {
+                        self.types.members.insert(
+                            UseKey::from_span(span),
+                            super::Member::ListItem {
+                                index,
+                                check: (index == 0).then_some(n as i64),
+                            },
+                        );
+                        Ok(*elem)
+                    }
+                    _ => Err(RavenError::ty(
+                        TypeError::Custom(format!(
+                            "type `{}` has no field `{}`",
+                            Ty::List(elem),
+                            name
+                        )),
+                        span.clone(),
+                    )),
+                }
+            }
             other => Err(RavenError::ty(
                 TypeError::Custom(format!("type `{}` has no field `{}`", other, name)),
                 span.clone(),

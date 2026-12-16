@@ -424,6 +424,48 @@ fn enum_methods(decl: &mut Decl) -> Vec<Decl> {
     }]
 }
 
+/// The Raven protocol method a Python dunder method stands for.
+pub(super) fn dunder_alias(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "__str__" => "to_string",
+        "__repr__" => "repr",
+        "__eq__" => "eq",
+        "__lt__" => "lt",
+        "__le__" => "le",
+        "__gt__" => "gt",
+        "__ge__" => "ge",
+        "__hash__" => "hash",
+        "__len__" => "len",
+        "__iter__" => "iter",
+        "__next__" => "next",
+        "__contains__" => "contains",
+        "__getitem__" => "index",
+        "__setitem__" => "set_index",
+        "__add__" => "add",
+        "__sub__" => "sub",
+        "__mul__" => "mul",
+        "__truediv__" => "div",
+        "__floordiv__" => "floordiv",
+        "__mod__" => "mod",
+        "__neg__" => "neg",
+        "__and__" => "bitand",
+        "__or__" => "bitor",
+        "__xor__" => "bitxor",
+        "__lshift__" => "shl",
+        "__rshift__" => "shr",
+        "__radd__" => "radd",
+        "__rsub__" => "rsub",
+        "__rmul__" => "rmul",
+        "__rtruediv__" => "rdiv",
+        "__rfloordiv__" => "rfloordiv",
+        "__rmod__" => "rmod",
+        "__call__" => "call",
+        "__enter__" => "enter",
+        "__exit__" => "exit",
+        _ => return None,
+    })
+}
+
 /// A `class` (or a `struct` with methods) becomes the struct, one inherent
 /// impl with every method, and an empty impl per listed trait. Expansion
 /// moves each trait's methods into its impl.
@@ -435,6 +477,11 @@ fn split_class(decl: &mut Decl) -> Vec<Decl> {
         return Vec::new();
     }
     let mut methods = std::mem::take(&mut s.methods);
+    for m in &mut methods {
+        if let Some(alias) = dunder_alias(&m.name) {
+            m.name = alias.to_string();
+        }
+    }
     let mut traits = std::mem::take(&mut s.implements);
     let span = decl.span.clone();
     // `fun eq(self, other)` is the Python spelling (`__eq__`, next to the `lt`
@@ -490,13 +537,16 @@ fn split_class(decl: &mut Decl) -> Vec<Decl> {
                 .iter()
                 .any(|f| f.name == method && f.params.len() == arity)
         {
+            // Each implied trait needs its own span, or the resolver keys
+            // two of them as one.
+            let at = span.in_copy(crate::span::next_copy_id());
             traits.push(TypePath {
                 segments: vec![TypePathSegment {
                     name: trait_name.to_string(),
                     generics: Vec::new(),
-                    span: span.clone(),
+                    span: at.clone(),
                 }],
-                span: span.clone(),
+                span: at,
             });
         }
     }
@@ -732,6 +782,17 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
                 }
             }
         }
+        ExprKind::MethodCall {
+            receiver,
+            name,
+            generics,
+            args,
+        } if dunder_alias(&name).is_some() => ExprKind::MethodCall {
+            receiver,
+            name: dunder_alias(&name).expect("alias").to_string(),
+            generics,
+            args,
+        },
         // `s.startswith(("a", "b"))` takes the tuple as a list.
         ExprKind::MethodCall {
             receiver,
@@ -1177,7 +1238,7 @@ fn lower_let_tuple(b: &mut Block) -> Result<(), RavenError> {
                 }
                 // `(a, b) = (b, a)`: evaluate the right side once, then assign
                 // each part.
-                let tmp = format!("__swap${}", crate::span::next_copy_id());
+                let tmp = format!("__tuple${}${}", crate::span::next_copy_id(), args.len());
                 out.push(Stmt {
                     kind: StmtKind::Let {
                         name: tmp.clone(),

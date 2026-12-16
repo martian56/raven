@@ -912,6 +912,27 @@ impl Parser {
                     )
                     .with_hint("give the fields defaults, and put setup code in `fun init(self)`, which runs after the fields are set"));
                 }
+                if method.name.len() > 4
+                    && method.name.starts_with("__")
+                    && method.name.ends_with("__")
+                    && method.name != "__bool__"
+                    && super::desugar::dunder_alias(&method.name).is_none()
+                    && !method.span.file.to_string_lossy().starts_with('<')
+                {
+                    let hint = if method.name == "__ne__" {
+                        "`!=` is the negation of `__eq__`; define that one".to_string()
+                    } else {
+                        "Raven understands `__str__`, `__repr__`, `__eq__`, `__lt__`, `__hash__`, `__len__`, `__iter__`, `__contains__`, `__getitem__`, `__setitem__`, `__call__`, `__enter__`, `__exit__`, `__bool__` and the arithmetic dunders".to_string()
+                    };
+                    return Err(RavenError::parse(
+                        ParseError::Custom(format!(
+                            "`{}` has no meaning in Raven, so it would never be called",
+                            method.name
+                        )),
+                        method.span,
+                    )
+                    .with_hint(hint));
+                }
                 methods.push(method);
             } else {
                 let (fname, fspan) = self.expect_ident("field name or `fun`")?;

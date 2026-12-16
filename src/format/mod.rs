@@ -2862,6 +2862,19 @@ fn split_formatted(e: &Expr) -> (&Expr, Option<String>) {
         _ => None,
     };
 
+    if let ExprKind::MethodCall {
+        receiver,
+        name,
+        args,
+        ..
+    } = &e.kind
+    {
+        if let (true, [w, fill]) = (name == "__fmt_width", args.as_slice()) {
+            if let (Some(w), Some(' ')) = (int(w), text(fill)) {
+                return (receiver, Some(w.to_string()));
+            }
+        }
+    }
     if let Some(args) = helper(e, "__fmt_pad").filter(|a| a.len() == 4) {
         let (Some(w), Some(align), Some(fill)) = (int(&args[1]), text(&args[2]), text(&args[3]))
         else {
@@ -2879,10 +2892,9 @@ fn split_formatted(e: &Expr) -> (&Expr, Option<String>) {
                 _ => return (e, None),
             },
         };
-        let default_align = if precision.is_some() { '>' } else { '<' };
         let mut spec = if fill == '0' && align == '>' {
             "0".to_string()
-        } else if fill == ' ' && align == default_align {
+        } else if fill == ' ' && align == '>' && precision.is_some() {
             String::new()
         } else if fill == ' ' {
             align.to_string()

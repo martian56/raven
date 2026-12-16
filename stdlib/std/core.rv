@@ -9,6 +9,12 @@ trait ToString {
     fun repr(self) -> str {
         return self.to_string()
     }
+
+    // `"${x:8}"`: a width with no alignment pads on the right, except
+    // numbers, which line up on the right as in Python.
+    fun __fmt_width(self, width: int, fill: str) -> str {
+        return __fmt_pad(self.to_string(), width, "<", fill)
+    }
 }
 
 trait Eq {
@@ -93,10 +99,14 @@ fun __range_step(a: int, b: int, step: int) -> list[int] {
 
 impl ToString for int {
     fun to_string(self) -> str = "${self}"
+
+    fun __fmt_width(self, width: int, fill: str) -> str = __fmt_pad("${self}", width, ">", fill)
 }
 
 impl ToString for float {
     fun to_string(self) -> str = "${self}"
+
+    fun __fmt_width(self, width: int, fill: str) -> str = __fmt_pad("${self}", width, ">", fill)
 }
 
 impl ToString for bool {

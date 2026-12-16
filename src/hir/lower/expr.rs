@@ -979,6 +979,38 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                             args: Vec::new(),
                         }
                     }
+                    Some(crate::tycheck::Member::ListItem { index, check }) => {
+                        let r = lower_expr(receiver, &Ty::Error, cx)?;
+                        let int = |n: i64| make_expr(HirExprKind::Int(n), Ty::Int, span.clone());
+                        let item = HirExprKind::Index {
+                            receiver: Box::new(r.clone()),
+                            index: Box::new(int(index)),
+                        };
+                        let Some(n) = check else {
+                            return Ok(make_expr(item, ty, span));
+                        };
+                        let unpack = make_expr(
+                            HirExprKind::MethodCall {
+                                receiver: Box::new(r),
+                                name: "__unpack".to_string(),
+                                args: vec![
+                                    int(n),
+                                    make_expr(HirExprKind::Bool(false), Ty::Bool, span.clone()),
+                                ],
+                            },
+                            Ty::Unit,
+                            span.clone(),
+                        );
+                        HirExprKind::Block(HirBlock {
+                            stmts: vec![HirStmt {
+                                kind: HirStmtKind::Expr(unpack),
+                                span: span.clone(),
+                            }],
+                            tail: Some(Box::new(make_expr(item, ty.clone(), span.clone()))),
+                            ty: ty.clone(),
+                            span: span.clone(),
+                        })
+                    }
                     Some(crate::tycheck::Member::Bound(method)) => {
                         let r = lower_expr(receiver, &Ty::Error, cx)?;
                         let rty = r.ty.clone();
