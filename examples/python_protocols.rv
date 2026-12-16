@@ -17,12 +17,26 @@ class V {
     fun __call__(self, k: int) -> int = self.x * k
 }
 
+class Separate {
+    x: int
+}
+
+impl Separate {
+    fun to_string(self) -> str = "sep"
+}
+
+fun adds_two(s: set[int]) -> fun(int) -> int {
+    s.add(2)
+    return x => x
+}
+
 enum Light {
     Red
     Green
 
     fun __str__(self) -> str = "light"
     fun __len__(self) -> int = 2
+    fun __eq__(self, o: Light) -> bool = true
 }
 
 fun cell[T: ToString](x: T) -> str = "${x:5}|"
@@ -82,4 +96,13 @@ fun main() {
     print(p.area(), q.area())
     let _, last = xs
     print(last)
+    print(Light.Red.__eq__(Light.Green), Light.Red == Light.Green)
+    let grows = {1}
+    print(sorted(grows, key: adds_two(grows)))
+    print(sum({1, 2}, 10), list(zip({1, 2}, "ab")), list(zip([1], {"k": 2}, {3})))
+    print(any({false, true}), list(map(x => x + 1, {1, 2})))
+    let late = set()
+    let order = sorted(late)
+    late.add(3)
+    print(order, "${Separate(1):5}|")
 }
