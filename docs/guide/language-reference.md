@@ -2023,7 +2023,9 @@ fun main() {
 ```
 
 A name in the template that the defining module only imports, such as
-`math` after `import std.math`, needs the same import in the calling file.
+`math` after `import std.math`, needs the same import in the calling file,
+and so does a name inside a `"${...}"` fragment of the template, which is
+read in the calling file.
 
 ### Reflection
 

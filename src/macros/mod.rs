@@ -256,6 +256,17 @@ pub fn local_imports(tokens: &[Token]) -> Vec<(String, Vec<(String, String)>)> {
 /// True when `tokens` hold a `name!(` call the file does not define a macro
 /// for, so the importer has to look for imported macros.
 pub fn has_foreign_call(tokens: &[Token]) -> bool {
+    // A call inside a `"${...}"` fragment is only lexed while parsing, so a
+    // string that may hold one counts as foreign.
+    let in_string = tokens.iter().any(|t| match &t.kind {
+        TokenKind::StringLit(s) | TokenKind::BlockStringLit(s) => {
+            s.contains("${") && s.contains("!(")
+        }
+        _ => false,
+    });
+    if in_string {
+        return true;
+    }
     let calls: Vec<String> = (0..tokens.len())
         .filter_map(|i| call_name_at(tokens, i))
         .collect();
@@ -1589,7 +1600,13 @@ fn scope_aware_rename(
                     match resolved {
                         Some(fresh) => tokens[i].kind = TokenKind::Identifier(fresh),
                         None => {
-                            if let Some(symbol) = free.and_then(|f| f.get(s)) {
+                            // `name: value` is an argument or field label, not
+                            // a reference to the defining module.
+                            let label = matches!(
+                                tokens.get(i + 1).map(|t| &t.kind),
+                                Some(TokenKind::Colon)
+                            );
+                            if let Some(symbol) = free.filter(|_| !label).and_then(|f| f.get(s)) {
                                 tokens[i].kind = TokenKind::Identifier(symbol.clone());
                             }
                             let span = &tokens[i].span;

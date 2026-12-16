@@ -14,4 +14,9 @@ class Pair {
     b: int
 }
 
+// Same spelling as the field label in `pair`; the label must stay a label.
+fun a() -> int {
+    return 7
+}
+
 macro pair { ($x:expr, $y:expr) => { Pair(a: $x, b: $y) } }
