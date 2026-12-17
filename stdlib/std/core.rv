@@ -554,6 +554,9 @@ impl[T] list[T] {
 
     fun remove_at(self, i: int) -> T {
         let at = i + self.len() if i < 0 else i
+        if at < 0 or at >= self.len() {
+            panic("list index out of bounds")
+        }
         let x = self[at]
         var j = at
         while j < self.len() - 1 {
