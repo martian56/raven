@@ -205,6 +205,23 @@ pub fn rename(a: &Analysis, off: usize, new: &str) -> Result<Value, String> {
                 .map_or("", |d| d.message.lines().next().unwrap_or(""))
         ));
     }
+    // Each edited name, and nothing else, must still mean this declaration:
+    // a shadowing local could have taken some over.
+    let grown = new.len() as isize - (ranges[0].1 - ranges[0].0) as isize;
+    let moved: Vec<(usize, usize)> = ranges
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let s = (r.0 as isize + i as isize * grown) as usize;
+            (s, s + new.len())
+        })
+        .collect();
+    let decl = ranges.iter().position(|r| r.0 == at).unwrap_or(0);
+    if uses_of(&after, moved[decl].0).map(|(_, found)| found) != Some(moved) {
+        return Err(format!(
+            "`{new}` is already used here, so the rename would change what a name refers to"
+        ));
+    }
     let index = LineIndex::new(&a.text);
     let edits: Vec<Value> = ranges
         .iter()

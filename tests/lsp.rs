@@ -385,6 +385,21 @@ fn renames_a_symbol_or_says_why_not() {
         assert_eq!(rename("scale", "class")["error"]["code"], -32803);
         assert_eq!(rename("print", "show")["error"]["code"], -32803);
         assert_eq!(rename("helper", "Point")["error"]["code"], -32803);
+
+        let shadow = "fun main() {\n    let x = 1\n    let y = 2\n    print(x, y)\n}\n";
+        let uri = c.open("rename_shadow.rv", shadow);
+        for (line, new) in [(1, "y"), (2, "x")] {
+            let out = c.server.handle(json!({
+                "jsonrpc": "2.0", "id": 98, "method": "textDocument/rename",
+                "params": {
+                    "textDocument": { "uri": uri },
+                    "position": { "line": line, "character": 8 },
+                    "newName": new,
+                },
+            }));
+            let reply = out.into_iter().find(|m| m["id"] == 98).unwrap();
+            assert_eq!(reply["error"]["code"], -32803, "{reply}");
+        }
     });
 }
 
