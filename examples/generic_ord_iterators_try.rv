@@ -101,7 +101,20 @@ class Cell[T] {
 
 fun cell(n: int) -> Iterator[int] = Cell(n)
 
+fun noop(x: int) {}
+
+fun unpacked_panic() {
+    let (panic, n) = (noop, 0)
+    try {
+        panic(n)
+    } finally {
+        print("cleanup")
+    }
+    print("still here")
+}
+
 fun main() {
+    unpacked_panic()
     print(nested(1), nested(2))
     print(cell(1) == cell(1), cell(1) == cell(2), cell(5))
     own_panic()

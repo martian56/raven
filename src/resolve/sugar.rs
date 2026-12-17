@@ -650,7 +650,10 @@ fn local_bindings(
                 ExprKind::Lambda { params, .. } => {
                     found.extend(params.iter().map(|p| p.name.clone()));
                 }
-                ExprKind::For { pattern, .. } => pattern_names(pattern, &mut found),
+                ExprKind::For { pattern, .. }
+                | ExprKind::IfLet { pattern, .. }
+                | ExprKind::WhileLet { pattern, .. } => pattern_names(pattern, &mut found),
+                ExprKind::Walrus { name, .. } => found.push(name.clone()),
                 ExprKind::Comprehension { clauses, .. } => {
                     for c in clauses {
                         if let crate::ast::CompClause::For { pattern, .. } = c {
@@ -681,6 +684,23 @@ fn local_bindings(
                         names.borrow_mut().push((name.clone(), class));
                     }
                     StmtKind::Fun(f) => names.borrow_mut().push((f.name.clone(), None)),
+                    // Forms that later passes turn into the ones above.
+                    StmtKind::LetTuple { pattern, .. } | StmtKind::LetElse { pattern, .. } => {
+                        let mut found = Vec::new();
+                        pattern_names(pattern, &mut found);
+                        names.borrow_mut().extend(plain(found));
+                    }
+                    StmtKind::With { items, .. } => {
+                        let found = items.iter().filter_map(|i| i.name.clone()).collect();
+                        names.borrow_mut().extend(plain(found));
+                    }
+                    StmtKind::Try { handlers, .. } => {
+                        let mut found = Vec::new();
+                        for h in handlers {
+                            pattern_names(&h.pattern, &mut found);
+                        }
+                        names.borrow_mut().extend(plain(found));
+                    }
                     _ => {}
                 }
             }
