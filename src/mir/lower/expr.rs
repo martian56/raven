@@ -243,7 +243,12 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             // A generic class reached only through the trait object still
             // needs its methods instantiated for the vtable.
             if matches!(&concrete_t, crate::tycheck::Ty::Struct { args, .. } if !args.is_empty()) {
-                for m in &own_methods {
+                let headers = crate::mir::DYN_HEADER
+                    .iter()
+                    .zip(header.iter())
+                    .filter(|(_, on)| **on)
+                    .map(|(m, _)| *m);
+                for m in own_methods.iter().map(String::as_str).chain(headers) {
                     let _ =
                         queue_generic_method(cx, &concrete_t, m, &[], &crate::tycheck::Ty::Error);
                 }

@@ -709,13 +709,48 @@ fn ends_diverging(b: &Block) -> bool {
             && matches!(&e.kind, ExprKind::Call { callee, .. }
                 if matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "panic"))
     };
+    let leaves = |e: &Expr| {
+        panics(e)
+            || match &e.kind {
+                ExprKind::Block(b) => ends_diverging(b),
+                // What a nested `try` that always leaves ends with.
+                ExprKind::Loop(b) => b.stmts.is_empty() && b.trailing.is_none(),
+                ExprKind::If {
+                    then_branch,
+                    else_branch: Some(other),
+                    ..
+                } => ends_diverging(then_branch) && else_diverges(other),
+                ExprKind::Match { arms, .. } => {
+                    !arms.is_empty()
+                        && arms.iter().all(|a| match &a.body.kind {
+                            ExprKind::Block(b) => ends_diverging(b),
+                            _ => panics(&a.body),
+                        })
+                }
+                _ => false,
+            }
+    };
     if let Some(t) = &b.trailing {
-        return panics(t);
+        return leaves(t);
     }
     match b.stmts.last().map(|s| &s.kind) {
         Some(StmtKind::Return(_) | StmtKind::Raise(_)) => true,
-        Some(StmtKind::Expr(e)) => panics(e),
+        Some(StmtKind::Expr(e)) => leaves(e),
         _ => false,
+    }
+}
+
+fn else_diverges(e: &crate::ast::ElseBranch) -> bool {
+    match e {
+        crate::ast::ElseBranch::Block(b) => ends_diverging(b),
+        crate::ast::ElseBranch::If(x) => match &x.kind {
+            ExprKind::If {
+                then_branch,
+                else_branch: Some(other),
+                ..
+            } => ends_diverging(then_branch) && else_diverges(other),
+            _ => false,
+        },
     }
 }
 
