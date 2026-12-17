@@ -899,6 +899,26 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
             receiver,
             name: called_alias(&name),
         },
+        // `", ".join(s)` takes a set, a dict or a string like a list.
+        ExprKind::MethodCall {
+            receiver,
+            name,
+            generics,
+            mut args,
+        } if name == "join"
+            && matches!(&receiver.kind, ExprKind::Str(_))
+            && matches!(args.as_slice(), [a] if matches!(a.kind,
+                ExprKind::Ident { .. } | ExprKind::Field { .. } | ExprKind::SetLit(_))) =>
+        {
+            let arg = args.pop().expect("one argument");
+            let at = arg.span.in_copy(crate::span::next_copy_id());
+            ExprKind::MethodCall {
+                receiver,
+                name,
+                generics,
+                args: vec![method(arg, "__items", Vec::new(), &at)],
+            }
+        }
         // `s.startswith(("a", "b"))` takes the tuple as a list.
         ExprKind::MethodCall {
             receiver,

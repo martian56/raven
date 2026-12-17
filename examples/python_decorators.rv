@@ -40,4 +40,6 @@ fun main() {
     print([opcode(s) for s in ["add", "sub", "", "mul", "div", "é", "addi", "jmp", "ret", "nope", "ad"]])
     print(Counter.make(), Counter(2) == Counter(2), Counter(4).double)
     print(name(2), name(3), name(15), name(99))
+    let tags = {"a", "b"}
+    print(", ".join(tags), "-".join({"k": 1}.keys()), ", ".join(["x", "y"]))
 }

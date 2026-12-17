@@ -44,6 +44,7 @@ fn made_from(e: &Expr) -> Option<(Made, String)> {
     };
     let made = match name.as_str() {
         "__for_iter" => Made::For,
+        "__items" => Made::Builtin,
         "is_none" | "is_some" => Made::IsNone,
         _ if e.span.file == receiver.span.file
             && e.span.source_start() < receiver.span.source_start() =>
@@ -65,7 +66,7 @@ fn builtin_of(m: &str) -> Option<&'static str> {
         "sum" | "fold" => "sum",
         "reversed" => "reversed",
         "enumerate" | "__enumerate_from" => "enumerate",
-        "zip" | "__items" => "zip",
+        "zip" => "zip",
         "map" => "map",
         "filter" => "filter",
         "to_list" => "list",
@@ -107,6 +108,10 @@ fn made_call_error(
         Made::IsNone => (
             format!("`{on}` is `{ty}`, not an `Option`, so it is never `None`"),
             Some("drop the test, or make the value an `Option`".into()),
+        ),
+        Made::Builtin if method == "__items" => (
+            format!("this should be a list, set, dict or str, but it's `{ty}`"),
+            (head == "Iterator").then(|| format!("read it into a list first: `list({on})`")),
         ),
         Made::Builtin => {
             let b = builtin_of(method)?;

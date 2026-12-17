@@ -299,6 +299,7 @@ impl Lexer {
         let Some(first) = self.peek() else {
             return;
         };
+        let block = self.source[start..].starts_with("\"\"\"");
         self.bump();
         if !matches!(first, '"' | '\'' | '#' | '/') {
             return;
@@ -310,7 +311,7 @@ impl Lexer {
             self.bump();
             if c == '\\' && !matches!(self.peek(), None | Some('\n' | '\r')) {
                 self.bump();
-            } else if c == first && matches!(first, '"' | '\'') {
+            } else if !block && c == first && matches!(first, '"' | '\'') {
                 break;
             }
         }

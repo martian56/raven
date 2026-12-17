@@ -25,4 +25,6 @@ fun main() {
     print(s.upper)
     print(gen().nothing())
     print([1].ad(2))
+    print(zip([1], gen()))
+    print(", ".join(b))
 }

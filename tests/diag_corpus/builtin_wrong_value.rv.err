@@ -67,3 +67,17 @@ error: `list[int]` has no method `ad`
    │
 27 │     print([1].ad(2))
    │           ^^^^^^^^^ no such method
+
+error: this should be a list, set, dict or str, but it's `Iterator[int]`
+   ┌─ builtin_wrong_value.rv:28:11
+   │
+28 │     print(zip([1], gen()))
+   │           ^^^^^^^^^^^^^^^
+   │
+   help: read it into a list first: `list(gen())`
+
+error: this should be a list, set, dict or str, but it's `int`
+   ┌─ builtin_wrong_value.rv:29:21
+   │
+29 │     print(", ".join(b))
+   │                     ^
