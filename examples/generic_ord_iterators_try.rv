@@ -75,7 +75,35 @@ fun own_panic() {
     print("after")
 }
 
+fun nested(n: int) -> int {
+    try {
+        try {
+            if n > 1 {
+                return parse("2")?
+            } else {
+                return parse("x")?
+            }
+        } except e {
+            return -2
+        }
+    } except e {
+        return 3
+    }
+}
+
+impl[T] Iterator[T] for Cell[T] {
+    fun next(self) -> Option[T] = Some(self.value)
+}
+
+class Cell[T] {
+    value: T
+}
+
+fun cell(n: int) -> Iterator[int] = Cell(n)
+
 fun main() {
+    print(nested(1), nested(2))
+    print(cell(1) == cell(1), cell(1) == cell(2), cell(5))
     own_panic()
     print((0.0).lt(0.0 / 0.0))
     print(strict("3"), drain(mapped([1, 2].iter())))
