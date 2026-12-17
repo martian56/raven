@@ -1480,6 +1480,25 @@ impl<'a, 'b> Checker<'a, 'b> {
                         return;
                     }
                 }
+                if let ExprKind::Index { receiver, .. } = &target.kind {
+                    let t = self
+                        .types
+                        .lookup(&receiver.span)
+                        .map(|t| self.infer.resolve(t));
+                    if let Some(Ty::Struct { name, args, .. }) = t.as_ref().map(|t| t.strip_self())
+                    {
+                        if tuple_arity(name) == Some(args.len()) {
+                            self.push_error(
+                                RavenError::ty(
+                                    TypeError::Custom("cannot assign to an item of a tuple".into()),
+                                    target.span.clone(),
+                                )
+                                .with_hint("build a new tuple, or use a list"),
+                            );
+                            return;
+                        }
+                    }
+                }
                 let class_receiver = match &target.kind {
                     ExprKind::Index { receiver, .. } => self
                         .types

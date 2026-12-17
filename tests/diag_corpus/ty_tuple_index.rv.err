@@ -11,3 +11,27 @@ error: index 2 is out of range for a tuple of 2 items
   │
 5 │     print(t[2])
   │             ^
+
+error: cannot assign to an item of a tuple
+  ┌─ ty_tuple_index.rv:7:5
+  │
+7 │     p[0] = 3
+  │     ^^^^
+  │
+  help: build a new tuple, or use a list
+
+error: cannot assign to an item of a tuple
+  ┌─ ty_tuple_index.rv:8:5
+  │
+8 │     p[-1] += 1
+  │     ^^^^^
+  │
+  help: build a new tuple, or use a list
+
+error: cannot assign to an item of a tuple
+  ┌─ ty_tuple_index.rv:9:5
+  │
+9 │     p[i] = 4
+  │     ^^^^
+  │
+  help: build a new tuple, or use a list

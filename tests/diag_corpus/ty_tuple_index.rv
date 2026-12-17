@@ -3,4 +3,8 @@ fun main() {
     var i = 0
     print(t[i])
     print(t[2])
+    var p = (1, 2)
+    p[0] = 3
+    p[-1] += 1
+    p[i] = 4
 }
