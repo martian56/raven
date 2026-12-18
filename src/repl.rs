@@ -419,11 +419,11 @@ impl Session {
         descriptors.retain(|k, _| !changed.iter().any(|t| k.contains(t.as_str())));
 
         let program = match mir {
-            Some(mir) => {
-                let run = self.compile(&mir, &shape, &vars, descriptors)?;
-                Some((run, mir))
+            Some(mir) => Some(self.compile(&mir, &shape, &vars, descriptors, &changed)?),
+            None => {
+                self.descriptors = descriptors;
+                None
             }
-            None => None,
         };
         let compiled = started.elapsed();
 
@@ -434,7 +434,10 @@ impl Session {
         self.retire_types(&changed);
         self.aliases.extend(shape.aliases.iter().cloned());
 
-        if let Some((mut run, _)) = program {
+        // Rebound variables that keep their old slots: the input did not
+        // set them, so their old value and type stand.
+        let mut unset = HashSet::new();
+        if let Some(mut run) = program {
             // SAFETY: `main` is the program's `int main(void)` entry shim, and
             // the runtime calls take no arguments.
             let panicked = unsafe {
@@ -466,13 +469,16 @@ impl Session {
                         self.retired.push(old);
                     }
                 } else {
+                    if let Some(name) = owner {
+                        unset.insert(name.clone());
+                    }
                     self.retired.push(cell);
                 }
             }
         }
 
         for v in vars {
-            if !shape.binds.contains(&v.name) {
+            if !shape.binds.contains(&v.name) || unset.contains(&v.name) {
                 continue;
             }
             if v.initialized_early {
@@ -532,6 +538,7 @@ impl Session {
         shape: &Shape,
         vars: &[driver::ReplVar],
         descriptors: BTreeMap<String, StructDescriptor>,
+        changed: &HashSet<String>,
     ) -> Result<Compiled, String> {
         let mut rebound: HashMap<String, String> = HashMap::new();
         for name in &shape.binds {
@@ -539,10 +546,15 @@ impl Session {
                 .iter()
                 .find(|v| &v.name == name)
                 .and_then(|v| v.ty.clone());
+            // A value of a redefined class has the old layout, so even the
+            // same spelling needs a fresh slot.
             let keep = self
                 .vars
                 .iter()
-                .any(|v| &v.name == name && Some(&v.ty) == new_ty.as_ref());
+                .any(|v| &v.name == name && Some(&v.ty) == new_ty.as_ref())
+                && !new_ty
+                    .as_deref()
+                    .is_some_and(|t| words(t).any(|w| changed.contains(w)));
             if !keep {
                 rebound.insert(global_symbol(name), name.clone());
                 rebound.insert(flag_symbol(name), name.clone());
@@ -635,8 +647,8 @@ impl Session {
         out
     }
 
-    /// Forget what a redefined type invalidates: variables of it, and its
-    /// type ids, so new values get new ones.
+    /// Forget the variables of a redefined type: their values have the old
+    /// layout. (Its type ids were dropped before compiling.)
     fn retire_types(&mut self, types: &HashSet<String>) {
         if types.is_empty() {
             return;
@@ -648,8 +660,6 @@ impl Session {
             }
             !stale
         });
-        self.descriptors
-            .retain(|k, _| !types.iter().any(|t| k.contains(t.as_str())));
     }
 
     fn commit_defs(&mut self, defs: Vec<Def>) {

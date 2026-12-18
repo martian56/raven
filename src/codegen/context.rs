@@ -1773,7 +1773,28 @@ impl ModuleCx {
             panic!("finish_jit called on an object module");
         };
         let mut m = *m;
-        m.finalize_definitions()?;
+        // cranelift-jit panics on a symbol it cannot resolve (an extern
+        // function no loaded library defines); report that as an error.
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let finalized = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            m.finalize_definitions().map_err(CodegenError::from)
+        }));
+        std::panic::set_hook(hook);
+        match finalized {
+            Ok(r) => r?,
+            Err(payload) => {
+                let msg = payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                let name = msg.strip_prefix("can't resolve symbol ").unwrap_or(&msg);
+                return Err(CodegenError::Codegen(format!(
+                    "cannot find the C symbol `{name}` in the runtime or any loaded library"
+                )));
+            }
+        }
         let shim = shim.ok_or_else(|| CodegenError::Codegen("the program has no main".into()))?;
         let main = m.get_finalized_function(shim);
         Ok((m, main))

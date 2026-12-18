@@ -1841,9 +1841,14 @@ static SIGNAL_HANDLER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// Set by the REPL: a stop request nobody subscribed to interrupts the
 /// running input instead of ending the process.
 static REPL_INTERRUPTS: AtomicBool = AtomicBool::new(false);
-/// The panic guard of the REPL input that is running, or 0.
-static INPUT_GUARD: AtomicI64 = AtomicI64::new(0);
+/// The panic guard of the REPL input that is running, or 0. Held while an
+/// interrupt is published, so one cannot land after its input ended.
+static INPUT_GUARD: Mutex<i64> = Mutex::new(0);
 static INPUT_PANICKED: AtomicBool = AtomicBool::new(false);
+
+fn input_guard() -> std::sync::MutexGuard<'static, i64> {
+    INPUT_GUARD.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Hand a stop request to every subscription, or end the process with code
 /// 130 when there is none.
@@ -1853,10 +1858,13 @@ fn deliver_stop_request() {
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     if subs.is_empty() {
-        if REPL_INTERRUPTS.load(Ordering::SeqCst) && INPUT_GUARD.load(Ordering::SeqCst) != 0 {
-            crate::stw::RAVEN_GC_STOP_PENDING
-                .fetch_or(crate::stw::STOP_INTERRUPT, Ordering::SeqCst);
-            return;
+        if REPL_INTERRUPTS.load(Ordering::SeqCst) {
+            let input = input_guard();
+            if *input != 0 {
+                crate::stw::RAVEN_GC_STOP_PENDING
+                    .fetch_or(crate::stw::STOP_INTERRUPT, Ordering::SeqCst);
+                return;
+            }
         }
         std::process::exit(130);
     }
@@ -1865,12 +1873,11 @@ fn deliver_stop_request() {
     }
 }
 
-/// Make Ctrl+C interrupt the REPL's input (see `take_interrupt`), and
-/// forget an earlier one. Returns false if the handler cannot be set.
+/// Make Ctrl+C interrupt the REPL's input (see `take_interrupt`). Returns
+/// false if the handler cannot be set.
 #[no_mangle]
 pub extern "C" fn raven_repl_interrupts() -> bool {
     REPL_INTERRUPTS.store(true, Ordering::SeqCst);
-    clear_interrupt();
     raven_signal_install()
 }
 
@@ -1884,16 +1891,19 @@ fn interrupt_pending() -> bool {
 /// now interrupts it instead of ending the process.
 #[no_mangle]
 pub extern "C" fn raven_repl_input_begin(guard: i64) {
+    let mut input = input_guard();
     INPUT_PANICKED.store(false, Ordering::SeqCst);
-    INPUT_GUARD.store(guard, Ordering::SeqCst);
+    clear_interrupt();
+    *input = guard;
 }
 
 /// The REPL's input finished, after a panic or not.
 #[no_mangle]
 pub extern "C" fn raven_repl_input_end(panicked: bool) {
-    INPUT_GUARD.store(0, Ordering::SeqCst);
-    INPUT_PANICKED.store(panicked, Ordering::SeqCst);
+    let mut input = input_guard();
+    *input = 0;
     clear_interrupt();
+    INPUT_PANICKED.store(panicked, Ordering::SeqCst);
 }
 
 /// Whether the last REPL input panicked.
@@ -1909,22 +1919,21 @@ fn clear_interrupt() -> bool {
         != 0
 }
 
-/// At a compiled-code safepoint: when a Ctrl+C is pending and this goroutine
-/// is the REPL's input, end it with a panic.
+/// At a compiled-code safepoint: when a Ctrl+C is pending, end this
+/// goroutine with a panic if it belongs to the REPL's input: it runs under
+/// the input's panic guard or under one made since (a `catch_panic` the
+/// input is waiting on). Guard ids only grow.
 pub(crate) fn take_interrupt() {
     if !interrupt_pending() || !on_goroutine() {
         return;
     }
     let me = CURRENT_GOROUTINE.with(|c| c.get());
-    let input = INPUT_GUARD.load(Ordering::SeqCst);
-    let guarded = input != 0
-        && with_sched(|sched| {
-            sched
-                .goroutines
-                .get(&me)
-                .is_some_and(|g| g.panic_guard == input)
-        });
-    if guarded && clear_interrupt() {
+    let guard = with_sched(|sched| sched.goroutines.get(&me).map_or(0, |g| g.panic_guard));
+    let take = {
+        let input = input_guard();
+        *input != 0 && guard >= *input && clear_interrupt()
+    };
+    if take {
         crate::fatal("KeyboardInterrupt");
     }
 }

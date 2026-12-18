@@ -281,3 +281,41 @@ fn an_alias_never_captures_a_local_type_of_the_same_name() {
     assert_eq!(stdout(&out), "2\n\"s\"\n", "{}", report(&out));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_rebinding_that_panics_keeps_the_old_value() {
+    let out = repl("let n = 7\nlet n = [false][3]\nn + 1\n");
+    assert_eq!(stdout(&out), "8\n", "{}", report(&out));
+}
+
+#[test]
+fn an_unknown_c_function_is_an_error() {
+    let out = repl("extern \"C\" {\n    fun raven_no_such_function() -> int\n}\nraven_no_such_function()\n1 + 1\n");
+    assert!(
+        stderr(&out).contains("raven_no_such_function"),
+        "{}",
+        report(&out)
+    );
+    assert_eq!(stdout(&out), "2\n", "{}", report(&out));
+}
+
+#[test]
+fn an_interrupt_reaches_a_catch_panic_the_input_waits_on() {
+    let out = repl(
+        "from std.sync import catch_panic\nextern \"C\" {\n    fun raven_signal_raise()\n}\nvar r = catch_panic(() => {\n    var i = 0\n    while true {\n        i += 1\n        if i == 1000 {\n            raven_signal_raise()\n        }\n    }\n})\nr\n",
+    );
+    assert_eq!(
+        stdout(&out),
+        "Some(\"KeyboardInterrupt\")\n",
+        "{}",
+        report(&out)
+    );
+}
+
+#[test]
+fn a_value_boxed_as_a_redefined_class_casts_back() {
+    let out = repl(
+        "class P {\n    x: int\n}\nclass P {\n    x: str\n}; let boxed = to_any[P](P(x: \"s\"))\ncast[P](boxed)\n",
+    );
+    assert_eq!(stdout(&out), "Some(P { x: \"s\" })\n", "{}", report(&out));
+}

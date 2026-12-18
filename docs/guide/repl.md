@@ -54,7 +54,8 @@ inside a `"""` block string or a `/* */` comment.
 A compile error is reported with the usual diagnostic, pointing into the
 input, and the input has no effect. A panic prints its message and ends
 that input only, and the session goes on. What the input did before the
-panic stays done: an assignment that ran keeps its new value.
+panic stays done: an assignment that ran keeps its new value. A binding
+the input made keeps its old value if the panic came before it was set.
 
 ```text
 >>> let xs = [1, 2]
@@ -71,8 +72,9 @@ to `.raven_history` in your home directory. Ctrl-C at the prompt discards
 the current input. Ctrl-C while an input runs stops it with
 `KeyboardInterrupt` at its next loop iteration; a call blocked in I/O or
 `sleep` finishes first. Ctrl-D on an empty line, `exit()`, or `quit()`
-ends the session, and so does a termination request (SIGTERM, or Ctrl-C
-while no input runs).
+ends the session. A termination request (SIGTERM, or Ctrl-C while no
+input runs) ends it too; while an input runs, it stops the input like
+Ctrl-C.
 
 ## How it works
 
@@ -115,3 +117,6 @@ input is rejected.
 - A value with no `repr`, such as a function, does not print.
 - A local import (`import helpers`) is resolved from the current
   directory.
+- If an input panics, the initializers it would have marked done run
+  again with the next input: module state of a library it imported, and a
+  binding a class constant reads, start over.
