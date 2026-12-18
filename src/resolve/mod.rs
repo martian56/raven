@@ -47,6 +47,8 @@ pub use stdlib::{
 #[derive(Debug, Clone)]
 pub struct ResolvedFile<'a> {
     pub file: &'a File,
+    /// Bindings of the source and of every generated body except the
+    /// implicit ones built on demand; [`ResolvedFile::binding`] sees both.
     pub map: ResolutionMap,
     pub module_scope: ScopeStack,
     pub(crate) late: std::cell::RefCell<late::Late>,

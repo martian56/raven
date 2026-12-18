@@ -31,7 +31,7 @@ use crate::span::Span;
 thread_local! {
     /// The `(type span, trait)` pairs that [`add_implicit_derives`] added, so
     /// [`expand_derives`] can generate those impls under an implicit label.
-    static IMPLICIT_ADDED: std::cell::RefCell<std::collections::HashSet<(std::path::PathBuf, usize, String)>> =
+    static IMPLICIT_ADDED: std::cell::RefCell<std::collections::HashSet<ImplicitKey>> =
         Default::default();
 }
 
@@ -50,12 +50,15 @@ pub(crate) fn clear_implicit() {
     IMPLICIT_ADDED.with(|s| s.borrow_mut().clear());
 }
 
-fn implicit_key(span: &Span, trait_name: &str) -> (std::path::PathBuf, usize, String) {
-    ((*span.file).clone(), span.start, trait_name.to_string())
+type ImplicitKey = (std::sync::Arc<std::path::PathBuf>, usize, usize);
+
+fn implicit_key(span: &Span, trait_name: &str) -> Option<ImplicitKey> {
+    let t = IMPLICIT.iter().position(|t| *t == trait_name)?;
+    Some((span.file.clone(), span.start, t))
 }
 
 fn is_implicit(span: &Span, trait_name: &str) -> bool {
-    IMPLICIT_ADDED.with(|s| s.borrow().contains(&implicit_key(span, trait_name)))
+    implicit_key(span, trait_name).is_some_and(|k| IMPLICIT_ADDED.with(|s| s.borrow().contains(&k)))
 }
 
 /// The traits this pass can derive.
@@ -102,6 +105,47 @@ pub fn needs_json_module(file: &File) -> bool {
 /// helpers), because identifier use-sites are keyed by `(file, byte range)`:
 /// two generated sources both labeled `<derive>` start at byte zero and their
 /// line-one identifiers would collide on that key.
+/// What an implicit body needs of a class: its name, generics and fields.
+fn recipe_struct(s: &Struct) -> std::sync::Arc<ImplicitType> {
+    let fields = s
+        .fields
+        .iter()
+        .map(|f| crate::ast::StructField {
+            name: f.name.clone(),
+            ty: f.ty.clone(),
+            default: None,
+            span: f.span.clone(),
+        })
+        .collect();
+    std::sync::Arc::new(ImplicitType::Struct(Struct {
+        name: s.name.clone(),
+        generics: s.generics.clone(),
+        fields,
+        derives: Vec::new(),
+        repr_c: s.repr_c,
+        is_class: s.is_class,
+        methods: Vec::new(),
+        consts: Vec::new(),
+        implements: Vec::new(),
+        base: None,
+        abstract_methods: Vec::new(),
+        nested: Vec::new(),
+        name_span: s.name_span.clone(),
+        span: s.span.clone(),
+    }))
+}
+
+fn recipe_enum(e: &Enum) -> std::sync::Arc<ImplicitType> {
+    std::sync::Arc::new(ImplicitType::Enum(Enum {
+        name: e.name.clone(),
+        generics: e.generics.clone(),
+        variants: e.variants.clone(),
+        derives: Vec::new(),
+        methods: Vec::new(),
+        span: e.span.clone(),
+    }))
+}
+
 pub fn expand_derives(
     items: &[Decl],
     combined: &mut Vec<Decl>,
@@ -130,9 +174,7 @@ pub fn expand_derives(
                         needs_json_helpers = true;
                     }
                     if direct(&s.name, trait_name, &decl.span) {
-                        let ty = recipe_ty.get_or_insert_with(|| {
-                            std::sync::Arc::new(ImplicitType::Struct(s.clone()))
-                        });
+                        let ty = recipe_ty.get_or_insert_with(|| recipe_struct(s));
                         built.push(builder.stub_impl(ty, trait_name));
                         continue;
                     }
@@ -152,9 +194,7 @@ pub fn expand_derives(
                         needs_json_helpers = true;
                     }
                     if direct(&e.name, trait_name, &decl.span) {
-                        let ty = recipe_ty.get_or_insert_with(|| {
-                            std::sync::Arc::new(ImplicitType::Enum(e.clone()))
-                        });
+                        let ty = recipe_ty.get_or_insert_with(|| recipe_enum(e));
                         built.push(builder.stub_impl(ty, trait_name));
                         continue;
                     }
@@ -1053,7 +1093,9 @@ fn add_implicit(items: &mut [Decl], trait_name: &str, known: &TraitTable) {
             _ => false,
         };
         if added {
-            IMPLICIT_ADDED.with(|s| s.borrow_mut().insert(implicit_key(&d.span, trait_name)));
+            if let Some(k) = implicit_key(&d.span, trait_name) {
+                IMPLICIT_ADDED.with(|s| s.borrow_mut().insert(k));
+            }
         }
     }
 }
