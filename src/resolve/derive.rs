@@ -232,6 +232,28 @@ pub fn reject_reserved_helper_names(file: &File) -> Result<(), RavenError> {
     Ok(())
 }
 
+/// The stdlib types derived JSON code names. Generated source spells them with
+/// the reserved prefix so a user's own `Error` or `JsonValue` cannot capture
+/// them; the merge maps each back to the stdlib type's final name.
+const STD_NAMES: [(&str, &str); 2] = [("Error", "error"), ("JsonValue", "json")];
+
+pub fn std_name_renames(
+    shadowed: &std::collections::HashMap<String, String>,
+    clash: &std::collections::HashSet<String>,
+) -> std::collections::HashMap<String, String> {
+    STD_NAMES
+        .iter()
+        .map(|(name, module)| {
+            let target = match shadowed.get(*name) {
+                Some(t) => t.clone(),
+                None if clash.contains(*name) => super::stdlib::mangle_stdlib_fn(module, name),
+                None => name.to_string(),
+            };
+            (format!("{HELPER_PREFIX}{name}"), target)
+        })
+        .collect()
+}
+
 /// The shared JSON derive helper free functions, parsed into declarations.
 ///
 /// The derived `from_json` bodies call these by bare name, and a bundled
@@ -618,55 +640,55 @@ fn enum_to_string_body(e: &Enum, method: &str) -> String {
 /// and so unreachable by its bare name from generated source. The names are
 /// prefixed to avoid
 /// colliding with a user declaration.
-const JSON_HELPERS: &str = r#"fun raven_derive_json_decode[T: FromJson](j: JsonValue) -> Result[T, Error] {
+const JSON_HELPERS: &str = r#"fun raven_derive_json_decode[T: FromJson](j: raven_derive_JsonValue) -> Result[T, raven_derive_Error] {
     return T.from_json(j)
 }
-fun raven_derive_json_field(j: JsonValue, key: str) -> Result[JsonValue, Error] {
+fun raven_derive_json_field(j: raven_derive_JsonValue, key: str) -> Result[raven_derive_JsonValue, raven_derive_Error] {
     return match j.get(key) {
         case Some(v) { Ok(v) }
-        case None { Err(Error(kind: "json", message: "missing field ".concat(key))) }
+        case None { Err(raven_derive_Error(kind: "json", message: "missing field ".concat(key))) }
     }
 }
-fun raven_derive_json_optional(j: JsonValue, key: str) -> Result[JsonValue, Error] {
+fun raven_derive_json_optional(j: raven_derive_JsonValue, key: str) -> Result[raven_derive_JsonValue, raven_derive_Error] {
     return match j {
         case Object(_) {
             match j.get(key) {
                 case Some(v) { Ok(v) }
-                case None { Ok(JsonValue.Null) }
+                case None { Ok(raven_derive_JsonValue.Null) }
             }
         }
-        case _ { Err(Error(kind: "json", message: "expected an object")) }
+        case _ { Err(raven_derive_Error(kind: "json", message: "expected an object")) }
     }
 }
-fun raven_derive_json_index(j: JsonValue, i: int) -> Result[JsonValue, Error] {
+fun raven_derive_json_index(j: raven_derive_JsonValue, i: int) -> Result[raven_derive_JsonValue, raven_derive_Error] {
     return match j.at(i) {
         case Some(v) { Ok(v) }
-        case None { Err(Error(kind: "json", message: "missing payload element")) }
+        case None { Err(raven_derive_Error(kind: "json", message: "missing payload element")) }
     }
 }
-fun raven_derive_json_arity(vals: JsonValue, n: int) -> Result[bool, Error] {
+fun raven_derive_json_arity(vals: raven_derive_JsonValue, n: int) -> Result[bool, raven_derive_Error] {
     return match vals {
         case Array(items) {
-            Ok(true) if items.len() == n else Err(Error(kind: "json", message: "wrong number of payload values for variant"))
+            Ok(true) if items.len() == n else Err(raven_derive_Error(kind: "json", message: "wrong number of payload values for variant"))
         }
-        case _ { Err(Error(kind: "json", message: "enum payload values is not an array")) }
+        case _ { Err(raven_derive_Error(kind: "json", message: "enum payload values is not an array")) }
     }
 }
-fun raven_derive_json_tag(j: JsonValue) -> Result[str, Error] {
+fun raven_derive_json_tag(j: raven_derive_JsonValue) -> Result[str, raven_derive_Error] {
     let t = raven_derive_json_field(j, "tag")?
     return match t {
         case Str(s) { Ok(s) }
-        case _ { Err(Error(kind: "json", message: "enum tag is not a string")) }
+        case _ { Err(raven_derive_Error(kind: "json", message: "enum tag is not a string")) }
     }
 }
-fun raven_derive_tagged(tag: str, values: list[JsonValue]) -> JsonValue {
-    let m: dict[str, JsonValue] = Map.new()
-    m.set("tag", JsonValue.Str(tag))
-    m.set("values", JsonValue.Array(values))
-    return JsonValue.Object(m)
+fun raven_derive_tagged(tag: str, values: list[raven_derive_JsonValue]) -> raven_derive_JsonValue {
+    let m: dict[str, raven_derive_JsonValue] = Map.new()
+    m.set("tag", raven_derive_JsonValue.Str(tag))
+    m.set("values", raven_derive_JsonValue.Array(values))
+    return raven_derive_JsonValue.Object(m)
 }
-fun raven_derive_tagged_unit(tag: str) -> JsonValue {
-    let values: list[JsonValue] = []
+fun raven_derive_tagged_unit(tag: str) -> raven_derive_JsonValue {
+    let values: list[raven_derive_JsonValue] = []
     return raven_derive_tagged(tag, values)
 }
 "#;
@@ -719,7 +741,7 @@ fn render_type_path(p: &TypePath) -> String {
 /// object.
 fn struct_to_json_body(s: &Struct) -> String {
     let mut body = format!(
-        "    fun to_json(self) -> JsonValue {{\n        let m: dict[str, JsonValue] = Map.with_capacity({})\n",
+        "    fun to_json(self) -> raven_derive_JsonValue {{\n        let m: dict[str, raven_derive_JsonValue] = Map.with_capacity({})\n",
         s.fields.len()
     );
     for f in &s.fields {
@@ -728,7 +750,7 @@ fn struct_to_json_body(s: &Struct) -> String {
             f.name
         ));
     }
-    body.push_str("        return JsonValue.Object(m)\n    }\n");
+    body.push_str("        return raven_derive_JsonValue.Object(m)\n    }\n");
     body
 }
 
@@ -736,7 +758,7 @@ fn struct_to_json_body(s: &Struct) -> String {
 /// decode it to the field's declared type, propagating a missing or wrong
 /// typed field as an `Err`, then construct the struct.
 fn struct_from_json_body(s: &Struct, self_ty: &str) -> String {
-    let mut body = format!("    fun from_json(j: JsonValue) -> Result[{self_ty}, Error] {{\n");
+    let mut body = format!("    fun from_json(j: raven_derive_JsonValue) -> Result[{self_ty}, raven_derive_Error] {{\n");
     for f in &s.fields {
         // A missing key decodes an `Option` field as `None`, so a client can
         // leave optional fields out (a partial update).
@@ -781,8 +803,9 @@ fn variant_tuple_types(v: &EnumVariant) -> &[Type] {
 /// `{"tag": "Variant", "values": [p0, p1, ...]}`. A unit variant emits an
 /// empty `values` array.
 fn enum_to_json_body(e: &Enum) -> String {
-    let mut body =
-        String::from("    fun to_json(self) -> JsonValue {\n        return match self {\n");
+    let mut body = String::from(
+        "    fun to_json(self) -> raven_derive_JsonValue {\n        return match self {\n",
+    );
     for v in &e.variants {
         let n = variant_arity(v);
         if n == 0 {
@@ -809,7 +832,7 @@ fn enum_to_json_body(e: &Enum) -> String {
 /// decode each payload slot positionally, and error on an unknown tag.
 fn enum_from_json_body(e: &Enum, self_ty: &str) -> String {
     let mut body = format!(
-        "    fun from_json(j: JsonValue) -> Result[{self_ty}, Error] {{\n        let tag = raven_derive_json_tag(j)?\n        let vals = raven_derive_json_field(j, \"values\")?\n"
+        "    fun from_json(j: raven_derive_JsonValue) -> Result[{self_ty}, raven_derive_Error] {{\n        let tag = raven_derive_json_tag(j)?\n        let vals = raven_derive_json_field(j, \"values\")?\n"
     );
     for v in &e.variants {
         body.push_str(&format!("        if tag.equals(\"{}\") {{\n", v.name));
@@ -842,7 +865,7 @@ fn enum_from_json_body(e: &Enum, self_ty: &str) -> String {
         body.push_str("        }\n");
     }
     body.push_str(
-        "        return Err(Error(kind: \"json\", message: \"unknown tag \".concat(tag)))\n    }\n",
+        "        return Err(raven_derive_Error(kind: \"json\", message: \"unknown tag \".concat(tag)))\n    }\n",
     );
     body
 }

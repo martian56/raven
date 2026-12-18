@@ -1,0 +1,9 @@
+// golden:skip
+// Helper for derive_json_user_error.rv.
+class Error {
+    reason: str
+}
+
+fun fail() -> Result[int, Error] {
+    return Err(Error(reason: "from lib"))
+}

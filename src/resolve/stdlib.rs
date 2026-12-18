@@ -456,6 +456,7 @@ pub fn expand_with_stdlib_ctx(
         }
     }
 
+    let derive_names = super::derive::std_name_renames(&shadowed, &clash);
     let mut combined_items = Vec::new();
     let bundled_path = PathBuf::from("<bundled>");
     // Implicit derives run over every bundled module at once, so a field
@@ -547,6 +548,7 @@ pub fn expand_with_stdlib_ctx(
         let key = local_module_key(&importing);
         let t0 = std::time::Instant::now();
         let mut rename = shadowed.clone();
+        rename.extend(derive_names.clone());
         rename.extend(import_rename_map(
             &module_file,
             &importing,
@@ -637,6 +639,7 @@ pub fn expand_with_stdlib_ctx(
             super::classbody::check_private_imports(&ext.file.items)?;
             let key = external_module_key(&ext.host, &ext.user, &ext.repo, &ext.source_path);
             let mut rename = shadowed.clone();
+            rename.extend(derive_names.clone());
             rename.extend(std_type_import_renames(&ext.file, &clash));
             rename.extend(external_import_rename_map(
                 &ext.file,
@@ -701,7 +704,8 @@ pub fn expand_with_stdlib_ctx(
         // One label per class, so two subclasses' generated sources do not
         // share spans.
         let label = format!("<derive:inherit:{full}>");
-        let rename = HashMap::from([(s.name.clone(), full)]);
+        let mut rename = derive_names.clone();
+        rename.insert(s.name.clone(), full);
         let mut out = Vec::new();
         needs_json_helpers |= super::derive::expand_derives(&[d], &mut out, &label)?;
         merge_module_items(out, &rename, &mut combined_items);
@@ -725,14 +729,22 @@ pub fn expand_with_stdlib_ctx(
             t_derive.elapsed().as_secs_f64() * 1000.0
         );
     }
-    combined_items.append(&mut derived_impls);
+    if needs_json_helpers {
+        merge_module_items(derived_impls, &derive_names, &mut combined_items);
+    } else {
+        combined_items.append(&mut derived_impls);
+    }
 
     // Emit the shared JSON derive helpers exactly once for the whole program,
     // as bare global free functions the derived `from_json` bodies (in the user
     // and in every merged module) all call by name. Emitting them per module
     // declared them several times in a multi-file project.
     if needs_json_helpers {
-        combined_items.extend(super::derive::json_helper_decls()?);
+        merge_module_items(
+            super::derive::json_helper_decls()?,
+            &derive_names,
+            &mut combined_items,
+        );
     }
 
     let t_sugar = std::time::Instant::now();
