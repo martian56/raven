@@ -12,6 +12,7 @@ mod derive_ast;
 pub mod imports;
 pub(crate) mod inherit;
 pub mod items;
+mod late;
 pub mod scope;
 pub mod stdlib;
 pub(crate) mod sugar;
@@ -46,8 +47,11 @@ pub use stdlib::{
 #[derive(Debug, Clone)]
 pub struct ResolvedFile<'a> {
     pub file: &'a File,
+    /// Bindings of the source and of every generated body except the
+    /// implicit ones built on demand; [`ResolvedFile::binding`] sees both.
     pub map: ResolutionMap,
     pub module_scope: ScopeStack,
+    pub(crate) late: std::cell::RefCell<late::Late>,
 }
 
 /// Resolve `file` using `loader` for any local imports it contains.
@@ -137,6 +141,7 @@ pub fn resolve_file_partial<'a>(
             file,
             map,
             module_scope: scope,
+            late: Default::default(),
         },
         errors,
     ))

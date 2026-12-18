@@ -79,6 +79,39 @@ pub enum FunctionBody {
     Expr(Expr),
     /// A trait member with no default body.
     None,
+    /// An implicitly derived `Eq`, `Hash` or `ToString` method. Its body is
+    /// built only when the type checker finds a use of it.
+    Implicit(ImplicitBody),
+}
+
+/// What an implicit method body is built from.
+#[derive(Clone)]
+pub struct ImplicitBody(pub std::sync::Arc<ImplicitRecipe>);
+
+#[derive(Clone)]
+pub struct ImplicitRecipe {
+    /// The type as it was declared when the derive ran.
+    pub ty: std::sync::Arc<ImplicitType>,
+    pub trait_name: String,
+    /// The renames each module merge applied to the impl, in order.
+    pub renames: Vec<std::sync::Arc<std::collections::HashMap<String, String>>>,
+}
+
+pub enum ImplicitType {
+    Struct(Struct),
+    Enum(Enum),
+}
+
+impl std::fmt::Debug for ImplicitBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Implicit({})", self.0.trait_name)
+    }
+}
+
+impl PartialEq for ImplicitBody {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// One generic parameter declaration: `T: Bound1 + Bound2`.

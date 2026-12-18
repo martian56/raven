@@ -2940,7 +2940,7 @@ fn is_type_ref_receiver(receiver: &Expr, cx: &LowerCtx<'_>) -> bool {
     let ExprKind::Ident { name, .. } = &receiver.kind else {
         return false;
     };
-    match cx.resolved.map.lookup(&receiver.span) {
+    match cx.resolved.binding(&receiver.span) {
         // A generic parameter or `Self` names a type too: `T.from_json(j)` in
         // a generic function is an associated call on whatever `T` becomes,
         // not a method call on a value named `T`.
@@ -3171,10 +3171,10 @@ fn enum_variant_index(receiver: &Expr, name: &str, cx: &LowerCtx<'_>) -> Option<
     let ExprKind::Ident { .. } = &receiver.kind else {
         return None;
     };
-    let Some(Binding::Enum(id)) = cx.resolved.map.lookup(&receiver.span) else {
+    let Some(Binding::Enum(id)) = cx.resolved.binding(&receiver.span) else {
         return None;
     };
-    let sig = cx.env.enums.get(id)?;
+    let sig = cx.env.enums.get(&id)?;
     sig.variant(name).map(|(idx, _)| idx)
 }
 
@@ -3186,8 +3186,8 @@ fn enum_variant_index(receiver: &Expr, name: &str, cx: &LowerCtx<'_>) -> Option<
 fn module_const_literal(span: &Span, cx: &LowerCtx<'_>) -> Option<HirExprKind> {
     use crate::ast::DeclKind;
     use crate::resolve::Binding;
-    let decl_id = match cx.resolved.map.lookup(span)? {
-        Binding::Const(id) => *id,
+    let decl_id = match cx.resolved.binding(span)? {
+        Binding::Const(id) => id,
         _ => return None,
     };
     let decl = cx.resolved.file.items.get(decl_id.0)?;
@@ -3203,8 +3203,8 @@ fn module_const_literal(span: &Span, cx: &LowerCtx<'_>) -> Option<HirExprKind> {
 fn module_global_name(span: &Span, cx: &LowerCtx<'_>) -> Option<String> {
     use crate::ast::DeclKind;
     use crate::resolve::Binding;
-    let decl_id = match cx.resolved.map.lookup(span)? {
-        Binding::Static(id) => *id,
+    let decl_id = match cx.resolved.binding(span)? {
+        Binding::Static(id) => id,
         _ => return None,
     };
     let decl = cx.resolved.file.items.get(decl_id.0)?;
@@ -3220,7 +3220,7 @@ fn module_global_name(span: &Span, cx: &LowerCtx<'_>) -> Option<String> {
 fn unset_global(span: &Span, cx: &LowerCtx<'_>) -> Option<(String, String)> {
     use crate::ast::DeclKind;
     use crate::resolve::Binding;
-    let Binding::Static(id) = cx.resolved.map.lookup(span)? else {
+    let Binding::Static(id) = cx.resolved.binding(span)? else {
         return None;
     };
     match &cx.resolved.file.items.get(id.0)?.kind {
@@ -3513,7 +3513,7 @@ fn module_qualified_fn(receiver: &Expr, name: &str, cx: &LowerCtx<'_>) -> Option
     if !generics.is_empty() {
         return None;
     }
-    let Some(Binding::ImportAlias(import_id)) = cx.resolved.map.lookup(&receiver.span) else {
+    let Some(Binding::ImportAlias(import_id)) = cx.resolved.binding(&receiver.span) else {
         return None;
     };
     let import = cx.resolved.map.imports.get(import_id.0)?;

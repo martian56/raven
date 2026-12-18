@@ -22,7 +22,7 @@ pub(crate) fn lower_pattern(pat: &Pattern, cx: &LowerCtx<'_>) -> Result<HirPatte
         PatternKind::Ident(name) => {
             // An ident pattern is a constructor if the resolver bound
             // it to an enum variant; otherwise it is a fresh binding.
-            match cx.resolved.map.lookup(&pat.span) {
+            match cx.resolved.binding(&pat.span) {
                 Some(Binding::Variant { .. }) => HirPatternKind::Constructor {
                     name: Some(name.clone()),
                     elements: Vec::new(),

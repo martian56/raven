@@ -52,7 +52,7 @@ pub fn walk_file(
     Ok(())
 }
 
-fn walk_decl(
+pub(crate) fn walk_decl(
     decl: &Decl,
     id: DeclId,
     scope: &mut ScopeStack,
@@ -267,7 +267,7 @@ fn walk_function_body(
     match body {
         FunctionBody::Block(b) => walk_block(b, scope, map),
         FunctionBody::Expr(e) => walk_expr(e, scope, map),
-        FunctionBody::None => Ok(()),
+        FunctionBody::None | FunctionBody::Implicit(_) => Ok(()),
     }
 }
 

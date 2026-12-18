@@ -43,7 +43,7 @@ pub fn check_bodies(
     // In lazy mode the bodies of implicitly derived impls wait until checked
     // code needs them; a demanded body can demand more, so repeat until none
     // is added. The ones never demanded are left out of HIR.
-    let mut waiting: Vec<(&Decl, usize)> = Vec::new();
+    let mut waiting: Vec<(usize, usize)> = Vec::new();
     let impl_at: HashMap<SpanKey, usize> = if lazy_implicit {
         env.impls
             .iter()
@@ -79,25 +79,25 @@ pub fn check_bodies(
         }
         if let DeclKind::Impl(i) = &decl.kind {
             if crate::resolve::derive::is_implicit_span(&i.span) {
-                if let Some(&idx) = impl_at.get(&span_key(&i.span)) {
-                    waiting.push((decl, idx));
+                if let Some(&at) = impl_at.get(&span_key(&i.span)) {
+                    waiting.push((idx, at));
                     continue;
                 }
             }
         }
-        errors.extend(check_decl_body(decl, resolved, env, types));
+        errors.extend(check_item_body(idx, resolved, env, types));
     }
     loop {
         let demanded = env.implicit_demand.borrow().clone();
         let (now, later): (Vec<_>, Vec<_>) = waiting
             .into_iter()
-            .partition(|(_, idx)| demanded.contains(idx));
+            .partition(|(_, at)| demanded.contains(at));
         waiting = later;
         if now.is_empty() {
             break;
         }
-        for (decl, _) in now {
-            errors.extend(check_decl_body(decl, resolved, env, types));
+        for (idx, _) in now {
+            errors.extend(check_item_body(idx, resolved, env, types));
         }
     }
     if lazy_implicit && std::env::var_os("RAVEN_TIMINGS").is_some() {
@@ -107,7 +107,10 @@ pub fn check_bodies(
             impl_at.len()
         );
     }
-    env.skipped_implicit = waiting.iter().map(|(d, _)| span_key(&d.span)).collect();
+    env.skipped_implicit = waiting
+        .iter()
+        .map(|(idx, _)| span_key(&resolved.file.items[*idx].span))
+        .collect();
     dedup_errors(&mut errors);
     if errors.is_empty() {
         Ok(())
@@ -127,6 +130,20 @@ fn dedup_errors(errors: &mut Vec<RavenError>) {
         let s = e.span();
         seen.insert((s.file.to_path_buf(), s.start, s.end, format!("{}", e)))
     });
+}
+
+/// Check item `idx`, with the bodies of its implicit methods built first.
+fn check_item_body(
+    idx: usize,
+    resolved: &ResolvedFile<'_>,
+    env: &TypeEnv,
+    types: &mut TypeMap,
+) -> Vec<RavenError> {
+    match resolved.with_bodies(idx) {
+        Ok(Some(full)) => check_decl_body(&full, resolved, env, types),
+        Ok(None) => check_decl_body(&resolved.file.items[idx], resolved, env, types),
+        Err(e) => vec![e],
+    }
 }
 
 fn check_decl_body(
@@ -412,7 +429,7 @@ fn check_function_with(
             let body_ty = cx.check_expr_recover(e);
             cx.unify_recover(&ret_ty, &body_ty, &e.span);
         }
-        FunctionBody::None => {}
+        FunctionBody::None | FunctionBody::Implicit(_) => {}
     }
     cx.finalize_into_errors();
     let mut script_tys = Vec::with_capacity(script.len());
@@ -1513,13 +1530,13 @@ impl<'a, 'b> Checker<'a, 'b> {
                 // Reassigning a `const` local is rejected: the binding is
                 // immutable. Only a direct `name = ...` is guarded here.
                 if let ExprKind::Ident { name, .. } = &target.kind {
-                    let is_const = match self.resolved.map.lookup(&target.span) {
+                    let is_const = match self.resolved.binding(&target.span) {
                         Some(crate::resolve::Binding::Local(decl)) => {
-                            self.const_locals.contains(&BindingKey::local(decl))
+                            self.const_locals.contains(&BindingKey::local(&decl))
                         }
                         Some(crate::resolve::Binding::Const(_)) => true,
                         Some(crate::resolve::Binding::Static(id)) => {
-                            self.env.immutable_statics.contains(id)
+                            self.env.immutable_statics.contains(&id)
                                 && !self.resolved.file.script_inits.contains(&target.span)
                         }
                         _ => false,
@@ -2201,7 +2218,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             let v = self.infer.fresh(span.clone());
             return Ok(Ty::Option(Box::new(Ty::Var(v))));
         }
-        let binding = self.resolved.map.lookup(span).cloned();
+        let binding = self.resolved.binding(span);
         // `Some`, `Ok` and `Err` used as values (`xs.map(Some)`) are
         // functions; HIR lowering wraps the constructor in a lambda.
         if binding.is_none() && matches!(name, "Some" | "Ok" | "Err") {
@@ -2633,7 +2650,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         // `Ok(x)`, `Err(x)` which arrive as `Call { callee: Ident, .. }`
         // without a resolver binding.
         if let ExprKind::Ident { name, generics } = &callee.kind {
-            if self.resolved.map.lookup(&callee.span).is_none() {
+            if self.resolved.binding(&callee.span).is_none() {
                 self.cur_hint = hint;
                 return self.check_builtin_constructor_call(
                     name,
@@ -2677,14 +2694,14 @@ impl<'a, 'b> Checker<'a, 'b> {
         }
         // A variadic `extern` C function accepts extra C-FFI arguments after
         // its fixed parameters; look the flag up from the callee's signature.
-        let extern_variadic = match self.resolved.map.lookup(&callee.span) {
+        let extern_variadic = match self.resolved.binding(&callee.span) {
             Some(Binding::Extern {
                 decl_id,
                 item_index,
             }) => self
                 .env
                 .externs
-                .get(&(*decl_id, *item_index))
+                .get(&(decl_id, item_index))
                 .is_some_and(|s| s.variadic),
             _ => false,
         };
@@ -2722,7 +2739,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         // Whether this call targets a foreign C function; only then is a
         // struct argument marshaled by value and required to be `@repr(C)`.
         let callee_is_extern = matches!(
-            self.resolved.map.lookup(&callee.span),
+            self.resolved.binding(&callee.span),
             Some(Binding::Extern { .. })
         );
         self.check_fixed_args(&params, args, callee_is_extern)?;
@@ -2856,10 +2873,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         // itself must be passed to the C function's `userdata` slot (a
         // `CPtr<Unit>` parameter). See `docs/specs/std-ffi.md`.
         let is_top_level_fn = matches!(&arg.kind, ExprKind::Ident { .. })
-            && matches!(
-                self.resolved.map.lookup(&arg.span),
-                Some(Binding::Function(_))
-            );
+            && matches!(self.resolved.binding(&arg.span), Some(Binding::Function(_)));
         if is_top_level_fn {
             self.types.record_callback_fn(&arg.span);
         } else {
@@ -3248,20 +3262,20 @@ impl<'a, 'b> Checker<'a, 'b> {
                 };
                 // An imported alias (`Date as D`) names the class through its
                 // binding.
-                let bound = match self.resolved.map.lookup(&args[1].span) {
+                let bound = match self.resolved.binding(&args[1].span) {
                     Some(Binding::Struct(id)) => self
                         .env
                         .structs
-                        .get(id)
+                        .get(&id)
                         .filter(|s| s.generics.is_empty())
                         .map(|s| Ty::Struct {
-                            id: *id,
+                            id,
                             name: s.name.clone(),
                             args: Vec::new(),
                         }),
                     _ => None,
                 };
-                let target = match (bound, self.resolved.map.lookup(&args[1].span)) {
+                let target = match (bound, self.resolved.binding(&args[1].span)) {
                     (Some(t), _) => t,
                     (None, None) => self.class_named(class, &args[1].span)?,
                     (None, Some(_)) => {
@@ -3608,7 +3622,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         // value, so the arguments go as written.
         let names_value = match &receiver.kind {
             ExprKind::Ident { .. } => matches!(
-                self.resolved.map.lookup(&receiver.span),
+                self.resolved.binding(&receiver.span),
                 Some(
                     Binding::Local(_)
                         | Binding::Param(_)
@@ -4095,9 +4109,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         if !generics.is_empty() {
             return Ok(None);
         }
-        let Some(Binding::ImportAlias(import_id)) =
-            self.resolved.map.lookup(&receiver.span).cloned()
-        else {
+        let Some(Binding::ImportAlias(import_id)) = self.resolved.binding(&receiver.span) else {
             return Ok(None);
         };
         let Some(import) = self.resolved.map.imports.get(import_id.0) else {
@@ -4167,7 +4179,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         // A built-in type name with no resolver binding (`Int`, `String`,
         // `Array`, ...) resolves to its concrete type with the explicit
         // generic arguments applied.
-        let Some(binding) = self.resolved.map.lookup(&receiver.span).cloned() else {
+        let Some(binding) = self.resolved.binding(&receiver.span) else {
             if let Some(ty) = self.builtin_type_ref(name, generics, &receiver.span)? {
                 return Ok(Some(ty));
             }
@@ -5089,7 +5101,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         let ExprKind::Ident { .. } = &receiver.kind else {
             return Ok(None);
         };
-        let Some(Binding::Enum(id)) = self.resolved.map.lookup(&receiver.span).cloned() else {
+        let Some(Binding::Enum(id)) = self.resolved.binding(&receiver.span) else {
             return Ok(None);
         };
         let sig = self
@@ -5491,14 +5503,14 @@ impl<'a, 'b> Checker<'a, 'b> {
         // Look up the struct binding the resolver recorded under the
         // literal's span (resolver binds the literal's whole span to
         // the struct decl).
-        let binding = self.resolved.map.lookup(span).ok_or_else(|| {
+        let binding = self.resolved.binding(span).ok_or_else(|| {
             RavenError::ty(
                 TypeError::Custom(format!("class `{}` is not in scope", name)),
                 span.clone(),
             )
         })?;
         let id = match binding {
-            Binding::Struct(id) => *id,
+            Binding::Struct(id) => id,
             _ => {
                 return Err(RavenError::ty(
                     TypeError::Custom(format!("`{}` is not a class", name)),

@@ -286,7 +286,7 @@ impl<'a> Walk<'a> {
         match &mut f.body {
             FunctionBody::Block(b) => self.block(b),
             FunctionBody::Expr(e) => self.expr(e),
-            FunctionBody::None => {}
+            FunctionBody::None | FunctionBody::Implicit(_) => {}
         }
         let lets: Vec<Stmt> = f
             .params
@@ -1094,7 +1094,7 @@ fn prepend(body: &mut FunctionBody, mut lets: Vec<Stmt>) {
                 span,
             });
         }
-        FunctionBody::None => {}
+        FunctionBody::None | FunctionBody::Implicit(_) => {}
     }
 }
 
@@ -1119,7 +1119,7 @@ fn fun_lambda(f: &Function) -> Expr {
     let body = match &f.body {
         FunctionBody::Block(b) => LambdaBody::Block(b.clone()),
         FunctionBody::Expr(e) => LambdaBody::Expr(Box::new(e.clone())),
-        FunctionBody::None => LambdaBody::Block(Block {
+        FunctionBody::None | FunctionBody::Implicit(_) => LambdaBody::Block(Block {
             stmts: Vec::new(),
             trailing: None,
             span: f.span.clone(),

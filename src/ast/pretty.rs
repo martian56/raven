@@ -84,7 +84,7 @@ fn pretty_decl(buf: &mut String, decl: &Decl, depth: usize) {
                     indent(buf, depth + 1);
                     buf.push_str(")\n");
                 }
-                FunctionBody::None => {
+                FunctionBody::None | FunctionBody::Implicit(_) => {
                     indent(buf, depth + 1);
                     buf.push_str("(body-none)\n");
                 }
