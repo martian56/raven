@@ -35,11 +35,10 @@ The collector is **stop the world**: a collection runs to completion
 before the mutator (the compiled program) resumes. There is no
 concurrent or incremental marking.
 
-Marking is **single threaded**; sweeping runs in parallel. Raven mutators are
+Marking and sweeping run in parallel (see below). Raven mutators are
 multi-threaded. Each worker thread owns its allocation list, byte counters, and
 current shadow stack. Every live thread registers that stack in a process-wide
-root registry, while parked goroutine roots and buffered channel values are
-exposed through the scheduler. A collector stops all in-Raven threads at
+root registry, while parked goroutine roots are exposed through the scheduler. A collector stops all in-Raven threads at
 allocation or loop-back-edge safepoints, scans the complete root set, and then
 sweeps every heap: its own, each heap registered by a thread that runs compiled
 Raven, and the heaps left by exited threads. Helper threads take the heaps in
