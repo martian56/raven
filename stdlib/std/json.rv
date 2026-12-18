@@ -21,6 +21,7 @@ extern "C" {
     fun raven_json_int(t: int, i: int) -> int
     fun raven_json_float(t: int, i: int) -> float
     fun raven_json_str(t: int, i: int) -> str
+    fun raven_json_key(t: int, i: int) -> int
     fun raven_sb_new() -> int
     fun raven_sb_push(h: int, s: str)
     fun raven_sb_push_int(h: int, n: int)
@@ -49,10 +50,26 @@ fun json_error(msg: str) -> Error {
     return Error(kind: "json", message: msg)
 }
 
-// A position on a scanned token tape.
+// A position on a scanned token tape, and the interned keys seen so far.
 class _Tape {
     h: int
     pos: int
+    keys: list[str]
+}
+
+fun _key(t: _Tape) -> str {
+    let i = t.pos
+    t.pos += 1
+    let id = raven_json_key(t.h, i)
+    if id < 0 {
+        return raven_json_str(t.h, i)
+    }
+    if id < t.keys.len() {
+        return t.keys[id]
+    }
+    let key = raven_json_str(t.h, i)
+    t.keys.push(key)
+    return key
 }
 
 fun _build(t: _Tape) -> JsonValue {
@@ -71,8 +88,7 @@ fun _build(t: _Tape) -> JsonValue {
         let map: dict[str, JsonValue] = Map.with_capacity(n if n < 64 else 64)
         var j = 0
         while j < n {
-            let key = raven_json_str(t.h, t.pos)
-            t.pos += 1
+            let key = _key(t)
             map.set(key, _build(t))
             j += 1
         }
@@ -110,7 +126,8 @@ fun parse(text: str) -> Result[JsonValue, Error] {
         raven_json_free(h)
         return Err(json_error(err))
     }
-    let v = _build(_Tape(h: h, pos: 0))
+    let keys: list[str] = []
+    let v = _build(_Tape(h: h, pos: 0, keys: keys))
     raven_json_free(h)
     return Ok(v)
 }
