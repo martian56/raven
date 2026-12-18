@@ -282,7 +282,7 @@ pub extern "C" fn raven_any_set_field(a: *const Box, name: *const RavenString, v
     }
     // SAFETY: `name` is a live Raven String; read its bytes for the lookup.
     let wanted = unsafe { string_bytes(name) };
-    let Some((index, field_type_id, _)) = field_lookup(raven_any_type_id(a), wanted) else {
+    let Some((index, field_type_id, is_gc_ptr)) = field_lookup(raven_any_type_id(a), wanted) else {
         return;
     };
     // The value's dynamic type must match the field, or the write is skipped.
@@ -300,7 +300,12 @@ pub extern "C" fn raven_any_set_field(a: *const Box, name: *const RavenString, v
     let word = raven_any_payload(value);
     // SAFETY: field slots are eight bytes each in declaration order, and the
     // struct's heap storage is writable.
-    unsafe { (fields.add(index * 8) as *mut u64).write(word) };
+    unsafe {
+        (fields.add(index * 8) as *mut u64).write(word);
+        if is_gc_ptr {
+            crate::gc::write_barrier(struct_ptr as *mut u8);
+        }
+    }
 }
 
 #[cfg(test)]

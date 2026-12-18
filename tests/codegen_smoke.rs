@@ -2128,6 +2128,39 @@ fn gc_stress_survives_repeated_collections() {
 }
 
 #[test]
+fn gc_old_to_young_stores_keep_the_barrier_invariant() {
+    let Some(runtime) = supported_runtime() else {
+        return;
+    };
+    // Stores into objects that survived a collection, run with the
+    // remembered-set verifier on and a collection every few allocations.
+    // The verifier aborts on any store that skipped the write barrier.
+    let example = build_example_binary("gc_old_to_young.rv", &runtime);
+    let expected = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/gc_old_to_young.rv.out"),
+    )
+    .expect("read gc_old_to_young baseline");
+    for (run, threshold) in ["256", "4096", "65536"].iter().enumerate() {
+        let output = Command::new(&example.binary)
+            .env("RAVEN_GC_THRESHOLD", threshold)
+            .env("RAVEN_GC_VERIFY", "1")
+            .output()
+            .expect("run gc_old_to_young binary");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        if !output.status.success() || stdout != expected {
+            cleanup(&example.tmp);
+            panic!(
+                "gc_old_to_young run {run} (threshold {threshold}) failed: status={:?}\n  \
+                 expected: {expected:?}\n  actual:   {stdout:?}\n  stderr: {stderr}",
+                output.status
+            );
+        }
+    }
+    cleanup(&example.tmp);
+}
+
+#[test]
 fn gc_call_args_survive_repeated_collections() {
     let Some(runtime) = supported_runtime() else {
         return;

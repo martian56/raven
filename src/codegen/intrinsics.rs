@@ -257,6 +257,9 @@ pub const RUNTIME_FFI_FREE: &str = "raven_ffi_free";
 /// `__ptr_keep` and `__ptr_release` builtins (`ffi.keep`, `ffi.release`).
 pub const RUNTIME_GC_KEEP: &str = "raven_gc_keep";
 pub const RUNTIME_GC_RELEASE: &str = "raven_gc_release";
+/// Runtime symbol: `raven_gc_remember(obj: ptr)`, the write barrier's slow
+/// path. See `docs/specs/gc.md`.
+pub const RUNTIME_GC_REMEMBER: &str = "raven_gc_remember";
 
 /// Runtime reflection symbols. See `docs/guide/language-reference.md`.
 ///

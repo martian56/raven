@@ -1,0 +1,141 @@
+// Stores of new objects into objects that already survived a collection:
+// class fields, list slots and appends, dict entries, a variable a closure
+// captured, a reflection write, a goroutine's writes, values parked in a
+// channel, and a pinned (`ffi.keep`) object. Each store is followed by churn
+// and a forced collection before it is read back.
+// tests/codegen_smoke.rs runs this under RAVEN_GC_VERIFY=1 and a tiny
+// RAVEN_GC_THRESHOLD; the verifier aborts at the next collection when a
+// store skipped the write barrier.
+from std.ffi import keep, release
+from std.sync import channel_buffered
+
+extern "C" {
+    fun raven_gc_collect()
+}
+
+class Node {
+    name: str
+    next: Option[Node]
+}
+
+class Holder {
+    label: str
+    items: list[str]
+    table: dict[str, str]
+    child: Option[Node]
+}
+
+enum Shape {
+    Empty,
+    Named(str, int),
+}
+
+class Slot {
+    shape: Shape
+}
+
+fun churn(n: int) -> int {
+    var acc = 0
+    for i in range(n) {
+        let junk = Node("junk ${i}", None)
+        acc += len(junk.name)
+    }
+    return acc
+}
+
+fun age() {
+    churn(3000)
+    raven_gc_collect()
+}
+
+fun fresh(tag: str, i: int) -> str {
+    return "${tag}-${i}-" + "x" * (i % 5)
+}
+
+fun main() {
+    let h = Holder("old", [], {}, None)
+    let slot = Slot(Shape.Empty)
+    age()
+
+    h.label = fresh("label", 1)
+    h.child = Some(Node(fresh("child", 2), Some(Node(fresh("grand", 3), None))))
+    slot.shape = Shape.Named(fresh("shape", 4), 4)
+    for i in range(40) {
+        h.items.append(fresh("item", i))
+        h.table[fresh("k", i)] = fresh("v", i)
+        if i % 10 == 0 {
+            age()
+        }
+    }
+    h.items[3] = fresh("replaced", 3)
+    age()
+    h.items[7] = fresh("replaced", 7)
+    age()
+
+    var captured = "before"
+    let read = () -> str => captured
+    age()
+    captured = fresh("captured", 9)
+    age()
+
+    let r = Holder("reflect", [], {}, None)
+    let a = to_any[Holder](r)
+    age()
+    set_field(a, "label", to_any[str](fresh("set", 5)))
+    age()
+
+    let shared = Holder("shared", [], {}, None)
+    age()
+    let done = channel_buffered[int](1)
+    spawn {
+        for i in range(20) {
+            shared.items.append(fresh("go", i))
+        }
+        done.send(1)
+    }
+    done.recv()
+    age()
+
+    let parked = channel_buffered[str](8)
+    for i in range(8) {
+        parked.send(fresh("parked", i))
+    }
+    age()
+
+    let kept = Holder("kept", [], {}, None)
+    keep(kept)
+    age()
+    kept.items.append(fresh("kept", 1))
+    kept.child = Some(Node(fresh("kept child", 2), None))
+    age()
+
+    churn(3000)
+    raven_gc_collect()
+
+    print(h.label)
+    match h.child {
+        case Some(c) {
+            match c.next {
+                case Some(g) { print("${c.name} ${g.name}") }
+                case None { print("grand MISSING") }
+            }
+        }
+        case None { print("child MISSING") }
+    }
+    match slot.shape {
+        case Named(s, n) { print("${s} ${n}") }
+        case Empty { print("shape MISSING") }
+    }
+    print("${len(h.items)} ${h.items[0]} ${h.items[3]} ${h.items[7]} ${h.items[39]}")
+    print("${len(h.table)} ${h.table[fresh("k", 0)]} ${h.table[fresh("k", 39)]}")
+    print(read())
+    print(r.label)
+    print("${len(shared.items)} ${shared.items[19]}")
+    var got: list[str] = []
+    for i in range(8) {
+        got.append(parked.recv())
+    }
+    print(", ".join(got))
+    print("${kept.items[0]} ${kept.child.unwrap().name}")
+    release(kept)
+}
