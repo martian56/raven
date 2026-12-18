@@ -14,7 +14,8 @@
 //! inside `len(xs)`, proves every such access in range, so a copy of the
 //! loop with those accesses unchecked runs when it passes. When it fails the
 //! original, checked loop runs, so a program that would panic still panics
-//! at the same access.
+//! at the same access. A small unchecked body is unrolled once, with the loop
+//! test between the two copies.
 
 use std::collections::HashSet;
 
@@ -25,7 +26,10 @@ use super::ir::{
 use super::ty::MirType;
 use super::visit::assigned_local;
 
-pub fn version_loops(program: &mut MirProgram) {
+/// The most statements a versioned loop body may have to be unrolled.
+const UNROLL_LIMIT: usize = 24;
+
+pub fn version_loops(program: &mut MirProgram, unroll: bool) {
     // Math calls count as pure only when they reach the C function itself:
     // a declared `float -> float` extern, and no Raven function of that name.
     let defined: HashSet<String> = program.functions.iter().map(|f| f.name.clone()).collect();
@@ -48,18 +52,18 @@ pub fn version_loops(program: &mut MirProgram) {
             .enumerate()
             .all(|(i, b)| b.id.0 as usize == i)
         {
-            version_in(f, &math);
+            version_in(f, &math, unroll);
         }
     }
 }
 
-fn version_in(f: &mut MirFunction, math: &HashSet<String>) {
+fn version_in(f: &mut MirFunction, math: &HashSet<String>, unroll: bool) {
     let headers: Vec<usize> = (0..f.blocks.len())
         .filter(|&i| f.blocks[i].is_loop_header)
         .collect();
     for body in headers {
         if let Some(plan) = analyze(f, body, math) {
-            apply(f, plan);
+            apply(f, plan, unroll);
         }
     }
 }
@@ -384,7 +388,7 @@ fn find_step(
     Some((update, step))
 }
 
-fn apply(f: &mut MirFunction, plan: Plan) {
+fn apply(f: &mut MirFunction, plan: Plan, unroll: bool) {
     let new_local = |f: &mut MirFunction, name: &str, ty: MirType| {
         f.locals.push(MirLocalDecl {
             name: name.to_string(),
@@ -394,11 +398,22 @@ fn apply(f: &mut MirFunction, plan: Plan) {
         MirLocal(f.locals.len() as u32 - 1)
     };
     let check_id = MirBlockId(f.blocks.len() as u32);
-    let fast_ids: Vec<MirBlockId> = (0..plan.chain.len())
-        .map(|k| MirBlockId(check_id.0 + 1 + k as u32))
-        .collect();
+    let len = plan.chain.len() as u32;
+    let fast_ids: Vec<MirBlockId> = (0..len).map(|k| MirBlockId(check_id.0 + 1 + k)).collect();
     let fast_body_id = fast_ids[0];
-    let fast_latch_id = MirBlockId(check_id.0 + 1 + plan.chain.len() as u32);
+    let fast_latch_id = MirBlockId(check_id.0 + 1 + len);
+    // A small body runs twice per trip, so the safepoint poll and the back
+    // edge cost half as much. The middle test is the loop test itself.
+    let body_size: usize = plan
+        .chain
+        .iter()
+        .map(|&b| f.blocks[b].statements.len())
+        .sum();
+    let unroll = unroll && body_size <= UNROLL_LIMIT;
+    let second_ids: Vec<MirBlockId> = (0..len)
+        .map(|k| MirBlockId(fast_latch_id.0 + 1 + k))
+        .collect();
+    let mid_latch_id = MirBlockId(fast_latch_id.0 + 1 + len);
 
     // check: all of the conditions folded into one flag.
     let mut stmts = Vec::new();
@@ -522,32 +537,44 @@ fn apply(f: &mut MirFunction, plan: Plan) {
     };
 
     // The unchecked copy of the loop body, block for block.
-    let mut fast_blocks = Vec::new();
-    for (pos, &bi) in plan.chain.iter().enumerate() {
-        let mut blk = f.blocks[bi].clone();
-        blk.id = fast_ids[pos];
-        blk.is_loop_header = false;
-        for &(sb, k) in &plan.sites {
-            if sb != bi {
-                continue;
-            }
-            match &mut blk.statements[k] {
-                MirStatement::Assign {
-                    rvalue: MirRvalue::IndexAccess { checked, .. },
-                    ..
+    let unchecked_copy = |f: &MirFunction, ids: &[MirBlockId], end: MirBlockId| {
+        let mut out = Vec::new();
+        for (pos, &bi) in plan.chain.iter().enumerate() {
+            let mut blk = f.blocks[bi].clone();
+            blk.id = ids[pos];
+            blk.is_loop_header = false;
+            for &(sb, k) in &plan.sites {
+                if sb != bi {
+                    continue;
                 }
-                | MirStatement::StoreIndex { checked, .. } => *checked = false,
-                _ => {}
+                match &mut blk.statements[k] {
+                    MirStatement::Assign {
+                        rvalue: MirRvalue::IndexAccess { checked, .. },
+                        ..
+                    }
+                    | MirStatement::StoreIndex { checked, .. } => *checked = false,
+                    _ => {}
+                }
             }
+            blk.terminator = MirTerminator::Goto(ids.get(pos + 1).copied().unwrap_or(end));
+            out.push(blk);
         }
-        let next = fast_ids.get(pos + 1).copied().unwrap_or(fast_latch_id);
-        blk.terminator = MirTerminator::Goto(next);
-        fast_blocks.push(blk);
-    }
+        out
+    };
+    let first_end = if unroll { mid_latch_id } else { fast_latch_id };
+    let mut fast_blocks = unchecked_copy(f, &fast_ids, first_end);
     fast_blocks[0].is_loop_header = true;
     let mut fast_latch = f.blocks[plan.latch].clone();
     fast_latch.id = fast_latch_id;
     retarget(&mut fast_latch.terminator, original_body, fast_body_id);
+    let mut second = Vec::new();
+    if unroll {
+        second = unchecked_copy(f, &second_ids, fast_latch_id);
+        let mut mid = f.blocks[plan.latch].clone();
+        mid.id = mid_latch_id;
+        retarget(&mut mid.terminator, original_body, second_ids[0]);
+        second.push(mid);
+    }
 
     // The pre-test enters through the check instead of the loop.
     retarget(&mut f.blocks[plan.pre].terminator, original_body, check_id);
@@ -555,6 +582,7 @@ fn apply(f: &mut MirFunction, plan: Plan) {
     f.blocks.push(check);
     f.blocks.extend(fast_blocks);
     f.blocks.push(fast_latch);
+    f.blocks.extend(second);
 }
 
 fn retarget(t: &mut MirTerminator, from: MirBlockId, to: MirBlockId) {
