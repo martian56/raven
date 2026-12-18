@@ -222,6 +222,9 @@ pub struct TypeEnv {
     pub statics: HashMap<DeclId, Ty>,
     /// Module globals declared with `let`, which cannot be reassigned.
     pub immutable_statics: HashSet<DeclId>,
+    /// A script's module variables without a written type, typed from the
+    /// assignment that initializes them in the script body.
+    pub script_statics: Vec<DeclId>,
     /// Extern declarations keyed by `(DeclId, item_index)`.
     pub externs: HashMap<(DeclId, usize), FnSig>,
     pub trait_impl_pairs: std::cell::OnceCell<std::rc::Rc<Vec<(String, Ty)>>>,

@@ -217,6 +217,12 @@ pub fn collect_declarations(
                 };
                 env.consts.insert(id, ty);
             }
+            DeclKind::Let(l) if l.ty.is_none() && l.init.is_none() && file.script.is_some() => {
+                env.script_statics.push(id);
+                if !l.mutable {
+                    env.immutable_statics.insert(id);
+                }
+            }
             DeclKind::Let(l) => {
                 let scope = GenericScope::new();
                 let ty = match &l.ty {

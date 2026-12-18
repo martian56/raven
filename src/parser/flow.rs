@@ -9,6 +9,7 @@ use crate::ast::{
 };
 use crate::error::{ParseError, RavenError};
 use crate::span::Span;
+use std::collections::{HashMap, HashSet};
 
 fn at(s: &Span) -> Span {
     s.in_copy(crate::span::next_copy_id())
@@ -79,15 +80,91 @@ pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
     {
         return Ok(());
     }
+    // A top-level binding with no written type that a function or method
+    // reads becomes a module variable, initialized in order with the
+    // statements around it. One that a constant reads (evaluated before the
+    // script runs) or that is bound twice keeps its old form, and the rest
+    // stay locals of the script body.
+    let mut used = HashSet::new();
+    let mut early = HashSet::new();
+    let mut bound: HashMap<String, usize> = HashMap::new();
+    for d in &mut file.items {
+        match &mut d.kind {
+            DeclKind::Stmt(Stmt {
+                kind: StmtKind::LetTuple { pattern, .. },
+                ..
+            }) => {
+                let mut names = Vec::new();
+                pattern_names(pattern, &mut names);
+                for n in names {
+                    *bound.entry(n).or_default() += 1;
+                }
+            }
+            DeclKind::Stmt(_) => {}
+            DeclKind::Let(l) => {
+                *bound.entry(l.name.clone()).or_default() += 1;
+                if !promotable(l) {
+                    scan_item(d, &mut used, &mut early);
+                }
+            }
+            _ => scan_item(d, &mut used, &mut early),
+        }
+    }
+    let promote: HashSet<String> = used
+        .into_iter()
+        .filter(|n| !early.contains(n) && bound.get(n) == Some(&1))
+        .collect();
     let mut stmts = Vec::new();
     let mut items = Vec::with_capacity(file.items.len());
+    let mut inits = Vec::new();
     for d in std::mem::take(&mut file.items) {
         match d.kind {
-            DeclKind::Stmt(s) => stmts.push(s),
+            DeclKind::Stmt(mut s) => {
+                let mut globals = Vec::new();
+                if let StmtKind::LetTuple {
+                    pattern, mutable, ..
+                } = &mut s.kind
+                {
+                    rename_used(pattern, &promote, &mut globals);
+                    for (name, _, span) in &globals {
+                        items.push(global(name, None, *mutable, span));
+                    }
+                }
+                stmts.push(s);
+                for (name, temp, span) in globals {
+                    let target = ident(&name, &span);
+                    inits.push(target.span.clone());
+                    stmts.push(assign(target, ident(&temp, &span), &span));
+                }
+            }
+            DeclKind::Let(mut l) if promotable(&l) && !early.contains(&l.name) => {
+                let init = l.init.take().expect("promotable has an initializer");
+                if promote.contains(&l.name) {
+                    let target = ident(&l.name, &l.span);
+                    inits.push(target.span.clone());
+                    stmts.push(assign(target, init, &d.span));
+                    items.push(Decl {
+                        kind: DeclKind::Let(l),
+                        span: d.span,
+                    });
+                } else {
+                    stmts.push(Stmt {
+                        kind: StmtKind::Let {
+                            name: l.name,
+                            ty: l.ty,
+                            init: Some(init),
+                            mutable: l.mutable,
+                        },
+                        span: d.span,
+                    });
+                }
+            }
             _ => items.push(d),
         }
     }
-    let first = stmts[0].span.clone();
+    let Some(first) = stmts.first().map(|s| s.span.clone()) else {
+        return Ok(());
+    };
     if items
         .iter()
         .any(|d| matches!(&d.kind, DeclKind::Function(f) if f.name == "main"))
@@ -115,7 +192,174 @@ pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
     });
     file.items = items;
     file.script = Some(first);
+    file.script_inits = inits;
     Ok(())
+}
+
+/// A module `let` with no written type and a non-literal initializer, which
+/// a module variable cannot type on its own. A literal or annotated one keeps
+/// its old form: set before the script runs, and inlined where constant.
+fn promotable(l: &crate::ast::LetDecl) -> bool {
+    l.ty.is_none() && l.init.as_ref().is_some_and(|e| !is_literal(e))
+}
+
+/// Record the names `d` reads: from function and method bodies into `used`,
+/// and from initializers evaluated before the script runs into `early`.
+fn scan_item(d: &mut Decl, used: &mut HashSet<String>, early: &mut HashSet<String>) {
+    match &mut d.kind {
+        DeclKind::Const(c) => return visit::expr(&mut c.value, &mut record(early)),
+        DeclKind::Let(l) => {
+            if let Some(init) = &mut l.init {
+                visit::expr(init, &mut record(early));
+            }
+            return;
+        }
+        DeclKind::Struct(s) => {
+            for c in &mut s.consts {
+                visit::expr(&mut c.value, &mut record(early));
+            }
+            for n in &mut s.nested {
+                scan_item(n, used, early);
+            }
+        }
+        DeclKind::Enum(e) => {
+            for m in &mut e.methods {
+                visit::exprs_in_fn(m, &mut record(used));
+            }
+            return;
+        }
+        _ => {}
+    }
+    visit::exprs_in_decl(d, &mut record(used));
+}
+
+fn record(set: &mut HashSet<String>) -> impl FnMut(&mut Expr) + '_ {
+    |e: &mut Expr| {
+        if let ExprKind::Ident { name, .. } = &e.kind {
+            set.insert(name.clone());
+        }
+    }
+}
+
+fn pattern_names(p: &Pattern, out: &mut Vec<String>) {
+    match &p.kind {
+        PatternKind::Ident(n) => out.push(n.clone()),
+        PatternKind::As { pattern, name, .. } => {
+            out.push(name.clone());
+            pattern_names(pattern, out);
+        }
+        PatternKind::Tuple { elements, .. } => elements.iter().for_each(|e| pattern_names(e, out)),
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            prefix
+                .iter()
+                .chain(suffix.iter())
+                .chain(rest.as_deref())
+                .for_each(|e| pattern_names(e, out));
+        }
+        PatternKind::Struct { fields, .. } => {
+            for f in fields {
+                match &f.pattern {
+                    Some(inner) => pattern_names(inner, out),
+                    None => out.push(f.name.clone()),
+                }
+            }
+        }
+        PatternKind::Or(alts) => alts.iter().for_each(|a| pattern_names(a, out)),
+        _ => {}
+    }
+}
+
+fn is_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Char(_)
+        | ExprKind::Str(_)
+        | ExprKind::BlockStr(_) => true,
+        ExprKind::Paren(inner) => is_literal(inner),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => matches!(operand.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+        _ => false,
+    }
+}
+
+fn global(name: &str, ty: Option<crate::ast::Type>, mutable: bool, span: &Span) -> Decl {
+    Decl {
+        kind: DeclKind::Let(crate::ast::LetDecl {
+            name: name.to_string(),
+            ty,
+            init: None,
+            mutable,
+            span: span.clone(),
+        }),
+        span: span.clone(),
+    }
+}
+
+/// Rename each name `used` holds that `p` binds to a fresh local, recording
+/// `(name, local, span)` so the script can copy the local into the module
+/// variable.
+fn rename_used(p: &mut Pattern, used: &HashSet<String>, out: &mut Vec<(String, String, Span)>) {
+    fn fresh(name: &str, span: &Span, out: &mut Vec<(String, String, Span)>) -> String {
+        let temp = format!("__script${}", crate::span::next_copy_id());
+        out.push((name.to_string(), temp.clone(), span.clone()));
+        temp
+    }
+    match &mut p.kind {
+        PatternKind::Ident(name) if used.contains(name.as_str()) => {
+            *name = fresh(name, &p.span, out);
+        }
+        PatternKind::As {
+            pattern,
+            name,
+            name_span,
+        } => {
+            if used.contains(name.as_str()) {
+                *name = fresh(name, name_span, out);
+            }
+            rename_used(pattern, used, out);
+        }
+        PatternKind::Tuple { elements, .. } => {
+            for e in elements {
+                rename_used(e, used, out);
+            }
+        }
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            for e in prefix.iter_mut().chain(suffix.iter_mut()) {
+                rename_used(e, used, out);
+            }
+            if let Some(r) = rest {
+                rename_used(r, used, out);
+            }
+        }
+        PatternKind::Struct { fields, .. } => {
+            for f in fields {
+                match &mut f.pattern {
+                    Some(inner) => rename_used(inner, used, out),
+                    None if used.contains(f.name.as_str()) => {
+                        let temp = fresh(&f.name, &f.span, out);
+                        f.pattern = Some(Pattern {
+                            kind: PatternKind::Ident(temp),
+                            span: f.span.clone(),
+                        });
+                    }
+                    None => {}
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn merge(a: &Span, b: &Span) -> Span {

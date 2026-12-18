@@ -40,4 +40,7 @@ pub struct File {
     pub span: Span,
     /// Where the first top-level statement sits, when the file is a script.
     pub script: Option<Span>,
+    /// In a script, the targets of the assignments that initialize module
+    /// variables. Such an assignment may set a `let`.
+    pub script_inits: Vec<Span>,
 }

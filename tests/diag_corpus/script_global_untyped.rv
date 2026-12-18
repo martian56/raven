@@ -1,0 +1,5 @@
+let xs = []
+
+fun size() -> int = len(xs)
+
+print(size())

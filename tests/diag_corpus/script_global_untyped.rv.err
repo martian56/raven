@@ -1,0 +1,5 @@
+error: the type here cannot be inferred
+  ┌─ script_global_untyped.rv:1:10
+  │
+1 │ let xs = []
+  │          ^^ add a type annotation

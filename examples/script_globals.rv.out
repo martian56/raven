@@ -1,0 +1,4 @@
+green q=3 r=2 first=10 rest=[20, 30] seen=3
+red black
+colors: red, green, blue, black
+green q=3 r=2 first=10 rest=[20, 30] seen=7 6

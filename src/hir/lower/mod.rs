@@ -437,11 +437,20 @@ fn lower_decl(decl: &Decl, cx: &LowerCtx<'_>) -> Result<Option<HirItem>, RavenEr
             let scope = GenericScope::new();
             let ty = match &l.ty {
                 Some(t) => resolve_ty_for_decl(t, cx, &scope)?,
-                None => l
-                    .init
-                    .as_ref()
-                    .map(|e| cx.ty_at(&e.span))
-                    .unwrap_or(Ty::Error),
+                None => match &l.init {
+                    Some(e) => cx.ty_at(&e.span),
+                    // A script variable, typed from the assignment that
+                    // initializes it in the script body.
+                    None => cx
+                        .resolved
+                        .file
+                        .items
+                        .iter()
+                        .position(|d| std::ptr::eq(d, decl))
+                        .and_then(|i| cx.env.statics.get(&crate::resolve::DeclId(i)))
+                        .cloned()
+                        .unwrap_or(Ty::Error),
+                },
             };
             let init = match &l.init {
                 Some(init) => Some(expr::lower_expr(init, &ty, cx)?),

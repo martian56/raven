@@ -8,7 +8,7 @@ Otherwise its top-level declarations (imports, `fun`, `struct`, `enum`,
 `impl`, attributes, ...) stay at module level and every other top-level line
 is moved into a generated `fun main() { }`, so a snippet of bare statements
 checks too. A block with a top-level `print` and no `fun main` is a script,
-so it is also checked as written. Top-level `let` and `var` lines go into that main first; if the
+so it is checked as written instead. Top-level `let` and `var` lines go into that main first; if the
 block fails that way they are tried again as module globals.
 
 A block that imports a `github.com/...` package is skipped, since only rvpm
@@ -120,6 +120,7 @@ def check(raven, workdir, md, line, code):
                 f"{md.relative_to(ROOT)}:{line}: block does not check as a script:\n"
                 f"{code}\n{proc.stdout + proc.stderr}"
             )
+        return None
     variants = [wrap(code, False)]
     if any(GLOBAL.match(l) for l in code.splitlines()):
         variants.append(wrap(code, True))

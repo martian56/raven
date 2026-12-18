@@ -16,7 +16,7 @@ use crate::ast::{
     FunctionBody, LambdaBody, Stmt, StmtKind, StrFragment, UnaryOp,
 };
 use crate::error::{RavenError, TypeError};
-use crate::resolve::{Binding, ResolvedFile, UseKey};
+use crate::resolve::{Binding, DeclId, ResolvedFile, UseKey};
 use crate::span::Span;
 
 use super::builtin;
@@ -54,7 +54,29 @@ pub fn check_bodies(
     } else {
         HashMap::new()
     };
-    for decl in &resolved.file.items {
+    let mut script_main = None;
+    if !env.script_statics.is_empty() {
+        let main = resolved
+            .file
+            .items
+            .iter()
+            .position(|d| matches!(&d.kind, DeclKind::Function(f) if f.name == "main"));
+        if let Some(idx) = main {
+            if let DeclKind::Function(f) = &resolved.file.items[idx].kind {
+                let ids = env.script_statics.clone();
+                let (errs, tys) = check_script_main(f, &ids, resolved, env, types);
+                errors.extend(errs);
+                for (id, ty) in ids.into_iter().zip(tys) {
+                    env.statics.insert(id, ty);
+                }
+                script_main = Some(idx);
+            }
+        }
+    }
+    for (idx, decl) in resolved.file.items.iter().enumerate() {
+        if Some(idx) == script_main {
+            continue;
+        }
         if let DeclKind::Impl(i) = &decl.kind {
             if crate::resolve::derive::is_implicit_span(&i.span) {
                 if let Some(&idx) = impl_at.get(&span_key(&i.span)) {
@@ -273,6 +295,42 @@ fn check_function(
     env: &TypeEnv,
     types: &mut TypeMap,
 ) -> Vec<RavenError> {
+    check_function_with(
+        f,
+        self_ty,
+        default_of,
+        extra_generics,
+        resolved,
+        env,
+        types,
+        &[],
+    )
+    .0
+}
+
+/// Check a script's `main` first: each module variable in `script` takes the
+/// type of the value the script assigns it, returned in the same order.
+fn check_script_main(
+    f: &Function,
+    script: &[DeclId],
+    resolved: &ResolvedFile<'_>,
+    env: &TypeEnv,
+    types: &mut TypeMap,
+) -> (Vec<RavenError>, Vec<Ty>) {
+    check_function_with(f, None, None, &[], resolved, env, types, script)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_function_with(
+    f: &Function,
+    self_ty: Option<&Ty>,
+    default_of: Option<&str>,
+    extra_generics: &[GenericParamSig],
+    resolved: &ResolvedFile<'_>,
+    env: &TypeEnv,
+    types: &mut TypeMap,
+    script: &[DeclId],
+) -> (Vec<RavenError>, Vec<Ty>) {
     // Build a generic scope: enclosing impl generics, then this
     // function's own generics.
     let fn_generics = super::collect::scope_from_params(extra_generics);
@@ -305,6 +363,11 @@ fn check_function(
     // `Ty::Param` value can resolve through its bound.
     cx.record_param_bounds(extra_generics);
     cx.record_param_bounds(&f_params);
+    for id in script {
+        let span = resolved.file.items[id.0].span.clone();
+        let v = cx.infer.fresh(span);
+        cx.script_vars.insert(*id, Ty::Var(v));
+    }
 
     // Bind parameters into the local scope. The resolver records
     // `Binding::Param(span)` for parameter sites; we mirror that key.
@@ -352,7 +415,29 @@ fn check_function(
         FunctionBody::None => {}
     }
     cx.finalize_into_errors();
-    cx.take_errors()
+    let mut script_tys = Vec::with_capacity(script.len());
+    for id in script {
+        let ty = cx.infer.resolve(&cx.script_vars[id]);
+        if ty.has_var() && !cx.errors.is_empty() {
+            script_tys.push(Ty::Error);
+        } else if ty.has_var() {
+            let decl = &resolved.file.items[id.0];
+            let name = match &decl.kind {
+                DeclKind::Let(l) => l.name.rsplit('.').next().unwrap_or(&l.name),
+                _ => "",
+            };
+            cx.push_error(RavenError::ty(
+                TypeError::Custom(format!(
+                    "cannot infer the type of `{name}`; add a type annotation, for example `let {name}: SomeType = ...`"
+                )),
+                decl.span.clone(),
+            ));
+            script_tys.push(Ty::Error);
+        } else {
+            script_tys.push(ty);
+        }
+    }
+    (cx.take_errors(), script_tys)
 }
 
 /// A local typing scope.
@@ -433,6 +518,9 @@ struct Checker<'a, 'b> {
     /// on `self` there means the trait's method even when the type has an
     /// inherent one of the same name.
     default_of: Option<String>,
+    /// While checking a script's body, the inference variable standing for
+    /// each module variable whose type comes from its initializer.
+    script_vars: HashMap<DeclId, Ty>,
 }
 
 /// Keys used by the locals map. Mirrors the resolver's `Binding`
@@ -502,6 +590,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             lambda_hint: None,
             in_subscript: false,
             default_of: None,
+            script_vars: HashMap::new(),
         }
     }
 
@@ -1431,6 +1520,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                         Some(crate::resolve::Binding::Const(_)) => true,
                         Some(crate::resolve::Binding::Static(id)) => {
                             self.env.immutable_statics.contains(id)
+                                && !self.resolved.file.script_inits.contains(&target.span)
                         }
                         _ => false,
                     };
@@ -2205,7 +2295,12 @@ impl<'a, 'b> Checker<'a, 'b> {
                 })
             }
             Binding::Const(id) => Ok(self.env.consts.get(id).cloned().unwrap_or(Ty::Error)),
-            Binding::Static(id) => Ok(self.env.statics.get(id).cloned().unwrap_or(Ty::Error)),
+            Binding::Static(id) => Ok(self
+                .script_vars
+                .get(id)
+                .or_else(|| self.env.statics.get(id))
+                .cloned()
+                .unwrap_or(Ty::Error)),
             Binding::Param(sp) => Ok(self
                 .locals
                 .get(&BindingKey::param(sp))
