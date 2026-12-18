@@ -42,8 +42,10 @@ It gives `.rv` files:
   and more; type the prefix and press Tab)
 - comment toggling, bracket matching and indentation
 - the language server features above, started with `raven lsp`
-- **Raven: Run Raven File**, which runs `raven run <file>` in a terminal
-  (Command Palette, or right-click a `.rv` file)
+- **Raven: Run Raven File** (Command Palette, or right-click a `.rv` file). A
+  file under a package's `src/` runs the package with `rvpm run`, a `*_test.rv`
+  file in a package runs `rvpm test`, and any other file runs on its own with
+  `raven run <file>`
 - **Raven: Restart Language Server**, after installing a new `raven`
 
 When the language server is turned off, or the `raven` it finds is too old to
