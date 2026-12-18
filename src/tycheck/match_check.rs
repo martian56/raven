@@ -29,6 +29,8 @@ pub fn check(scrut: &Ty, arms: &[Arm<'_>], span: &Span, env: &TypeEnv) -> Result
     let cx = Cx { env };
     let tys = vec![scrut.strip_self().clone()];
     let mut rows: Vec<Row> = Vec::new();
+    let open = matches!(cx.shape(&tys[0]), Shape::Open);
+    let mut literals = Literals::default();
     for arm in arms {
         let q = vec![Pat::Ast(arm.pattern)];
         // A trailing `case _` after arms that already cover every value is
@@ -37,6 +39,8 @@ pub fn check(scrut: &Ty, arms: &[Arm<'_>], span: &Span, env: &TypeEnv) -> Result
         let shadowed = if catch_all {
             rows.iter()
                 .any(|r| matches!(cx.head(&r[0], &cx.shape(&tys[0])), Head::Wild))
+        } else if open {
+            !literals.useful(&cx, arm.pattern)
         } else {
             !cx.useful(&rows, &q, &tys)
         };
@@ -47,6 +51,9 @@ pub fn check(scrut: &Ty, arms: &[Arm<'_>], span: &Span, env: &TypeEnv) -> Result
             ));
         }
         if !arm.guarded {
+            if open {
+                literals.add(&cx, arm.pattern);
+            }
             rows.push(q);
         }
     }
@@ -63,6 +70,37 @@ pub fn check(scrut: &Ty, arms: &[Arm<'_>], span: &Span, env: &TypeEnv) -> Result
         TypeError::NonExhaustiveMatch { missing },
         span.clone(),
     ))
+}
+
+/// The values covered so far in a match on numbers, strings or chars. Such a
+/// pattern has no parts, so a set answers whether an arm adds anything, and a
+/// match with thousands of literal arms checks in linear time.
+#[derive(Default)]
+struct Literals {
+    seen: std::collections::HashSet<Ctor>,
+    wild: bool,
+}
+
+impl Literals {
+    fn useful(&self, cx: &Cx<'_>, p: &Pattern) -> bool {
+        !self.wild
+            && match cx.head(&Pat::Ast(p), &Shape::Open) {
+                Head::Or(alts) => alts.iter().any(|a| self.useful(cx, a)),
+                Head::Ctor(c) => !self.seen.contains(&c),
+                _ => true,
+            }
+    }
+
+    fn add(&mut self, cx: &Cx<'_>, p: &Pattern) {
+        match cx.head(&Pat::Ast(p), &Shape::Open) {
+            Head::Or(alts) => alts.iter().for_each(|a| self.add(cx, a)),
+            Head::Ctor(c) => {
+                self.seen.insert(c);
+            }
+            Head::Wild => self.wild = true,
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -86,7 +124,7 @@ enum Shape {
     Open,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Ctor {
     Variant(usize),
     Struct,

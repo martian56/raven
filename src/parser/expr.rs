@@ -2020,6 +2020,11 @@ impl Parser {
         if matches!(self.peek_kind(), TokenKind::Colon) {
             return Err(self.colon_block("{ ... }"));
         }
+        if matches!(self.peek_kind(), TokenKind::Eq) {
+            return Err(self
+                .custom("expected `{`, found `=`")
+                .with_hint("use `==` to compare; `=` assigns"));
+        }
         let lb = self.expect(&TokenKind::LBrace, "`{`")?;
         self.skip_separators();
         let (stmts, trailing) = self.parse_block_body_until_rbrace()?;

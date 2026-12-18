@@ -206,6 +206,19 @@ impl<'a> Printer<'a> {
         self.src.get(at..).unwrap_or("")
     }
 
+    /// Whether the attributes above a class include `@dataclass`, which
+    /// parses to nothing.
+    fn written_dataclass(&self, s: &crate::ast::Struct) -> bool {
+        let before = self.src.get(..s.name_span.start).unwrap_or("");
+        before
+            .lines()
+            .rev()
+            .skip(1)
+            .map(str::trim)
+            .take_while(|l| l.starts_with('@'))
+            .any(|l| l == "@dataclass")
+    }
+
     /// Whether a tuple or list pattern at `span` was written without its
     /// brackets, as in `let a, b = ...` and `for i, x in ...`.
     fn bare_pattern(&self, p: &Pattern) -> bool {
@@ -427,7 +440,8 @@ impl<'a> Printer<'a> {
             // they occupy are discounted here. Otherwise a doc comment sitting
             // directly above `@derive` would be split from its item by a
             // spurious blank line.
-            let attr_lines = leading_attr_lines(&item.kind);
+            let dataclass = matches!(&item.kind, DeclKind::Struct(s) if self.written_dataclass(s));
+            let attr_lines = leading_attr_lines(&item.kind) + usize::from(dataclass);
             self.maybe_blank(prev_end_line.map(|p| p + attr_lines), item.span.start);
             let trailing = self.decl(item);
             if let Some(t) = trailing {
@@ -650,6 +664,9 @@ impl Printer<'_> {
             }
             "fun"
         } else {
+            if self.src_at(f.span.start).starts_with("@staticmethod") {
+                self.line(&format!("{prefix}@staticmethod"));
+            }
             keyword
         };
         let open = format!(
@@ -735,6 +752,9 @@ impl Printer<'_> {
     }
 
     fn struct_decl(&mut self, s: &Struct) -> Option<String> {
+        if self.written_dataclass(s) {
+            self.line("@dataclass");
+        }
         if s.repr_c {
             self.line("@repr(C)");
         }

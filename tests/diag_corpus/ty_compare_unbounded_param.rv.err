@@ -1,0 +1,8 @@
+error: `>` is not defined for `T`
+  ┌─ ty_compare_unbounded_param.rv:4:12
+  │
+4 │         if x > best {
+  │            ^^^^^^^^ both operands are `T`
+  │
+  help: add a bound so `T` can be compared: `[T: Ord]`
+  note: `>` works on int, float, char, and str

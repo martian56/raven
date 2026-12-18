@@ -69,13 +69,10 @@ pub fn analyze(text: &str, path: &Path, ctx: Option<&PackageContext>) -> Analysi
         env: None,
         types: TypeMap::default(),
     };
-    let tokens = match Lexer::new(text.to_string(), (*path).clone()).tokenize() {
-        Ok(t) => t,
-        Err(e) => {
-            a.error(&e);
-            return a;
-        }
-    };
+    let (tokens, lex_errors) = Lexer::new(text.to_string(), (*path).clone()).tokenize_recover();
+    for e in &lex_errors {
+        a.error(e);
+    }
     a.outline = Some(crate::parser::parse_syntax_partial(&tokens).0);
     let mut loader = crate::resolve::FsLoader;
     let (macro_table, tokens, mut def_sites) =
@@ -87,9 +84,12 @@ pub fn analyze(text: &str, path: &Path, ctx: Option<&PackageContext>) -> Analysi
             }
         };
     let (parsed, parse_errors) = crate::parser::parse_with_macros_partial(&tokens, macro_table);
-    let clean = parse_errors.is_empty();
-    for e in &parse_errors {
-        a.error(e);
+    let clean = parse_errors.is_empty() && lex_errors.is_empty();
+    // A syntax error next to a bad token is an echo of it.
+    if lex_errors.is_empty() {
+        for e in &parse_errors {
+            a.error(e);
+        }
     }
     let Some((file, interp_sites)) = parsed else {
         return a;
@@ -191,10 +191,16 @@ impl Analysis {
     }
 
     fn key_range(&self, key: &UseKey) -> Option<(usize, usize)> {
-        if key.file != self.path || key.start >> 40 != 0 {
+        if key.start >> 40 != 0 {
             return None;
         }
-        Some((key.start, key.end))
+        if key.file == self.path {
+            return Some((key.start, key.end));
+        }
+        // A name inside `${...}` is keyed by its place in that piece.
+        let span = Span::new(key.file.clone(), key.start, key.end, 1, 1);
+        let (file, start) = span.interpolation_origin()?;
+        (file == *self.path).then(|| (start, start + span.len()))
     }
 
     /// The binding of the name under `offset`, with its use range.
@@ -263,6 +269,27 @@ impl Analysis {
 
     fn item(&self, id: crate::resolve::DeclId) -> Option<&Decl> {
         self.file.as_ref()?.items.get(id.0)
+    }
+
+    /// The declaration a binding names.
+    pub fn item_of(&self, b: &Binding) -> Option<&DeclKind> {
+        match b {
+            Binding::Function(id)
+            | Binding::Struct(id)
+            | Binding::Enum(id)
+            | Binding::Trait(id) => self.item(*id).map(|d| &d.kind),
+            Binding::ImportedItem { import_id, name } => {
+                let imp = self.uses.imports.get(import_id.0)?;
+                let mangled = format!("{}.{name}", imp.mangled_prefix.as_ref()?);
+                self.file
+                    .as_ref()?
+                    .items
+                    .iter()
+                    .find(|d| decl_name(d) == Some(&mangled))
+                    .map(|d| &d.kind)
+            }
+            _ => None,
+        }
     }
 
     /// Where the declaration a binding names lives.
@@ -381,8 +408,9 @@ impl Analysis {
         None
     }
 
-    /// Every field and method of `ty`, for completion.
-    pub fn members(&self, ty: &Ty) -> Vec<(String, bool, String)> {
+    /// Every field and method of `ty`, for completion: what is called on a
+    /// value of it, or on the type itself when `on_type`.
+    pub fn members(&self, ty: &Ty, on_type: bool) -> Vec<(String, bool, String)> {
         let mut out: Vec<(String, bool, String)> = Vec::new();
         let ty = ty.strip_self();
         if let Some(env) = &self.env {
@@ -393,7 +421,7 @@ impl Analysis {
                     let Some(sig) = env.structs.get(&c) else {
                         break;
                     };
-                    for f in &sig.fields {
+                    for f in sig.fields.iter().filter(|_| !on_type) {
                         if !out.iter().any(|(n, ..)| *n == f.name) {
                             out.push((f.name.clone(), false, f.ty.to_string()));
                         }
@@ -406,17 +434,19 @@ impl Analysis {
                 }
             }
             for (m, sig) in methods_of(env, ty) {
-                if !out.iter().any(|(n, ..)| *n == m) {
+                if sig.has_self != on_type && !out.iter().any(|(n, ..)| *n == m) {
                     out.push((m, true, fn_detail(sig)));
                 }
             }
         }
         for m in builtin_method_names(ty) {
-            if !out.iter().any(|(n, ..)| n == m) {
+            if !on_type && !out.iter().any(|(n, ..)| n == m) {
                 out.push((m.to_string(), true, String::new()));
             }
         }
-        out.retain(|(n, ..)| !n.starts_with('_'));
+        out.retain(|(n, method, _)| {
+            !n.starts_with('_') && !(*method && crate::tycheck::is_operator_method(n))
+        });
         out
     }
 

@@ -1,4 +1,4 @@
-error: unknown attribute `@cache`, expected `@derive` or `@repr`
+error: Raven has no `@cache`
   ┌─ py_decorator.rv:1:2
   │
 1 │ @cache

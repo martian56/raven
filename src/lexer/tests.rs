@@ -16,6 +16,26 @@ fn kinds(tokens: &[Token]) -> Vec<TokenKind> {
 }
 
 #[test]
+fn recovery_keeps_the_tokens_around_an_error() {
+    let names = |src: &str| {
+        let (tokens, errors) = Lexer::new(src, "test.rv").tokenize_recover();
+        let names: Vec<String> = tokens
+            .iter()
+            .filter_map(|t| match &t.kind {
+                TokenKind::Identifier(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect();
+        (names.join(" "), errors.len())
+    };
+    assert_eq!(names("a(\"abc\nb()\n"), ("a b".into(), 1));
+    assert_eq!(names("a\n# a comment\nb\n"), ("a b".into(), 1));
+    assert_eq!(names("a(\"x\\q\")\nb\n"), ("a b".into(), 1));
+    assert_eq!(names("a \u{a7} b"), ("a b".into(), 1));
+    assert_eq!(names("a \"\"\"open\nb\n"), ("a b".into(), 1));
+}
+
+#[test]
 fn empty_source_yields_eof_only() {
     let toks = lex("");
     assert_eq!(toks.len(), 1);

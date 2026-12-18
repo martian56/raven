@@ -1,0 +1,7 @@
+error: `_owner` is private to the module that declares `Child`
+  ┌─ ty_private_ctor_field.rv:4:42
+  │
+4 │     let c = process.Child(id: 0, _owner: "")
+  │                                          ^^
+  │
+  help: a field that starts with `_` can only be set in its own module; build the value with a function from that module, or leave the field out if it has a default

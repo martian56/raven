@@ -1,0 +1,15 @@
+cleanup
+still here
+-2 2
+true false Cell { value: 5 }
+body
+after
+true
+3 5
+false false true true
+3 6 6
+9
+9 z true false
+failed: bad
+4 -1
+3 2 30

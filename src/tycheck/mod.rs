@@ -44,6 +44,7 @@ pub use env::{
     EnumSig, FieldSig, FnSig, GenericParamSig, ImplSig, StructSig, TraitSig, TypeEnv,
     VariantPayloadSig, VariantSig,
 };
+pub(crate) use hints::{is_operator_method, tidy};
 pub use ty::{FfiTy, Ty};
 
 /// One recorded `dyn Trait` unsizing coercion.

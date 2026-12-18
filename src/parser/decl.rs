@@ -11,6 +11,26 @@ use crate::lexer::TokenKind;
 
 use super::{merge_spans, ParseResult, Parser};
 
+const CLASSMETHOD_HINT: &str =
+    "a method without `self` is static; build the class with `Self(...)`";
+
+/// The error for a decorator Raven does not have.
+fn unknown_decorator(name: &str, span: crate::span::Span) -> RavenError {
+    let hint = match name {
+        "classmethod" => CLASSMETHOD_HINT,
+        "staticmethod" => "`@staticmethod` goes on a method in a class",
+        "property" => "`@property` goes on a method in a class",
+        "abstractmethod" => {
+            "a method with no body is abstract: `fun area(self) -> float` with no `{ ... }`"
+        }
+        "dataclass" => {
+            "every class already has a constructor, `==`, `repr` and hashing; write `@dataclass` without options, or drop it"
+        }
+        _ => "Raven has no decorators; call the wrapping function directly",
+    };
+    RavenError::parse(ParseError::Custom(format!("Raven has no `@{name}`")), span).with_hint(hint)
+}
+
 impl Parser {
     /// Parse one top level declaration.
     pub(crate) fn parse_decl(&mut self) -> ParseResult<Decl> {
@@ -120,7 +140,15 @@ impl Parser {
     /// cursor on entry. Any other attribute name is a parse error.
     fn parse_item_attr(&mut self, derives: &mut Vec<String>, repr_c: &mut bool) -> ParseResult<()> {
         self.expect(&TokenKind::At, "`@`")?;
-        let (name, name_span) = self.expect_ident("attribute name")?;
+        let (mut name, mut name_span) = self.expect_ident("attribute name")?;
+        while matches!(self.peek_kind(), TokenKind::Dot)
+            && matches!(self.peek_kind_at(1), TokenKind::Identifier(_))
+        {
+            self.advance();
+            let (part, span) = self.expect_ident("attribute name")?;
+            name = format!("{name}.{part}");
+            name_span = merge_spans(&name_span, &span);
+        }
         match name.as_str() {
             "derive" => {
                 self.expect(&TokenKind::LParen, "`(`")?;
@@ -152,14 +180,42 @@ impl Parser {
                 *repr_c = true;
                 Ok(())
             }
-            other => Err(RavenError::parse(
-                ParseError::Custom(format!(
-                    "unknown attribute `@{other}`, expected `@derive` or `@repr`"
-                )),
-                name_span,
-            )
-            .with_hint("Raven has no decorators; call the wrapping function directly")),
+            // Every class already has the constructor, `==`, `repr` and
+            // hashing that `@dataclass` adds.
+            "dataclass" if !matches!(self.peek_kind(), TokenKind::LParen) => Ok(()),
+            other => {
+                let e = unknown_decorator(other, name_span);
+                self.skip_decorator_args();
+                self.report(e)
+            }
         }
+    }
+
+    /// The `(...)` of a decorator Raven does not have.
+    fn skip_decorator_args(&mut self) {
+        if !matches!(self.peek_kind(), TokenKind::LParen) {
+            return;
+        }
+        let mut depth = 0;
+        while !self.is_at_end() {
+            match self.advance().kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+
+    /// Record `e` and go on when recovering; otherwise fail with it.
+    fn report(&mut self, e: RavenError) -> ParseResult<()> {
+        if !self.recovering {
+            return Err(e);
+        }
+        self.errors.push(e);
+        Ok(())
     }
 
     /// Parse `macro name { (matcher) => { template } ... }`, capturing the
@@ -381,6 +437,21 @@ impl Parser {
                 self.peek_kind(),
                 TokenKind::RParen | TokenKind::Comma | TokenKind::Eq
             ) {
+                if name == "cls" {
+                    self.report(
+                        RavenError::parse(
+                            ParseError::Custom("Raven has no `cls` parameter".into()),
+                            name_span,
+                        )
+                        .with_hint(CLASSMETHOD_HINT),
+                    )?;
+                    self.eat(&TokenKind::Comma);
+                    self.skip_newlines();
+                    if matches!(self.peek_kind(), TokenKind::RParen) {
+                        return Ok(params);
+                    }
+                    continue;
+                }
                 return Err(RavenError::parse(
                     ParseError::Custom(format!("parameter `{name}` needs a type: `{name}: int`")),
                     name_span,
@@ -853,18 +924,52 @@ impl Parser {
             } else if matches!(self.peek_kind(), TokenKind::At) {
                 let start = self.advance().span;
                 let (word, wspan) = self.expect_ident("`property` or `name.setter`")?;
+                if word == "staticmethod" {
+                    self.skip_separators();
+                    if !matches!(self.peek_kind(), TokenKind::Fun) {
+                        return Err(self.unexpected("`fun` after the attribute"));
+                    }
+                    self.advance();
+                    let f = self.parse_function_rest(start, false)?;
+                    if let Some(p) = f.params.first().filter(|p| p.name == "self") {
+                        self.report(
+                            RavenError::parse(
+                                ParseError::Custom(format!(
+                                    "`@staticmethod` `{}` cannot take `self`",
+                                    f.name
+                                )),
+                                p.span.clone(),
+                            )
+                            .with_hint("drop `@staticmethod`, or drop `self`: a method without `self` is static"),
+                        )?;
+                    }
+                    methods.push(f);
+                    self.skip_separators();
+                    continue;
+                }
+                let setter = matches!(self.peek_kind(), TokenKind::Dot)
+                    && matches!(self.peek_kind_at(1), TokenKind::Identifier(n) if n == "setter");
+                if word != "property" && !setter {
+                    self.skip_decorator_args();
+                    self.report(unknown_decorator(&word, wspan))?;
+                    self.skip_separators();
+                    // The error covers a `cls` parameter too.
+                    let cls = self.pos + 3;
+                    let is = |p: &Self, i: usize, k: &str| matches!(p.tokens.get(i).map(|t| &t.kind), Some(TokenKind::Identifier(n)) if n == k);
+                    if word == "classmethod" && is(self, cls, "cls") {
+                        self.tokens.remove(cls);
+                        if matches!(self.tokens[cls].kind, TokenKind::Comma) {
+                            self.tokens.remove(cls);
+                        }
+                    }
+                    continue;
+                }
                 let kind = if word == "property" {
                     "get"
-                } else if self.eat(&TokenKind::Dot) && self.peek_word("setter") {
+                } else {
+                    self.advance();
                     self.advance();
                     "set"
-                } else {
-                    return Err(RavenError::parse(
-                        ParseError::Custom(format!(
-                            "`@{word}` is not a class member attribute; use `@property` or `@{word}.setter`"
-                        )),
-                        wspan,
-                    ));
                 };
                 self.skip_separators();
                 if !matches!(self.peek_kind(), TokenKind::Fun) {

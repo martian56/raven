@@ -1,0 +1,55 @@
+error: Raven has no `@functools.cache`
+  ┌─ py_decorators.rv:1:2
+  │
+1 │ @functools.cache
+  │  ^^^^^^^^^^^^^^^
+  │
+  help: Raven has no decorators; call the wrapping function directly
+
+error: Raven has no `@cache`
+  ┌─ py_decorators.rv:6:2
+  │
+6 │ @cache(maxsize: 3)
+  │  ^^^^^
+  │
+  help: Raven has no decorators; call the wrapping function directly
+
+error: Raven has no `@classmethod`
+   ┌─ py_decorators.rv:12:6
+   │
+12 │     @classmethod
+   │      ^^^^^^^^^^^
+   │
+   help: a method without `self` is static; build the class with `Self(...)`
+
+error: Raven has no `@abstractmethod`
+   ┌─ py_decorators.rv:15:6
+   │
+15 │     @abstractmethod
+   │      ^^^^^^^^^^^^^^
+   │
+   help: a method with no body is abstract: `fun area(self) -> float` with no `{ ... }`
+
+error: `@staticmethod` `bad` cannot take `self`
+   ┌─ py_decorators.rv:19:13
+   │
+19 │     fun bad(self) -> int = 2
+   │             ^^^^
+   │
+   help: drop `@staticmethod`, or drop `self`: a method without `self` is static
+
+error: Raven has no `cls` parameter
+   ┌─ py_decorators.rv:21:15
+   │
+21 │     fun other(cls) -> int = 3
+   │               ^^^
+   │
+   help: a method without `self` is static; build the class with `Self(...)`
+
+error: Raven has no `@logged`
+   ┌─ py_decorators.rv:23:6
+   │
+23 │     @logged
+   │      ^^^^^^
+   │
+   help: Raven has no decorators; call the wrapping function directly

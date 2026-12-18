@@ -11,7 +11,11 @@ and gives:
 - hover with the type of a variable or expression, and the signature and
   comment of a function, class, method or field
 - go to definition, including into the standard library
-- find references within the file
+- find references within the file, from a use or from the declaration of a
+  local, parameter, function, class, field, method or variant
+- rename one of those within the file; a rename that would break the file, or
+  a name declared elsewhere, is refused
+- signature help: the parameters of the call being written
 - completion for members after `.` (fields and methods of the value's type,
   or the names of an imported module), for modules after `import std.`, for
   names after `from std.json import`, and for names in scope
@@ -19,8 +23,8 @@ and gives:
 - formatting with `raven fmt` rules, using the `[fmt]` settings of the nearest
   `rv.toml`
 
-A file with a syntax error is still analyzed: the parser skips the broken
-item and the rest of the file keeps its hovers and navigation. In a package
+A file with a syntax error is still analyzed: an open quote ends at its line,
+the parser skips the broken item, and the rest of the file keeps its hovers and navigation. In a package
 with an `rv.lock`, `github.com/...` imports resolve from the rvpm cache, so run
 `rvpm build` once after adding a dependency.
 

@@ -14,7 +14,7 @@ has the full rules.
 | `x = 1` | `let x = 1` / `var x = 1` | `let` cannot be reassigned, `var` can. Types are inferred. |
 | `True`, `False`, `None` | `true`, `false`, `None` | `None` is an `Option` value, not a universal null. |
 | `f"total {n}"` | `"total ${n}"` | Every string interpolates; format specs work: `"${x:.2}"`. |
-| `"%d" % n`, `str.format` | `"${n}"` | There is no `%` formatting. |
+| `"%d" % n` | `"${n}"` | There is no `%` formatting. `"{} and {}".format(a, b)` works, with the same specs. |
 | `7 / 2` is `3.5` | `7 / 2` is `3.5` | Same as Python 3. The compiler warns when `int / int` is only printed. |
 | `7 // 2` | `7 div 2` | `//` starts a comment in Raven. |
 | `if xs:`, `while queue:` | `if xs {`, `while queue {` | Collections, strings, numbers and `Option`s test as in Python; other classes need `__bool__`. |
@@ -36,7 +36,7 @@ has the full rules.
 | `for i, x in enumerate(xs):` | `for i, x in enumerate(xs) {` | Comprehensions are the same: `[x * 2 for x in xs if x > 0]`, with any number of `for` and `if` clauses. |
 | `sum(x * x for x in xs)` | the same | A generator expression fed to `sum`, `any`, `all` or `for` runs as one loop with no list. |
 | `def gen(): yield x` | `fun gen() -> Iterator[int] { yield x }` | Compiled to a state machine, not a thread. `yield from xs` works. |
-| `a, b = b, a`, `first, *rest = xs` | the same | Use `let a, b = ...` or `var` for new names. `x = y = 0` chains. |
+| `a, b = b, a`, `first, *rest = xs` | `a, b = b, a`, `let first, *rest = xs` | `let a, b = ...` or `var` for new names; a starred name only works there. `x = y = 0` chains. |
 | `for ... else`, `while ... else` | the same | `pass` and the walrus `(n := f())` work too. |
 | a script with top-level statements | the same | Only in the file you run; a module with top-level statements is an error. |
 | `import math` | `import std.math` | The standard library lives under `std`. |
@@ -46,8 +46,9 @@ has the full rules.
 | `try:` / `except E as e:` / `finally:` / `raise` | `try { } except e { } finally { }`, `raise e` | Sugar over `Result` and `?`; see Errors below. |
 | `def __str__(self)`, `__eq__`, `__len__`, `__add__`, ... | `fun __str__(self) -> str`, ... | Dunder methods are the Raven protocol methods (`to_string`, `eq`, `len`, `add`); an unknown dunder is an error. |
 | `key, value = line.split("=")` | the same | Unpacking a list panics on a length mismatch, like Python's `ValueError`. |
+| `@property`, `@staticmethod`, `@dataclass` | the same | A method without `self` is already static and every class already has what `@dataclass` adds, so the last two change nothing. There are no other decorators; `@classmethod` is a static method that builds `Self(...)`. |
 | a class inside a class | the same, with braces | `Outer.Inner` outside, `Inner` inside; no access to an outer instance. |
-| `with open(p) as f:` | `with open(p)? as f { }` | The class implements `Resource`. |
+| `with open(p) as f:` | `with open(p)? as f { }` | `open` comes from `from std.fs import open`. The class implements `Resource`. |
 | `threading`, `asyncio` | `spawn`, channels | Goroutines run in parallel on every core. |
 
 ## Types

@@ -26,8 +26,10 @@ pub(super) fn lower(items: &mut [Decl]) -> Result<bool, RavenError> {
     if !super::seen().scoped {
         return Ok(false);
     }
+    let own_panic = declares_panic(items);
     let mut used = false;
     for decl in items.iter_mut() {
+        OWN_PANIC.with(|p| p.set(own_panic || binds_panic(decl)));
         let mut found = false;
         crate::ast::visit::walk_decl(decl, &mut |_| {}, &mut |b: &mut Block| {
             found |= b.stmts.iter().any(|s| {
@@ -534,6 +536,9 @@ fn lower_try(
     finally: Option<Block>,
     span: &Span,
 ) -> Result<Stmt, RavenError> {
+    // When the body and every handler end in `return` or `raise`, so does
+    // the whole statement; the checker sees that through a final `panic`.
+    let diverges = ends_diverging(&body) && handlers.iter().all(|h| ends_diverging(&h.body));
     let flag = name("try_how");
     let error = name("try_error");
     let cleanup = || finally.as_ref().map(copy_stmts).unwrap_or_default();
@@ -685,7 +690,96 @@ fn lower_try(
             ));
         }
     }
+    if diverges && !broke && !continued {
+        // Never reached; a loop with no `break` has no name a program could
+        // redefine.
+        stmts.push(expr_stmt(Expr {
+            kind: ExprKind::Loop(block(Vec::new(), None, span)),
+            span: fresh(span),
+        }));
+    }
     Ok(expr_stmt(block_expr(stmts, None, span)))
+}
+
+/// Whether a block always leaves through `return`, `raise` or the builtin
+/// `panic`.
+fn ends_diverging(b: &Block) -> bool {
+    let panics = |e: &Expr| {
+        !OWN_PANIC.with(|p| p.get())
+            && matches!(&e.kind, ExprKind::Call { callee, .. }
+                if matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "panic"))
+    };
+    let leaves = |e: &Expr| {
+        panics(e)
+            || match &e.kind {
+                ExprKind::Block(b) => ends_diverging(b),
+                // What a nested `try` that always leaves ends with.
+                ExprKind::Loop(b) => b.stmts.is_empty() && b.trailing.is_none(),
+                ExprKind::If {
+                    then_branch,
+                    else_branch: Some(other),
+                    ..
+                } => ends_diverging(then_branch) && else_diverges(other),
+                ExprKind::Match { arms, .. } => {
+                    !arms.is_empty()
+                        && arms.iter().all(|a| match &a.body.kind {
+                            ExprKind::Block(b) => ends_diverging(b),
+                            _ => panics(&a.body),
+                        })
+                }
+                _ => false,
+            }
+    };
+    if let Some(t) = &b.trailing {
+        return leaves(t);
+    }
+    match b.stmts.last().map(|s| &s.kind) {
+        Some(StmtKind::Return(_) | StmtKind::Raise(_)) => true,
+        Some(StmtKind::Expr(e)) => leaves(e),
+        _ => false,
+    }
+}
+
+fn else_diverges(e: &crate::ast::ElseBranch) -> bool {
+    match e {
+        crate::ast::ElseBranch::Block(b) => ends_diverging(b),
+        crate::ast::ElseBranch::If(x) => match &x.kind {
+            ExprKind::If {
+                then_branch,
+                else_branch: Some(other),
+                ..
+            } => ends_diverging(then_branch) && else_diverges(other),
+            _ => false,
+        },
+    }
+}
+
+thread_local! {
+    /// Whether `panic` is the program's own in the declaration being lowered,
+    /// and so may return.
+    static OWN_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn declares_panic(items: &[Decl]) -> bool {
+    items.iter().any(|d| match &d.kind {
+        DeclKind::Function(f) => f.name == "panic",
+        DeclKind::Let(l) => l.name == "panic",
+        DeclKind::Import(i) => i.selectors.iter().any(|s| s.local() == "panic"),
+        DeclKind::Extern(x) => x.items.iter().any(|f| f.name == "panic"),
+        _ => false,
+    })
+}
+
+/// Whether a function in `d` has a local or parameter named `panic`.
+fn binds_panic(d: &Decl) -> bool {
+    let local = |f: &Function| crate::resolve::sugar::local_names(f).contains("panic");
+    match &d.kind {
+        DeclKind::Function(f) => local(f),
+        DeclKind::Impl(i) => i.items.iter().any(local),
+        DeclKind::Struct(s) => s.methods.iter().any(local),
+        DeclKind::Trait(t) => t.members.iter().any(local),
+        _ => false,
+    }
 }
 
 /// One `except` clause as a `match` arm on the error. The cleanup runs in
