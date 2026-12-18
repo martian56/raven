@@ -286,7 +286,18 @@ fn class_consts(decl: &mut Decl) -> Vec<Decl> {
     let class = s.name.clone();
     let consts = std::mem::take(&mut s.consts);
     let names: Vec<String> = consts.iter().map(|c| c.name.clone()).collect();
+    let rewrites_self = |f: &mut crate::ast::Function| {
+        let mut found = false;
+        visit::exprs_in_fn(f, &mut |e: &mut Expr| {
+            found |= matches!(&e.kind, ExprKind::SelfUpper)
+                || matches!(&e.kind, ExprKind::Ident { name, .. } if names.contains(name));
+        });
+        found
+    };
     for f in &mut s.methods {
+        if !rewrites_self(f) {
+            continue;
+        }
         super::scopes::exprs_in_fn(f, &mut |e: &mut Expr, locals| {
             let span = e.span.clone();
             match &mut e.kind {

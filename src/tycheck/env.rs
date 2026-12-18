@@ -465,38 +465,78 @@ impl TypeEnv {
     /// but one get their own symbol. The one kept is a core trait's, which
     /// the compiler calls by its plain name, or else the first.
     fn trait_clashes(&self, out: &mut HashSet<(usize, String)>) {
-        let mut by_method: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (i, imp) in self.impls.iter().enumerate() {
-            if imp.trait_name.is_some() {
+        // Only a method that more than one trait defines can clash; most
+        // (`to_string`, `equals`, `hash`) belong to one trait across every
+        // type, so this stays linear in the number of impls.
+        let mut traits_of: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for imp in &self.impls {
+            if let Some(t) = imp.trait_name.as_deref() {
                 for m in imp.methods.keys() {
-                    by_method.entry(m).or_default().push(i);
+                    traits_of.entry(m).or_default().insert(t);
                 }
             }
         }
-        for (m, impls) in by_method {
-            let first = self.impls[impls[0]].trait_name.as_deref();
-            if impls
-                .iter()
-                .all(|&i| self.impls[i].trait_name.as_deref() == first)
-            {
+        let shared: HashSet<&str> = traits_of
+            .into_iter()
+            .filter(|(_, ts)| ts.len() > 1)
+            .map(|(m, _)| m)
+            .collect();
+        if shared.is_empty() {
+            return;
+        }
+        // Per method, the impls by the head of their type; a generic impl
+        // (`impl<T> A for T`) can meet any type.
+        type Heads = HashMap<Option<(std::mem::Discriminant<Ty>, Option<DeclId>)>, Vec<usize>>;
+        let head = |t: &Ty| match t.strip_self() {
+            Ty::Param(_) | Ty::Var(_) | Ty::Error => None,
+            t @ (Ty::Struct { id, .. } | Ty::Enum { id, .. }) => {
+                Some((std::mem::discriminant(t), Some(*id)))
+            }
+            t => Some((std::mem::discriminant(t), None)),
+        };
+        let mut by_method: HashMap<&str, Heads> = HashMap::new();
+        for (i, imp) in self.impls.iter().enumerate() {
+            if imp.trait_name.is_none() {
                 continue;
             }
-            for (k, &i) in impls.iter().enumerate() {
-                for &j in &impls[k + 1..] {
-                    let (a, b) = (&self.impls[i], &self.impls[j]);
-                    let (ta, tb) = (
-                        a.trait_name.as_deref().unwrap_or_default(),
-                        b.trait_name.as_deref().unwrap_or_default(),
-                    );
-                    if self.traits_related(ta, tb) || !types_overlap(&a.self_ty, &b.self_ty) {
-                        continue;
+            for m in imp.methods.keys().filter(|m| shared.contains(m.as_str())) {
+                by_method
+                    .entry(m)
+                    .or_default()
+                    .entry(head(&imp.self_ty))
+                    .or_default()
+                    .push(i);
+            }
+        }
+        for (m, heads) in &by_method {
+            let anywhere = heads.get(&None).cloned().unwrap_or_default();
+            for (h, impls) in heads {
+                let mut group = impls.clone();
+                if h.is_some() {
+                    group.extend(&anywhere);
+                }
+                for (k, &i) in group.iter().enumerate() {
+                    for &j in &group[k + 1..] {
+                        let (a, b) = (&self.impls[i], &self.impls[j]);
+                        let (ta, tb) = (
+                            a.trait_name.as_deref().unwrap_or_default(),
+                            b.trait_name.as_deref().unwrap_or_default(),
+                        );
+                        if self.traits_related(ta, tb) || !types_overlap(&a.self_ty, &b.self_ty) {
+                            continue;
+                        }
+                        let (first, second) = (i.min(j), i.max(j));
+                        let (tf, ts) = (
+                            self.impls[first].trait_name.as_deref().unwrap_or_default(),
+                            self.impls[second].trait_name.as_deref().unwrap_or_default(),
+                        );
+                        let renamed = match (self.is_core_trait(tf), self.is_core_trait(ts)) {
+                            (true, true) => continue,
+                            (false, true) => first,
+                            _ => second,
+                        };
+                        out.insert((renamed, m.to_string()));
                     }
-                    let renamed = match (self.is_core_trait(ta), self.is_core_trait(tb)) {
-                        (true, true) => continue,
-                        (false, true) => i,
-                        _ => j,
-                    };
-                    out.insert((renamed, m.to_string()));
                 }
             }
         }
