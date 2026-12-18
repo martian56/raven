@@ -2287,7 +2287,9 @@ fn split_interpolation(
 /// to the prelude padding calls; any other goes to the value's `__format`.
 struct FormatSpec {
     fill: char,
-    align: char,
+    /// None when the spec gives no alignment: numbers then go right, as in
+    /// Python, and everything else left.
+    align: Option<char>,
     width: Option<i64>,
     precision: Option<i64>,
     simple: bool,
@@ -2378,7 +2380,7 @@ fn parse_format_spec(spec: &str) -> Option<FormatSpec> {
     if simple && width.is_none() && precision.is_none() {
         return None;
     }
-    let align = align.unwrap_or(if precision.is_some() { '>' } else { '<' });
+    let align = align.or(precision.is_some().then_some('>'));
     Some(FormatSpec {
         fill,
         align,
@@ -2420,6 +2422,20 @@ fn apply_format_spec(value: Expr, spec: &FormatSpec) -> Expr {
             span,
         };
     }
+    if let (Some(w), None) = (spec.width, spec.align) {
+        let width = lit(ExprKind::Int(w), &out);
+        let fill = lit(ExprKind::Str(spec.fill.to_string()), &out);
+        let span = at(&out);
+        return Expr {
+            kind: ExprKind::MethodCall {
+                receiver: Box::new(out),
+                name: "__fmt_width".into(),
+                generics: Vec::new(),
+                args: vec![width, fill],
+            },
+            span,
+        };
+    }
     if let Some(p) = spec.precision {
         let places = lit(ExprKind::Int(p), &out);
         let span = at(&out);
@@ -2438,7 +2454,7 @@ fn apply_format_spec(value: Expr, spec: &FormatSpec) -> Expr {
     }
     if let Some(w) = spec.width {
         let width = lit(ExprKind::Int(w), &out);
-        let align = lit(ExprKind::Str(spec.align.to_string()), &out);
+        let align = lit(ExprKind::Str(spec.align.unwrap_or('<').to_string()), &out);
         let fill = lit(ExprKind::Str(spec.fill.to_string()), &out);
         let span = at(&out);
         out = call("__fmt_pad", vec![out, width, align, fill], span);

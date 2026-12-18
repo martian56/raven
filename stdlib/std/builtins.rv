@@ -204,16 +204,6 @@ impl[T] list[T] {
 
     fun __gen_iter(self) -> __ListCursor[T] = __ListCursor(self)
 
-    fun __enumerate_from(self, start: int) -> list[(int, T)] {
-        let out: list[(int, T)] = []
-        var i = 0
-        while i < self.len() {
-            out.push((start + i, self[i]))
-            i += 1
-        }
-        return out
-    }
-
     // Stable, so equal keys keep their order.
     fun __sorted_by_key_desc[K: Ord](self, key: fun(T) -> K) -> list[T] = self.sorted_by(
         (a: T, b: T) -> int => key(b).compare(key(a)),

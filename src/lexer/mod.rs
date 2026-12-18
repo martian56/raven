@@ -168,6 +168,37 @@ pub struct Lexer {
     col: u32,
     /// Shared owner of the source file path for `Span`s.
     file: Arc<PathBuf>,
+    /// The line of the last token when it ends an operand, so a `//` after it
+    /// on the same line may be Python's floor division.
+    operand_line: Option<u32>,
+}
+
+/// Whether the text of a `//` comment after an operand reads as the right
+/// operand of Python's `//` (`2`, `(n + 1)`, `width`) rather than prose.
+fn looks_like_floor_division(text: &str) -> bool {
+    let Some(first) = text.chars().next() else {
+        return false;
+    };
+    let word = |w: &str| w.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    if first.is_ascii_digit() || (first == '(' && text.ends_with(')')) {
+        // Two words in a row are prose: `3 retries`, `(see below)`.
+        let words: Vec<&str> = text
+            .split_whitespace()
+            .map(|w| w.trim_start_matches('('))
+            .collect();
+        return !words.windows(2).any(|p| {
+            word(p[0])
+                && word(p[1])
+                && ![p[0], p[1]]
+                    .iter()
+                    .any(|w| matches!(*w, "div" | "if" | "else"))
+        });
+    }
+    word(text)
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        && !matches!(text, "TODO" | "FIXME" | "XXX" | "HACK" | "NOTE")
 }
 
 impl Lexer {
@@ -186,6 +217,7 @@ impl Lexer {
             line: 1,
             col: 1,
             file: Arc::new(file.into()),
+            operand_line: None,
         }
     }
 
@@ -196,6 +228,15 @@ impl Lexer {
         loop {
             match self.next_token()? {
                 Some(t) => {
+                    self.operand_line = matches!(
+                        t.kind,
+                        TokenKind::Identifier(_)
+                            | TokenKind::IntLit(_)
+                            | TokenKind::FloatLit(_)
+                            | TokenKind::RParen
+                            | TokenKind::RBracket
+                    )
+                    .then_some(self.line);
                     let is_eof = matches!(t.kind, TokenKind::Eof);
                     out.push(t);
                     if is_eof {
@@ -321,6 +362,7 @@ impl Lexer {
 
     fn consume_line_comment(&mut self) {
         // `//` has been peeked, not consumed.
+        let (start, line, col) = (self.pos, self.line, self.col);
         self.bump();
         self.bump();
         while let Some(ch) = self.peek() {
@@ -328,6 +370,17 @@ impl Lexer {
                 break;
             }
             self.bump();
+        }
+        if self.operand_line == Some(line) && !self.file.to_string_lossy().starts_with('<') {
+            let text = self.source[start + 2..self.pos].trim();
+            if looks_like_floor_division(text) {
+                let span = Span::new(self.file.clone(), start, start + 2, line, col);
+                crate::error::warn_parse(crate::error::Warning::new(
+                    "`//` starts a comment in Raven; floor division is `a div b`",
+                    span,
+                    "write `a div b`, or put the comment on its own line",
+                ));
+            }
         }
     }
 

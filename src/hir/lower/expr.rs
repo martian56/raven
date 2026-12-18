@@ -873,6 +873,52 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                     Some(alt) => alt.to_string(),
                     None => name.clone(),
                 };
+                let mut staged = Vec::new();
+                if let Some(crate::tycheck::Member::ViaList { convert, elem }) = cx
+                    .typed
+                    .types
+                    .members
+                    .get(&crate::resolve::UseKey::from_span(&span))
+                {
+                    // The arguments run before the items are listed: one may
+                    // change the collection.
+                    let simple = |a: &HirExpr| {
+                        matches!(
+                            a.kind,
+                            HirExprKind::Lambda { .. }
+                                | HirExprKind::Ident(_)
+                                | HirExprKind::Int(_)
+                                | HirExprKind::Float(_)
+                                | HirExprKind::Bool(_)
+                                | HirExprKind::Str(_)
+                        )
+                    };
+                    if !lowered.iter().all(simple) {
+                        let name_of = |e: HirExpr| {
+                            let tmp = cx.fresh("arg");
+                            let read = ident_expr(&tmp, e.ty.clone(), e.span.clone());
+                            let at = e.span.clone();
+                            staged.push(let_stmt(&tmp, e.ty.clone(), e, at));
+                            read
+                        };
+                        lowered.insert(0, r);
+                        lowered = lowered.into_iter().map(name_of).collect();
+                        r = lowered.remove(0);
+                    }
+                    let items = make_expr(
+                        HirExprKind::MethodCall {
+                            receiver: Box::new(r),
+                            name: convert.clone(),
+                            args: Vec::new(),
+                        },
+                        Ty::List(Box::new(elem.clone())),
+                        receiver.span.clone(),
+                    );
+                    if name == "to_list" || name == "__items" {
+                        return Ok(items);
+                    }
+                    r = items;
+                }
                 if let Some(crate::tycheck::Member::IterAdapter(func)) = cx
                     .typed
                     .types
@@ -919,10 +965,20 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                         span,
                     ));
                 }
-                HirExprKind::MethodCall {
+                let call = HirExprKind::MethodCall {
                     receiver: Box::new(r),
                     name,
                     args: lowered,
+                };
+                if staged.is_empty() {
+                    call
+                } else {
+                    HirExprKind::Block(HirBlock {
+                        stmts: staged,
+                        tail: Some(Box::new(make_expr(call, ty.clone(), span.clone()))),
+                        ty: ty.clone(),
+                        span: span.clone(),
+                    })
                 }
             }
         }
@@ -977,6 +1033,40 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                             receiver: Box::new(r),
                             name: getter,
                             args: Vec::new(),
+                        }
+                    }
+                    Some(crate::tycheck::Member::ListItem { index, check }) => {
+                        let r = lower_expr(receiver, &Ty::Error, cx)?;
+                        let int = |n: i64| make_expr(HirExprKind::Int(n), Ty::Int, span.clone());
+                        let item = HirExprKind::Index {
+                            receiver: Box::new(r.clone()),
+                            index: Box::new(int(index)),
+                        };
+                        let n = check.unwrap_or_default();
+                        let unpack = make_expr(
+                            HirExprKind::MethodCall {
+                                receiver: Box::new(r),
+                                name: "__unpack".to_string(),
+                                args: vec![
+                                    int(n),
+                                    make_expr(HirExprKind::Bool(false), Ty::Bool, span.clone()),
+                                ],
+                            },
+                            Ty::Unit,
+                            span.clone(),
+                        );
+                        if check.is_none() {
+                            item
+                        } else {
+                            HirExprKind::Block(HirBlock {
+                                stmts: vec![HirStmt {
+                                    kind: HirStmtKind::Expr(unpack),
+                                    span: span.clone(),
+                                }],
+                                tail: Some(Box::new(make_expr(item, ty.clone(), span.clone()))),
+                                ty: ty.clone(),
+                                span: span.clone(),
+                            })
                         }
                     }
                     Some(crate::tycheck::Member::Bound(method)) => {

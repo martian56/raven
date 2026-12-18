@@ -480,6 +480,16 @@ impl[T, E] Result[T, E] {
 
 impl[T] list[T] {
     // Each item with its position: `for (i, x) in xs.enumerate()`.
+    fun __enumerate_from(self, start: int) -> list[(int, T)] {
+        let out: list[(int, T)] = []
+        var i = 0
+        while i < self.len() {
+            out.push((start + i, self[i]))
+            i += 1
+        }
+        return out
+    }
+
     fun enumerate(self) -> list[(int, T)] {
         let out: list[(int, T)] = []
         var i = 0
@@ -700,6 +710,9 @@ impl[T] list[T] {
         }
         return out
     }
+
+    // What `zip`, `any` and `all` read: a list is its own items.
+    fun __items(self) -> list[T] = self
 
     // The length check behind `let a, *rest = xs` and `let [a, b] = xs`.
     fun __unpack(self, n: int, star: bool) {

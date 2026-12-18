@@ -804,7 +804,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             {
                 Some(args.len())
             }
-            Ty::Var(_) | Ty::Error | Ty::Param(_) => return ty,
+            Ty::Var(_) | Ty::Error | Ty::Param(_) | Ty::List(_) => return ty,
             _ => None,
         };
         if actual == Some(n) {
@@ -1096,6 +1096,11 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
             }
             self.types.types.insert(k, resolved);
+        }
+        for member in self.types.members.values_mut() {
+            if let super::Member::ViaList { elem, .. } = member {
+                *elem = infer.resolve(elem);
+            }
         }
         // Judge deferred bounds on non-simple, fully concrete resolved types.
         // The eager check only judged simple types; a concrete instantiation
@@ -3367,6 +3372,44 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
         }
 
+        // `"${x:8}"`: a prelude function, which picks the side by type.
+        if name == "__fmt_width" && args.len() == 2 {
+            let t = self.check_expr(receiver)?;
+            let r = self.infer.resolve(&t);
+            let known = r.strip_self();
+            if r.has_var() {
+                self.deferred_to_string.push((t, receiver.span.clone()));
+            } else if !self.type_has_method(known, "to_string") {
+                self.require_to_string(&t, &receiver.span)?;
+            }
+            // Only a generic type leaves the side to the prelude function.
+            let func =
+                match known {
+                    Ty::Var(_) | Ty::Param(_) => "__fmt_width",
+                    Ty::Int | Ty::Float => "__fmt_right",
+                    t if is_int_ffi(t) || is_float_ffi(t) => "__fmt_right",
+                    Ty::Struct { id, .. }
+                        if self.env.structs.get(id).is_some_and(|s| {
+                            s.span.file.as_os_str() == "<bundled>/std/bigint.rv"
+                        }) =>
+                    {
+                        "__fmt_right"
+                    }
+                    _ => "__fmt_left",
+                };
+            for (arg, want) in args.iter().zip([Ty::Int, Ty::Str]) {
+                let a = self.check_expr(arg)?;
+                self.unify(&want, &a, &arg.span)?;
+            }
+            self.types.members.insert(
+                UseKey::from_span(span),
+                super::Member::IterAdapter(crate::resolve::stdlib::mangle_stdlib_fn(
+                    "string", func,
+                )),
+            );
+            return Ok(Ty::Str);
+        }
+
         // `a is b` desugars to `a.__id() == b.__id()`.
         if name == "__id" && args.is_empty() {
             let t = self.check_expr(receiver)?;
@@ -3731,6 +3774,28 @@ impl<'a, 'b> Checker<'a, 'b> {
                     }),
                 );
                 return Ok(*ret);
+            }
+            // The builtins over a string, set or dict work on its items.
+            if generics.is_empty() {
+                let items_only = matches!(name, "to_list" | "__items");
+                let found =
+                    via_list(&recv_stripped, name).filter(|_| !items_only || args.is_empty());
+                if let Some((convert, elem)) = found {
+                    let list = Ty::List(Box::new(elem.clone()));
+                    let t = if items_only {
+                        list
+                    } else {
+                        self.check_method_on(list, false, name, generics, args, span)?
+                    };
+                    self.types.members.insert(
+                        UseKey::from_span(span),
+                        super::Member::ViaList {
+                            convert: convert.to_string(),
+                            elem,
+                        },
+                    );
+                    return Ok(t);
+                }
             }
             // The method forms take no explicit type arguments.
             let adapter = if generics.is_empty() {
@@ -4277,7 +4342,11 @@ impl<'a, 'b> Checker<'a, 'b> {
     ) -> Result<Option<Ty>, RavenError> {
         let func = match name {
             "map" | "filter" | "take" | "skip" | "enumerate" | "zip" | "chain" | "take_while"
-            | "flat_map" => format!("__{name}"),
+            | "flat_map" | "sorted" | "reversed" | "sorted_by_key" | "min_by_key"
+            | "max_by_key" => {
+                format!("__{name}")
+            }
+            "__enumerate_from" | "__sorted_by_key_desc" => name.to_string(),
             "to_list" | "collect" => "collect".to_string(),
             "count" | "fold" | "any" | "all" | "find" | "for_each" | "sum" | "product" | "min"
             | "max" | "position" | "nth" | "last" => name.to_string(),
@@ -4630,6 +4699,33 @@ impl<'a, 'b> Checker<'a, 'b> {
                 span.clone(),
             )),
             Ty::Error => Ok(Ty::Error),
+            Ty::List(elem) => {
+                let arity = match &receiver.kind {
+                    ExprKind::Ident { name: tmp, .. } => destructure_arity(tmp),
+                    _ => None,
+                };
+                let index = name.strip_prefix('_').and_then(|i| i.parse::<i64>().ok());
+                match (arity, index) {
+                    (Some(n), Some(index)) => {
+                        self.types.members.insert(
+                            UseKey::from_span(span),
+                            super::Member::ListItem {
+                                index,
+                                check: (index == 0).then_some(n as i64),
+                            },
+                        );
+                        Ok(*elem)
+                    }
+                    _ => Err(RavenError::ty(
+                        TypeError::Custom(format!(
+                            "type `{}` has no field `{}`",
+                            Ty::List(elem),
+                            name
+                        )),
+                        span.clone(),
+                    )),
+                }
+            }
             other => Err(RavenError::ty(
                 TypeError::Custom(format!("type `{}` has no field `{}`", other, name)),
                 span.clone(),
@@ -5792,6 +5888,42 @@ fn structural_match(decl: &Ty, concrete: &Ty, out: &mut HashMap<ParamId, Ty>) ->
         }
         (a, b) => a == b,
     }
+}
+
+/// For a builtin's method on a string, set or dict that only lists have:
+/// the method that lists the items, and their type.
+fn via_list(recv: &Ty, method: &str) -> Option<(&'static str, Ty)> {
+    let (convert, elem) = match recv {
+        Ty::Str => ("to_list", Ty::Str),
+        Ty::Struct { name, args, .. } if name == "Set" && args.len() == 1 => {
+            ("to_list", args[0].clone())
+        }
+        Ty::Struct { name, args, .. } if name == "Map" && args.len() == 2 => {
+            ("keys", args[0].clone())
+        }
+        _ => return None,
+    };
+    matches!(
+        method,
+        "sorted"
+            | "min"
+            | "max"
+            | "sum"
+            | "reversed"
+            | "enumerate"
+            | "__enumerate_from"
+            | "zip"
+            | "sorted_by_key"
+            | "__sorted_by_key_desc"
+            | "min_by_key"
+            | "max_by_key"
+            | "fold"
+            | "map"
+            | "filter"
+            | "to_list"
+            | "__items"
+    )
+    .then_some((convert, elem))
 }
 
 /// The element count of a tuple-destructuring temporary (`__tuple$<id>$<n>`,

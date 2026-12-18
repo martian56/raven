@@ -25,6 +25,7 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
                 decl.span.clone(),
             ));
         }
+        rename_dunders(&mut decl)?;
         if let DeclKind::Enum(e) = &mut decl.kind {
             for v in &mut e.variants {
                 if let VariantPayload::Struct(fields) = &mut v.payload {
@@ -375,8 +376,43 @@ fn enum_methods(decl: &mut Decl) -> Vec<Decl> {
     if e.methods.is_empty() {
         return Vec::new();
     }
+    // As in a class, writing `to_string`, `equals` or `hash` implements the
+    // matching trait.
+    let mut groups: Vec<(Option<&str>, Vec<crate::ast::Function>)> = Vec::new();
+    for (method, arity, trait_name) in IMPLIED_TRAITS {
+        let found = e
+            .methods
+            .iter()
+            .position(|f| f.name == method && f.params.len() == arity);
+        if let Some(i) = found {
+            groups.push((Some(trait_name), vec![e.methods.remove(i)]));
+        }
+    }
+    groups.push((None, std::mem::take(&mut e.methods)));
+    groups
+        .into_iter()
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(of_trait, items)| enum_impl(e, &decl.span, of_trait, items))
+        .collect()
+}
+
+/// The methods a class or enum can write itself to implement a trait, with
+/// their parameter counts.
+const IMPLIED_TRAITS: [(&str, usize, &str); 3] = [
+    ("to_string", 1, "ToString"),
+    ("equals", 2, "Eq"),
+    ("hash", 1, "Hash"),
+];
+
+/// One impl of enum `e`: of `of_trait`, or inherent.
+fn enum_impl(
+    e: &crate::ast::Enum,
+    span: &Span,
+    of_trait: Option<&str>,
+    items: Vec<crate::ast::Function>,
+) -> Decl {
     let id = crate::span::next_copy_id();
-    let sp = decl.span.in_copy(id);
+    let sp = span.in_copy(id);
     let path = TypePath {
         segments: vec![TypePathSegment {
             name: e.name.clone(),
@@ -411,17 +447,125 @@ fn enum_methods(decl: &mut Decl) -> Vec<Decl> {
             g
         })
         .collect();
-    vec![Decl {
+    let trait_path = of_trait.map(|name| {
+        let at = span.in_copy(crate::span::next_copy_id());
+        TypePath {
+            segments: vec![TypePathSegment {
+                name: name.to_string(),
+                generics: Vec::new(),
+                span: at.clone(),
+            }],
+            span: at,
+        }
+    });
+    let (trait_or_type, for_type) = match trait_path {
+        Some(t) => (t, Some(path)),
+        None => (path, None),
+    };
+    Decl {
         kind: DeclKind::Impl(Impl {
             generics,
-            trait_or_type: path,
-            for_type: None,
-            items: std::mem::take(&mut e.methods),
+            trait_or_type,
+            for_type,
+            items,
             from_class: false,
             span: sp.clone(),
         }),
         span: sp,
-    }]
+    }
+}
+
+/// Give Python's dunder methods their Raven names, and reject the ones with
+/// no Raven meaning, which nothing would ever call.
+fn rename_dunders(decl: &mut Decl) -> Result<(), RavenError> {
+    let class = matches!(decl.kind, DeclKind::Struct(_));
+    let methods = match &mut decl.kind {
+        DeclKind::Struct(s) => &mut s.methods,
+        DeclKind::Enum(e) => &mut e.methods,
+        DeclKind::Impl(i) => &mut i.items,
+        DeclKind::Trait(t) => &mut t.members,
+        _ => return Ok(()),
+    };
+    for m in methods {
+        if m.name == "__eq__" && !class {
+            m.name = "equals".into();
+        } else if let Some(alias) = dunder_alias(&m.name) {
+            m.name = alias.to_string();
+        } else if m.name.len() > 4
+            && m.name.starts_with("__")
+            && m.name.ends_with("__")
+            && m.name != "__bool__"
+            && !m.span.file.to_string_lossy().starts_with('<')
+        {
+            let hint = if m.name == "__ne__" {
+                "`!=` is the negation of `__eq__`; define that one"
+            } else {
+                "Raven understands `__str__`, `__repr__`, `__eq__`, `__lt__`, `__hash__`, `__len__`, `__iter__`, `__contains__`, `__getitem__`, `__setitem__`, `__call__`, `__enter__`, `__exit__`, `__bool__` and the arithmetic dunders"
+            };
+            return Err(RavenError::parse(
+                ParseError::Custom(format!(
+                    "`{}` has no meaning in Raven, so it would never be called",
+                    m.name
+                )),
+                m.span.clone(),
+            )
+            .with_hint(hint));
+        }
+    }
+    Ok(())
+}
+
+/// The method a use of the dunder `name` calls. Every type compares through
+/// `equals`, also a class that wrote `eq`.
+fn called_alias(name: &str) -> String {
+    match name {
+        "__eq__" => "equals",
+        _ => dunder_alias(name).unwrap_or(name),
+    }
+    .to_string()
+}
+
+/// The Raven protocol method a Python dunder method stands for.
+fn dunder_alias(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "__str__" => "to_string",
+        "__repr__" => "repr",
+        "__eq__" => "eq",
+        "__lt__" => "lt",
+        "__le__" => "le",
+        "__gt__" => "gt",
+        "__ge__" => "ge",
+        "__hash__" => "hash",
+        "__len__" => "len",
+        "__iter__" => "iter",
+        "__next__" => "next",
+        "__contains__" => "contains",
+        "__getitem__" => "index",
+        "__setitem__" => "set_index",
+        "__add__" => "add",
+        "__sub__" => "sub",
+        "__mul__" => "mul",
+        "__truediv__" => "div",
+        "__floordiv__" => "floordiv",
+        "__mod__" => "mod",
+        "__neg__" => "neg",
+        "__invert__" => "bitnot",
+        "__and__" => "bitand",
+        "__or__" => "bitor",
+        "__xor__" => "bitxor",
+        "__lshift__" => "shl",
+        "__rshift__" => "shr",
+        "__radd__" => "radd",
+        "__rsub__" => "rsub",
+        "__rmul__" => "rmul",
+        "__rtruediv__" => "rdiv",
+        "__rfloordiv__" => "rfloordiv",
+        "__rmod__" => "rmod",
+        "__call__" => "call",
+        "__enter__" => "enter",
+        "__exit__" => "exit",
+        _ => return None,
+    })
 }
 
 /// A `class` (or a `struct` with methods) becomes the struct, one inherent
@@ -476,11 +620,7 @@ fn split_class(decl: &mut Decl) -> Vec<Decl> {
     }
     // A class that writes `to_string`, `equals`, or `hash` itself implements
     // the matching trait with it, the way `__str__` works in Python.
-    for (method, arity, trait_name) in [
-        ("to_string", 1, "ToString"),
-        ("equals", 2, "Eq"),
-        ("hash", 1, "Hash"),
-    ] {
+    for (method, arity, trait_name) in IMPLIED_TRAITS {
         let listed = traits
             .iter()
             .any(|t| t.segments.last().is_some_and(|g| g.name == trait_name))
@@ -490,13 +630,16 @@ fn split_class(decl: &mut Decl) -> Vec<Decl> {
                 .iter()
                 .any(|f| f.name == method && f.params.len() == arity)
         {
+            // Each implied trait needs its own span, or the resolver keys
+            // two of them as one.
+            let at = span.in_copy(crate::span::next_copy_id());
             traits.push(TypePath {
                 segments: vec![TypePathSegment {
                     name: trait_name.to_string(),
                     generics: Vec::new(),
-                    span: span.clone(),
+                    span: at.clone(),
                 }],
-                span: span.clone(),
+                span: at,
             });
         }
     }
@@ -732,6 +875,21 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
                 }
             }
         }
+        ExprKind::MethodCall {
+            receiver,
+            name,
+            generics,
+            args,
+        } if dunder_alias(&name).is_some() => ExprKind::MethodCall {
+            receiver,
+            name: called_alias(&name),
+            generics,
+            args,
+        },
+        ExprKind::Field { receiver, name } if dunder_alias(&name).is_some() => ExprKind::Field {
+            receiver,
+            name: called_alias(&name),
+        },
         // `s.startswith(("a", "b"))` takes the tuple as a list.
         ExprKind::MethodCall {
             receiver,
@@ -1105,6 +1263,12 @@ pub(super) fn destructure(p: &Pattern, init: Expr, mutable: bool, out: &mut Vec<
                 span: el.span.clone(),
             }),
             PatternKind::Tuple { name: None, .. } => destructure(el, field, mutable, out),
+            // Reading the first item of a list checks its length, so `_`
+            // there still reads it.
+            _ if i == 0 => out.push(Stmt {
+                kind: StmtKind::Expr(field),
+                span: el.span.in_copy(crate::span::next_copy_id()),
+            }),
             _ => {}
         }
     }
@@ -1177,7 +1341,7 @@ fn lower_let_tuple(b: &mut Block) -> Result<(), RavenError> {
                 }
                 // `(a, b) = (b, a)`: evaluate the right side once, then assign
                 // each part.
-                let tmp = format!("__swap${}", crate::span::next_copy_id());
+                let tmp = format!("__tuple${}${}", crate::span::next_copy_id(), args.len());
                 out.push(Stmt {
                     kind: StmtKind::Let {
                         name: tmp.clone(),
@@ -1187,6 +1351,9 @@ fn lower_let_tuple(b: &mut Block) -> Result<(), RavenError> {
                     },
                     span: at(&stmt.span),
                 });
+                // Every item is read before the first target is written, which
+                // may be an item of the same list (`xs[1], xs[0] = xs`).
+                let mut assigns = Vec::new();
                 for (i, target) in args.into_iter().enumerate() {
                     let part = Expr {
                         kind: ExprKind::Field {
@@ -1201,15 +1368,26 @@ fn lower_let_tuple(b: &mut Block) -> Result<(), RavenError> {
                         },
                         span: at(&target.span),
                     };
+                    let item = format!("__item_of${}", crate::span::next_copy_id());
                     out.push(Stmt {
+                        kind: StmtKind::Let {
+                            name: item.clone(),
+                            ty: None,
+                            init: Some(part),
+                            mutable: false,
+                        },
+                        span: at(&target.span),
+                    });
+                    assigns.push(Stmt {
                         span: at(&target.span),
                         kind: StmtKind::Assign {
+                            value: ident(&item, &at(&target.span)),
                             target,
                             op: crate::ast::AssignOp::Assign,
-                            value: part,
                         },
                     });
                 }
+                out.append(&mut assigns);
             }
             StmtKind::LetTuple {
                 pattern,
@@ -1615,10 +1793,20 @@ fn needs_builtins_module(e: &Expr) -> bool {
             | "__round_to"
             | "__to_set"
             | "__to_dict"
-            | "__enumerate_from"
             | "__sorted_by_key_desc"
             | "__sort_by_key_desc"
     )
+}
+
+/// Each argument as a list: a list is itself, a set, dict or string lists
+/// its items.
+fn items_of(args: Vec<Expr>, span: &Span) -> Vec<Expr> {
+    args.into_iter()
+        .map(|a| {
+            let at = span.in_copy(crate::span::next_copy_id());
+            method(a, "__items", Vec::new(), &at)
+        })
+        .collect()
 }
 
 /// A tuple literal, which has already become a `TupleN(...)` call.
@@ -2124,9 +2312,14 @@ fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) -> Opt
         "list" if n == 1 => one("to_list", &mut pos),
         "set" if n == 1 => one("__to_set", &mut pos),
         "dict" if n == 1 => one("__to_dict", &mut pos),
-        "enumerate" if n == 1 && start.is_none() => one("enumerate", &mut pos),
-        "enumerate" if n + usize::from(start.is_some()) == 2 => {
-            let from = start.unwrap_or_else(|| pos.pop().expect("start"));
+        // Through `__enumerate_from`, so an iterator also yields tuples.
+        "enumerate" if n + usize::from(start.is_some()) <= 2 && n >= 1 => {
+            let from = start
+                .or_else(|| (n == 2).then(|| pos.pop().expect("start")))
+                .unwrap_or_else(|| Expr {
+                    kind: ExprKind::Int(0),
+                    span: inner(&span),
+                });
             method(pos.remove(0), "__enumerate_from", vec![from], &span)
         }
         "str" if n == 1 => one("to_string", &mut pos),
@@ -2150,8 +2343,8 @@ fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) -> Opt
             },
             span: span.clone(),
         },
-        "any" if n == 1 => call("__any", pos, &span),
-        "all" if n == 1 => call("__all", pos, &span),
+        "any" if n == 1 => call("__any", items_of(pos, &span), &span),
+        "all" if n == 1 => call("__all", items_of(pos, &span), &span),
         "map" | "filter" if n == 2 => {
             let xs = pos.pop().expect("xs");
             method(xs, &name, pos, &span)
@@ -2190,9 +2383,33 @@ fn builtin_call(e: &mut Expr, values: &std::collections::HashSet<String>) -> Opt
         }
         "zip" if n == 2 => {
             let a = pos.remove(0);
-            method(a, "zip", pos, &span)
+            method(a, "zip", items_of(pos, &span), &span)
         }
-        "zip" if n == 3 => call("__zip3", pos, &span),
+        "zip" if n == 3 => {
+            // All three are evaluated before any is listed: a later one may
+            // change an earlier one.
+            let mut stmts = Vec::new();
+            let mut names = Vec::new();
+            for a in pos {
+                let tmp = format!("__zip${}", crate::span::next_copy_id());
+                names.push(ident(&tmp, &inner(&a.span)));
+                stmts.push(Stmt {
+                    span: inner(&a.span),
+                    kind: StmtKind::Let {
+                        name: tmp,
+                        ty: None,
+                        init: Some(a),
+                        mutable: false,
+                    },
+                });
+            }
+            let at = inner(&span);
+            block_expr(Block {
+                stmts,
+                trailing: Some(Box::new(call("__zip3", items_of(names, &at), &at))),
+                span: span.clone(),
+            })
+        }
         "min" | "max" if n == 1 || key.is_some() => {
             let xs = if n == 1 {
                 pos.remove(0)
