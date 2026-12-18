@@ -11,7 +11,8 @@ checks too. A block with a top-level `print` and no `fun main` is a script,
 so it is also checked as written. Top-level `let` and `var` lines go into that main first; if the
 block fails that way they are tried again as module globals.
 
-To skip a block that cannot stand alone (a signature listing, a fragment that
+A block that imports a `github.com/...` package is skipped, since only rvpm
+can resolve it. To skip another block that cannot stand alone (a signature listing, a fragment that
 uses names from an earlier block, a deliberate compile error), put this
 comment on the line right above its fence:
 
@@ -37,6 +38,7 @@ DECL = re.compile(
 )
 MAIN = re.compile(r"^(pub\s+)?fun\s+main\s*\(")
 GLOBAL = re.compile(r"^(pub\s+)?(let|var)\b")
+PACKAGE = re.compile(r'^\s*(import|from)\s+"github\.com/')
 
 
 def extract(path):
@@ -63,6 +65,10 @@ def extract(path):
         while prev >= 0 and not lines[prev].strip():
             prev -= 1
         if prev >= 0 and lines[prev].strip() == SKIP:
+            continue
+        # A package import needs rvpm and the package; `raven check` cannot
+        # resolve it on its own.
+        if any(PACKAGE.match(l) for l in body):
             continue
         yield start + 1, "\n".join(body) + "\n"
 
