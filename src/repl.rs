@@ -626,7 +626,9 @@ pub fn run() -> u8 {
             return 1;
         }
     };
-    let mut session = Session::new(runtime);
+    // Never dropped: goroutines an input started may still run while the
+    // process exits, using the runtime library and the slots.
+    let mut session = std::mem::ManuallyDrop::new(Session::new(runtime));
     let mut reader = Reader::new(interactive);
     if interactive {
         println!(
