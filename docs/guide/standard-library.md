@@ -106,8 +106,10 @@ their docs point to the name to use.
   name `add_ca_file_checked` still works). Parsing follows Python:
   `int(s)` and `s.as_int()` panic on bad input, `s.parse_int()` returns an
   `Option`.
-- **Success with no value is `Result[bool, Error]`.** `fs.write`, `File.close`,
-  and similar calls return `Ok(true)`; check `is_ok()` or use `?`.
+- **Success with no value is `Result[Unit, Error]`.** `fs.write`,
+  `File.close`, and similar calls return `Ok(())`, where `()` is the one
+  value of `Unit` (Python's functions return `None` there); check `is_ok()`
+  or use `?`.
 - **Constants are module names.** `math.PI`, `math.INF`, `csv.QUOTE_ALL`, and
   `log.Level.INFO` read like Python's, and `from std.math import PI` works.
   The older function forms (`math.pi()`, `math.infinity()`, `log.DEBUG()`)
@@ -120,12 +122,15 @@ their docs point to the name to use.
   `sync.sleep_millis` are the same function. Inside a goroutine a sleep parks
   the goroutine and frees its worker thread; on the main thread it blocks the
   thread.
-- **Release handles you open.** Channels, locks, atomics, and wait groups
-  release what they hold when the collector frees them. Files and sockets do
-  not: call `close()` on each one, or it keeps its descriptor until the
-  program exits. `Regex`,
-  `TlsConfig`, `TlsServerConfig`, and `process.Child` still hold native
-  memory until `free()` is called, so free them when you are done.
+- **Release handles you open.** Channels, locks, atomics, wait groups,
+  `Regex`, `TlsConfig`, `TlsServerConfig`, and `process.Child` release what
+  they hold when the collector frees them; their `free()` only releases it
+  sooner. Files and sockets do not: call `close()` on each one (or open it in
+  a `with`), or it keeps its descriptor until the program exits.
+- **`min`, `max` and `abs` are builtins.** They work on ints, floats, and
+  anything ordered, as in Python. `math.min`, `math.max`, `math.abs` and
+  `math.clamp` take floats, and their `_int` twins are older spellings;
+  `cmp.clamp` is the generic clamp.
 - **Internal helpers start with `_`.** A module function or class whose name
   starts with `_` is an implementation detail; do not import it.
 

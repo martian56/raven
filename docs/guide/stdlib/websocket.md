@@ -65,7 +65,7 @@ are done, or open the socket in a `with` block, which does it for you.
 | `ws.set_read_timeout_ms(ms)` | bound how long `recv` waits (0 waits forever) |
 | `ws.max_message` | the largest message `recv` accepts (1 MiB by default); a larger one closes the connection with status 1009 |
 
-The send methods return `Result[bool, Error]`. Sending is safe from several
+The send methods return `Result[Unit, Error]`. Sending is safe from several
 goroutines at once; receive from one goroutine at a time. As RFC 6455
 requires, a received text message or close reason that is not valid UTF-8
 fails the connection with status 1007, and `recv` returns an Err.

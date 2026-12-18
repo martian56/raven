@@ -196,37 +196,37 @@ impl TcpStream {
 
     // Turn off Nagle's algorithm (`on`) so small writes go out at once, or
     // turn it back on. Accepted streams start with it off.
-    fun set_nodelay(self, on: bool) -> Result[bool, Error] = _ok_or(
+    fun set_nodelay(self, on: bool) -> Result[Unit, Error] = _ok_or(
         raven_net_set_nodelay(self.id, on),
         "set_nodelay",
     )
 
     // Turn TCP keepalive probes on or off, so a dead peer on an idle
     // connection is eventually noticed. The probe timing is the system's.
-    fun set_keepalive(self, on: bool) -> Result[bool, Error] = _ok_or(
+    fun set_keepalive(self, on: bool) -> Result[Unit, Error] = _ok_or(
         raven_net_set_keepalive(self.id, on),
         "set_keepalive",
     )
 
     // Close the write side: the peer reads EOF while this end can still read
     // its reply.
-    fun shutdown_write(self) -> Result[bool, Error] = _ok_or(
+    fun shutdown_write(self) -> Result[Unit, Error] = _ok_or(
         raven_net_shutdown(self.id, 1),
         "shutdown",
     )
 
     // Close the read side.
-    fun shutdown_read(self) -> Result[bool, Error] = _ok_or(
+    fun shutdown_read(self) -> Result[Unit, Error] = _ok_or(
         raven_net_shutdown(self.id, 0),
         "shutdown",
     )
 }
 
-fun _ok_or(code: int, ctx: str) -> Result[bool, Error] {
+fun _ok_or(code: int, ctx: str) -> Result[Unit, Error] {
     if code <= 0 {
         return Err(_net_error(ctx))
     }
-    return Ok(true)
+    return Ok(())
 }
 
 fun _id_or(id: int, ctx: str) -> Result[int, Error] {
@@ -302,7 +302,7 @@ impl UdpSocket {
     }
 
     // Fix the peer, so `send` and `recv` talk only to `addr`.
-    fun connect(self, addr: str) -> Result[bool, Error] = _ok_or(
+    fun connect(self, addr: str) -> Result[Unit, Error] = _ok_or(
         raven_udp_connect(self.id, addr),
         "connect ${addr}",
     )
@@ -331,7 +331,7 @@ impl UdpSocket {
     }
 
     // Allow sending to a broadcast address.
-    fun set_broadcast(self, on: bool) -> Result[bool, Error] = _ok_or(
+    fun set_broadcast(self, on: bool) -> Result[Unit, Error] = _ok_or(
         raven_udp_set_broadcast(self.id, on),
         "set_broadcast",
     )
@@ -433,7 +433,7 @@ impl Writer for TcpStream {
     fun write(self, data: str) -> Result[int, Error] = self._write(data)
 
     // Writes are not buffered, so there is nothing to flush.
-    fun flush(self) -> Result[bool, Error] = Ok(true)
+    fun flush(self) -> Result[Unit, Error] = Ok(())
 }
 
 impl Conn for TcpStream {

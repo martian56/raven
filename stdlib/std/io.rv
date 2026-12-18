@@ -102,7 +102,7 @@ trait Reader {
 trait Writer {
     fun write(self, data: str) -> Result[int, Error]
 
-    fun flush(self) -> Result[bool, Error]
+    fun flush(self) -> Result[Unit, Error]
 }
 
 // Standard input as a Reader.
@@ -142,11 +142,11 @@ impl Writer for Stdout {
         return Ok(n)
     }
 
-    fun flush(self) -> Result[bool, Error] {
+    fun flush(self) -> Result[Unit, Error] {
         if self.fd == 1 {
             raven_io_flush()
         }
-        return Ok(true)
+        return Ok(())
     }
 }
 
@@ -212,7 +212,7 @@ impl Writer for StringBuilder {
         return Ok(__str_len(data))
     }
 
-    fun flush(self) -> Result[bool, Error] = Ok(true)
+    fun flush(self) -> Result[Unit, Error] = Ok(())
 }
 
 // An in-memory text file, like Python's io.StringIO: write to it, then read
@@ -287,7 +287,7 @@ impl Writer for StringIO {
         return Ok(__str_len(data))
     }
 
-    fun flush(self) -> Result[bool, Error] = Ok(true)
+    fun flush(self) -> Result[Unit, Error] = Ok(())
 }
 
 // Reads lines from any Reader, keeping what it read past the last line for

@@ -144,6 +144,12 @@ fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             }
             let l = lower_expr(cx, lhs);
             let r = lower_expr(cx, rhs);
+            // `()` has one value, so it always equals itself.
+            if matches!(op, HirBinaryOp::Eq | HirBinaryOp::Ne)
+                && mir_ty(&lhs.ty, cx.subst) == MirType::Unit
+            {
+                return MirOperand::Const(MirConstant::Bool(matches!(op, HirBinaryOp::Eq)));
+            }
             if matches!(op, HirBinaryOp::Add) && mir_ty(&lhs.ty, cx.subst) == MirType::Str {
                 let dst = cx.builder.fresh_temp("concat", MirType::Str);
                 cx.builder.assign(

@@ -6,7 +6,7 @@ Build email messages and send them over SMTP, after Python's
 ```rust
 from std.mail import Message, SmtpClient
 
-fun send_reset(host: str, user: str, password: str) -> Result[bool, Error] {
+fun send_reset(host: str, user: str, password: str) -> Result[Unit, Error] {
     let msg = Message.new()
         .from_addr("Bot <bot@example.com>")
         .to("ada@example.com")

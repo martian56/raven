@@ -60,7 +60,7 @@ returns early on `Err`:
 ```rust
 from std.fs import read, write
 
-fun copy(src: str, dst: str) -> Result[bool, Error] {
+fun copy(src: str, dst: str) -> Result[Unit, Error] {
     let text = read(src)?
     return write(dst, text)
 }
@@ -83,12 +83,11 @@ fun main() {
 }
 ```
 
-### `write(path: str, contents: str) -> Result[bool, Error]`
+### `write(path: str, contents: str) -> Result[Unit, Error]`
 
-Create or truncate `path`, then write `contents`. Returns `Ok(true)` on
-success. The `bool` payload is always `true`; it exists only so the success
-arm carries a value (the surface uses `Result[bool, Error]` rather than a
-unit payload).
+Create or truncate `path`, then write `contents`. Returns `Ok(())` on
+success: `()` is the one value of `Unit`, the type of a success that carries
+nothing.
 
 ```rust
 from std.fs import write
@@ -101,15 +100,15 @@ fun main() {
 }
 ```
 
-### `append(path: str, contents: str) -> Result[bool, Error]`
+### `append(path: str, contents: str) -> Result[Unit, Error]`
 
 Write `contents` to the end of `path`, creating the file when it is absent.
-Returns `Ok(true)` on success.
+Returns `Ok(())` on success.
 
 ```rust
 from std.fs import append
 
-fun log_line(line: str) -> Result[bool, Error] {
+fun log_line(line: str) -> Result[Unit, Error] {
     return append("app.log", line.concat("\n"))
 }
 ```
@@ -135,10 +134,10 @@ fun main() {
 }
 ```
 
-### `copy(src: str, dst: str) -> Result[bool, Error]`
+### `copy(src: str, dst: str) -> Result[Unit, Error]`
 
 Copy the contents of `src` to `dst`, creating or truncating `dst`. Returns
-`Ok(true)` on success.
+`Ok(())` on success.
 
 ```rust
 from std.fs import copy
@@ -153,14 +152,14 @@ fun main() {
 
 ## Directory and file operations
 
-### `remove_file(path: str) -> Result[bool, Error]`
+### `remove_file(path: str) -> Result[Unit, Error]`
 
-Remove the file at `path`. Returns `Ok(true)` on success.
+Remove the file at `path`. Returns `Ok(())` on success.
 
-### `create_dir(path: str) -> Result[bool, Error]`
+### `create_dir(path: str) -> Result[Unit, Error]`
 
 Create the directory at `path`, including any missing parent directories, so
-creating a nested path in one call succeeds. Returns `Ok(true)` on success.
+creating a nested path in one call succeeds. Returns `Ok(())` on success.
 
 ```rust
 from std.fs import create_dir
@@ -173,11 +172,11 @@ fun main() {
 }
 ```
 
-### `create_dir_all(path: str) -> Result[bool, Error]`
+### `create_dir_all(path: str) -> Result[Unit, Error]`
 
 Create the directory at `path` along with any missing parents, like
 `mkdir -p`. An already existing directory is not an error. Returns
-`Ok(true)` on success.
+`Ok(())` on success.
 
 ```rust
 from std.fs import create_dir_all
@@ -190,10 +189,10 @@ fun main() {
 }
 ```
 
-### `remove_dir(path: str) -> Result[bool, Error]`
+### `remove_dir(path: str) -> Result[Unit, Error]`
 
 Remove the directory at `path` and all of its contents recursively. Returns
-`Ok(true)` on success.
+`Ok(())` on success.
 
 ### `list_dir(path: str) -> Result[list[str], Error]`
 

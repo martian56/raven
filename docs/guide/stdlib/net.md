@@ -169,12 +169,12 @@ fun main() {
 }
 ```
 
-### `set_nodelay(self, on: bool) -> Result[bool, Error]`
+### `set_nodelay(self, on: bool) -> Result[Unit, Error]`
 
 Turn Nagle's algorithm off (`true`) so small writes go out at once, or back
 on. Streams from `accept` start with it off.
 
-### `set_keepalive(self, on: bool) -> Result[bool, Error]`
+### `set_keepalive(self, on: bool) -> Result[Unit, Error]`
 
 Turn TCP keepalive probes on or off, so a peer that vanished from an idle
 connection is eventually noticed. The probe timing is the operating system's.
@@ -183,7 +183,7 @@ connection is eventually noticed. The probe timing is the operating system's.
 
 Half-close the stream. After `shutdown_write` the peer reads end of file while
 this end can still read the reply, the way a client signals the end of an
-upload. Both return `Result[bool, Error]`.
+upload. Both return `Result[Unit, Error]`.
 
 ### `close(self)`
 

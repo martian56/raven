@@ -109,6 +109,12 @@ impl ToString for char {
     fun repr(self) -> str = raven_str_repr("${self}", 39)
 }
 
+// `()`, the one value of `Unit`, as the success of a call with nothing to
+// return.
+impl ToString for Unit {
+    fun to_string(self) -> str = "()"
+}
+
 // `str` is already text: `to_string` is the identity.
 impl ToString for str {
     fun to_string(self) -> str = self
@@ -135,6 +141,10 @@ impl Eq for float {
 
 impl Eq for bool {
     fun equals(self, other: bool) -> bool = self == other
+}
+
+impl Eq for Unit {
+    fun equals(self, other: Unit) -> bool = true
 }
 
 impl Eq for char {

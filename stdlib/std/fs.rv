@@ -78,53 +78,51 @@ fun read(path: str) -> Result[str, Error] {
     return Ok(out)
 }
 
-// Create or truncate `path` and write `contents`. Returns Ok(true) on
-// success; the bool payload is always true and exists only because the
-// surface uses Result[bool, Error] rather than a Unit payload.
-fun write(path: str, contents: str) -> Result[bool, Error] {
+// Create or truncate `path` and write `contents`.
+fun write(path: str, contents: str) -> Result[Unit, Error] {
     raven_fs_write(path, contents)
     if raven_fs_last_error().length() > 0 {
         return Err(_io_error("write ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
-// Append `contents` to `path`, creating it when absent. Ok(true) on success.
-fun append(path: str, contents: str) -> Result[bool, Error] {
+// Append `contents` to `path`, creating it when absent. Ok(()) on success.
+fun append(path: str, contents: str) -> Result[Unit, Error] {
     raven_fs_append(path, contents)
     if raven_fs_last_error().length() > 0 {
         return Err(_io_error("append ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
-// Remove the file at `path`. Ok(true) on success.
-fun remove_file(path: str) -> Result[bool, Error] {
+// Remove the file at `path`. Ok(()) on success.
+fun remove_file(path: str) -> Result[Unit, Error] {
     raven_fs_remove_file(path)
     if raven_fs_last_error().length() > 0 {
         return Err(_io_error("remove_file ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
-// Create the directory at `path`, including any missing parents. Ok(true)
+// Create the directory at `path`, including any missing parents. Ok(())
 // on success.
-fun create_dir(path: str) -> Result[bool, Error] {
+fun create_dir(path: str) -> Result[Unit, Error] {
     raven_fs_create_dir(path)
     if raven_fs_last_error().length() > 0 {
         return Err(_io_error("create_dir ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
-// Remove the directory at `path` and all of its contents. Ok(true) on
+// Remove the directory at `path` and all of its contents. Ok(()) on
 // success.
-fun remove_dir(path: str) -> Result[bool, Error] {
+fun remove_dir(path: str) -> Result[Unit, Error] {
     raven_fs_remove_dir(path)
     if raven_fs_last_error().length() > 0 {
         return Err(_io_error("remove_dir ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
 // Entry names (not full paths) of the directory at `path`. An empty
@@ -196,7 +194,7 @@ fun is_symlink(path: str) -> bool {
 // (`//server/share`), rebuilding it as `/server/share` rooted on the current
 // drive, so the whole path is handed to `create_dir`, which already creates
 // every missing parent.
-fun create_dir_all(path: str) -> Result[bool, Error] {
+fun create_dir_all(path: str) -> Result[Unit, Error] {
     return create_dir(path)
 }
 
@@ -208,32 +206,32 @@ fun read_lines(path: str) -> Result[list[str], Error] {
 
 // Copy the file `src` to `dst` with its permission bits, creating or
 // truncating `dst`.
-fun copy(src: str, dst: str) -> Result[bool, Error] {
+fun copy(src: str, dst: str) -> Result[Unit, Error] {
     raven_fs_copy_file(src, dst)
     if raven_fs_last_error().length() > 0 {
         return Err(_io_error("copy ${src} to ${dst}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
 // Copy the directory `src` and everything in it to `dst`, which must not
 // exist yet. Symbolic links are copied as links, not followed.
-fun copy_tree(src: str, dst: str) -> Result[bool, Error] {
+fun copy_tree(src: str, dst: str) -> Result[Unit, Error] {
     raven_fs_copy_tree(src, dst)
     if raven_fs_last_error().length() > 0 {
         return Err(_io_error("copy_tree ${src} to ${dst}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
 // Remove the directory `path` and everything in it. A symbolic link inside
 // is removed, never followed; `path` itself must be a real directory.
-fun remove_tree(path: str) -> Result[bool, Error] {
+fun remove_tree(path: str) -> Result[Unit, Error] {
     raven_fs_remove_tree(path)
     if raven_fs_last_error().length() > 0 {
         return Err(_io_error("remove_tree ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
 // Move a file or directory and return where it ended up. A `dst` that is a
@@ -281,30 +279,30 @@ fun symlink_metadata(path: str) -> Result[Metadata, Error] = path_symlink_metada
 
 // Set the permission bits, such as 0o644. On Windows only the write bits
 // count: clearing them all makes the file read-only.
-fun set_permissions(path: str, mode: int) -> Result[bool, Error] {
+fun set_permissions(path: str, mode: int) -> Result[Unit, Error] {
     raven_fs_set_mode(path, mode)
     if raven_fs_last_error().length() > 0 {
         return Err(_io_error("set_permissions ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
-fun set_readonly(path: str, readonly: bool) -> Result[bool, Error] {
+fun set_readonly(path: str, readonly: bool) -> Result[Unit, Error] {
     raven_fs_set_readonly(path, readonly)
     if raven_fs_last_error().length() > 0 {
         return Err(_io_error("set_readonly ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
 // Create a symbolic link at `link` that points to `target`. Windows allows
 // this only with developer mode or administrator rights.
-fun symlink(target: str, link: str) -> Result[bool, Error] {
+fun symlink(target: str, link: str) -> Result[Unit, Error] {
     raven_fs_symlink(target, link)
     if raven_fs_last_error().length() > 0 {
         return Err(_io_error("symlink ${link}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
 // Where the symbolic link `path` points.
@@ -392,12 +390,12 @@ fun dirname(p: str) -> str = path_dirname(p)
 fun split(p: str) -> list[str] = path_components(p)
 
 // Rename or move `from` to `to`, replacing `to` if it is a file.
-fun rename(from: str, to: str) -> Result[bool, Error] {
+fun rename(from: str, to: str) -> Result[Unit, Error] {
     raven_fs_rename(from, to)
     if raven_fs_last_error().length() > 0 {
         return Err(_io_error("rename ${from} to ${to}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
 // The system's directory for temporary files.
@@ -452,7 +450,7 @@ impl Resource for TempDir {
 
 // Write `contents` to a temporary file next to `path`, then rename it over
 // `path`, so readers see the old file or the new one, never half of it.
-fun write_atomic(path: str, contents: str) -> Result[bool, Error] {
+fun write_atomic(path: str, contents: str) -> Result[Unit, Error] {
     let tmp = "${path}.tmp"
     write(tmp, contents)?
     return match rename(tmp, path) {
@@ -489,11 +487,11 @@ fun create(path: str) -> Result[File, Error] = _open(path, "w")
 fun open_append(path: str) -> Result[File, Error] = _open(path, "a")
 
 impl File {
-    fun _check(self, what: str) -> Result[bool, Error] {
+    fun _check(self, what: str) -> Result[Unit, Error] {
         if raven_fs_last_error().length() > 0 {
             return Err(_io_error("${what} ${self.path}"))
         }
-        return Ok(true)
+        return Ok(())
     }
 
     // The next line without its line ending, or None at the end of the file.
@@ -514,12 +512,12 @@ impl File {
     }
 
     // Move to byte offset `pos` from the start.
-    fun seek(self, pos: int) -> Result[bool, Error] {
+    fun seek(self, pos: int) -> Result[Unit, Error] {
         raven_file_seek(self.id, pos)
         return self._check("seek")
     }
 
-    fun close(self) -> Result[bool, Error] {
+    fun close(self) -> Result[Unit, Error] {
         raven_file_close(self.id)
         return self._check("close")
     }
@@ -544,7 +542,7 @@ impl Writer for File {
         return Ok(__str_len(data))
     }
 
-    fun flush(self) -> Result[bool, Error] {
+    fun flush(self) -> Result[Unit, Error] {
         raven_file_flush(self.id)
         return self._check("flush")
     }

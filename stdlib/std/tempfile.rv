@@ -81,7 +81,7 @@ impl NamedTemporaryFile {
 
     fun write(self, data: str) -> Result[int, Error] = self.file.write(data)
 
-    fun flush(self) -> Result[bool, Error] = self.file.flush()
+    fun flush(self) -> Result[Unit, Error] = self.file.flush()
 
     // Close the file and remove it.
     fun close(self) {

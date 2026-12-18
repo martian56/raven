@@ -301,11 +301,11 @@ fun _io(what: str, p: str) -> Error {
 
 fun _failed() -> bool = raven_fs_last_error().length() > 0
 
-fun _done(what: str, p: str) -> Result[bool, Error] {
+fun _done(what: str, p: str) -> Result[Unit, Error] {
     if _failed() {
         return Err(_io(what, p))
     }
-    return Ok(true)
+    return Ok(())
 }
 
 fun _stat(p: str, follow: bool) -> Result[Metadata, Error] {
@@ -436,14 +436,14 @@ impl Path {
     // A str is a byte buffer, so this is `read_text` under its pathlib name.
     fun read_bytes(self) -> Result[str, Error] = self.read_text()
 
-    fun write_text(self, data: str) -> Result[bool, Error] {
+    fun write_text(self, data: str) -> Result[Unit, Error] {
         raven_fs_write(self.text, data)
         return _done("write", self.text)
     }
 
-    fun write_bytes(self, data: str) -> Result[bool, Error] = self.write_text(data)
+    fun write_bytes(self, data: str) -> Result[Unit, Error] = self.write_text(data)
 
-    fun append_text(self, data: str) -> Result[bool, Error] {
+    fun append_text(self, data: str) -> Result[Unit, Error] {
         raven_fs_append(self.text, data)
         return _done("append", self.text)
     }
@@ -477,9 +477,9 @@ impl Path {
 
     // Create this directory. With `parents`, missing parents are created
     // too; with `exist_ok`, an existing directory is not an error.
-    fun mkdir(self, parents: bool = false, exist_ok: bool = false) -> Result[bool, Error] {
+    fun mkdir(self, parents: bool = false, exist_ok: bool = false) -> Result[Unit, Error] {
         if exist_ok and raven_fs_is_dir(self.text) {
-            return Ok(true)
+            return Ok(())
         }
         if parents {
             raven_fs_create_dir(self.text)
@@ -490,26 +490,26 @@ impl Path {
     }
 
     // `mkdir -p`: this directory and its missing parents.
-    fun mkdir_all(self) -> Result[bool, Error] = self.mkdir(true, true)
+    fun mkdir_all(self) -> Result[Unit, Error] = self.mkdir(true, true)
 
     // Create the file if it is missing, otherwise update its modification
     // time.
-    fun touch(self) -> Result[bool, Error] {
+    fun touch(self) -> Result[Unit, Error] {
         raven_fs_touch(self.text)
         return _done("touch", self.text)
     }
 
     // Remove this file. With `missing_ok`, a missing file is not an error.
-    fun unlink(self, missing_ok: bool = false) -> Result[bool, Error] {
+    fun unlink(self, missing_ok: bool = false) -> Result[Unit, Error] {
         if missing_ok and not raven_fs_exists(self.text) and not raven_fs_is_symlink(self.text) {
-            return Ok(true)
+            return Ok(())
         }
         raven_fs_remove_file(self.text)
         return _done("unlink", self.text)
     }
 
     // Remove this directory, which must be empty.
-    fun rmdir(self) -> Result[bool, Error] {
+    fun rmdir(self) -> Result[Unit, Error] {
         raven_fs_rmdir(self.text)
         return _done("rmdir", self.text)
     }
@@ -523,13 +523,13 @@ impl Path {
         return Ok(Path(text: target))
     }
 
-    fun chmod(self, mode: int) -> Result[bool, Error] {
+    fun chmod(self, mode: int) -> Result[Unit, Error] {
         raven_fs_set_mode(self.text, mode)
         return _done("chmod", self.text)
     }
 
     // Make this path a symbolic link to `target`.
-    fun symlink_to(self, target: str) -> Result[bool, Error] {
+    fun symlink_to(self, target: str) -> Result[Unit, Error] {
         raven_fs_symlink(target, self.text)
         return _done("symlink", self.text)
     }

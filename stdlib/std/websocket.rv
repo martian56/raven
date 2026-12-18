@@ -173,7 +173,7 @@ impl WebSocket {
         authority: str,
         path: str,
         headers: dict[str, str],
-    ) -> Result[bool, Error] {
+    ) -> Result[Unit, Error] {
         let key = base64_encode(random_bytes(16))
         var req = "GET ${path} HTTP/1.1\r\nHost: ${authority}\r\nUpgrade: websocket\r\n"
         req += "Connection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n"
@@ -212,13 +212,13 @@ impl WebSocket {
         if accept != accept_key(key) {
             return Err(_ws_error("handshake failed: bad Sec-WebSocket-Accept"))
         }
-        return Ok(true)
+        return Ok(())
     }
 
-    fun _send_raw(self, data: str) -> Result[bool, Error] {
+    fun _send_raw(self, data: str) -> Result[Unit, Error] {
         let write = self._write
         let _ = write(data)?
-        return Ok(true)
+        return Ok(())
     }
 
     fun _frame(self, opcode: int, payload: str) -> str {
@@ -244,7 +244,7 @@ impl WebSocket {
         return head + payload
     }
 
-    fun _send_frame(self, opcode: int, payload: str) -> Result[bool, Error] {
+    fun _send_frame(self, opcode: int, payload: str) -> Result[Unit, Error] {
         let frame = self._frame(opcode, payload)
         self._lock.lock()
         if self._sent_close {
@@ -258,12 +258,12 @@ impl WebSocket {
         let r = write(frame)
         self._lock.unlock()
         let _ = r?
-        return Ok(true)
+        return Ok(())
     }
 
     // Send a text message. Text that is not valid UTF-8 is an Err; send raw
     // bytes with `send_binary`.
-    fun send_text(self, text: str) -> Result[bool, Error] {
+    fun send_text(self, text: str) -> Result[Unit, Error] {
         if not raven_str_is_utf8(text) {
             return Err(_ws_error("text message is not valid UTF-8; use send_binary for bytes"))
         }
@@ -271,10 +271,10 @@ impl WebSocket {
     }
 
     // Send a binary message (`data` holds raw bytes).
-    fun send_binary(self, data: str) -> Result[bool, Error] = self._send_frame(2, data)
+    fun send_binary(self, data: str) -> Result[Unit, Error] = self._send_frame(2, data)
 
     // Send a ping; the peer answers with a pong, which `recv` absorbs.
-    fun ping(self, data: str) -> Result[bool, Error] {
+    fun ping(self, data: str) -> Result[Unit, Error] {
         if data.byte_len() > 125 {
             return Err(_ws_error("ping payload over 125 bytes"))
         }
@@ -284,7 +284,7 @@ impl WebSocket {
     // Start the close handshake with status `code` (1000 is a normal close).
     // Keep calling `recv` until it returns `Close` or an Err to read the
     // peer's answer, or call `close_now` to drop the connection.
-    fun close(self, code: int, reason: str) -> Result[bool, Error] {
+    fun close(self, code: int, reason: str) -> Result[Unit, Error] {
         if not raven_str_is_utf8(reason) {
             return Err(_ws_error("close reason is not valid UTF-8"))
         }
@@ -309,7 +309,7 @@ impl WebSocket {
 
     // Buffer at least `n` unread bytes. Consumed bytes are dropped only when
     // more must be read, so taking a frame never copies the rest.
-    fun _fill(self, n: int) -> Result[bool, Error] {
+    fun _fill(self, n: int) -> Result[Unit, Error] {
         let read = self._read
         while self._buf.byte_len() - self._pos < n {
             let chunk = read(65536)?
@@ -322,7 +322,7 @@ impl WebSocket {
             }
             self._buf += chunk
         }
-        return Ok(true)
+        return Ok(())
     }
 
     fun _byte(self, i: int) -> int = __str_byte_at(self._buf, self._pos + i)

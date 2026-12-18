@@ -665,7 +665,7 @@ class BodyReader {
 }
 
 impl BodyReader {
-    fun _fill(self, max: int) -> Result[bool, Error] {
+    fun _fill(self, max: int) -> Result[Unit, Error] {
         let c = self._conn.unwrap()
         if self._continue {
             self._continue = false
@@ -678,7 +678,7 @@ impl BodyReader {
         }
         self._raw += chunk.byte_len()
         self._buf = self._buf + chunk
-        return Ok(true)
+        return Ok(())
     }
 
     fun _fail(self, msg: str) -> Result[str, Error] {
@@ -686,7 +686,7 @@ impl BodyReader {
         return Err(error_kind("http", msg))
     }
 
-    fun _next_chunk(self) -> Result[bool, Error] {
+    fun _next_chunk(self) -> Result[Unit, Error] {
         if self._crlf {
             while self._buf.byte_len() < 2 {
                 self._fill(4096)?
@@ -724,7 +724,7 @@ impl BodyReader {
             if self._limit > 0 and self._declared > self._limit {
                 self._fail("request body too large")?
             }
-            return Ok(true)
+            return Ok(())
         }
         // The last chunk: skip trailer lines up to the blank line.
         var trailers = 0
@@ -737,7 +737,7 @@ impl BodyReader {
                 self._rest = self._buf.byte_slice(2, self._buf.byte_len())
                 self._buf = ""
                 self._done = true
-                return Ok(true)
+                return Ok(())
             }
             if tnl > 0 {
                 trailers += tnl + 2
@@ -746,7 +746,7 @@ impl BodyReader {
                 self._fill(4096)?
             }
         }
-        return Ok(true)
+        return Ok(())
     }
 
     // The rest of the body as one str.

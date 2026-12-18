@@ -1360,6 +1360,24 @@ fun port(text: str) -> Result[int, Error] {
 }
 ```
 
+A call that can fail but has nothing to return succeeds with `Ok(())`. `()`
+is the one value of the type `Unit`, the type of a function with no return
+value; it plays the part of Python's `None` return. `()` prints as `()` and
+always equals itself.
+
+```rust
+fun save(path: str, text: str) -> Result[Unit, Error] {
+    if text == "" {
+        return Err(error("nothing to save"))
+    }
+    return Ok(())
+}
+
+fun main() {
+    print(save("notes.txt", "")) // Err(nothing to save)
+}
+```
+
 ## Traits
 
 A trait declares methods; a method can have a default body. A class lists

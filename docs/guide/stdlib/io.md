@@ -213,7 +213,7 @@ trait Reader {
 
 trait Writer {
     fun write(self, data: str) -> Result[int, Error]   // bytes written
-    fun flush(self) -> Result[bool, Error]
+    fun flush(self) -> Result[Unit, Error]
 }
 ```
 
