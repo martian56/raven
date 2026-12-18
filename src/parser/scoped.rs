@@ -541,6 +541,8 @@ const CLEANUP_BROKE: i64 = 4;
 const CLEANUP_CONTINUED: i64 = 5;
 /// A `break value` there, with the value kept aside.
 const CLEANUP_BROKE_VALUE: i64 = 6;
+/// A `break value` in the body, aimed outside; the cleanup runs first.
+const BROKE_VALUE: i64 = 7;
 
 fn lower_try(
     mut body: Block,
@@ -567,6 +569,7 @@ fn lower_try(
     let mut cleanup_broke = false;
     let mut cleanup_continued = false;
     let mut cleanup_valued = false;
+    let mut broke_valued = false;
     let broke_with = name("try_break");
     let leave = |code: i64, span: &Span| -> Vec<Stmt> {
         vec![
@@ -603,6 +606,13 @@ fn lower_try(
             StmtKind::Break(None) if depth == 0 => {
                 broke = true;
                 leave(BROKE, &span)
+            }
+            StmtKind::Break(Some(v)) if depth == 0 => {
+                broke_valued = true;
+                let v = std::mem::replace(v, bool_lit(false, &span));
+                let mut stmts = vec![assign(&broke_with, v, &span)];
+                stmts.extend(leave(BROKE_VALUE, &span));
+                stmts
             }
             StmtKind::Continue if depth == 0 => {
                 continued = true;
@@ -648,7 +658,7 @@ fn lower_try(
     if fails {
         stmts.push(let_stmt(&error, None, true, span));
     }
-    if cleanup_valued {
+    if cleanup_valued || broke_valued {
         stmts.push(let_stmt(&broke_with, None, true, span));
     }
     let mut once = body.stmts;
@@ -737,6 +747,11 @@ fn lower_try(
             CLEANUP_BROKE_VALUE,
             StmtKind::Break(Some(ident(&broke_with, span))),
         ),
+        (
+            broke_valued,
+            BROKE_VALUE,
+            StmtKind::Break(Some(ident(&broke_with, span))),
+        ),
     ] {
         if used {
             stmts.push(if_then(
@@ -746,7 +761,14 @@ fn lower_try(
             ));
         }
     }
-    if diverges && !broke && !continued && !cleanup_broke && !cleanup_continued && !cleanup_valued {
+    if diverges
+        && !broke
+        && !continued
+        && !cleanup_broke
+        && !cleanup_continued
+        && !cleanup_valued
+        && !broke_valued
+    {
         // Never reached; a loop with no `break` has no name a program could
         // redefine.
         stmts.push(expr_stmt(Expr {

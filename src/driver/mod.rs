@@ -86,6 +86,7 @@ fn package_imports(
     source: &str,
     ctx: Option<&PackageContext>,
 ) -> Result<(), DriverError> {
+    crate::resolve::reject_package_imports(ctx.is_none());
     match ctx {
         Some(_) => Ok(()),
         None => crate::resolve::unresolvable_package_import(file)

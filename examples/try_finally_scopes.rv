@@ -82,6 +82,32 @@ fun valued() -> int {
     return v
 }
 
+fun nested_value() -> int {
+    let v = loop {
+        try {
+            try {
+                return 99
+            } finally {
+                break 7
+            }
+        } finally {
+            print("outer")
+        }
+    }
+    return v
+}
+
+fun body_value() -> int {
+    let v = loop {
+        try {
+            break 5
+        } finally {
+            print("cleanup")
+        }
+    }
+    return v
+}
+
 fun skip() -> int {
     var runs = 0
     for i in range(3) {
@@ -118,6 +144,7 @@ fun main() {
     print(b.looped(), b.raised().unwrap_err().message, b.locals())
     print(cancel())
     print(inner_loop(), valued())
+    print(nested_value(), body_value())
     print(skip())
     print(handled(5).unwrap())
 }

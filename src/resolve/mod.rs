@@ -30,7 +30,8 @@ pub use bindings::{
     Binding, DeclId, ImportId, ImportTarget, ResolutionMap, ResolvedImport, UseKey,
 };
 pub use imports::{
-    unresolvable_package_import, FsLoader, GithubPath, LoadedSource, SourceLoader, STDLIB_MODULES,
+    reject_package_imports, unresolvable_package_import, FsLoader, GithubPath, LoadedSource,
+    SourceLoader, STDLIB_MODULES,
 };
 pub use scope::{Scope, ScopeKind, ScopeStack};
 pub use stdlib::{

@@ -367,10 +367,24 @@ fn resolve_one_import(
     }
 }
 
+thread_local! {
+    static STRICT_PACKAGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make a package import without a package context an error. The `raven`
+/// commands turn it on; editor analysis leaves it off so a file with an
+/// unresolved import still gets its other names.
+pub fn reject_package_imports(on: bool) {
+    STRICT_PACKAGES.with(|s| s.set(on));
+}
+
 /// The error for the first `github.com/...` import in `file` when nothing
 /// reads `rv.toml` (a plain `raven run`, `build` or `check`), pointing at
 /// rvpm and at the manifest above the file when there is one.
 pub fn unresolvable_package_import(file: &crate::ast::File) -> Option<RavenError> {
+    if !STRICT_PACKAGES.with(|s| s.get()) {
+        return None;
+    }
     file.items.iter().find_map(|d| {
         let DeclKind::Import(i) = &d.kind else {
             return None;

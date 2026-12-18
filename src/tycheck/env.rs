@@ -473,16 +473,6 @@ impl TypeEnv {
                 }
             }
         }
-        let supers: HashMap<&str, &Vec<String>> = self
-            .traits
-            .values()
-            .map(|t| (t.name.as_str(), &t.supers))
-            .collect();
-        let related = |a: &str, b: &str| {
-            a == b
-                || supers.get(a).is_some_and(|s| s.iter().any(|x| x == b))
-                || supers.get(b).is_some_and(|s| s.iter().any(|x| x == a))
-        };
         for (m, impls) in by_method {
             let first = self.impls[impls[0]].trait_name.as_deref();
             if impls
@@ -498,7 +488,7 @@ impl TypeEnv {
                         a.trait_name.as_deref().unwrap_or_default(),
                         b.trait_name.as_deref().unwrap_or_default(),
                     );
-                    if related(ta, tb) || !types_overlap(&a.self_ty, &b.self_ty) {
+                    if self.traits_related(ta, tb) || !types_overlap(&a.self_ty, &b.self_ty) {
                         continue;
                     }
                     let renamed = match (self.is_core_trait(ta), self.is_core_trait(tb)) {
@@ -526,11 +516,21 @@ impl TypeEnv {
         }
         self.impls.iter().find_map(|o| {
             let t = o.trait_name.as_deref()?;
-            (Some(t) != imp.trait_name.as_deref()
+            (!self.traits_related(t, imp.trait_name.as_deref().unwrap_or_default())
                 && o.methods.contains_key(method)
                 && types_overlap(&imp.self_ty, &o.self_ty))
             .then_some(t)
         })
+    }
+
+    /// Whether two traits are the same or one extends the other.
+    fn traits_related(&self, a: &str, b: &str) -> bool {
+        let extends = |x: &str, y: &str| {
+            self.traits
+                .values()
+                .any(|t| t.name == x && t.supers.iter().any(|s| s == y))
+        };
+        a == b || extends(a, b) || extends(b, a)
     }
 
     fn is_core_trait(&self, name: &str) -> bool {
