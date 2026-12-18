@@ -2,6 +2,35 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.17.0] - 2026-12-18
+
+Valueless success is now `Result[Unit, Error]` across the standard library, large `match` statements compile quickly, and `try`/`finally` handles every way out of a block. One breaking change; the migration note comes first.
+
+### Breaking changes
+
+- About 50 standard library functions that succeed without a value now return `Result[Unit, Error]` and `Ok(())` instead of `Result[bool, Error]` and `Ok(true)`. This covers `std.fs`, `path.Path`, `File`, `env.set_current_dir`, `io.Writer.flush`, `std.net`, `std.tls`, `std.shutil`, `std.tempfile`, `std.archive`, `std.mail` and `std.websocket`. Code that uses `?`, `is_ok()` or `case Ok(_)` keeps working. Change `case Ok(true)` to `case Ok(_)`, and make your own `Writer.flush` implementations return `Result[Unit, Error]`.
+
+### Language
+
+- `()` is a value: it prints and compares equal to itself, so `Result[Unit, Error]` works anywhere.
+- A `break` or `continue` inside `finally` cancels a pending `return`, and the cleanup runs once, also in nested `try` blocks.
+- Two unrelated traits that define a method with the same name on one type no longer clash.
+- A name bound inside a block is no longer mistaken for a class constant of the same name.
+
+### Standard library
+
+- New `std.difflib` (`unified_diff`, `ndiff`, `SequenceMatcher`, `get_close_matches`), `std.calendar` and `std.pprint`.
+- `html.unescape` decodes entities as Python does, including names without a closing `;`.
+- `str.join` accepts a dict or a string literal.
+
+### Tooling
+
+- `raven run`, `raven build` and `raven check` on a file that imports a `github.com/...` package stop with one error on the import line that points at `rvpm run` or `rvpm build`, instead of errors about the imported names.
+
+### Performance
+
+- A `match` over eight or more strings does one lookup and then a switch, and integer matches use a jump table. Generating code for 4,000 string arms takes 1.8 s instead of 5 to 16 s.
+
 ## [3.16.0] - 2026-12-18
 
 Code written the Python way now mostly works as written: list unpacking, dunder methods, builtins over any iterable, plain slices and `del`. The standard library follows Python more closely too, and a review pass fixed security and correctness problems across it. Several changes break existing code; the migration notes come first.
