@@ -176,6 +176,9 @@ pub const RUNTIME_GC_POP_ROOTS: &str = "raven_gc_pop_roots";
 /// parallel collector waits for it to reach a safepoint. Emitted at program
 /// entry (and by the scheduler around a dispatched goroutine).
 pub const RUNTIME_GC_ENTER_RUNNING: &str = "raven_gc_enter_running";
+/// `raven_gc_enable_young()`: the program's code runs the write barrier, so
+/// the collector may run young collections.
+pub const RUNTIME_GC_ENABLE_YOUNG: &str = "raven_gc_enable_young";
 
 /// Runtime C symbol marking the OS thread as no longer running compiled Raven.
 pub const RUNTIME_GC_EXIT_RUNNING: &str = "raven_gc_exit_running";

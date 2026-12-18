@@ -35,11 +35,10 @@ The collector is **stop the world**: a collection runs to completion
 before the mutator (the compiled program) resumes. There is no
 concurrent or incremental marking.
 
-Marking is **single threaded**; sweeping runs in parallel. Raven mutators are
+Marking and sweeping run in parallel (see below). Raven mutators are
 multi-threaded. Each worker thread owns its allocation list, byte counters, and
 current shadow stack. Every live thread registers that stack in a process-wide
-root registry, while parked goroutine roots and buffered channel values are
-exposed through the scheduler. A collector stops all in-Raven threads at
+root registry, while parked goroutine roots are exposed through the scheduler. A collector stops all in-Raven threads at
 allocation or loop-back-edge safepoints, scans the complete root set, and then
 sweeps every heap: its own, each heap registered by a thread that runs compiled
 Raven, and the heaps left by exited threads. Helper threads take the heaps in
@@ -77,7 +76,8 @@ page is swept by one thread into a page-local free list, and the lists are
 joined afterwards.
 
 `RAVEN_GC_TRACE=1` prints each collection's pause, its mark share, the longest
-pause so far, and the live heap on stderr, and at exit a summary: the number of
+pause so far, and either the live heap (a full collection) or the bytes it
+promoted (a young collection) on stderr, and at exit a summary: the number of
 collections, their total, and the median, p99 and longest pause.
 `RAVEN_GC_TRACE=summary` prints only the summary.
 
@@ -159,9 +159,60 @@ large objects the heaps still hold, so a clean run does not rule out a
 dangling pointer into a page or large object already returned to the
 allocator.
 
-Roots need no barrier: shadow stacks, globals, defer frames, parked goroutines,
-buffered channel values and pinned objects are scanned in full by every
-collection.
+Roots need no barrier: shadow stacks, globals, defer frames, parked goroutines
+and pinned objects are scanned in full by every collection. A buffered channel
+keeps its values in a Raven list, so sending into an old channel goes through
+the list's barrier like any other store.
+
+### Young and full collections
+
+The epoch of the last full collection names the old generation: an object
+whose `gc_bits` hold that epoch survived a collection, and every other object
+is young. A young collection keeps that epoch instead of taking a new one:
+
+1. **Mark.** Every logged object that is old gets its log bit back and is
+   traced, so the young objects stored into it are found. Then the roots are
+   marked as usual. Claiming an object fails when it already carries the
+   epoch, so tracing stops at old objects and only young survivors are
+   stamped. They become old, with the log bit set.
+2. **Sweep.** Each page with free slots keeps its own free list, and
+   allocation starts one page's list at a time, marking the page touched.
+   Pages that were not touched since the last sweep hold no young object and
+   are skipped. When the collection promoted less than a quarter of the
+   bytes allocated since the last one, the touched pages of a heap whose
+   thread runs compiled Raven are not swept in the pause either: they are
+   set aside, and allocation sweeps one when it needs slots, before it
+   starts any other page. (When more survived, those pages hold few free
+   slots, and sweeping them in parallel in the pause is cheaper.) Nothing is allocated in a set-aside page until it is swept, and the
+   sweep uses the epoch of the latest collection, which a later young
+   collection keeps and a full one renews, so a page can wait across
+   collections. The pause sweeps only each size class's bump page, the pages
+   still set aside from the collection before (so garbage on a thread that
+   stopped allocating is not kept long), and every large object. A young
+   sweep never frees a page; a full sweep visits every page and returns the
+   empty ones. A heap whose thread does not run compiled Raven (a native
+   caller or a test) is not stopped by a collection, so its touched pages are
+   swept in the pause.
+
+Old objects that die are only reclaimed by a full collection. The collector
+counts the bytes young collections promote (object bodies and their buffers),
+and an automatic collection is full once that exceeds the live bytes the last
+full collection left, or the shared floor, whichever is larger. So the old
+generation stays within about twice its live size. Old objects can also die
+without anything new being promoted, so a full collection also runs once 16
+times that size has been allocated since the last one. Collections run as often
+as before: once the bytes allocated since the last one pass the live bytes of
+the last full collection or the shared floor, whichever is larger. A young
+collection's pause follows what survives it, not the size of the heap.
+
+`raven_gc_collect` always runs a full collection, and `raven_gc_collect_young`
+a young one (full if there has been none yet); tests use them to place
+collections exactly. A collection triggered by a thread that does not run
+compiled Raven is always full, and automatic young collections only start
+once the program entry calls `raven_gc_enable_young`, which the compiler
+emits together with the barriers: code built by a compiler without the
+barrier, linked against this runtime, only ever sees full collections. `RAVEN_GC_GENERATIONAL=0` makes every automatic
+collection full.
 
 ## Shadow-stack root ABI
 

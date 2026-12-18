@@ -238,9 +238,54 @@ fn next_epoch() -> u32 {
 pub(crate) const LOG_BIT: u32 = 1 << 31;
 const EPOCH_MASK: u32 = !LOG_BIT;
 
-/// The epoch of the last collection, 0 before the first: the objects stamped
-/// with it are the old ones.
+/// The epoch of the last full collection, 0 before the first: the objects
+/// stamped with it are the old ones.
 static OLD_EPOCH: AtomicU32 = AtomicU32::new(0);
+/// Bytes young collections promoted since the last full one.
+static PROMOTED: AtomicUsize = AtomicUsize::new(0);
+/// Live bytes the last full collection left.
+static LIVE_AFTER_FULL: AtomicUsize = AtomicUsize::new(0);
+
+/// Bytes allocated since the last full collection.
+static SINCE_FULL: AtomicUsize = AtomicUsize::new(0);
+/// A full collection runs at the latest once this many times the old
+/// generation's size has been allocated since the last one.
+const FULL_EVERY: usize = 16;
+/// Set by a program whose code runs the write barrier. Code from a compiler
+/// without it must only see full collections.
+static YOUNG_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called by the program entry the compiler emits: its stores run the write
+/// barrier, so automatic collections may be young.
+#[no_mangle]
+pub extern "C" fn raven_gc_enable_young() {
+    YOUNG_ENABLED.store(true, Ordering::Relaxed);
+}
+
+/// Whether automatic collections may be young ones. `RAVEN_GC_GENERATIONAL=0`
+/// makes every collection full.
+fn generational() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    YOUNG_ENABLED.load(Ordering::Relaxed)
+        && *ON.get_or_init(|| std::env::var_os("RAVEN_GC_GENERATIONAL").is_none_or(|v| v != "0"))
+}
+
+/// Take every remembered-set log. Runs with the world stopped.
+fn take_remembered() -> Vec<*mut ObjectHeader> {
+    // Lock order as in `AllocState::drop`, so an exiting thread's log is in
+    // its heap or in `REMEMBERED` when they are read, never in between.
+    let heaps = lock(&HEAPS);
+    let mut all: Vec<*mut ObjectHeader> = lock(&REMEMBERED).drain(..).map(|p| p.0).collect();
+    let own = ALLOC.with(|a| {
+        all.append(&mut a.remembered.borrow_mut());
+        a as *const AllocState
+    });
+    for h in heaps.iter().filter(|h| h.0 != own) {
+        // SAFETY: the world is stopped, so the owning thread is not logging.
+        all.append(unsafe { &mut (*h.0).remembered.borrow_mut() });
+    }
+    all
+}
 
 /// Remembered objects logged by threads without a registered heap, and by
 /// threads that exited.
@@ -296,8 +341,8 @@ pub(crate) unsafe fn write_barrier(obj: *mut u8) {
     }
 }
 
-/// Drop every remembered-set log. Every collection is a full trace, which
-/// stamps each survivor with `LOG_BIT` again. Runs with the world stopped.
+/// Drop every remembered-set log once a collection has stamped each survivor
+/// with `LOG_BIT` again. Runs with the world stopped.
 fn clear_remembered() {
     // Lock order as in `AllocState::drop`, so an exiting thread cannot move
     // its log into `REMEMBERED` between the two clears.
@@ -650,7 +695,10 @@ impl Drop for AllocState {
         if !remembered.is_empty() {
             lock(&REMEMBERED).extend(remembered.into_iter().map(ObjPtr));
         }
-        let pages = std::mem::replace(self.pages.get_mut(), SmallHeap::new());
+        let mut pages = std::mem::replace(self.pages.get_mut(), SmallHeap::new());
+        let (lazy_bytes, lazy) = std::mem::take(&mut pages.lazily_freed);
+        self.bytes.set(self.bytes.get().saturating_sub(lazy_bytes));
+        self.live.set(self.live.get().saturating_sub(lazy));
         let large = std::mem::take(self.heap.get_mut());
         if pages.is_empty() && large.is_empty() {
             return;
@@ -753,37 +801,59 @@ fn size_class(size: usize) -> usize {
     }
 }
 
-/// One size class: its pages, a free list threaded through freed slots
-/// (the link sits after the header's tag and mark words), and the bump range
-/// of the newest page.
+/// One size class. Each page with free slots has its own free list threaded
+/// through them (the link sits after the header's tag and mark words).
+/// Allocation takes slots from the current page's list, then starts the next
+/// page in `free_pages`, then bumps into the newest page.
 struct SizeClass {
     pages: Vec<*mut u8>,
+    /// Per page: allocated into since the last sweep (the bump page always
+    /// is), so a young sweep visits it. A page is either touched or waiting in
+    /// `free_pages` with its list intact, never both.
+    touched: Vec<bool>,
+    /// Pages with free slots not allocated from since the last sweep: the
+    /// page index and the head of its free list. Popped from the end.
+    free_pages: Vec<(usize, *mut u8)>,
+    /// Pages a young collection left for allocation to sweep when it needs
+    /// slots. Nothing is allocated in them until they are swept.
+    unswept: Vec<usize>,
+    /// The rest of the current page's free list.
     free: *mut u8,
     bump: *mut u8,
     end: *mut u8,
 }
 
 /// A thread's small-object heap. Allocation pops a free slot or bumps into
-/// the newest page; sweeping walks every page and rebuilds the free lists.
+/// the newest page; sweeping walks the pages and rebuilds their free lists.
 struct SmallHeap {
     classes: [SizeClass; 10],
+    /// Bytes and objects freed by sweeps during allocation, not yet taken off
+    /// the heap's counters.
+    lazily_freed: (usize, usize),
 }
 
 impl SmallHeap {
     const fn new() -> Self {
         const EMPTY: SizeClass = SizeClass {
             pages: Vec::new(),
+            touched: Vec::new(),
+            free_pages: Vec::new(),
+            unswept: Vec::new(),
             free: std::ptr::null_mut(),
             bump: std::ptr::null_mut(),
             end: std::ptr::null_mut(),
         };
         SmallHeap {
             classes: [EMPTY; 10],
+            lazily_freed: (0, 0),
         }
     }
 
     fn alloc(&mut self, class: usize) -> *mut u8 {
         let size = CLASS_SIZES[class];
+        if self.classes[class].free.is_null() {
+            self.refill(class);
+        }
         let c = &mut self.classes[class];
         let slot = if !c.free.is_null() {
             let slot = c.free;
@@ -801,6 +871,7 @@ impl SmallHeap {
                     return page;
                 }
                 c.pages.push(page);
+                c.touched.push(true);
                 c.bump = page;
                 // SAFETY: `PAGE_BYTES / size` whole slots fit in the page.
                 c.end = unsafe { page.add(PAGE_BYTES / size * size) };
@@ -815,19 +886,93 @@ impl SmallHeap {
         slot
     }
 
+    /// Give the class a current free list: sweep a page a young collection
+    /// left unswept, or start the next page with free slots.
+    #[cold]
+    fn refill(&mut self, class: usize) {
+        let size = CLASS_SIZES[class];
+        let c = &mut self.classes[class];
+        while let Some(i) = c.unswept.pop() {
+            let page = c.pages[i];
+            let job = PageJob {
+                page,
+                // SAFETY: whole slots fit below this bound; the bump page is
+                // never left unswept.
+                limit: unsafe { page.add(PAGE_BYTES / size * size) },
+                size,
+                keep: true,
+            };
+            // SAFETY: only this thread allocates in its heap, and a collection
+            // waits for it to reach a safepoint, so nothing else reads the
+            // page. Its survivors carry the epoch of the latest collection.
+            let r = unsafe { sweep_page(&job, OLD_EPOCH.load(Ordering::Relaxed)) };
+            self.lazily_freed.0 += r.freed_bytes;
+            self.lazily_freed.1 += r.freed;
+            if !r.head.is_null() {
+                c.touched[i] = true;
+                c.free = r.head;
+                return;
+            }
+        }
+        if let Some((i, head)) = c.free_pages.pop() {
+            c.touched[i] = true;
+            c.free = head;
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.classes.iter().all(|c| c.pages.is_empty())
     }
 
-    /// Take over `other`'s pages. Sweeping trusts every slot of a page except
-    /// the newest one, which it reads only up to `bump`, so the adopted newest
-    /// page has its untouched tail marked free and this heap's newest page
-    /// stays last.
+    /// Count free-list problems: a slot on two lists or not marked free, or a
+    /// waiting page that is also touched or unswept. For `RAVEN_GC_VERIFY`.
+    fn free_list_errors(&self) -> usize {
+        let mut errors = 0;
+        for c in &self.classes {
+            let mut seen = std::collections::HashSet::new();
+            let mut unswept = vec![false; c.pages.len()];
+            for &i in &c.unswept {
+                unswept[i] = true;
+            }
+            let mut heads = vec![c.free];
+            for &(i, head) in &c.free_pages {
+                if c.touched[i] || unswept[i] {
+                    errors += 1;
+                }
+                heads.push(head);
+            }
+            for mut slot in heads {
+                while !slot.is_null() {
+                    // SAFETY: a free-list slot holds the free tag and a link.
+                    let tag = unsafe { *(slot as *const u32) };
+                    if tag != TAG_FREE || !seen.insert(slot as usize) {
+                        errors += 1;
+                        break;
+                    }
+                    // SAFETY: as above.
+                    slot = unsafe { *(slot.add(8) as *const *mut u8) };
+                }
+            }
+        }
+        errors
+    }
+
+    /// Take over `other`'s pages, all marked touched so the sweep that
+    /// follows rebuilds their free lists. Sweeping trusts every slot of a page
+    /// except the newest one, which it reads only up to `bump`, so the adopted
+    /// newest page has its untouched tail marked free and this heap's newest
+    /// page stays last.
     fn adopt(&mut self, other: SmallHeap) {
-        for (class, (c, o)) in self.classes.iter_mut().zip(other.classes).enumerate() {
+        self.lazily_freed.0 += other.lazily_freed.0;
+        self.lazily_freed.1 += other.lazily_freed.1;
+        for (class, (c, mut o)) in self.classes.iter_mut().zip(other.classes).enumerate() {
             if o.pages.is_empty() {
                 continue;
             }
+            o.touched.iter_mut().for_each(|t| *t = true);
+            o.free_pages.clear();
+            o.unswept.clear();
+            o.free = std::ptr::null_mut();
             if c.pages.is_empty() {
                 *c = o;
                 continue;
@@ -844,20 +989,46 @@ impl SmallHeap {
                 // SAFETY: stepping by whole slots stays at or below `end`.
                 slot = unsafe { slot.add(size) };
             }
-            let mut pages = o.pages;
-            pages.append(&mut c.pages);
-            c.pages = pages;
+            let n = o.pages.len();
+            for entry in c.free_pages.iter_mut() {
+                entry.0 += n;
+            }
+            for i in c.unswept.iter_mut() {
+                *i += n;
+            }
+            o.pages.append(&mut c.pages);
+            c.pages = o.pages;
+            o.touched.append(&mut c.touched);
+            c.touched = o.touched;
         }
     }
 
-    /// Every page with the bound of its allocated slots.
-    fn page_jobs(&self) -> Vec<PageJob> {
+    /// The pages to sweep, each with the bound of its allocated slots, and
+    /// the (class, index) of each. A young sweep keeps every page, so the
+    /// indices in `free_pages` stay valid. An eager one takes the touched
+    /// and unswept pages; a lazy one takes the unswept pages and the bump
+    /// page, and leaves the other touched pages for allocation to sweep.
+    fn page_jobs(&self, sweep: Sweep) -> (Vec<PageJob>, Vec<(usize, usize)>) {
+        let young = sweep != Sweep::Full;
         let mut jobs = Vec::new();
+        let mut owners = Vec::new();
         for (class, c) in self.classes.iter().enumerate() {
             let size = CLASS_SIZES[class];
-            let last = c.pages.last().copied();
-            for &page in &c.pages {
-                let limit = if Some(page) == last {
+            let mut unswept = vec![false; c.pages.len()];
+            for &i in &c.unswept {
+                unswept[i] = true;
+            }
+            for (i, &page) in c.pages.iter().enumerate() {
+                let last = i + 1 == c.pages.len();
+                let take = match sweep {
+                    Sweep::Full => true,
+                    Sweep::Young => c.touched[i] || unswept[i],
+                    Sweep::Lazy => last || unswept[i],
+                };
+                if !take {
+                    continue;
+                }
+                let limit = if last {
                     c.bump
                 } else {
                     // SAFETY: whole slots fit below this bound.
@@ -867,16 +1038,26 @@ impl SmallHeap {
                     page,
                     limit,
                     size,
-                    last: Some(page) == last,
+                    keep: last || young,
                 });
+                owners.push((class, i));
             }
         }
-        jobs
+        (jobs, owners)
     }
 
     #[cfg(test)]
     fn release(&mut self, slot: *mut u8, class: usize) {
         let c = &mut self.classes[class];
+        let at = slot as usize;
+        if let Some(i) = c
+            .pages
+            .iter()
+            .position(|&p| (p as usize..p as usize + PAGE_BYTES).contains(&at))
+        {
+            c.touched[i] = true;
+            c.free_pages.retain(|&(page, _)| page != i);
+        }
         // SAFETY: the slot is a dead object of this class; mark it free and
         // link it at offset 8.
         unsafe {
@@ -886,38 +1067,88 @@ impl SmallHeap {
         c.free = slot;
     }
 
-    /// Free every slot not marked with `epoch`; returns the bytes and object
-    /// count released.
-    /// Free the unmarked slots. Returns the bytes and count freed, and the
-    /// buffer bytes the survivors own.
-    fn sweep(&mut self, epoch: u32) -> (usize, usize, usize) {
-        let jobs = self.page_jobs();
+    /// Free the slots not marked with `epoch`. A young sweep visits only the
+    /// touched pages and frees none. Returns the bytes and count freed, and
+    /// the buffer bytes the survivors on the swept pages own.
+    fn sweep(&mut self, epoch: u32, sweep: Sweep) -> (usize, usize, usize) {
+        let young = sweep != Sweep::Full;
+        let (jobs, owners) = self.page_jobs(sweep);
         let swept = sweep_pages(&jobs, epoch);
         let (mut freed_bytes, mut freed, mut kept_buffers) = (0, 0, 0);
-        let mut at = 0;
-        for c in self.classes.iter_mut() {
+        let mut results: Vec<Vec<Option<PageSwept>>> = self
+            .classes
+            .iter()
+            .map(|c| vec![None; c.pages.len()])
+            .collect();
+        for (&(class, i), r) in owners.iter().zip(swept) {
+            freed_bytes += r.freed_bytes;
+            freed += r.freed;
+            kept_buffers += r.kept_buffers;
+            results[class][i] = Some(r);
+        }
+        for (c, results) in self.classes.iter_mut().zip(results) {
+            // The current page was touched, so its list is rebuilt below or
+            // when it is swept later.
             c.free = std::ptr::null_mut();
-            let range = at..at + c.pages.len();
-            at = range.end;
-            // Linked last page first, so allocation reuses low pages first.
-            for i in range.clone().rev() {
-                let r = &swept[i];
-                freed_bytes += r.freed_bytes;
-                freed += r.freed;
-                kept_buffers += r.kept_buffers;
-                if !r.dropped && !r.tail.is_null() {
-                    // SAFETY: `tail` is a free slot of this page.
-                    unsafe { *(r.tail.add(8) as *mut *mut u8) = c.free };
-                    c.free = r.head;
+            c.unswept.clear();
+            // The bump page stays touched, so its free slots become the current
+            // list rather than a `free_pages` entry.
+            let last = results.len().checked_sub(1);
+            if young {
+                for (i, r) in results.iter().enumerate() {
+                    match r {
+                        Some(r) if Some(i) == last => c.free = r.head,
+                        Some(r) => {
+                            c.touched[i] = false;
+                            if !r.head.is_null() {
+                                c.free_pages.push((i, r.head));
+                            }
+                        }
+                        None if c.touched[i] => {
+                            c.touched[i] = false;
+                            c.unswept.push(i);
+                        }
+                        None => {}
+                    }
                 }
+            } else {
+                let mut pages = Vec::with_capacity(c.pages.len());
+                c.free_pages.clear();
+                for (i, r) in results.iter().enumerate() {
+                    let r = r.as_ref().expect("a full sweep visits every page");
+                    if r.dropped {
+                        continue;
+                    }
+                    if Some(i) == last {
+                        c.free = r.head;
+                    } else if !r.head.is_null() {
+                        c.free_pages.push((pages.len(), r.head));
+                    }
+                    pages.push(c.pages[i]);
+                }
+                // Popped from the end, so allocation reuses low pages first.
+                c.free_pages.reverse();
+                c.touched = vec![false; pages.len()];
+                c.pages = pages;
             }
-            c.pages = range
-                .filter(|&i| !swept[i].dropped)
-                .map(|i| jobs[i].page)
-                .collect();
+            if let Some(last) = c.touched.last_mut() {
+                *last = true;
+            }
         }
         (freed_bytes, freed, kept_buffers)
     }
+}
+
+/// How much of a small heap a collection sweeps.
+#[derive(Clone, Copy, PartialEq)]
+enum Sweep {
+    /// Every page, returning empty ones to the allocator.
+    Full,
+    /// The pages allocated in since the last sweep.
+    Young,
+    /// Only the bump pages and the pages left unswept by the last young
+    /// collection; allocation sweeps the rest as it needs them.
+    Lazy,
 }
 
 /// One page to sweep: its slots of `size` bytes below `limit`.
@@ -925,16 +1156,16 @@ struct PageJob {
     page: *mut u8,
     limit: *mut u8,
     size: usize,
-    /// The class's bump page, which stays even when empty.
-    last: bool,
+    /// Keep the page even when it has no survivors: the class's bump page,
+    /// and every page in a young sweep.
+    keep: bool,
 }
 
-/// What sweeping one page found. A page with no survivors (other than the
-/// bump page) is freed and `dropped`.
+/// What sweeping one page found. A page with no survivors that is not kept is
+/// freed and `dropped`.
 #[derive(Clone, Copy)]
 struct PageSwept {
     head: *mut u8,
-    tail: *mut u8,
     freed_bytes: usize,
     freed: usize,
     kept_buffers: usize,
@@ -989,7 +1220,6 @@ fn sweep_pages(jobs: &[PageJob], epoch: u32) -> Vec<PageSwept> {
     });
     let empty = PageSwept {
         head: std::ptr::null_mut(),
-        tail: std::ptr::null_mut(),
         freed_bytes: 0,
         freed: 0,
         kept_buffers: 0,
@@ -1011,7 +1241,6 @@ fn sweep_pages(jobs: &[PageJob], epoch: u32) -> Vec<PageSwept> {
 unsafe fn sweep_page(job: &PageJob, epoch: u32) -> PageSwept {
     let mut r = PageSwept {
         head: std::ptr::null_mut(),
-        tail: std::ptr::null_mut(),
         freed_bytes: 0,
         freed: 0,
         kept_buffers: 0,
@@ -1042,13 +1271,10 @@ unsafe fn sweep_page(job: &PageJob, epoch: u32) -> PageSwept {
             *(slot as *mut u32) = TAG_FREE;
             *(slot.add(8) as *mut *mut u8) = r.head;
         }
-        if r.tail.is_null() {
-            r.tail = slot;
-        }
         r.head = slot;
     }
     // An empty page other than the bump page goes back to the allocator.
-    if survivors == 0 && !job.last {
+    if survivors == 0 && !job.keep {
         // SAFETY: allocated in `alloc` with this layout; no slot in it is live
         // or on a free list any more.
         unsafe {
@@ -1058,7 +1284,6 @@ unsafe fn sweep_page(job: &PageJob, epoch: u32) -> PageSwept {
             )
         };
         r.head = std::ptr::null_mut();
-        r.tail = std::ptr::null_mut();
         r.dropped = true;
     }
     r
@@ -1422,7 +1647,14 @@ unsafe fn free_one(header: *mut ObjectHeader) {
 /// collection point; the compiled program never needs to call it.
 #[no_mangle]
 pub extern "C" fn raven_gc_collect() {
-    collect();
+    collect_as(Kind::Full);
+}
+
+/// Force a young collection (a full one if nothing has been collected yet).
+/// For tests of the write barrier.
+#[no_mangle]
+pub extern "C" fn raven_gc_collect_young() {
+    collect_as(Kind::Young);
 }
 
 /// Run one full mark-and-sweep cycle.
@@ -1434,6 +1666,18 @@ pub extern "C" fn raven_gc_collect() {
 /// never frees an object another thread allocated. A single-threaded program
 /// has no other thread, so the stop returns at once.
 fn collect() {
+    collect_as(Kind::Auto);
+}
+
+/// What a collection may do: decide by the heap's state, or force one kind.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Auto,
+    Young,
+    Full,
+}
+
+fn collect_as(kind: Kind) {
     // An in-Raven thread must leave the running set before stopping the world,
     // or `stop_the_world` would wait for it (itself) to park. A test-harness
     // thread is not in the running set and skips this.
@@ -1443,22 +1687,63 @@ fn collect() {
     }
     let started = gc_trace().then(std::time::Instant::now);
     COORDINATOR.stop_the_world();
-    // A fresh epoch per collection: survivors from the previous cycle carry the
-    // old epoch and so count as unmarked here, which removes the separate
-    // clear-marks pass and lets a per-thread sweep coexist with cross-thread
-    // marking without a stale-mark bug.
     if verify_enabled() {
         verify_remembered_set();
     }
-    let epoch = next_epoch();
+    let young = OLD_EPOCH.load(Ordering::Relaxed) != 0
+        && match kind {
+            Kind::Full => false,
+            Kind::Young => true,
+            Kind::Auto => {
+                // Old objects that die are only found by a full collection,
+                // so one also runs after enough allocation even when little
+                // is promoted.
+                let old = shared_floor().max(LIVE_AFTER_FULL.load(Ordering::Relaxed));
+                was_running
+                    && generational()
+                    && PROMOTED.load(Ordering::Relaxed) < old
+                    && SINCE_FULL
+                        .load(Ordering::Relaxed)
+                        .saturating_add(ALLOCATED.load(Ordering::Relaxed))
+                        < old.saturating_mul(FULL_EVERY)
+            }
+        };
+    // A full collection takes a fresh epoch: survivors from the previous cycle
+    // carry the old one and so count as unmarked, which removes a separate
+    // clear-marks pass. A young collection keeps the old epoch, so objects
+    // that survived earlier collections stay marked and are not traced again.
+    let epoch = if young {
+        OLD_EPOCH.load(Ordering::Relaxed)
+    } else {
+        next_epoch()
+    };
     CURRENT_EPOCH.with(|e| e.set(epoch));
-    mark();
+    let promoted = mark(young);
     let marked = started.map(|_| std::time::Instant::now());
-    let live = sweep();
+    // Sweeping during allocation saves pause time when most young objects
+    // died. When many survived, their pages yield few free slots, and
+    // sweeping them in parallel now costs less than one thread doing it
+    // later.
+    let sweep_as = if !young {
+        Sweep::Full
+    } else if promoted.saturating_mul(4) > ALLOCATED.load(Ordering::Relaxed) {
+        Sweep::Young
+    } else {
+        Sweep::Lazy
+    };
+    let live = sweep(sweep_as);
     clear_remembered();
-    OLD_EPOCH.store(epoch, Ordering::Relaxed);
+    if young {
+        PROMOTED.fetch_add(promoted, Ordering::Relaxed);
+        SINCE_FULL.fetch_add(ALLOCATED.load(Ordering::Relaxed), Ordering::Relaxed);
+    } else {
+        OLD_EPOCH.store(epoch, Ordering::Relaxed);
+        PROMOTED.store(0, Ordering::Relaxed);
+        SINCE_FULL.store(0, Ordering::Relaxed);
+        LIVE_AFTER_FULL.store(live, Ordering::Relaxed);
+    }
     free_retired();
-    LIVE_AFTER_GC.store(live, Ordering::Relaxed);
+    LIVE_AFTER_GC.store(LIVE_AFTER_FULL.load(Ordering::Relaxed), Ordering::Relaxed);
     ALLOCATED.store(0, Ordering::Relaxed);
     ALLOC.with(|a| {
         a.pending.set(0);
@@ -1474,11 +1759,15 @@ fn collect() {
             .max(pause.as_micros() as usize);
         let mark_ms = marked.map_or(0.0, |m| (m - t).as_secs_f64() * 1000.0);
         if !gc_trace_summary_only() {
+            let what = if young {
+                format!("young, promoted {} KiB", promoted / 1024)
+            } else {
+                format!("full, live {} KiB", live / 1024)
+            };
             eprintln!(
-                "gc #{n}: pause {:.2} ms (mark {mark_ms:.2} ms, max {:.2} ms), live {} KiB",
+                "gc #{n}: pause {:.2} ms (mark {mark_ms:.2} ms, max {:.2} ms), {what}",
                 pause.as_secs_f64() * 1000.0,
                 max as f64 / 1000.0,
-                live / 1024
             );
         }
         record_pause(pause.as_micros() as u64);
@@ -1724,6 +2013,10 @@ struct Marker<'a, const ATOMIC: bool> {
     masks: &'a Masks,
     work: Vec<ObjPtr>,
     slices: Vec<Slice>,
+    /// Whether to add up the bytes of the objects this marker claims, which
+    /// a young collection promotes.
+    count: bool,
+    promoted: usize,
 }
 
 impl<'a, const ATOMIC: bool> Marker<'a, ATOMIC> {
@@ -1755,16 +2048,24 @@ impl<'a, const ATOMIC: bool> Marker<'a, ATOMIC> {
             }
         };
         if claimed {
+            if self.count {
+                // SAFETY: a claimed object is a live header.
+                self.promoted += unsafe {
+                    object_body_layout(object).0 + crate::object::object_buffer_bytes(object)
+                };
+            }
             self.work.push(ObjPtr(object));
         }
     }
 
-    fn new(epoch: u32, masks: &'a Masks, work: Work) -> Self {
+    fn new(epoch: u32, masks: &'a Masks, work: Work, count: bool) -> Self {
         Marker {
             epoch,
             masks,
             work: work.objects,
             slices: work.slices,
+            count,
+            promoted: 0,
         }
     }
 
@@ -1998,10 +2299,25 @@ unsafe fn trace_children<V: ChildVisitor>(object: *mut ObjectHeader, masks: &Mas
 /// current collection epoch. Tracing uses explicit work stacks so a deep or
 /// cyclic graph cannot overflow the native stack. A large heap is marked by
 /// several threads once the serial budget runs out.
-fn mark() {
+/// A young collection marks with the old epoch, so it stops at objects that
+/// are already old, and traces the objects the write barrier logged. Returns
+/// the bytes a young collection promoted.
+fn mark(young: bool) -> usize {
     let epoch = CURRENT_EPOCH.with(|e| e.get());
     let masks = Masks::snapshot();
-    let mut m = Marker::<false>::new(epoch, &masks, Work::default());
+    let mut m = Marker::<false>::new(epoch, &masks, Work::default(), young);
+    if young {
+        for object in take_remembered() {
+            // SAFETY: a logged object was live when it was logged, and nothing
+            // has been freed since; the world is stopped.
+            unsafe {
+                if (*object).gc_bits & EPOCH_MASK == epoch {
+                    (*object).gc_bits |= LOG_BIT;
+                    m.work.push(ObjPtr(object));
+                }
+            }
+        }
+    }
     for_each_root(|object| m.mark(object));
     for &obj in lock(pinned()).keys() {
         m.mark(obj as *mut ObjectHeader);
@@ -2032,9 +2348,11 @@ fn mark() {
         }
     }
     let rest = m.take_work();
+    let mut promoted = m.promoted;
     if !rest.is_empty() {
-        parallel_mark(epoch, &masks, rest);
+        promoted += parallel_mark(epoch, &masks, rest, young);
     }
+    promoted
 }
 
 /// Queued mark work: objects to trace and list slices to scan.
@@ -2076,12 +2394,13 @@ impl MarkPool {
     }
 }
 
-fn parallel_mark(epoch: u32, masks: &Masks, work: Work) {
+/// Returns the bytes promoted when `count` is set.
+fn parallel_mark(epoch: u32, masks: &Masks, work: Work, count: bool) -> usize {
     let threads = gc_threads();
     if threads <= 1 {
-        let mut m = Marker::<false>::new(epoch, masks, work);
+        let mut m = Marker::<false>::new(epoch, masks, work, count);
         while m.step() > 0 {}
-        return;
+        return m.promoted;
     }
     let pool = MarkPool {
         chunks: Mutex::new(Vec::new()),
@@ -2089,8 +2408,9 @@ fn parallel_mark(epoch: u32, masks: &Masks, work: Work) {
         idle: AtomicUsize::new(0),
         threads,
     };
-    let run = |work: Work| {
-        let mut m = Marker::<true>::new(epoch, masks, work);
+    let run = |work: Work| -> usize {
+        let mut m = Marker::<true>::new(epoch, masks, work, count);
+        let mut promoted = 0;
         loop {
             while m.step() > 0 {
                 if pool.pooled.load(Ordering::Relaxed) >= pool.threads {
@@ -2111,7 +2431,8 @@ fn parallel_mark(epoch: u32, masks: &Masks, work: Work) {
                 }
             }
             if let Some(chunk) = pool.take() {
-                m = Marker::new(epoch, masks, chunk);
+                promoted += m.promoted;
+                m = Marker::new(epoch, masks, chunk, count);
                 continue;
             }
             // Out of work: wait for a chunk, or stop once every thread is
@@ -2124,7 +2445,7 @@ fn parallel_mark(epoch: u32, masks: &Masks, work: Work) {
                     break;
                 }
                 if pool.idle.load(Ordering::Acquire) == pool.threads {
-                    return;
+                    return promoted + m.promoted;
                 }
                 spins += 1;
                 if spins < 64 {
@@ -2137,19 +2458,23 @@ fn parallel_mark(epoch: u32, masks: &Masks, work: Work) {
     };
     let run = &run;
     std::thread::scope(|scope| {
-        let mut helpers = 0;
+        let mut helpers = Vec::new();
         for _ in 1..threads {
-            if std::thread::Builder::new()
-                .spawn_scoped(scope, move || run(Work::default()))
-                .is_ok()
+            if let Ok(h) =
+                std::thread::Builder::new().spawn_scoped(scope, move || run(Work::default()))
             {
-                helpers += 1;
+                helpers.push(h);
             }
         }
         // A helper the OS refused never counts itself idle, so stand in for it.
-        pool.idle.fetch_add(threads - 1 - helpers, Ordering::AcqRel);
-        run(work);
-    });
+        pool.idle
+            .fetch_add(threads - 1 - helpers.len(), Ordering::AcqRel);
+        let own = run(work);
+        own + helpers
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .sum::<usize>()
+    })
 }
 
 /// Sweep phase: free every object not stamped with the current epoch. No
@@ -2157,7 +2482,7 @@ fn parallel_mark(epoch: u32, masks: &Masks, work: Work) {
 /// are implicitly unmarked then.
 /// Sweep this thread's heap, the heaps of exited threads, and every other
 /// registered heap. Returns the live bytes left across all of them.
-fn sweep() -> usize {
+fn sweep(sweep_as: Sweep) -> usize {
     let epoch = CURRENT_EPOCH.with(|e| e.get());
     let heaps = lock(&HEAPS);
     adopt_orphans();
@@ -2172,7 +2497,7 @@ fn sweep() -> usize {
         // outside its heap, and none can unregister while `heaps` is held.
         return all
             .iter()
-            .map(|h| unsafe { sweep_heap(&*h.0, epoch) })
+            .map(|h| unsafe { sweep_heap(&*h.0, epoch, sweep_as) })
             .sum();
     }
     // Heaps are disjoint, so helpers sweep them in parallel, each claiming the
@@ -2186,7 +2511,7 @@ fn sweep() -> usize {
             let i = next.fetch_add(1, Ordering::Relaxed);
             let Some(h) = all.get(i) else { break live };
             // SAFETY: as above; each heap is claimed by exactly one thread.
-            live += unsafe { sweep_heap(&*h.0, epoch) };
+            live += unsafe { sweep_heap(&*h.0, epoch, sweep_as) };
         }
     };
     std::thread::scope(|scope| {
@@ -2208,10 +2533,20 @@ fn sweep() -> usize {
 /// # Safety
 ///
 /// No other thread may touch `a` for the duration of the call.
-unsafe fn sweep_heap(a: &AllocState, epoch: u32) -> usize {
-    let (freed_bytes, freed, mut kept_buffers) = a.pages.borrow_mut().sweep(epoch);
-    a.bytes.set(a.bytes.get().saturating_sub(freed_bytes));
-    a.live.set(a.live.get().saturating_sub(freed));
+unsafe fn sweep_heap(a: &AllocState, epoch: u32, sweep_as: Sweep) -> usize {
+    // Only a heap whose thread a collection stops can be swept while that
+    // thread allocates.
+    let sweep = match sweep_as {
+        Sweep::Lazy if !a.registered.get() => Sweep::Young,
+        other => other,
+    };
+    let mut pages = a.pages.borrow_mut();
+    let (freed_bytes, freed, mut kept_buffers) = pages.sweep(epoch, sweep);
+    let (lazy_bytes, lazy) = std::mem::take(&mut pages.lazily_freed);
+    drop(pages);
+    a.bytes
+        .set(a.bytes.get().saturating_sub(freed_bytes + lazy_bytes));
+    a.live.set(a.live.get().saturating_sub(freed + lazy));
     let mut heap = a.heap.borrow_mut();
     let mut write = 0usize;
     for read in 0..heap.len() {
@@ -2262,15 +2597,21 @@ fn verify_remembered_set() {
     let own = ALLOC.with(|a| a as *const AllocState);
     let mut pages: Vec<PageJob> = Vec::new();
     let mut large: Vec<*mut ObjectHeader> = Vec::new();
+    let mut list_errors = 0;
     for h in std::iter::once(own).chain(heaps.iter().map(|h| h.0).filter(|&h| h != own)) {
         // SAFETY: the world is stopped, so no owner touches its heap.
         let a = unsafe { &*h };
-        pages.extend(a.pages.borrow().page_jobs());
+        list_errors += a.pages.borrow().free_list_errors();
+        pages.extend(a.pages.borrow().page_jobs(Sweep::Full).0);
         large.extend(a.heap.borrow().iter().copied());
     }
     for o in orphans.iter() {
-        pages.extend(o.pages.page_jobs());
+        pages.extend(o.pages.page_jobs(Sweep::Full).0);
         large.extend(o.large.iter().copied());
+    }
+    if list_errors > 0 {
+        eprintln!("raven gc verify: {list_errors} broken free lists");
+        std::process::abort();
     }
     let errors = verify_objects(old, &masks, pages, &large);
     if errors > 0 {
@@ -2413,6 +2754,9 @@ pub(crate) unsafe fn free_for_test(header: *mut ObjectHeader) {
     if header.is_null() {
         return;
     }
+    // A young collection reads the logs, so drop the object from them.
+    lock(&REMEMBERED).retain(|p| p.0 != header);
+    ALLOC.with(|a| a.remembered.borrow_mut().retain(|&p| p != header));
     // SAFETY: caller guarantees `header` is a live registered object.
     let (size, _) = unsafe { object_body_layout(header) };
     if size <= SMALL_MAX {
