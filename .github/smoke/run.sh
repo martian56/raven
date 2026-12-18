@@ -38,4 +38,13 @@ for src in "$here"/*.rv; do
     fail=1
   fi
 done
+
+# The REPL loads the runtime as a shared library from the install.
+repl="$(printf 'let x = 20\nx + 1\n' | RAVEN_FORCE_REPL=1 raven | tr -d '\r')"
+if [ "$repl" = "21" ]; then
+  echo "ok   repl"
+else
+  echo "FAIL repl: got '$repl'"
+  fail=1
+fi
 exit "$fail"
