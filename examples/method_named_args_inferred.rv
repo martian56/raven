@@ -1,0 +1,208 @@
+// Named and default arguments on methods whose receiver's class is only
+// known after type inference.
+class Rect {
+    w: int
+    h: int
+    fun scale(self, k: int = 2) -> Rect = Rect(self.w * k, self.h * k)
+}
+
+class Circle {
+    r: int
+    fun scale(self, factor: int, grow: bool = true) -> Circle = Circle(if grow { self.r * factor } else { self.r })
+}
+
+class Holder[T] {
+    item: T
+    fun get(self) -> T = self.item
+}
+
+fun make() -> Rect = Rect(1, 2)
+
+fun main() {
+    print(make().scale(k: 3).w)
+    print(make().scale().h)
+    let shapes = [make(), Rect(2, 2)]
+    print(shapes[0].scale(k: 5).w)
+    let h = Holder(Circle(4))
+    print(h.get().scale(factor: 3).r, h.get().scale(2, grow: false).r)
+    print(h.item.scale(factor: 10).r)
+    let d = {"a": 1}
+    print(d.get("a"))
+    traits()
+    review_cases()
+    print(go(Job(2)))
+    print(make_pa().paint(x: 1, y: 2))
+    print(make_c().m(), make_c().m(x: 4))
+    print(make_a().k())
+    print(make_f().m(), make_f().m(y: 4))
+    print(make_s().m(), make_s().m(x: 3))
+}
+
+trait Grower {
+    fun grow(self, by: int = 1) -> int
+}
+
+class A: Grower {
+    n: int
+    fun grow(self, by: int = 1) -> int = self.n + by
+}
+
+class B {
+    fun grow(self, amount: int, twice: bool = false) -> int = if twice { amount * 2 } else { amount }
+}
+
+fun g[T: Grower](x: T) -> int = x.grow(by: 10) + x.grow()
+
+fun dg(x: Grower) -> int = x.grow(by: 100)
+
+fun traits() {
+    print(g(A(1)), dg(A(1)), B().grow(amount: 3, twice: true))
+}
+
+enum Event {
+    Hit(int),
+    Miss,
+}
+
+class Cx {
+    fun Hit(self, value: int) -> int = value
+}
+
+class Dx {
+    fun Hit(self, value: int, extra: int = 0) -> int = value + extra
+}
+
+class Ax {
+    fun scale(self, k: int = 1) -> int = k
+    fun helper() -> int = 9
+}
+
+class Bx {
+    fun scale(self, k: int = 2) -> int = k * 100
+}
+
+impl Bx {
+    fun pick(self, k: int = Self.helper2()) -> int = k
+    fun helper2() -> int = 4
+}
+
+class E {
+    fun pick(self) -> int = 1
+}
+
+trait W {
+    fun m(self, x: int = 1) -> int
+    fun d(self) -> int = self.m()
+}
+
+class F {}
+
+impl F {
+    fun m(self, y: int = 2) -> int = y * 10
+}
+
+impl W for F {
+    fun m(self, x: int = 1) -> int = x
+}
+
+fun make_ax() -> Ax = Ax()
+
+
+fun review_cases() {
+    let e = Event.Hit(1)
+    match e {
+        case Event.Hit(v) { print("hit", v) }
+        case _ { print("miss") }
+    }
+    print(make_ax().scale(k: make_ax().scale(k: make_ax().scale(k: 3))))
+    print(E().pick())
+    print(F().d(), F().m())
+}
+
+trait Tasky {
+    fun run(self, times: int = 1) -> int
+}
+
+class Job {
+    n: int
+}
+
+impl Tasky for Job {
+    fun run(self, count: int = 1) -> int = self.n * count
+}
+
+fun go[T: Tasky](x: T) -> int = x.run(times: 3)
+
+class Pa {
+    LIMIT = 7
+    fun paint(self, x: int, y: int = Self.LIMIT) -> int = x + y
+}
+
+class Pb {
+    fun paint(self, z: int) -> int = z
+}
+
+fun make_pa() -> Pa = Pa()
+
+
+trait Wd {
+    fun m(self, x: int = 1) -> int = x * 3
+}
+
+class Cw: Wd {}
+
+class Dw {
+    fun m(self, y: int, z: int = 5) -> int = y + z
+}
+
+class Helper {
+    fun n(self, v: int = 7) -> int = v
+}
+
+class Am {
+    fun k(self, k: int = Helper().n()) -> int = k
+}
+
+class Bm {
+    fun k(self, a: int, b: int) -> int = a + b
+}
+
+fun make_c() -> Cw = Cw()
+
+fun make_a() -> Am = Am()
+
+
+trait Wt {
+    fun m(self, x: int = 1) -> int
+}
+
+class Ft {}
+
+impl Ft {
+    fun m(self, y: int = 2) -> int = y * 10
+}
+
+impl Wt for Ft {
+    fun m(self, x: int = 1) -> int = x
+}
+
+class Gt {
+    fun m(self, z: int, q: int = 0) -> int = z + q
+}
+
+class Bxs[T] {
+    v: T
+}
+
+impl Bxs[int] {
+    fun m(self, k: int = 1) -> int = k
+}
+
+impl Wt for Bxs[str] {
+    fun m(self, x: int = 2) -> int = x * 100
+}
+
+fun make_f() -> Ft = Ft()
+
+fun make_s() -> Bxs[str] = Bxs("s")
+

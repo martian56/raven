@@ -1,16 +1,16 @@
-// std/iter: lazy, single-pass iterator adapters over the Iterator trait.
-// See docs/v2/specs/std-iter.md.
+// std.iter: lazy, single-pass iterator adapters over the Iterator trait.
+// See docs/specs/std-iter.md.
 //
-// A bound that mentions a sibling parameter (`S: Iterator<T>`) must come
+// A bound that mentions a sibling parameter (`S: Iterator[T]`) must come
 // after it, so each adapter lists element types before its source type.
 
-struct ListIter<T> {
-    items: List<T>,
-    pos: Int,
+class ListIter[T] {
+    items: list[T]
+    pos: int
 }
 
-impl<T> ListIter<T> {
-    fun next(self) -> Option<T> {
+impl[T] Iterator[T] for ListIter[T] {
+    fun next(self) -> Option[T] {
         if self.pos >= self.items.len() {
             return None
         }
@@ -18,92 +18,138 @@ impl<T> ListIter<T> {
         self.pos = self.pos + 1
         return Some(v)
     }
+}
 
-    fun map<U>(self, f: fun(T) -> U) -> MapIter<T, U, ListIter<T>> {
-        return MapIter { f: f, src: self }
+impl[T] ListIter[T] {
+    fun map[U](self, f: fun(T) -> U) -> MapIter[T, U, ListIter[T]] {
+        return MapIter(f: f, src: self)
     }
 
-    fun filter(self, pred: fun(T) -> Bool) -> Filter<T, ListIter<T>> {
-        return Filter { pred: pred, src: self }
+    fun filter(self, pred: fun(T) -> bool) -> Filter[T, ListIter[T]] {
+        return Filter(pred: pred, src: self)
     }
 
-    fun take(self, n: Int) -> Take<T, ListIter<T>> {
-        return Take { left: n, src: self }
+    fun take(self, n: int) -> Take[T, ListIter[T]] {
+        return Take(left: n, src: self)
     }
 
-    fun skip(self, n: Int) -> Skip<T, ListIter<T>> {
-        return Skip { left: n, src: self }
+    fun skip(self, n: int) -> Skip[T, ListIter[T]] {
+        return Skip(left: n, src: self)
     }
 
-    fun enumerate(self) -> Enumerate<T, ListIter<T>> {
-        return Enumerate { idx: 0, src: self }
+    fun enumerate(self) -> Enumerate[T, ListIter[T]] {
+        return Enumerate(idx: 0, src: self)
+    }
+
+    // Pairs with the items of `other`, stopping at the shorter one.
+    fun zip[W](self, other: list[W]) -> Zip[T, W, ListIter[T], ListIter[W]] {
+        return Zip(a: self, b: other.iter())
+    }
+
+    // These items, then the items of `other`.
+    fun chain[Q: Iterator[T]](self, other: Q) -> Chain[T, ListIter[T], Q] {
+        return Chain(first: self, second: other, first_done: false)
+    }
+
+    // Items up to the first one `pred` rejects.
+    fun take_while(self, pred: fun(T) -> bool) -> TakeWhile[T, ListIter[T]] {
+        return TakeWhile(pred: pred, src: self, done: false)
+    }
+
+    // The items of each list `f` returns, in order.
+    fun flat_map[V](self, f: fun(T) -> list[V]) -> FlatMap[T, V, ListIter[T]] {
+        let buf: list[V] = []
+        return FlatMap(f: f, src: self, buf: buf, pos: 0)
     }
 }
 
-// Build a `ListIter<T>` over `xs`. The free-function form; the method
-// form `xs.iter()` is defined on `List<T>` below.
-fun from_list<T>(xs: List<T>) -> ListIter<T> {
-    return ListIter { items: xs, pos: 0 }
+// Build a `ListIter[T]` over `xs`. The free-function form; the method
+// form `xs.iter()` is defined on `list[T]` below.
+fun from_list[T](xs: list[T]) -> ListIter[T] {
+    return ListIter(items: xs, pos: 0)
 }
 
-impl<T> List<T> {
-    fun iter(self) -> ListIter<T> {
-        return ListIter { items: self, pos: 0 }
+impl[T] list[T] {
+    fun iter(self) -> ListIter[T] {
+        return ListIter(items: self, pos: 0)
     }
 }
 
 // ----- MapIter: apply a closure to each element -----
 
-struct MapIter<T, U, S: Iterator<T>> {
-    f: fun(T) -> U,
-    src: S,
+class MapIter[T, U, S: Iterator[T]] {
+    f: fun(T) -> U
+    src: S
 }
 
-impl<T, U, S: Iterator<T>> MapIter<T, U, S> {
-    fun next(self) -> Option<U> {
+impl[T, U, S: Iterator[T]] Iterator[U] for MapIter[T, U, S] {
+    fun next(self) -> Option[U] {
         return match self.src.next() {
-            None -> None,
-            Some(v) -> Some((self.f)(v)),
+            case None { None }
+            case Some(v) { Some((self.f)(v)) }
         }
     }
+}
 
-    fun map<V>(self, g: fun(U) -> V) -> MapIter<U, V, MapIter<T, U, S>> {
-        return MapIter { f: g, src: self }
+impl[T, U, S: Iterator[T]] MapIter[T, U, S] {
+    fun map[V](self, g: fun(U) -> V) -> MapIter[U, V, MapIter[T, U, S]] {
+        return MapIter(f: g, src: self)
     }
 
-    fun filter(self, pred: fun(U) -> Bool) -> Filter<U, MapIter<T, U, S>> {
-        return Filter { pred: pred, src: self }
+    fun filter(self, pred: fun(U) -> bool) -> Filter[U, MapIter[T, U, S]] {
+        return Filter(pred: pred, src: self)
     }
 
-    fun take(self, n: Int) -> Take<U, MapIter<T, U, S>> {
-        return Take { left: n, src: self }
+    fun take(self, n: int) -> Take[U, MapIter[T, U, S]] {
+        return Take(left: n, src: self)
     }
 
-    fun skip(self, n: Int) -> Skip<U, MapIter<T, U, S>> {
-        return Skip { left: n, src: self }
+    fun skip(self, n: int) -> Skip[U, MapIter[T, U, S]] {
+        return Skip(left: n, src: self)
     }
 
-    fun enumerate(self) -> Enumerate<U, MapIter<T, U, S>> {
-        return Enumerate { idx: 0, src: self }
+    fun enumerate(self) -> Enumerate[U, MapIter[T, U, S]] {
+        return Enumerate(idx: 0, src: self)
+    }
+
+    // Pairs with the items of `other`, stopping at the shorter one.
+    fun zip[W](self, other: list[W]) -> Zip[U, W, MapIter[T, U, S], ListIter[W]] {
+        return Zip(a: self, b: other.iter())
+    }
+
+    // These items, then the items of `other`.
+    fun chain[Q: Iterator[U]](self, other: Q) -> Chain[U, MapIter[T, U, S], Q] {
+        return Chain(first: self, second: other, first_done: false)
+    }
+
+    // Items up to the first one `pred` rejects.
+    fun take_while(self, pred: fun(U) -> bool) -> TakeWhile[U, MapIter[T, U, S]] {
+        return TakeWhile(pred: pred, src: self, done: false)
+    }
+
+    // The items of each list `f` returns, in order.
+    fun flat_map[V](self, f: fun(U) -> list[V]) -> FlatMap[U, V, MapIter[T, U, S]] {
+        let buf: list[V] = []
+        return FlatMap(f: f, src: self, buf: buf, pos: 0)
     }
 }
 
 // ----- Filter: keep elements that satisfy a predicate -----
 
-struct Filter<T, S: Iterator<T>> {
-    pred: fun(T) -> Bool,
-    src: S,
+class Filter[T, S: Iterator[T]] {
+    pred: fun(T) -> bool
+    src: S
 }
 
-impl<T, S: Iterator<T>> Filter<T, S> {
-    fun next(self) -> Option<T> {
+impl[T, S: Iterator[T]] Iterator[T] for Filter[T, S] {
+    fun next(self) -> Option[T] {
         let done = false
         while done == false {
             match self.src.next() {
-                None -> {
+                case None {
                     return None
                 }
-                Some(v) -> {
+                case Some(v) {
                     if (self.pred)(v) {
                         return Some(v)
                     }
@@ -112,148 +158,532 @@ impl<T, S: Iterator<T>> Filter<T, S> {
         }
         return None
     }
+}
 
-    fun map<U>(self, f: fun(T) -> U) -> MapIter<T, U, Filter<T, S>> {
-        return MapIter { f: f, src: self }
+impl[T, S: Iterator[T]] Filter[T, S] {
+    fun map[U](self, f: fun(T) -> U) -> MapIter[T, U, Filter[T, S]] {
+        return MapIter(f: f, src: self)
     }
 
-    fun filter(self, pred: fun(T) -> Bool) -> Filter<T, Filter<T, S>> {
-        return Filter { pred: pred, src: self }
+    fun filter(self, pred: fun(T) -> bool) -> Filter[T, Filter[T, S]] {
+        return Filter(pred: pred, src: self)
     }
 
-    fun take(self, n: Int) -> Take<T, Filter<T, S>> {
-        return Take { left: n, src: self }
+    fun take(self, n: int) -> Take[T, Filter[T, S]] {
+        return Take(left: n, src: self)
     }
 
-    fun skip(self, n: Int) -> Skip<T, Filter<T, S>> {
-        return Skip { left: n, src: self }
+    fun skip(self, n: int) -> Skip[T, Filter[T, S]] {
+        return Skip(left: n, src: self)
     }
 
-    fun enumerate(self) -> Enumerate<T, Filter<T, S>> {
-        return Enumerate { idx: 0, src: self }
+    fun enumerate(self) -> Enumerate[T, Filter[T, S]] {
+        return Enumerate(idx: 0, src: self)
+    }
+
+    // Pairs with the items of `other`, stopping at the shorter one.
+    fun zip[W](self, other: list[W]) -> Zip[T, W, Filter[T, S], ListIter[W]] {
+        return Zip(a: self, b: other.iter())
+    }
+
+    // These items, then the items of `other`.
+    fun chain[Q: Iterator[T]](self, other: Q) -> Chain[T, Filter[T, S], Q] {
+        return Chain(first: self, second: other, first_done: false)
+    }
+
+    // Items up to the first one `pred` rejects.
+    fun take_while(self, pred: fun(T) -> bool) -> TakeWhile[T, Filter[T, S]] {
+        return TakeWhile(pred: pred, src: self, done: false)
+    }
+
+    // The items of each list `f` returns, in order.
+    fun flat_map[V](self, f: fun(T) -> list[V]) -> FlatMap[T, V, Filter[T, S]] {
+        let buf: list[V] = []
+        return FlatMap(f: f, src: self, buf: buf, pos: 0)
     }
 }
 
 // ----- Take: yield at most n elements -----
 
-struct Take<T, S: Iterator<T>> {
-    left: Int,
-    src: S,
+class Take[T, S: Iterator[T]] {
+    left: int
+    src: S
 }
 
-impl<T, S: Iterator<T>> Take<T, S> {
-    fun next(self) -> Option<T> {
+impl[T, S: Iterator[T]] Iterator[T] for Take[T, S] {
+    fun next(self) -> Option[T] {
         if self.left <= 0 {
             return None
         }
         self.left = self.left - 1
         return self.src.next()
     }
+}
 
-    fun map<U>(self, f: fun(T) -> U) -> MapIter<T, U, Take<T, S>> {
-        return MapIter { f: f, src: self }
+impl[T, S: Iterator[T]] Take[T, S] {
+    fun map[U](self, f: fun(T) -> U) -> MapIter[T, U, Take[T, S]] {
+        return MapIter(f: f, src: self)
     }
 
-    fun filter(self, pred: fun(T) -> Bool) -> Filter<T, Take<T, S>> {
-        return Filter { pred: pred, src: self }
+    fun filter(self, pred: fun(T) -> bool) -> Filter[T, Take[T, S]] {
+        return Filter(pred: pred, src: self)
     }
 
-    fun take(self, n: Int) -> Take<T, Take<T, S>> {
-        return Take { left: n, src: self }
+    fun take(self, n: int) -> Take[T, Take[T, S]] {
+        return Take(left: n, src: self)
     }
 
-    fun skip(self, n: Int) -> Skip<T, Take<T, S>> {
-        return Skip { left: n, src: self }
+    fun skip(self, n: int) -> Skip[T, Take[T, S]] {
+        return Skip(left: n, src: self)
     }
 
-    fun enumerate(self) -> Enumerate<T, Take<T, S>> {
-        return Enumerate { idx: 0, src: self }
+    fun enumerate(self) -> Enumerate[T, Take[T, S]] {
+        return Enumerate(idx: 0, src: self)
+    }
+
+    // Pairs with the items of `other`, stopping at the shorter one.
+    fun zip[W](self, other: list[W]) -> Zip[T, W, Take[T, S], ListIter[W]] {
+        return Zip(a: self, b: other.iter())
+    }
+
+    // These items, then the items of `other`.
+    fun chain[Q: Iterator[T]](self, other: Q) -> Chain[T, Take[T, S], Q] {
+        return Chain(first: self, second: other, first_done: false)
+    }
+
+    // Items up to the first one `pred` rejects.
+    fun take_while(self, pred: fun(T) -> bool) -> TakeWhile[T, Take[T, S]] {
+        return TakeWhile(pred: pred, src: self, done: false)
+    }
+
+    // The items of each list `f` returns, in order.
+    fun flat_map[V](self, f: fun(T) -> list[V]) -> FlatMap[T, V, Take[T, S]] {
+        let buf: list[V] = []
+        return FlatMap(f: f, src: self, buf: buf, pos: 0)
     }
 }
 
 // ----- Skip: discard the first n elements, then pass through -----
 
-struct Skip<T, S: Iterator<T>> {
-    left: Int,
-    src: S,
+class Skip[T, S: Iterator[T]] {
+    left: int
+    src: S
 }
 
-impl<T, S: Iterator<T>> Skip<T, S> {
-    fun next(self) -> Option<T> {
+impl[T, S: Iterator[T]] Iterator[T] for Skip[T, S] {
+    fun next(self) -> Option[T] {
         while self.left > 0 {
             self.left = self.left - 1
             match self.src.next() {
-                None -> {
+                case None {
                     return None
                 }
-                Some(v) -> {
-                    // discard and continue
-                }
+                case Some(v) {}
+                // discard and continue
             }
         }
         return self.src.next()
     }
+}
 
-    fun map<U>(self, f: fun(T) -> U) -> MapIter<T, U, Skip<T, S>> {
-        return MapIter { f: f, src: self }
+impl[T, S: Iterator[T]] Skip[T, S] {
+    fun map[U](self, f: fun(T) -> U) -> MapIter[T, U, Skip[T, S]] {
+        return MapIter(f: f, src: self)
     }
 
-    fun filter(self, pred: fun(T) -> Bool) -> Filter<T, Skip<T, S>> {
-        return Filter { pred: pred, src: self }
+    fun filter(self, pred: fun(T) -> bool) -> Filter[T, Skip[T, S]] {
+        return Filter(pred: pred, src: self)
     }
 
-    fun take(self, n: Int) -> Take<T, Skip<T, S>> {
-        return Take { left: n, src: self }
+    fun take(self, n: int) -> Take[T, Skip[T, S]] {
+        return Take(left: n, src: self)
     }
 
-    fun skip(self, n: Int) -> Skip<T, Skip<T, S>> {
-        return Skip { left: n, src: self }
+    fun skip(self, n: int) -> Skip[T, Skip[T, S]] {
+        return Skip(left: n, src: self)
     }
 
-    fun enumerate(self) -> Enumerate<T, Skip<T, S>> {
-        return Enumerate { idx: 0, src: self }
+    fun enumerate(self) -> Enumerate[T, Skip[T, S]] {
+        return Enumerate(idx: 0, src: self)
+    }
+
+    // Pairs with the items of `other`, stopping at the shorter one.
+    fun zip[W](self, other: list[W]) -> Zip[T, W, Skip[T, S], ListIter[W]] {
+        return Zip(a: self, b: other.iter())
+    }
+
+    // These items, then the items of `other`.
+    fun chain[Q: Iterator[T]](self, other: Q) -> Chain[T, Skip[T, S], Q] {
+        return Chain(first: self, second: other, first_done: false)
+    }
+
+    // Items up to the first one `pred` rejects.
+    fun take_while(self, pred: fun(T) -> bool) -> TakeWhile[T, Skip[T, S]] {
+        return TakeWhile(pred: pred, src: self, done: false)
+    }
+
+    // The items of each list `f` returns, in order.
+    fun flat_map[V](self, f: fun(T) -> list[V]) -> FlatMap[T, V, Skip[T, S]] {
+        let buf: list[V] = []
+        return FlatMap(f: f, src: self, buf: buf, pos: 0)
     }
 }
 
 // ----- Enumerate: pair each element with its running index -----
 
-// Raven has no tuples yet, so `Enumerate` yields this small record
-// instead of a `(Int, T)` pair. See the spec for the rationale.
-struct Indexed<T> {
-    index: Int,
-    value: T,
+// `Enumerate` yields this record, so a loop reads `e.index` and `e.value`.
+class Indexed[T] {
+    index: int
+    value: T
 }
 
-struct Enumerate<T, S: Iterator<T>> {
-    idx: Int,
-    src: S,
+class Enumerate[T, S: Iterator[T]] {
+    idx: int
+    src: S
 }
 
-impl<T, S: Iterator<T>> Enumerate<T, S> {
-    fun next(self) -> Option<Indexed<T>> {
+impl[T, S: Iterator[T]] Iterator[Indexed[T]] for Enumerate[T, S] {
+    fun next(self) -> Option[Indexed[T]] {
         return match self.src.next() {
-            None -> None,
-            Some(v) -> {
+            case None { None }
+            case Some(v) {
                 let here = self.idx
                 self.idx = self.idx + 1
-                Some(Indexed { index: here, value: v })
-            },
+                Some(Indexed(index: here, value: v))
+            }
         }
+    }
+}
+
+impl[T, S: Iterator[T]] Enumerate[T, S] {
+    fun map[V](self, f: fun(Indexed[T]) -> V) -> MapIter[Indexed[T], V, Enumerate[T, S]] {
+        return MapIter(f: f, src: self)
+    }
+
+    fun filter(self, pred: fun(Indexed[T]) -> bool) -> Filter[Indexed[T], Enumerate[T, S]] {
+        return Filter(pred: pred, src: self)
+    }
+
+    fun take(self, n: int) -> Take[Indexed[T], Enumerate[T, S]] {
+        return Take(left: n, src: self)
+    }
+
+    fun skip(self, n: int) -> Skip[Indexed[T], Enumerate[T, S]] {
+        return Skip(left: n, src: self)
+    }
+
+    fun enumerate(self) -> Enumerate[Indexed[T], Enumerate[T, S]] {
+        return Enumerate(idx: 0, src: self)
+    }
+
+    // Pairs with the items of `other`, stopping at the shorter one.
+    fun zip[W](self, other: list[W]) -> Zip[Indexed[T], W, Enumerate[T, S], ListIter[W]] {
+        return Zip(a: self, b: other.iter())
+    }
+
+    // These items, then the items of `other`.
+    fun chain[Q: Iterator[Indexed[T]]](self, other: Q) -> Chain[Indexed[T], Enumerate[T, S], Q] {
+        return Chain(first: self, second: other, first_done: false)
+    }
+
+    // Items up to the first one `pred` rejects.
+    fun take_while(self, pred: fun(Indexed[T]) -> bool) -> TakeWhile[Indexed[T], Enumerate[T, S]] {
+        return TakeWhile(pred: pred, src: self, done: false)
+    }
+
+    // The items of each list `f` returns, in order.
+    fun flat_map[V](
+        self,
+        f: fun(Indexed[T]) -> list[V],
+    ) -> FlatMap[Indexed[T], V, Enumerate[T, S]] {
+        let buf: list[V] = []
+        return FlatMap(f: f, src: self, buf: buf, pos: 0)
+    }
+}
+
+// ----- Zip: pairs from two iterators -----
+
+class Zip[A, B, S: Iterator[A], R: Iterator[B]] {
+    a: S
+    b: R
+}
+
+impl[A, B, S: Iterator[A], R: Iterator[B]] Iterator[(A, B)] for Zip[A, B, S, R] {
+    fun next(self) -> Option[(A, B)] {
+        return match self.a.next() {
+            case None { None }
+            case Some(x) {
+                match self.b.next() {
+                    case None { None }
+                    case Some(y) { Some((x, y)) }
+                }
+            }
+        }
+    }
+}
+
+impl[A, B, S: Iterator[A], R: Iterator[B]] Zip[A, B, S, R] {
+    fun map[V](self, f: fun((A, B)) -> V) -> MapIter[(A, B), V, Zip[A, B, S, R]] {
+        return MapIter(f: f, src: self)
+    }
+
+    fun filter(self, pred: fun((A, B)) -> bool) -> Filter[(A, B), Zip[A, B, S, R]] {
+        return Filter(pred: pred, src: self)
+    }
+
+    fun take(self, n: int) -> Take[(A, B), Zip[A, B, S, R]] {
+        return Take(left: n, src: self)
+    }
+
+    fun skip(self, n: int) -> Skip[(A, B), Zip[A, B, S, R]] {
+        return Skip(left: n, src: self)
+    }
+
+    fun enumerate(self) -> Enumerate[(A, B), Zip[A, B, S, R]] {
+        return Enumerate(idx: 0, src: self)
+    }
+
+    // Pairs with the items of `other`, stopping at the shorter one.
+    fun zip[W](self, other: list[W]) -> Zip[(A, B), W, Zip[A, B, S, R], ListIter[W]] {
+        return Zip(a: self, b: other.iter())
+    }
+
+    // These items, then the items of `other`.
+    fun chain[Q: Iterator[(A, B)]](self, other: Q) -> Chain[(A, B), Zip[A, B, S, R], Q] {
+        return Chain(first: self, second: other, first_done: false)
+    }
+
+    // Items up to the first one `pred` rejects.
+    fun take_while(self, pred: fun((A, B)) -> bool) -> TakeWhile[(A, B), Zip[A, B, S, R]] {
+        return TakeWhile(pred: pred, src: self, done: false)
+    }
+
+    // The items of each list `f` returns, in order.
+    fun flat_map[V](self, f: fun((A, B)) -> list[V]) -> FlatMap[(A, B), V, Zip[A, B, S, R]] {
+        let buf: list[V] = []
+        return FlatMap(f: f, src: self, buf: buf, pos: 0)
+    }
+}
+
+// ----- Chain: one iterator after another -----
+
+class Chain[T, S: Iterator[T], R: Iterator[T]] {
+    first: S
+    second: R
+    first_done: bool
+}
+
+impl[T, S: Iterator[T], R: Iterator[T]] Iterator[T] for Chain[T, S, R] {
+    fun next(self) -> Option[T] {
+        if not self.first_done {
+            match self.first.next() {
+                case Some(v) {
+                    return Some(v)
+                }
+                case None {
+                    self.first_done = true
+                }
+            }
+        }
+        return self.second.next()
+    }
+}
+
+impl[T, S: Iterator[T], R: Iterator[T]] Chain[T, S, R] {
+    fun map[V](self, f: fun(T) -> V) -> MapIter[T, V, Chain[T, S, R]] {
+        return MapIter(f: f, src: self)
+    }
+
+    fun filter(self, pred: fun(T) -> bool) -> Filter[T, Chain[T, S, R]] {
+        return Filter(pred: pred, src: self)
+    }
+
+    fun take(self, n: int) -> Take[T, Chain[T, S, R]] {
+        return Take(left: n, src: self)
+    }
+
+    fun skip(self, n: int) -> Skip[T, Chain[T, S, R]] {
+        return Skip(left: n, src: self)
+    }
+
+    fun enumerate(self) -> Enumerate[T, Chain[T, S, R]] {
+        return Enumerate(idx: 0, src: self)
+    }
+
+    // Pairs with the items of `other`, stopping at the shorter one.
+    fun zip[W](self, other: list[W]) -> Zip[T, W, Chain[T, S, R], ListIter[W]] {
+        return Zip(a: self, b: other.iter())
+    }
+
+    // These items, then the items of `other`.
+    fun chain[Q: Iterator[T]](self, other: Q) -> Chain[T, Chain[T, S, R], Q] {
+        return Chain(first: self, second: other, first_done: false)
+    }
+
+    // Items up to the first one `pred` rejects.
+    fun take_while(self, pred: fun(T) -> bool) -> TakeWhile[T, Chain[T, S, R]] {
+        return TakeWhile(pred: pred, src: self, done: false)
+    }
+
+    // The items of each list `f` returns, in order.
+    fun flat_map[V](self, f: fun(T) -> list[V]) -> FlatMap[T, V, Chain[T, S, R]] {
+        let buf: list[V] = []
+        return FlatMap(f: f, src: self, buf: buf, pos: 0)
+    }
+}
+
+// ----- TakeWhile: stop at the first rejected item -----
+
+class TakeWhile[T, S: Iterator[T]] {
+    pred: fun(T) -> bool
+    src: S
+    done: bool
+}
+
+impl[T, S: Iterator[T]] Iterator[T] for TakeWhile[T, S] {
+    fun next(self) -> Option[T] {
+        if self.done {
+            return None
+        }
+        match self.src.next() {
+            case Some(v) {
+                if (self.pred)(v) {
+                    return Some(v)
+                }
+            }
+            case None {}
+        }
+        self.done = true
+        return None
+    }
+}
+
+impl[T, S: Iterator[T]] TakeWhile[T, S] {
+    fun map[V](self, f: fun(T) -> V) -> MapIter[T, V, TakeWhile[T, S]] {
+        return MapIter(f: f, src: self)
+    }
+
+    fun filter(self, pred: fun(T) -> bool) -> Filter[T, TakeWhile[T, S]] {
+        return Filter(pred: pred, src: self)
+    }
+
+    fun take(self, n: int) -> Take[T, TakeWhile[T, S]] {
+        return Take(left: n, src: self)
+    }
+
+    fun skip(self, n: int) -> Skip[T, TakeWhile[T, S]] {
+        return Skip(left: n, src: self)
+    }
+
+    fun enumerate(self) -> Enumerate[T, TakeWhile[T, S]] {
+        return Enumerate(idx: 0, src: self)
+    }
+
+    // Pairs with the items of `other`, stopping at the shorter one.
+    fun zip[W](self, other: list[W]) -> Zip[T, W, TakeWhile[T, S], ListIter[W]] {
+        return Zip(a: self, b: other.iter())
+    }
+
+    // These items, then the items of `other`.
+    fun chain[Q: Iterator[T]](self, other: Q) -> Chain[T, TakeWhile[T, S], Q] {
+        return Chain(first: self, second: other, first_done: false)
+    }
+
+    // Items up to the first one `pred` rejects.
+    fun take_while(self, pred: fun(T) -> bool) -> TakeWhile[T, TakeWhile[T, S]] {
+        return TakeWhile(pred: pred, src: self, done: false)
+    }
+
+    // The items of each list `f` returns, in order.
+    fun flat_map[V](self, f: fun(T) -> list[V]) -> FlatMap[T, V, TakeWhile[T, S]] {
+        let buf: list[V] = []
+        return FlatMap(f: f, src: self, buf: buf, pos: 0)
+    }
+}
+
+// ----- FlatMap: flatten the lists a closure returns -----
+
+class FlatMap[T, U, S: Iterator[T]] {
+    f: fun(T) -> list[U]
+    src: S
+    buf: list[U]
+    pos: int
+}
+
+impl[T, U, S: Iterator[T]] Iterator[U] for FlatMap[T, U, S] {
+    fun next(self) -> Option[U] {
+        while self.pos >= self.buf.len() {
+            match self.src.next() {
+                case None {
+                    return None
+                }
+                case Some(v) {
+                    self.buf = (self.f)(v)
+                    self.pos = 0
+                }
+            }
+        }
+        let v = self.buf[self.pos]
+        self.pos += 1
+        return Some(v)
+    }
+}
+
+impl[T, U, S: Iterator[T]] FlatMap[T, U, S] {
+    fun map[V](self, f: fun(U) -> V) -> MapIter[U, V, FlatMap[T, U, S]] {
+        return MapIter(f: f, src: self)
+    }
+
+    fun filter(self, pred: fun(U) -> bool) -> Filter[U, FlatMap[T, U, S]] {
+        return Filter(pred: pred, src: self)
+    }
+
+    fun take(self, n: int) -> Take[U, FlatMap[T, U, S]] {
+        return Take(left: n, src: self)
+    }
+
+    fun skip(self, n: int) -> Skip[U, FlatMap[T, U, S]] {
+        return Skip(left: n, src: self)
+    }
+
+    fun enumerate(self) -> Enumerate[U, FlatMap[T, U, S]] {
+        return Enumerate(idx: 0, src: self)
+    }
+
+    // Pairs with the items of `other`, stopping at the shorter one.
+    fun zip[W](self, other: list[W]) -> Zip[U, W, FlatMap[T, U, S], ListIter[W]] {
+        return Zip(a: self, b: other.iter())
+    }
+
+    // These items, then the items of `other`.
+    fun chain[Q: Iterator[U]](self, other: Q) -> Chain[U, FlatMap[T, U, S], Q] {
+        return Chain(first: self, second: other, first_done: false)
+    }
+
+    // Items up to the first one `pred` rejects.
+    fun take_while(self, pred: fun(U) -> bool) -> TakeWhile[U, FlatMap[T, U, S]] {
+        return TakeWhile(pred: pred, src: self, done: false)
+    }
+
+    // The items of each list `f` returns, in order.
+    fun flat_map[V](self, f: fun(U) -> list[V]) -> FlatMap[U, V, FlatMap[T, U, S]] {
+        let buf: list[V] = []
+        return FlatMap(f: f, src: self, buf: buf, pos: 0)
     }
 }
 
 // ----- Consumers: drive an iterator to completion -----
 //
-// These are free generic functions over any `S: Iterator<T>`. Raven has
+// These are free generic functions over any `S: Iterator[T]`. Raven has
 // no blanket trait impls, so a consumer cannot be a method shared by
 // every adapter. Writing them as free functions keeps a single
 // definition each: `collect(pipeline)` rather than a method per adapter
 // type. The pipeline is built with the adapter methods (`iter`, `map`,
 // `filter`, ...) and then handed to a consumer.
 
-// Gather every remaining element into a `List<T>`, in order.
-fun collect<T, S: Iterator<T>>(it: S) -> List<T> {
-    let out: List<T> = []
+// Gather every remaining element into a `list[T]`, in order.
+fun collect[T, S: Iterator[T]](it: S) -> list[T] {
+    let out: list[T] = []
     for x in it {
         out.push(x)
     }
@@ -261,8 +691,8 @@ fun collect<T, S: Iterator<T>>(it: S) -> List<T> {
 }
 
 // Count the remaining elements.
-fun count<T, S: Iterator<T>>(it: S) -> Int {
-    let n = 0
+fun count[T, S: Iterator[T]](it: S) -> int {
+    var n = 0
     for x in it {
         n = n + 1
     }
@@ -272,8 +702,8 @@ fun count<T, S: Iterator<T>>(it: S) -> Int {
 // Left fold: combine the elements into a single accumulator. `init` is
 // the starting value and `f` folds the running accumulator with each
 // element.
-fun fold<T, A, S: Iterator<T>>(it: S, init: A, f: fun(A, T) -> A) -> A {
-    let acc = init
+fun fold[T, A, S: Iterator[T]](it: S, init: A, f: fun(A, T) -> A) -> A {
+    var acc = init
     for x in it {
         acc = f(acc, x)
     }
@@ -282,7 +712,7 @@ fun fold<T, A, S: Iterator<T>>(it: S, init: A, f: fun(A, T) -> A) -> A {
 
 // True when at least one element satisfies `pred`. Consumes the iterator
 // up to the first match.
-fun any<T, S: Iterator<T>>(it: S, pred: fun(T) -> Bool) -> Bool {
+fun any[T, S: Iterator[T]](it: S, pred: fun(T) -> bool) -> bool {
     for x in it {
         if pred(x) {
             return true
@@ -292,7 +722,7 @@ fun any<T, S: Iterator<T>>(it: S, pred: fun(T) -> Bool) -> Bool {
 }
 
 // True when every element satisfies `pred` (vacuously true when empty).
-fun all<T, S: Iterator<T>>(it: S, pred: fun(T) -> Bool) -> Bool {
+fun all[T, S: Iterator[T]](it: S, pred: fun(T) -> bool) -> bool {
     for x in it {
         if pred(x) == false {
             return false
@@ -302,7 +732,7 @@ fun all<T, S: Iterator<T>>(it: S, pred: fun(T) -> Bool) -> Bool {
 }
 
 // The first element satisfying `pred`, or `None` when none does.
-fun find<T, S: Iterator<T>>(it: S, pred: fun(T) -> Bool) -> Option<T> {
+fun find[T, S: Iterator[T]](it: S, pred: fun(T) -> bool) -> Option[T] {
     for x in it {
         if pred(x) {
             return Some(x)
@@ -312,24 +742,24 @@ fun find<T, S: Iterator<T>>(it: S, pred: fun(T) -> Bool) -> Option<T> {
 }
 
 // Apply `f` to each element for its side effect.
-fun for_each<T, S: Iterator<T>>(it: S, f: fun(T) -> Unit) {
+fun for_each[T, S: Iterator[T]](it: S, f: fun(T) -> Unit) {
     for x in it {
         f(x)
     }
 }
 
-// Sum of all elements of an `Int` iterator (0 when empty).
-fun sum<S: Iterator<Int>>(it: S) -> Int {
-    let total = 0
+// Sum of all elements of an `int` iterator (0 when empty).
+fun sum[S: Iterator[int]](it: S) -> int {
+    var total = 0
     for x in it {
         total = total + x
     }
     return total
 }
 
-// Product of all elements of an `Int` iterator (1 when empty).
-fun product<S: Iterator<Int>>(it: S) -> Int {
-    let p = 1
+// Product of all elements of an `int` iterator (1 when empty).
+fun product[S: Iterator[int]](it: S) -> int {
+    var p = 1
     for x in it {
         p = p * x
     }
@@ -337,14 +767,14 @@ fun product<S: Iterator<Int>>(it: S) -> Int {
 }
 
 // The smallest element by `Ord`, or `None` when the iterator is empty.
-fun min<T: Ord, S: Iterator<T>>(it: S) -> Option<T> {
-    let best: Option<T> = None
+fun min[T: Ord, S: Iterator[T]](it: S) -> Option[T] {
+    var best: Option[T] = None
     for x in it {
         match best {
-            None -> {
+            case None {
                 best = Some(x)
             }
-            Some(b) -> {
+            case Some(b) {
                 if x.compare(b) < 0 {
                     best = Some(x)
                 }
@@ -355,14 +785,14 @@ fun min<T: Ord, S: Iterator<T>>(it: S) -> Option<T> {
 }
 
 // The largest element by `Ord`, or `None` when the iterator is empty.
-fun max<T: Ord, S: Iterator<T>>(it: S) -> Option<T> {
-    let best: Option<T> = None
+fun max[T: Ord, S: Iterator[T]](it: S) -> Option[T] {
+    var best: Option[T] = None
     for x in it {
         match best {
-            None -> {
+            case None {
                 best = Some(x)
             }
-            Some(b) -> {
+            case Some(b) {
                 if x.compare(b) > 0 {
                     best = Some(x)
                 }
@@ -373,8 +803,8 @@ fun max<T: Ord, S: Iterator<T>>(it: S) -> Option<T> {
 }
 
 // The index of the first element satisfying `pred`, or `None`.
-fun position<T, S: Iterator<T>>(it: S, pred: fun(T) -> Bool) -> Option<Int> {
-    let i = 0
+fun position[T, S: Iterator[T]](it: S, pred: fun(T) -> bool) -> Option[int] {
+    var i = 0
     for x in it {
         if pred(x) {
             return Some(i)
@@ -386,11 +816,11 @@ fun position<T, S: Iterator<T>>(it: S, pred: fun(T) -> Bool) -> Option<Int> {
 
 // The element at index `n` (zero-based), or `None` when the iterator is
 // shorter.
-fun nth<T, S: Iterator<T>>(it: S, n: Int) -> Option<T> {
+fun nth[T, S: Iterator[T]](it: S, n: int) -> Option[T] {
     if n < 0 {
         return None
     }
-    let i = 0
+    var i = 0
     for x in it {
         if i == n {
             return Some(x)
@@ -401,10 +831,99 @@ fun nth<T, S: Iterator<T>>(it: S, n: Int) -> Option<T> {
 }
 
 // The last element, or `None` when the iterator is empty.
-fun last<T, S: Iterator<T>>(it: S) -> Option<T> {
-    let result: Option<T> = None
+fun last[T, S: Iterator[T]](it: S) -> Option[T] {
+    var result: Option[T] = None
     for x in it {
         result = Some(x)
     }
     return result
 }
+
+// ----- Method forms on any iterator -----
+//
+// `it.map(f)` on an iterator whose class has no `map` of its own (a user
+// class implementing `Iterator`, a generator, a `dyn Iterator`) calls the
+// matching function here; `it.to_list()`, `it.count()`, `it.sum()` and the
+// other consumers call the consumer above of the same name.
+
+fun __map[T, U, S: Iterator[T]](it: S, f: fun(T) -> U) -> MapIter[T, U, S] {
+    return MapIter(f: f, src: it)
+}
+
+fun __filter[T, S: Iterator[T]](it: S, pred: fun(T) -> bool) -> Filter[T, S] {
+    return Filter(pred: pred, src: it)
+}
+
+fun __take[T, S: Iterator[T]](it: S, n: int) -> Take[T, S] {
+    return Take(left: n, src: it)
+}
+
+fun __skip[T, S: Iterator[T]](it: S, n: int) -> Skip[T, S] {
+    return Skip(left: n, src: it)
+}
+
+fun __enumerate[T, S: Iterator[T]](it: S) -> Enumerate[T, S] {
+    return Enumerate(idx: 0, src: it)
+}
+
+fun __zip[T, W, S: Iterator[T]](it: S, other: list[W]) -> Zip[T, W, S, ListIter[W]] {
+    return Zip(a: it, b: other.iter())
+}
+
+fun __chain[T, S: Iterator[T], Q: Iterator[T]](it: S, other: Q) -> Chain[T, S, Q] {
+    return Chain(first: it, second: other, first_done: false)
+}
+
+fun __take_while[T, S: Iterator[T]](it: S, pred: fun(T) -> bool) -> TakeWhile[T, S] {
+    return TakeWhile(pred: pred, src: it, done: false)
+}
+
+fun __flat_map[T, V, S: Iterator[T]](it: S, f: fun(T) -> list[V]) -> FlatMap[T, V, S] {
+    let buf: list[V] = []
+    return FlatMap(f: f, src: it, buf: buf, pos: 0)
+}
+
+// ----- What the builtins do with an iterator -----
+
+// `enumerate(it)`: `(index, item)` pairs, counting from `idx`.
+class EnumeratePairs[T, S: Iterator[T]] {
+    idx: int
+    src: S
+}
+
+impl[T, S: Iterator[T]] Iterator[(int, T)] for EnumeratePairs[T, S] {
+    fun next(self) -> Option[(int, T)] {
+        return match self.src.next() {
+            case None { None }
+            case Some(v) {
+                let here = self.idx
+                self.idx = self.idx + 1
+                Some((here, v))
+            }
+        }
+    }
+}
+
+fun __enumerate_from[T, S: Iterator[T]](it: S, start: int) -> EnumeratePairs[T, S] {
+    return EnumeratePairs(idx: start, src: it)
+}
+
+fun __sorted[T: Ord, S: Iterator[T]](it: S) -> list[T] = collect(it).sorted()
+
+fun __reversed[T, S: Iterator[T]](it: S) -> list[T] = collect(it).reversed()
+
+fun __sorted_by_key[T, K: Ord, S: Iterator[T]](it: S, key: fun(T) -> K) -> list[T] = collect(
+    it,
+).sorted_by_key(key)
+
+fun __sorted_by_key_desc[T, K: Ord, S: Iterator[T]](it: S, key: fun(T) -> K) -> list[T] = collect(
+    it,
+).__sorted_by_key_desc(key)
+
+fun __min_by_key[T, K: Ord, S: Iterator[T]](it: S, key: fun(T) -> K) -> Option[T] = collect(
+    it,
+).min_by_key(key)
+
+fun __max_by_key[T, K: Ord, S: Iterator[T]](it: S, key: fun(T) -> K) -> Option[T] = collect(
+    it,
+).max_by_key(key)

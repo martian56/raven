@@ -1,0 +1,21 @@
+// Whole-module imports keep a module's C functions behind its alias:
+// `std.math` declares a C `log`, and `std.log` is imported as `log`.
+import std.math
+import std.log
+from std.math import sqrt, floor as round_down
+
+// A program's own function may reuse the name of a C function a module wraps.
+fun exp(x: int) -> int = x * 10
+
+fun apply(f: fun(int) -> int, x: int) -> int = f(x)
+
+fun main() {
+    print(log.Level.WARNING)
+    print(math.log(1.0))
+    print(math.ln(1.0))
+    print(sqrt(25.0))
+    print(round_down(2.75))
+    print(exp(4))
+    print(apply(exp, 5))
+    print(math.exp(0.0))
+}

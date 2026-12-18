@@ -1,0 +1,636 @@
+// std.cli: command line parsing in the style of Python's argparse. Declare
+// arguments on an ArgumentParser, then `parse_args()` reads the process
+// arguments, printing help or a usage error and exiting the way argparse
+// does. See docs/guide/stdlib/cli.md.
+
+extern "C" {
+    fun raven_env_arg_count() -> int
+    fun raven_env_arg_at(index: int) -> str
+    fun raven_env_exit(code: int)
+    fun raven_io_eprint(s: str)
+}
+
+// One declared argument.
+class Argument {
+    names: list[str]
+    dest: str
+    action: str = "store"
+    default: str = ""
+    help: str = ""
+    choices: list[str] = []
+    required: bool = false
+    nargs: str = ""
+    metavar: str = ""
+    type: str = "str"
+    version: str = ""
+
+    fun positional(self) -> bool = not self.names[0].startswith("-")
+
+    fun takes_value(self) -> bool = self.action == "store" or self.action == "append"
+
+    // The placeholder shown for this argument's value.
+    fun shown(self) -> str {
+        if self.metavar != "" {
+            return self.metavar
+        }
+        if len(self.choices) > 0 {
+            return "{" + ",".join(self.choices) + "}"
+        }
+        return self.dest if self.positional() else self.dest.upper()
+    }
+
+    fun value_text(self) -> str {
+        let m = self.shown()
+        if self.nargs == "?" {
+            return "[${m}]"
+        }
+        if self.nargs == "*" {
+            return "[${m} ...]"
+        }
+        if self.nargs == "+" {
+            return "${m} [${m} ...]"
+        }
+        if let Some(n) = self.nargs.parse_int() {
+            return " ".join([m] * n)
+        }
+        return m
+    }
+
+    // How the argument looks in the usage line.
+    fun usage_text(self) -> str {
+        if self.positional() {
+            return self.value_text()
+        }
+        var s = self.names[0]
+        if self.takes_value() {
+            s += " " + self.value_text()
+        }
+        return s if self.required else "[${s}]"
+    }
+
+    // How the argument looks in the help listing.
+    fun invocation(self) -> str {
+        if self.positional() {
+            return self.shown()
+        }
+        if not self.takes_value() {
+            return ", ".join(self.names)
+        }
+        let v = self.value_text()
+        return ", ".join(["${n} ${v}" for n in self.names])
+    }
+}
+
+// The parsed values, looked up by each argument's `dest`.
+class Namespace {
+    _values: dict[str, list[str]] = {}
+
+    fun has(self, name: str) -> bool = name in self._values
+
+    // The value of `name`, or None when it was not given and has no default.
+    fun get(self, name: str) -> Option[str] {
+        let vs = self._values.get(name)?
+        if len(vs) == 0 {
+            return None
+        }
+        return Some(vs[-1])
+    }
+
+    // `args["name"]`: the value, or "" when there is none.
+    fun index(self, name: str) -> str = self.get(name) or ""
+
+    fun get_str(self, name: str) -> str = self.get(name) or ""
+
+    // The value as an int (0 when missing). Declare the argument with
+    // `type: "int"` to have bad input rejected while parsing.
+    fun get_int(self, name: str) -> int = self.get_str(name).parse_int() or 0
+
+    fun get_float(self, name: str) -> float = self.get_str(name).parse_float() or 0.0
+
+    // Whether a `store_true` flag was given (or a `store_false` one was not).
+    fun flag(self, name: str) -> bool = self.get_str(name) == "true"
+
+    // Every value of an `append` option or a multi-value positional.
+    fun get_list(self, name: str) -> list[str] = self._values.get(name) or []
+
+    fun set(self, name: str, value: str) {
+        self._values[name] = [value]
+    }
+
+    fun names(self) -> list[str] = self._values.keys()
+}
+
+// The subcommands of a parser, made by `add_subparsers`.
+class Subparsers {
+    dest: str
+    title: str
+    _prog: str
+    _parsers: dict[str, ArgumentParser] = {}
+    _help: dict[str, str] = {}
+
+    // A parser for the subcommand `name`; declare its arguments on it.
+    fun add_parser(self, name: str, help: str = "", description: str = "") -> ArgumentParser {
+        let p = ArgumentParser(prog: "${self._prog} ${name}", description: description)
+        self._parsers[name] = p
+        self._help[name] = help
+        return p
+    }
+}
+
+// The kind of an Error from `parse` that is not a mistake: `--help` and
+// `--version` stop parsing with the text to print.
+let HELP = "help"
+let VERSION = "version"
+
+class ArgumentParser {
+    prog: str = ""
+    description: str = ""
+    epilog: str = ""
+    add_help: bool = true
+    _args: list[Argument] = []
+    _sub: Option[Subparsers] = None
+
+    fun init(self) {
+        if self.prog == "" {
+            self.prog = _program_name()
+        }
+        if self.add_help {
+            self._args.push(
+                Argument(["-h", "--help"], "help", action: "help", help: "show this help message and exit"),
+            )
+        }
+    }
+
+    // Declare an argument. A name without a leading `-` is positional;
+    // otherwise give the short and long forms (`"-v", "--verbose"`).
+    // `action` is `store` (the default), `store_true`, `store_false`,
+    // `append`, `count`, or `version`. `nargs` is `""` (one value), `"?"`,
+    // `"*"`, `"+"`, or a count; `type` is `str`, `int`, or `float`.
+    fun add_argument(
+        self,
+        *names: str,
+        action: str = "store",
+        default: str = "",
+        help: str = "",
+        choices: list[str] = [],
+        required: bool = false,
+        nargs: str = "",
+        metavar: str = "",
+        dest: str = "",
+        type: str = "str",
+        version: str = "",
+    ) -> Argument {
+        if len(names) == 0 {
+            panic("add_argument needs at least one name")
+        }
+        var d = dest
+        if d == "" {
+            d = names[0]
+            for n in names {
+                if n.startswith("--") {
+                    d = n
+                    break
+                }
+            }
+            while d.starts_with("-") {
+                d = d[1..len(d)]
+            }
+            d = d.replace("-", "_")
+        }
+        let positional = not names[0].startswith("-")
+        var text = help
+        if text == "" and action == "version" {
+            text = "show program's version number and exit"
+        }
+        let a = Argument(
+            names: names,
+            dest: d,
+            action: action,
+            default: default,
+            help: text,
+            choices: choices,
+            required: required or (positional and nargs != "?" and nargs != "*"),
+            nargs: nargs,
+            metavar: metavar,
+            type: type,
+            version: version,
+        )
+        self._args.push(a)
+        return a
+    }
+
+    // Allow subcommands, each with its own parser. The chosen command's
+    // name is stored under `dest`.
+    fun add_subparsers(self, dest: str = "command", title: str = "commands") -> Subparsers {
+        let s = Subparsers(dest: dest, title: title, _prog: self.prog)
+        self._sub = Some(s)
+        return s
+    }
+
+    fun format_usage(self) -> str {
+        var parts = ["usage: ${self.prog}"]
+        for a in self._args {
+            if not a.positional() {
+                parts.push(a.usage_text())
+            }
+        }
+        for a in self._args {
+            if a.positional() {
+                parts.push(a.usage_text())
+            }
+        }
+        if let Some(s) = self._sub {
+            parts.push("{" + ",".join(s._parsers.keys()) + "} ...")
+        }
+        return " ".join(parts) + "\n"
+    }
+
+    fun format_help(self) -> str {
+        var out = self.format_usage()
+        if self.description != "" {
+            out += "\n" + self.description + "\n"
+        }
+        let positionals = [a for a in self._args if a.positional()]
+        if len(positionals) > 0 or self._sub.is_some() {
+            out += "\npositional arguments:\n"
+            for a in positionals {
+                out += _help_line(a.invocation(), _help_text(a))
+            }
+            if let Some(s) = self._sub {
+                out += _help_line("{" + ",".join(s._parsers.keys()) + "}", "")
+                for (name, h) in s._help.items() {
+                    out += _help_line("  " + name, h)
+                }
+            }
+        }
+        let options = [a for a in self._args if not a.positional()]
+        if len(options) > 0 {
+            out += "\noptions:\n"
+            for a in options {
+                out += _help_line(a.invocation(), _help_text(a))
+            }
+        }
+        if self.epilog != "" {
+            out += "\n" + self.epilog + "\n"
+        }
+        return out
+    }
+
+    fun print_help(self) {
+        print(self.format_help(), end: "")
+    }
+
+    fun print_usage(self) {
+        print(self.format_usage(), end: "")
+    }
+
+    // Print the usage and `message` to stderr and exit with status 2.
+    fun error(self, message: str) {
+        raven_io_eprint(self.format_usage() + "${self.prog}: error: ${message}\n")
+        raven_env_exit(2)
+    }
+
+    // Parse `argv` (without the program name). `--help` and `--version`
+    // return an Error of kind `help` or `version` holding the text to print;
+    // a mistake returns one of kind `usage`.
+    fun parse(self, argv: list[str]) -> Result[Namespace, Error] {
+        let ns = Namespace()
+        self._parse_into(argv, ns)?
+        return Ok(ns)
+    }
+
+    // Parse the process arguments. Help and version text go to stdout and
+    // exit 0; a mistake prints the usage and exits 2, like argparse.
+    fun parse_args(self) -> Namespace {
+        var argv: list[str] = []
+        for i in range(1, raven_env_arg_count()) {
+            argv.push(raven_env_arg_at(i))
+        }
+        match self.parse(argv) {
+            case Ok(ns) {
+                return ns
+            }
+            case Err(e) {
+                if e.kind == HELP or e.kind == VERSION {
+                    print(e.message, end: "")
+                    raven_env_exit(0)
+                }
+                raven_io_eprint(e.message)
+                raven_env_exit(2)
+            }
+        }
+        return Namespace()
+    }
+
+    fun _usage_error(self, msg: str) -> Error = Error(
+        kind: "usage",
+        message: self.format_usage() + "${self.prog}: error: ${msg}\n",
+    )
+
+    fun _find_option(self, name: str) -> Result[Argument, Error] {
+        for a in self._args {
+            if name in a.names {
+                return Ok(a)
+            }
+        }
+        if name.startswith("--") {
+            var hits: list[Argument] = []
+            var spelled: list[str] = []
+            for a in self._args {
+                for n in a.names {
+                    if n.startswith(name) {
+                        hits.push(a)
+                        spelled.push(n)
+                    }
+                }
+            }
+            if len(hits) == 1 {
+                return Ok(hits[0])
+            }
+            if len(hits) > 1 {
+                return Err(self._usage_error("ambiguous option: ${name} could match ${", ".join(spelled)}"))
+            }
+        }
+        return Err(self._usage_error("unrecognized arguments: ${name}"))
+    }
+
+    fun _check_value(self, a: Argument, v: str) -> Result[str, Error] {
+        let label = a.dest if a.positional() else "/".join(a.names)
+        if len(a.choices) > 0 and v not in a.choices {
+            let opts = ", ".join([repr(c) for c in a.choices])
+            return Err(
+                self._usage_error("argument ${label}: invalid choice: ${repr(v)} (choose from ${opts})"),
+            )
+        }
+        if a.type == "int" and v.parse_int().is_none() {
+            return Err(self._usage_error("argument ${label}: invalid int value: ${repr(v)}"))
+        }
+        if a.type == "float" and v.parse_float().is_none() {
+            return Err(self._usage_error("argument ${label}: invalid float value: ${repr(v)}"))
+        }
+        return Ok(v)
+    }
+
+    fun _store(self, ns: Namespace, a: Argument, values: list[str]) -> Result[Unit, Error] {
+        for v in values {
+            self._check_value(a, v)?
+        }
+        if a.action == "append" {
+            ns._values[a.dest] = (ns._values.get(a.dest) or []) + values
+        } else {
+            ns._values[a.dest] = values
+        }
+        return Ok(())
+    }
+
+    // Apply an option that takes no value.
+    fun _act(self, ns: Namespace, a: Argument) -> Result[Unit, Error] {
+        if a.action == "help" {
+            return Err(Error(kind: HELP, message: self.format_help()))
+        }
+        if a.action == "version" {
+            return Err(Error(kind: VERSION, message: a.version.replace("%(prog)s", self.prog) + "\n"))
+        }
+        if a.action == "store_true" {
+            ns.set(a.dest, "true")
+        } else if a.action == "store_false" {
+            ns.set(a.dest, "false")
+        } else if a.action == "count" {
+            ns.set(a.dest, str(ns.get_int(a.dest) + 1))
+        } else {
+            return Err(self._usage_error("unknown action ${repr(a.action)}"))
+        }
+        return Ok(())
+    }
+
+    fun _parse_into(self, argv: list[str], ns: Namespace) -> Result[Unit, Error] {
+        let seen: set[str] = set()
+        var loose: list[str] = []
+        // The command comes once the parent's positionals have their minimum,
+        // as soon as a value names a command, and at the latest when they
+        // can take no more.
+        var least = 0
+        var most = 0
+        for a in self._args {
+            if a.positional() {
+                least += _min_count(a)
+                let n = _max_count(a)
+                most = -1 if n < 0 or most < 0 else most + n
+            }
+        }
+        var i = 0
+        var only_positional = false
+        while i < len(argv) {
+            let arg = argv[i]
+            i += 1
+            if not only_positional and arg == "--" {
+                only_positional = true
+                continue
+            }
+            if only_positional or not arg.startswith("-") or arg == "-" or _is_number(arg) {
+                if let Some(s) = self._sub {
+                    let p = s._parsers.get(arg)
+                    let full = most >= 0 and len(loose) >= most
+                    if len(loose) >= least and (p.is_some() or full) {
+                        if p.is_none() {
+                            let opts = ", ".join([repr(k) for k in s._parsers.keys()])
+                            return Err(
+                                self._usage_error("argument ${s.dest}: invalid choice: ${repr(arg)} (choose from ${opts})"),
+                            )
+                        }
+                        self._finish(loose, seen, ns)?
+                        ns.set(s.dest, arg)
+                        return p.unwrap()._parse_into(argv[i..len(argv)], ns)
+                    }
+                }
+                loose.push(arg)
+                continue
+            }
+            var name = arg
+            var inline: Option[str] = None
+            if arg.startswith("--") {
+                if let Some(eq) = arg.find("=") {
+                    name = arg[0..eq]
+                    inline = Some(arg[eq + 1..len(arg)])
+                }
+            } else if len(arg) > 2 {
+                name = arg[0..2]
+                inline = Some(arg[2..len(arg)])
+            }
+            let a = self._find_option(name)?
+            seen.add(a.dest)
+            if not a.takes_value() {
+                if let Some(rest) = inline {
+                    if arg.startswith("--") {
+                        return Err(
+                            self._usage_error("argument ${"/".join(a.names)}: ignored explicit argument ${repr(rest)}"),
+                        )
+                    }
+                    // Bundled short flags: -vq is -v -q.
+                    self._act(ns, a)?
+                    for c in rest.chars() {
+                        let b = self._find_option("-" + c)?
+                        if b.takes_value() {
+                            return Err(self._usage_error("argument ${"/".join(b.names)}: expected one argument"))
+                        }
+                        seen.add(b.dest)
+                        self._act(ns, b)?
+                    }
+                    continue
+                }
+                self._act(ns, a)?
+                continue
+            }
+            var values: list[str] = []
+            if let Some(v) = inline {
+                values.push(v)
+            } else {
+                let want = if a.nargs == "" or a.nargs == "?" {
+                    1
+                } else if a.nargs == "*" or a.nargs == "+" {
+                    len(argv)
+                } else {
+                    a.nargs.parse_int() or 1
+                }
+                while len(values) < want and i < len(argv) and (not argv[i].startswith("-") or _is_number(
+                    argv[i],
+                ) or argv[i] == "-") {
+                    values.push(argv[i])
+                    i += 1
+                }
+            }
+            let label = "/".join(a.names)
+            if len(values) == 0 and a.nargs == "?" {
+                values.push(a.default)
+            } else if len(values) == 0 and a.nargs != "*" {
+                return Err(self._usage_error("argument ${label}: expected one argument"))
+            } else if let Some(n) = a.nargs.parse_int() {
+                if len(values) != n {
+                    return Err(self._usage_error("argument ${label}: expected ${n} arguments"))
+                }
+            }
+            self._store(ns, a, values)?
+        }
+        self._finish(loose, seen, ns)?
+        if let Some(s) = self._sub {
+            if not ns.has(s.dest) {
+                return Err(self._usage_error("the following arguments are required: ${s.dest}"))
+            }
+        }
+        return Ok(())
+    }
+
+    // Hand the loose values to the positionals, then check what is missing
+    // and fill in defaults.
+    fun _finish(self, loose: list[str], seen: set[str], ns: Namespace) -> Result[Unit, Error] {
+        let positionals = [a for a in self._args if a.positional()]
+        var at = 0
+        var missing: list[str] = []
+        for (k, a) in positionals.enumerate() {
+            var later = 0
+            for b in positionals[k + 1..len(positionals)] {
+                later += _min_count(b)
+            }
+            let free = len(loose) - at - later
+            var take = 0
+            if a.nargs == "" {
+                take = 1
+            } else if a.nargs == "?" {
+                take = min(1, max(0, free))
+            } else if a.nargs == "*" or a.nargs == "+" {
+                take = max(0, free)
+            } else {
+                take = a.nargs.parse_int() or 1
+            }
+            if take < _min_count(a) or at + take > len(loose) {
+                missing.push(a.dest)
+                continue
+            }
+            if take > 0 {
+                self._store(ns, a, loose[at..at + take])?
+                seen.add(a.dest)
+            }
+            at += take
+        }
+        for a in self._args {
+            if not a.positional() and a.required and a.dest not in seen {
+                missing.push("/".join(a.names))
+            }
+        }
+        if len(missing) > 0 {
+            return Err(self._usage_error("the following arguments are required: ${", ".join(missing)}"))
+        }
+        if at < len(loose) {
+            return Err(self._usage_error("unrecognized arguments: ${" ".join(loose[at..len(loose)])}"))
+        }
+        for a in self._args {
+            if ns.has(a.dest) or a.action == "help" or a.action == "version" {
+                continue
+            }
+            if a.action == "store_true" {
+                ns.set(a.dest, "false")
+            } else if a.action == "store_false" {
+                ns.set(a.dest, "true")
+            } else if a.action == "count" {
+                ns.set(a.dest, "0" if a.default == "" else a.default)
+            } else if a.default != "" {
+                ns.set(a.dest, a.default)
+            } else {
+                let none: list[str] = []
+                ns._values[a.dest] = none
+            }
+        }
+        return Ok(())
+    }
+}
+
+fun _min_count(a: Argument) -> int {
+    if a.nargs == "" or a.nargs == "+" {
+        return 1
+    }
+    if a.nargs == "?" or a.nargs == "*" {
+        return 0
+    }
+    return a.nargs.parse_int() or 1
+}
+
+// How many values a positional can take, or -1 for no limit.
+fun _max_count(a: Argument) -> int {
+    if a.nargs == "" or a.nargs == "?" {
+        return 1
+    }
+    if a.nargs == "*" or a.nargs == "+" {
+        return -1
+    }
+    return a.nargs.parse_int() or 1
+}
+
+fun _is_number(s: str) -> bool = s.parse_float().is_some()
+
+fun _help_text(a: Argument) -> str = a.help.replace("%(default)s", a.default).replace(
+    "%(prog)s",
+    "",
+)
+
+fun _help_line(invocation: str, help: str) -> str {
+    let head = "  " + invocation
+    if help == "" {
+        return head + "\n"
+    }
+    if len(head) <= 22 {
+        return head + " " * (24 - len(head)) + help + "\n"
+    }
+    return head + "\n" + " " * 24 + help + "\n"
+}
+
+fun _program_name() -> str {
+    let path = raven_env_arg_at(0).replace("\\", "/")
+    var name = path
+    if let Some(at) = path.rfind("/") {
+        name = path[at + 1..len(path)]
+    }
+    if name.ends_with(".exe") {
+        name = name[0..len(name) - 4]
+    }
+    return name
+}

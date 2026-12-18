@@ -1,0 +1,47 @@
+class T {
+    _c: float = 0.0
+
+    @property
+    fun f(self) -> float = self._c
+
+    @f.setter
+    fun f(self, v: float) {
+        self._c = v
+    }
+}
+
+fun pair() -> (int, int) {
+    return 1, 2
+}
+
+fun main() {
+    let q, r = pair()
+    let first, *rest = [1, 2, 3]
+    let (x, y) = pair()
+    var a = 1
+    var b = 2
+    a, b = b, a
+    (a, b) = (b, a)
+    for i, x in enumerate(rest) {
+        print(i, x)
+    }
+    if a > 1 {
+        print(a)
+    } elif b > 1 {
+        print(b)
+    } else if b > 0 {
+        print(0)
+    }
+    print("${3.14159:8.3f} ${a:>5} ${a:5d} ${x!r:>6}")
+    let big = 1e300
+    let c = 0xff
+    let d = 1_000_000
+    let e = 0b1010
+    let f = 2.5e-300
+    let g = 1.50
+    let table = [
+        1,
+        2,
+    ]
+    print(big, c, d, e, f, g, table, q, r, x, y)
+}

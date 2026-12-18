@@ -1,0 +1,7 @@
+error: this should be `int`, but it's `str`
+  ┌─ ty_plain_mismatch.rv:2:18
+  │
+2 │     let a: int = "x"
+  │                  ^^^ this is `str`
+  │
+  note: Raven has no implicit conversions; convert explicitly

@@ -73,7 +73,7 @@ pub enum MirType {
     /// return, or `c"..."` literal.
     Ffi(MirFfiTy),
     /// `Any`: a boxed value plus its runtime type tag. Lowered as a single
-    /// GC pointer to an `Any` box. See `docs/v2/specs/runtime-reflection.md`.
+    /// GC pointer to an `Any` box. See `docs/guide/language-reference.md`.
     Any,
 }
 
@@ -111,7 +111,7 @@ impl MirType {
                 params: params.iter().map(MirType::from_ty).collect(),
                 ret: Box::new(MirType::from_ty(ret)),
             },
-            Ty::Dyn { name, methods } => MirType::Dyn {
+            Ty::Dyn { name, methods, .. } => MirType::Dyn {
                 name: name.clone(),
                 methods: methods.clone(),
             },

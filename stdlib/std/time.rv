@@ -1,87 +1,113 @@
-// std/time: date and time over the raven-runtime C ABI, backed by chrono
-// in UTC. All timestamps are Unix seconds (or milliseconds) in UTC; there
-// is no local-timezone handling. The primitives bind `raven_time_*`
+// std.time: date and time over the raven-runtime C ABI, backed by chrono
+// and chrono-tz. All timestamps are Unix seconds (or milliseconds) in UTC;
+// a DateTime shows its fields at a fixed offset or in an IANA zone. The primitives bind `raven_time_*`
 // symbols through `extern "C"`; the structs are assembled in pure Raven
 // from scalar component extractors because a struct cannot cross the FFI
-// boundary. Parsing is fallible and returns Result<Int, Error> through the
-// runtime's thread-local last-error slot. See docs/v2/specs/std-time.md.
+// boundary. Parsing is fallible and returns Result[int, Error] through the
+// runtime's thread-local last-error slot. See docs/guide/stdlib/time.md.
 
-import std/error { error_kind }
+from std.error import error_kind
+from std.json import JsonValue, ToJson, FromJson
 
-struct Date {
-    year: Int,
-    month: Int,
-    day: Int,
+class Date {
+    year: int
+    month: int
+    day: int
 }
 
-struct Time {
-    hour: Int,
-    minute: Int,
-    second: Int,
+class Time {
+    hour: int
+    minute: int
+    second: int
 }
 
-struct DateTime {
-    date: Date,
-    time: Time,
+// A moment in time with the calendar fields as seen at a UTC offset.
+// `date` and `time` are local to `offset` (minutes east of UTC); `millis` is
+// the instant in Unix milliseconds, so two DateTimes at different offsets
+// compare equal when they name the same instant. `zone_key` names the IANA
+// zone the offset follows, empty for a fixed offset.
+class DateTime {
+    date: Date
+    time: Time
+    millis: int
+    offset: int
+    zone_key: str = ""
+}
+
+// An IANA time zone such as "Europe/Berlin", like Python's ZoneInfo.
+class Zone {
+    key: str
 }
 
 extern "C" {
-    fun raven_time_last_error() -> String
-    fun raven_time_now() -> Int
-    fun raven_time_now_millis() -> Int
-    fun raven_time_year(ts: Int) -> Int
-    fun raven_time_month(ts: Int) -> Int
-    fun raven_time_day(ts: Int) -> Int
-    fun raven_time_hour(ts: Int) -> Int
-    fun raven_time_minute(ts: Int) -> Int
-    fun raven_time_second(ts: Int) -> Int
-    fun raven_time_weekday(ts: Int) -> Int
-    fun raven_time_format(ts: Int, pattern: String) -> String
-    fun raven_time_parse(text: String, pattern: String) -> Int
-    fun raven_time_sleep_millis(ms: Int)
+    fun raven_time_last_error() -> str
+    fun raven_time_now() -> int
+    fun raven_time_now_millis() -> int
+    fun raven_time_year(ts: int) -> int
+    fun raven_time_month(ts: int) -> int
+    fun raven_time_day(ts: int) -> int
+    fun raven_time_hour(ts: int) -> int
+    fun raven_time_minute(ts: int) -> int
+    fun raven_time_second(ts: int) -> int
+    fun raven_time_weekday(ts: int) -> int
+    fun raven_time_format(ts: int, pattern: str) -> str
+    fun raven_time_parse(text: str, pattern: str) -> int
+    fun raven_time_sleep_millis(ms: int)
+    fun raven_time_format_rfc3339(ms: int, offset_minutes: int) -> str
+    fun raven_time_parse_rfc3339(text: str) -> int
+    fun raven_time_local_offset(ts: int) -> int
+    fun raven_time_monotonic_nanos() -> int
+    fun raven_tz_check(name: str) -> str
+    fun raven_tz_local() -> str
+    fun raven_tz_available() -> str
+    fun raven_tz_offset(name: str, ms: int) -> int
+    fun raven_tz_dst(name: str, ms: int) -> int
+    fun raven_tz_local_kind(name: str, local_secs: int) -> int
+    fun raven_tz_resolve(name: str, local_secs: int, fold: int) -> int
+    fun raven_tz_format(ms: int, zone: str, offset_secs: int, pattern: str) -> str
+    fun raven_tz_parse(text: str, pattern: str, default_zone: str) -> int
+    fun raven_tz_parsed_zone() -> str
+    fun raven_tz_parsed_offset() -> int
 }
 
 // Current Unix timestamp in whole seconds (UTC).
-fun now() -> Int {
+fun now() -> int {
     return raven_time_now()
 }
 
 // Current Unix time in milliseconds (UTC).
-fun now_millis() -> Int {
+fun now_millis() -> int {
     return raven_time_now_millis()
 }
 
 // Decompose a Unix timestamp (seconds, UTC) into a DateTime, assembled in
 // Raven from the per-component runtime extractors.
-fun from_timestamp(ts: Int) -> DateTime {
-    let d = Date {
-        year: raven_time_year(ts),
-        month: raven_time_month(ts),
-        day: raven_time_day(ts),
-    }
-    let t = Time {
+fun from_timestamp(ts: int) -> DateTime {
+    let d = Date(year: raven_time_year(ts), month: raven_time_month(ts), day: raven_time_day(ts))
+    let t = Time(
         hour: raven_time_hour(ts),
         minute: raven_time_minute(ts),
         second: raven_time_second(ts),
-    }
-    return DateTime { date: d, time: t }
+    )
+    return DateTime(date: d, time: t, millis: ts * 1000, offset: 0)
 }
 
 // Weekday of `ts` (UTC) as 0 for Sunday through 6 for Saturday.
-fun weekday(ts: Int) -> Int {
+fun weekday(ts: int) -> int {
     return raven_time_weekday(ts)
 }
 
 // Format the UTC datetime of `ts` with a chrono strftime `pattern`, for
 // example "%Y-%m-%d %H:%M:%S".
-fun format_timestamp(ts: Int, pattern: String) -> String {
+fun format_timestamp(ts: int, pattern: str) -> str {
     return raven_time_format(ts, pattern)
 }
 
-// Parse a UTC datetime `text` by a chrono strftime `pattern`, returning
-// the Unix timestamp in seconds. On a parse failure returns an Error
-// tagged with kind "time".
-fun parse_timestamp(text: String, pattern: String) -> Result<Int, Error> {
+// Parse `text` by a chrono strftime `pattern`, returning the Unix timestamp
+// in seconds. A `%z` offset in the pattern is applied; without one the text
+// is UTC, and a date-only pattern gives midnight. On a parse failure returns
+// an Error tagged with kind "time".
+fun parse_timestamp(text: str, pattern: str) -> Result[int, Error] {
     let ts = raven_time_parse(text, pattern)
     if raven_time_last_error().length() > 0 {
         return Err(error_kind("time", "parse: ".concat(raven_time_last_error())))
@@ -90,26 +116,40 @@ fun parse_timestamp(text: String, pattern: String) -> Result<Int, Error> {
 }
 
 // Sleep the current thread for `ms` milliseconds.
-fun sleep_millis(ms: Int) {
+fun sleep_millis(ms: int) {
     raven_time_sleep_millis(ms)
+}
+
+// Sleep for `seconds`, as Python's `time.sleep`; rounded to the millisecond.
+fun sleep(seconds: float) {
+    raven_time_sleep_millis((seconds * 1000.0).round())
+}
+
+// Sleep for the span `d`, rounded up to the millisecond.
+fun sleep_for(d: Duration) {
+    if d.nanos <= 0 {
+        return
+    }
+    let ms = d.nanos div 1000000
+    raven_time_sleep_millis(ms if d.nanos % 1000000 == 0 else ms + 1)
 }
 
 // Left-pad the base-ten text of `n` with zeros to at least `width` digits.
 // Negative values are not expected for the calendar fields used here, so
 // the sign is not handled specially.
-fun pad2(n: Int) -> String {
+fun _pad2(n: int) -> str {
     if n < 10 {
         return "0".concat("${n}")
     }
     return "${n}"
 }
 
-fun pad4(n: Int) -> String {
+fun _pad4(n: int) -> str {
     if n < 0 {
         // Keep the sign in front of the zero fill: year -1 is "-0001", not
-        // "000-1". The calendar year range stays well within Int, so negating
+        // "000-1". The calendar year range stays well within int, so negating
         // the magnitude here does not overflow.
-        return "-".concat(pad4(0 - n))
+        return "-".concat(_pad4(0 - n))
     }
     if n < 10 {
         return "000".concat("${n}")
@@ -124,19 +164,628 @@ fun pad4(n: Int) -> String {
 }
 
 impl ToString for Date {
-    fun to_string(self) -> String {
-        return pad4(self.year).concat("-").concat(pad2(self.month)).concat("-").concat(pad2(self.day))
+    fun to_string(self) -> str {
+        return _pad4(self.year).concat("-").concat(_pad2(self.month)).concat("-").concat(
+            _pad2(self.day),
+        )
     }
 }
 
 impl ToString for Time {
-    fun to_string(self) -> String {
-        return pad2(self.hour).concat(":").concat(pad2(self.minute)).concat(":").concat(pad2(self.second))
+    fun to_string(self) -> str {
+        return _pad2(self.hour).concat(":").concat(_pad2(self.minute)).concat(":").concat(
+            _pad2(self.second),
+        )
     }
 }
 
 impl ToString for DateTime {
-    fun to_string(self) -> String {
+    fun to_string(self) -> str {
         return self.date.to_string().concat(" ").concat(self.time.to_string())
+    }
+}
+
+// Unix seconds as RFC 3339 in UTC: `2026-11-23T09:30:00Z`.
+fun format_rfc3339(ts: int) -> str = raven_time_format_rfc3339(ts * 1000, 0)
+
+// Unix milliseconds as RFC 3339 at a UTC offset in minutes (0 gives `Z`):
+// `2026-11-23T13:30:00.250+04:00`. Milliseconds appear only when nonzero.
+fun format_rfc3339_millis(ms: int, offset_minutes: int) -> str = raven_time_format_rfc3339(
+    ms,
+    offset_minutes,
+)
+
+// Parse an RFC 3339 timestamp with any offset to Unix milliseconds. A space
+// may stand in for the `T`.
+fun parse_rfc3339_millis(text: str) -> Result[int, Error] {
+    let ms = raven_time_parse_rfc3339(text)
+    let msg = raven_time_last_error()
+    if msg.length() > 0 {
+        return Err(error_kind("time", msg))
+    }
+    return Ok(ms)
+}
+
+// Parse an RFC 3339 timestamp to Unix seconds (fractions dropped).
+fun parse_rfc3339(text: str) -> Result[int, Error] {
+    let ms = parse_rfc3339_millis(text)?
+    return Ok(_floor_div(ms, 1000))
+}
+
+// The local time zone's offset from UTC in seconds at Unix time `ts`
+// (positive east of Greenwich). It changes with daylight saving time.
+fun local_offset_seconds(ts: int) -> int = raven_time_local_offset(ts)
+
+fun _floor_div(a: int, b: int) -> int = a div b
+
+fun is_leap_year(year: int) -> bool = (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+
+fun days_in_month(year: int, month: int) -> int {
+    if month == 2 {
+        return 29 if is_leap_year(year) else 28
+    }
+    if month == 4 or month == 6 or month == 9 or month == 11 {
+        return 30
+    }
+    return 31
+}
+
+// Midnight UTC of the day containing `ts`.
+fun start_of_day(ts: int) -> int = _floor_div(ts, 86400) * 86400
+
+fun add_days(ts: int, days: int) -> int = ts + days * 86400
+
+// The same time of day `months` months later (or earlier, when negative),
+// with the day clamped to the target month's length: Jan 31 plus one month
+// is Feb 28 or 29.
+fun add_months(ts: int, months: int) -> int {
+    let dt = from_timestamp(ts)
+    let total = dt.date.year * 12 + (dt.date.month - 1) + months
+    let year = _floor_div(total, 12)
+    let month = total - year * 12 + 1
+    var day = dt.date.day
+    let limit = days_in_month(year, month)
+    if day > limit {
+        day = limit
+    }
+    let secs = dt.time.hour * 3600 + dt.time.minute * 60 + dt.time.second
+    return _days_from_civil(year, month, day) * 86400 + secs
+}
+
+// Days since 1970-01-01 for a calendar date (proleptic Gregorian).
+fun _days_from_civil(year: int, month: int, day: int) -> int {
+    let y = year - 1 if month <= 2 else year
+    let era = _floor_div(y, 400)
+    let yoe = y - era * 400
+    let mp = (month + 9) % 12
+    let doy = (153 * mp + 2) div 5 + day - 1
+    let doe = yoe * 365 + yoe div 4 - yoe div 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+// Unix seconds at midnight UTC on a calendar date. Panics on a month or day
+// out of range.
+fun date_to_timestamp(year: int, month: int, day: int) -> int {
+    let problem = _date_problem(year, month, day)
+    if problem.length() > 0 {
+        panic(problem)
+    }
+    return _days_from_civil(year, month, day) * 86400
+}
+
+fun _date_problem(year: int, month: int, day: int) -> str {
+    if month < 1 or month > 12 {
+        return "month ${month} is out of range 1..12"
+    }
+    let limit = days_in_month(year, month)
+    if day < 1 or day > limit {
+        return "day ${day} is out of range 1..${limit} for ${year}-${_pad2(month)}"
+    }
+    return ""
+}
+
+fun _time_problem(hour: int, minute: int, second: int) -> str {
+    if hour < 0 or hour > 23 {
+        return "hour ${hour} is out of range 0..23"
+    }
+    if minute < 0 or minute > 59 {
+        return "minute ${minute} is out of range 0..59"
+    }
+    if second < 0 or second > 59 {
+        return "second ${second} is out of range 0..59"
+    }
+    return ""
+}
+
+// A span of time with nanosecond resolution.
+class Duration {
+    nanos: int
+}
+
+fun nanoseconds(n: int) -> Duration = Duration(nanos: n)
+fun microseconds(n: int) -> Duration = Duration(nanos: n * 1000)
+fun milliseconds(n: int) -> Duration = Duration(nanos: n * 1000000)
+fun seconds(n: int) -> Duration = Duration(nanos: n * 1000000000)
+fun minutes(n: int) -> Duration = Duration(nanos: n * 60000000000)
+fun hours(n: int) -> Duration = Duration(nanos: n * 3600000000000)
+
+impl Duration {
+    fun as_nanos(self) -> int = self.nanos
+
+    fun as_micros(self) -> int = self.nanos div 1000
+
+    fun as_millis(self) -> int = self.nanos div 1000000
+
+    fun as_seconds(self) -> int = self.nanos div 1000000000
+
+    fun as_seconds_float(self) -> float = self.nanos.as_float() / 1000000000.0
+
+    fun plus(self, other: Duration) -> Duration = Duration(nanos: self.nanos + other.nanos)
+
+    fun minus(self, other: Duration) -> Duration = Duration(nanos: self.nanos - other.nanos)
+
+    fun times(self, n: int) -> Duration = Duration(nanos: self.nanos * n)
+
+    fun is_zero(self) -> bool = self.nanos == 0
+}
+
+// The largest whole unit, with up to three decimals: "1.5s", "250ms",
+// "12.003µs", "2m5s", "1m30.5s", "1h0m0s".
+impl ToString for Duration {
+    fun to_string(self) -> str {
+        let n = self.nanos
+        if n < 0 {
+            return "-" + Duration(nanos: 0 - n).to_string()
+        }
+        if n >= 60000000000 {
+            let total = n div 1000000000
+            let h = total div 3600
+            let m = (total % 3600) div 60
+            let s = _scaled(n % 60000000000, 1000000000, "s")
+            if h > 0 {
+                return "${h}h${m}m${s}"
+            }
+            return "${m}m${s}"
+        }
+        if n >= 1000000000 {
+            return _scaled(n, 1000000000, "s")
+        }
+        if n >= 1000000 {
+            return _scaled(n, 1000000, "ms")
+        }
+        if n >= 1000 {
+            return _scaled(n, 1000, "µs")
+        }
+        return "${n}ns"
+    }
+}
+
+fun _scaled(n: int, unit: int, suffix: str) -> str {
+    let whole = n div unit
+    var frac = (n % unit) * 1000 div unit
+    if frac == 0 {
+        return "${whole}${suffix}"
+    }
+    var digits = "${frac}"
+    while digits.length() < 3 {
+        digits = "0" + digits
+    }
+    while digits.ends_with("0") {
+        digits = digits.substring(0, digits.length() - 1)
+    }
+    return "${whole}.${digits}${suffix}"
+}
+
+// A point on a clock that never goes backward, for measuring elapsed time.
+// Unlike `now()`, it is unaffected by changes to the system clock.
+class Instant {
+    nanos: int
+}
+
+impl Instant {
+    fun now() -> Instant = Instant(nanos: raven_time_monotonic_nanos())
+
+    // Time since this instant.
+    fun elapsed(self) -> Duration = Duration(nanos: raven_time_monotonic_nanos() - self.nanos)
+
+    // Time from `earlier` to this instant.
+    fun since(self, earlier: Instant) -> Duration = Duration(nanos: self.nanos - earlier.nanos)
+
+    fun plus(self, d: Duration) -> Instant = Instant(nanos: self.nanos + d.nanos)
+}
+
+// The zone named `key`, such as "Europe/Berlin" or "UTC". Panics on a name
+// the zone database does not know; `try_zone` returns an error instead.
+fun zone(key: str) -> Zone {
+    return match try_zone(key) {
+        case Ok(z) { z }
+        case Err(e) { __panic(e.message()) }
+    }
+}
+
+fun try_zone(key: str) -> Result[Zone, Error] {
+    let name = raven_tz_check(key)
+    if name.length() == 0 {
+        return Err(error_kind("time", raven_time_last_error()))
+    }
+    return Ok(Zone(key: name))
+}
+
+// The machine's zone, or UTC when it cannot be determined.
+fun local_zone() -> Zone = Zone(key: raven_tz_local())
+
+// Every zone name in the bundled database.
+fun available_zones() -> list[str] = raven_tz_available().split("\n")
+
+fun _wall(year: int, month: int, day: int, hour: int, minute: int, second: int) -> int {
+    return _days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second
+}
+
+impl Zone {
+    fun utc() -> Zone = Zone(key: "UTC")
+
+    // Whether the wall-clock time happens twice in this zone, because the
+    // clocks go back over it.
+    fun is_ambiguous(
+        self,
+        year: int,
+        month: int,
+        day: int,
+        hour: int,
+        minute: int,
+        second: int,
+    ) -> bool = raven_tz_local_kind(self.key, _wall(year, month, day, hour, minute, second)) == 1
+
+    // Whether the wall-clock time never happens in this zone, because the
+    // clocks jump forward over it.
+    fun is_skipped(
+        self,
+        year: int,
+        month: int,
+        day: int,
+        hour: int,
+        minute: int,
+        second: int,
+    ) -> bool = raven_tz_local_kind(self.key, _wall(year, month, day, hour, minute, second)) == 2
+}
+
+impl ToString for Zone {
+    fun to_string(self) -> str = self.key
+}
+
+impl Eq for Zone {
+    fun equals(self, other: Zone) -> bool = self.key == other.key
+}
+
+impl Hash for Zone {
+    fun hash(self) -> int = self.key.hash()
+}
+
+fun _at(ms: int, offset: int) -> DateTime = _make(ms, offset * 60, "")
+
+fun _in(ms: int, key: str) -> DateTime = _make(ms, raven_tz_offset(key, ms), key)
+
+fun _make(ms: int, offset_secs: int, key: str) -> DateTime {
+    let local = _floor_div(ms, 1000) + offset_secs
+    let d = Date(
+        year: raven_time_year(local),
+        month: raven_time_month(local),
+        day: raven_time_day(local),
+    )
+    let t = Time(
+        hour: raven_time_hour(local),
+        minute: raven_time_minute(local),
+        second: raven_time_second(local),
+    )
+    return DateTime(date: d, time: t, millis: ms, offset: offset_secs div 60, zone_key: key)
+}
+
+fun _parse(text: str, pattern: str, key: str) -> Result[DateTime, Error] {
+    let ms = raven_tz_parse(text, pattern, key)
+    let msg = raven_time_last_error()
+    if msg.length() > 0 {
+        return Err(error_kind("time", "parse: ".concat(msg)))
+    }
+    let parsed = raven_tz_parsed_zone()
+    if parsed.length() > 0 {
+        return Ok(_in(ms, parsed))
+    }
+    return Ok(_at(ms, raven_tz_parsed_offset() div 60))
+}
+
+impl DateTime {
+    // The current moment in UTC.
+    fun now() -> DateTime = _at(raven_time_now_millis(), 0)
+
+    // The current moment at the machine's local offset.
+    fun now_local() -> DateTime {
+        let ms = raven_time_now_millis()
+        return _at(ms, raven_time_local_offset(_floor_div(ms, 1000)) div 60)
+    }
+
+    // The current moment in `zone`.
+    fun now_in(zone: Zone) -> DateTime = _in(raven_time_now_millis(), zone.key)
+
+    fun from_millis(ms: int) -> DateTime = _at(ms, 0)
+
+    fun from_seconds(ts: int) -> DateTime = _at(ts * 1000, 0)
+
+    // A calendar date and time in UTC. Panics when a field is out of range;
+    // `try_of` returns an error instead.
+    fun of(year: int, month: int, day: int, hour: int, minute: int, second: int) -> DateTime {
+        return match DateTime.try_of(year, month, day, hour, minute, second) {
+            case Ok(dt) { dt }
+            case Err(e) { __panic(e.message()) }
+        }
+    }
+
+    fun try_of(
+        year: int,
+        month: int,
+        day: int,
+        hour: int,
+        minute: int,
+        second: int,
+    ) -> Result[DateTime, Error] {
+        var problem = _date_problem(year, month, day)
+        if problem.length() == 0 {
+            problem = _time_problem(hour, minute, second)
+        }
+        if problem.length() > 0 {
+            return Err(error_kind("time", problem))
+        }
+        return Ok(
+            _at(
+                (_days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second) * 1000,
+                0,
+            ),
+        )
+    }
+
+    // A wall-clock time in `zone`. `fold` settles the times a DST change
+    // makes odd, as in Python: when clocks go back, 0 picks the first of the
+    // two occurrences and 1 the second; when clocks jump forward, 0 reads a
+    // skipped time with the offset from before the jump (02:30 becomes 03:30)
+    // and 1 with the offset from after it (01:30). Panics when a field is out
+    // of range; `try_of_in` returns an error instead.
+    fun of_in(
+        zone: Zone,
+        year: int,
+        month: int,
+        day: int,
+        hour: int,
+        minute: int,
+        second: int,
+        fold: int = 0,
+    ) -> DateTime {
+        return match DateTime.try_of_in(zone, year, month, day, hour, minute, second, fold) {
+            case Ok(dt) { dt }
+            case Err(e) { __panic(e.message()) }
+        }
+    }
+
+    fun try_of_in(
+        zone: Zone,
+        year: int,
+        month: int,
+        day: int,
+        hour: int,
+        minute: int,
+        second: int,
+        fold: int = 0,
+    ) -> Result[DateTime, Error] {
+        var problem = _date_problem(year, month, day)
+        if problem.length() == 0 {
+            problem = _time_problem(hour, minute, second)
+        }
+        if problem.length() > 0 {
+            return Err(error_kind("time", problem))
+        }
+        let local = _wall(year, month, day, hour, minute, second)
+        return Ok(_in(raven_tz_resolve(zone.key, local, fold) * 1000, zone.key))
+    }
+
+    // Parse `text` by a strftime `pattern`. `%z` reads an offset and `%Z` a
+    // zone name such as `Europe/Berlin`; without either the text is UTC.
+    fun parse_format(text: str, pattern: str) -> Result[DateTime, Error] = _parse(text, pattern, "")
+
+    // Like `parse_format`, reading a text without `%z` or `%Z` as wall-clock
+    // time in `zone` (fold 0).
+    fun parse_in(text: str, pattern: str, zone: Zone) -> Result[DateTime, Error] = _parse(
+        text,
+        pattern,
+        zone.key,
+    )
+
+    // Parse RFC 3339 (`2026-11-23T13:30:00+04:00`); the result is in UTC.
+    fun parse(text: str) -> Result[DateTime, Error] {
+        let ms = parse_rfc3339_millis(text)?
+        return Ok(_at(ms, 0))
+    }
+
+    fun timestamp(self) -> int = _floor_div(self.millis, 1000)
+
+    fun timestamp_millis(self) -> int = self.millis
+
+    fun year(self) -> int = self.date.year
+
+    fun month(self) -> int = self.date.month
+
+    fun day(self) -> int = self.date.day
+
+    fun hour(self) -> int = self.time.hour
+
+    fun minute(self) -> int = self.time.minute
+
+    fun second(self) -> int = self.time.second
+
+    // 0 for Sunday through 6 for Saturday, at this offset.
+    fun weekday(self) -> int = raven_time_weekday(self._local_secs())
+
+    // The same instant seen at another offset, in minutes east of UTC.
+    fun with_offset(self, minutes: int) -> DateTime = _at(self.millis, minutes)
+
+    fun to_utc(self) -> DateTime = _at(self.millis, 0)
+
+    // The same instant in `zone`.
+    fun in_zone(self, zone: Zone) -> DateTime = _in(self.millis, zone.key)
+
+    // The zone the fields follow, or None for a fixed offset.
+    fun zone(self) -> Option[Zone] {
+        if self.zone_key.length() == 0 {
+            return None
+        }
+        return Some(Zone(key: self.zone_key))
+    }
+
+    // The offset from UTC, east positive.
+    fun utc_offset(self) -> Duration = seconds(self._offset_secs())
+
+    // The daylight saving part of the offset: zero outside DST and for a
+    // fixed offset.
+    fun dst(self) -> Duration {
+        if self.zone_key.length() == 0 {
+            return Duration(nanos: 0)
+        }
+        return seconds(raven_tz_dst(self.zone_key, self.millis))
+    }
+
+    // The zone's abbreviation, such as "CEST"; "UTC" or "+04:00" for a fixed
+    // offset.
+    fun tzname(self) -> str = self.format("%Z")
+
+    fun _offset_secs(self) -> int {
+        if self.zone_key.length() == 0 {
+            return self.offset * 60
+        }
+        return raven_tz_offset(self.zone_key, self.millis)
+    }
+
+    fun _local_secs(self) -> int = _floor_div(self.millis, 1000) + self._offset_secs()
+
+    fun _frac(self) -> int = self.millis - _floor_div(self.millis, 1000) * 1000
+
+    fun _same(self, ms: int) -> DateTime {
+        if self.zone_key.length() == 0 {
+            return _at(ms, self.offset)
+        }
+        return _in(ms, self.zone_key)
+    }
+
+    // The moment at wall-clock `local` seconds plus `frac` milliseconds in
+    // this zone or offset. A skipped time resolves with fold 0.
+    fun _at_wall(self, local: int, frac: int) -> DateTime {
+        if self.zone_key.length() == 0 {
+            return _at((local - self.offset * 60) * 1000 + frac, self.offset)
+        }
+        return _in(raven_tz_resolve(self.zone_key, local, 0) * 1000 + frac, self.zone_key)
+    }
+
+    // Exact-time arithmetic: in a zone, an hour added across a DST change
+    // moves the wall clock by zero or two hours.
+    fun plus(self, d: Duration) -> DateTime = self._same(self.millis + d.nanos div 1000000)
+
+    fun minus(self, d: Duration) -> DateTime = self._same(self.millis - d.nanos div 1000000)
+
+    // The time from `earlier` to this moment.
+    fun since(self, earlier: DateTime) -> Duration = Duration(
+        nanos: (self.millis - earlier.millis) * 1000000,
+    )
+
+    // The same wall-clock time `n` days later, so 09:00 stays 09:00 across a
+    // DST change in a zone.
+    fun add_days(self, n: int) -> DateTime = self._at_wall(
+        self._local_secs() + n * 86400,
+        self._frac(),
+    )
+
+    // Months later (or earlier), with the day clamped to the month's length,
+    // counted on the local calendar.
+    fun add_months(self, n: int) -> DateTime = self._at_wall(
+        add_months(self._local_secs(), n),
+        self._frac(),
+    )
+
+    // Midnight at the start of this local day, or the first time after it
+    // when a DST change skips midnight.
+    fun start_of_day(self) -> DateTime = self._at_wall(start_of_day(self._local_secs()), 0)
+
+    fun is_before(self, other: DateTime) -> bool = self.millis < other.millis
+
+    fun is_after(self, other: DateTime) -> bool = self.millis > other.millis
+
+    // chrono strftime, on the local fields: `dt.format("%Y-%m-%d %H:%M %Z")`.
+    // `%Z` is the zone abbreviation and `%z` the offset.
+    fun format(self, pattern: str) -> str = raven_tz_format(
+        self.millis,
+        self.zone_key,
+        self.offset * 60,
+        pattern,
+    )
+
+    fun to_rfc3339(self) -> str = raven_time_format_rfc3339(self.millis, self.offset)
+}
+
+impl Eq for DateTime {
+    fun equals(self, other: DateTime) -> bool = self.millis == other.millis
+}
+
+impl Ord for DateTime {
+    fun compare(self, other: DateTime) -> int {
+        if self.millis < other.millis {
+            return -1
+        }
+        return 1 if self.millis > other.millis else 0
+    }
+}
+
+// Hashes the instant, matching `==`.
+impl Hash for DateTime {
+    fun hash(self) -> int = self.millis
+}
+
+// A DateTime is a JSON string in RFC 3339, with its offset.
+impl ToJson for DateTime {
+    fun to_json(self) -> JsonValue = JsonValue.Str(self.to_rfc3339())
+}
+
+impl FromJson for DateTime {
+    fun from_json(j: JsonValue) -> Result[DateTime, Error] {
+        return match j {
+            case Str(s) {
+                let ms = parse_rfc3339_millis(s)?
+                Ok(_at(ms, _rfc3339_offset(s)))
+            }
+            case _ { Err(Error(kind: "json", message: "expected a DateTime string")) }
+        }
+    }
+}
+
+// The offset in minutes at the end of a valid RFC 3339 text: `Z` or `+HH:MM`.
+fun _rfc3339_offset(text: str) -> int {
+    let n = text.length()
+    if n < 6 or text.ends_with("Z") or text.ends_with("z") {
+        return 0
+    }
+    let sign = text.substring(n - 6, n - 5)
+    if sign != "+" and sign != "-" {
+        return 0
+    }
+    let minutes = text.substring(n - 5, n - 3).as_int() * 60 + text.substring(n - 2, n).as_int()
+    return 0 - minutes if sign == "-" else minutes
+}
+
+// A Duration is a JSON number of nanoseconds.
+impl ToJson for Duration {
+    fun to_json(self) -> JsonValue = JsonValue.Int(self.nanos)
+}
+
+impl FromJson for Duration {
+    fun from_json(j: JsonValue) -> Result[Duration, Error] {
+        return match j {
+            case Int(n) { Ok(Duration(nanos: n)) }
+            case Number(n) { Ok(Duration(nanos: n.as_int())) }
+            case _ { Err(Error(kind: "json", message: "expected a number of nanoseconds")) }
+        }
     }
 }

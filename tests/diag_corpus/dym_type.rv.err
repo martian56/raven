@@ -1,0 +1,7 @@
+error: cannot find `integer` in scope
+  ┌─ dym_type.rv:1:10
+  │
+1 │ fun f(x: integer) -> int = 1
+  │          ^^^^^^^
+  │
+  help: did you mean `int`?

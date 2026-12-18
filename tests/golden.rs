@@ -1,6 +1,6 @@
-//! Compile-and-run golden suite for the v2 examples.
+//! Compile-and-run golden suite for the examples.
 //!
-//! Walks every runnable example under `examples/v2/`, compiles it with the
+//! Walks every runnable example under `examples/`, compiles it with the
 //! driver pipeline, links it against the `raven-runtime` staticlib, runs the
 //! binary, and diffs its stdout against a committed `<name>.rv.out` baseline.
 //! Set `RAVEN_UPDATE_GOLDEN=1` to (re)write the baselines instead of asserting.
@@ -15,8 +15,11 @@
 //! staticlib has not been built. On a configured host it links and runs the
 //! programs for real, so the baselines are an end to end check.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use raven::codegen::linker::{self, RuntimeStaticLib};
 use raven::codegen::{self, CodegenError};
@@ -34,87 +37,46 @@ fn v2_examples_match_golden_baselines() {
     };
 
     let update = std::env::var_os("RAVEN_UPDATE_GOLDEN").is_some();
+    let examples = collect_examples();
+    // Each example compiles, links, and runs on its own, so they spread over
+    // the machine's cores. RAVEN_GOLDEN_JOBS=1 runs them one at a time.
+    let jobs = std::env::var("RAVEN_GOLDEN_JOBS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+        })
+        .min(examples.len().max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let outcomes: std::sync::Mutex<Vec<(usize, Outcome)>> = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(example) = examples.get(i) else {
+                    break;
+                };
+                let outcome = run_example(example, &runtime, update);
+                outcomes.lock().unwrap().push((i, outcome));
+            });
+        }
+    });
+    let mut outcomes = outcomes.into_inner().unwrap();
+    outcomes.sort_by_key(|(i, _)| *i);
+
     let mut failures: Vec<String> = Vec::new();
     let mut ran = 0usize;
-
-    for example in collect_examples() {
-        let source = std::fs::read_to_string(&example.source)
-            .unwrap_or_else(|e| panic!("read {}: {}", example.source.display(), e));
-
-        let object_bytes = match build_object(&source, &example.source) {
-            Ok(b) => b,
-            Err(e) => {
-                failures.push(format!("{}: build failed: {}", example.label, e));
-                continue;
+    for (_, outcome) in outcomes {
+        match outcome {
+            Outcome::Ran => ran += 1,
+            Outcome::RanAndFailed(f) => {
+                ran += 1;
+                failures.push(f);
             }
-        };
-
-        let tmp = workdir();
-        let object_path = tmp.join(format!("{}.o", example.stem));
-        std::fs::write(&object_path, &object_bytes).expect("write object");
-        let binary = tmp.join(if cfg!(windows) {
-            format!("{}.exe", example.stem)
-        } else {
-            example.stem.clone()
-        });
-        if let Err(e) = linker::link(
-            &object_path,
-            &runtime,
-            &linker::NativeLink::default(),
-            &binary,
-        ) {
-            cleanup(&tmp);
-            failures.push(format!("{}: link failed: {}", example.label, e));
-            continue;
-        }
-
-        let output = Command::new(&binary)
-            .output()
-            .unwrap_or_else(|e| panic!("run {} binary: {}", example.label, e));
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        cleanup(&tmp);
-
-        if !output.status.success() {
-            failures.push(format!(
-                "{}: binary exited non zero: status={:?} stderr={}",
-                example.label, output.status, stderr
-            ));
-            continue;
-        }
-
-        ran += 1;
-
-        // Normalize line endings before storing or comparing: a program that
-        // prints through C `printf` emits CRLF on Windows (the CRT text mode),
-        // and git normalizes the committed `.rv.out` baseline to LF, so the
-        // raw bytes would spuriously differ across platforms.
-        let normalize = |s: &str| s.replace("\r\n", "\n");
-        let stdout = normalize(&stdout);
-
-        if update {
-            std::fs::write(&example.baseline, &stdout)
-                .unwrap_or_else(|e| panic!("write baseline {}: {}", example.baseline.display(), e));
-            continue;
-        }
-
-        let expected = match std::fs::read_to_string(&example.baseline) {
-            Ok(s) => normalize(&s),
-            Err(e) => {
-                failures.push(format!(
-                    "{}: missing baseline {} ({}); run RAVEN_UPDATE_GOLDEN=1 to create it",
-                    example.label,
-                    example.baseline.display(),
-                    e
-                ));
-                continue;
-            }
-        };
-        if stdout != expected {
-            failures.push(format!(
-                "{}: stdout did not match baseline\n  expected: {:?}\n  actual:   {:?}",
-                example.label, expected, stdout
-            ));
+            Outcome::Failed(f) => failures.push(f),
         }
     }
 
@@ -132,6 +94,140 @@ fn v2_examples_match_golden_baselines() {
     assert!(ran > 0, "golden suite ran no examples");
 }
 
+/// What became of one example: it ran and matched (or its baseline was
+/// refreshed), it ran but its output differed, or it never got to run.
+enum Outcome {
+    Ran,
+    RanAndFailed(String),
+    Failed(String),
+}
+
+fn run_example(example: &Example, runtime: &RuntimeStaticLib, update: bool) -> Outcome {
+    let source = std::fs::read_to_string(&example.source)
+        .unwrap_or_else(|e| panic!("read {}: {}", example.source.display(), e));
+
+    let object_bytes = match build_object(&source, &example.source) {
+        Ok(b) => b,
+        Err(e) => return Outcome::Failed(format!("{}: build failed: {}", example.label, e)),
+    };
+
+    let tmp = workdir();
+    let object_path = tmp.join(format!("{}.o", example.stem));
+    std::fs::write(&object_path, &object_bytes).expect("write object");
+    let binary = tmp.join(if cfg!(windows) {
+        format!("{}.exe", example.stem)
+    } else {
+        example.stem.clone()
+    });
+    if let Err(e) = linker::link(
+        &object_path,
+        runtime,
+        &linker::NativeLink::default(),
+        &binary,
+    ) {
+        cleanup(&tmp);
+        return Outcome::Failed(format!("{}: link failed: {}", example.label, e));
+    }
+
+    let output = run_with_timeout(&binary, binary_timeout());
+    cleanup(&tmp);
+    let output = match output {
+        Ok(o) => o,
+        Err(e) => return Outcome::RanAndFailed(format!("{}: {}", example.label, e)),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+
+    if !output.status.success() {
+        return Outcome::Failed(format!(
+            "{}: binary exited non zero: status={:?} stderr={}",
+            example.label, output.status, stderr
+        ));
+    }
+
+    // Normalize line endings before storing or comparing: a program that
+    // prints through C `printf` emits CRLF on Windows (the CRT text mode),
+    // and git normalizes the committed `.rv.out` baseline to LF, so the
+    // raw bytes would spuriously differ across platforms.
+    let normalize = |s: &str| s.replace("\r\n", "\n");
+    let stdout = normalize(&stdout);
+
+    if update {
+        std::fs::write(&example.baseline, &stdout)
+            .unwrap_or_else(|e| panic!("write baseline {}: {}", example.baseline.display(), e));
+        return Outcome::Ran;
+    }
+
+    let expected = match std::fs::read_to_string(&example.baseline) {
+        Ok(s) => normalize(&s),
+        Err(e) => {
+            return Outcome::RanAndFailed(format!(
+                "{}: missing baseline {} ({}); run RAVEN_UPDATE_GOLDEN=1 to create it",
+                example.label,
+                example.baseline.display(),
+                e
+            ))
+        }
+    };
+    if stdout != expected {
+        return Outcome::RanAndFailed(format!(
+            "{}: stdout did not match baseline\n  expected: {:?}\n  actual:   {:?}",
+            example.label, expected, stdout
+        ));
+    }
+    Outcome::Ran
+}
+
+/// How long one example binary may run. `RAVEN_GOLDEN_TIMEOUT_SECS`
+/// overrides the default.
+fn binary_timeout() -> Duration {
+    let secs = std::env::var("RAVEN_GOLDEN_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(120);
+    Duration::from_secs(secs)
+}
+
+/// Run `binary` and collect its output, killing it once `timeout` passes.
+fn run_with_timeout(binary: &Path, timeout: Duration) -> Result<Output, String> {
+    let mut child = Command::new(binary)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn failed: {}", e))?;
+    fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    }
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("binary timed out after {}s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => return Err(format!("wait failed: {}", e)),
+        }
+    };
+    Ok(Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
 /// One runnable example: its entry source, the stem used to name temporary
 /// artifacts, the committed `.rv.out` baseline, and a label for diagnostics.
 struct Example {
@@ -141,19 +237,17 @@ struct Example {
     label: String,
 }
 
-/// Gather the runnable examples. Top-level `examples/v2/*.rv` files that are
+/// Gather the runnable examples. Top-level `examples/*.rv` files that are
 /// not marked `// golden:skip` are entries, plus the multi-file program at
 /// `multifile/main.rv` (its sibling `helper.rv` is merged at resolve time and
 /// is not a standalone entry). Helper sources in subdirectories are never
 /// walked as entries, so the `*.rv` walk stays flat.
 fn collect_examples() -> Vec<Example> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("examples")
-        .join("v2");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let mut examples = Vec::new();
 
     let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .expect("read examples/v2")
+        .expect("read examples")
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().map(|x| x == "rv").unwrap_or(false))
         .collect();
@@ -187,7 +281,7 @@ fn collect_examples() -> Vec<Example> {
 }
 
 /// An example opts out of the golden walk with `// golden:skip` in its first
-/// five lines, mirroring the v1 golden convention.
+/// five lines.
 fn is_skipped(path: &Path) -> bool {
     let Ok(source) = std::fs::read_to_string(path) else {
         return false;
@@ -199,22 +293,29 @@ fn is_skipped(path: &Path) -> bool {
 }
 
 /// Return the runtime staticlib when a linker and the staticlib are both
-/// present, or skip with a diagnostic. Mirrors the gate in `codegen_smoke.rs`.
+/// present, or skip with a diagnostic. Under CI (`CI` set) a missing linker
+/// or runtime fails the test instead, so the suite cannot pass by skipping.
 fn supported_runtime() -> Option<RuntimeStaticLib> {
+    let skip = |why: &str| {
+        if std::env::var_os("CI").is_some() {
+            panic!("golden: {} (CI is set, so this is an error)", why);
+        }
+        eprintln!("golden: skipping, {}", why);
+    };
     if !linker::linker_available() {
-        eprintln!(
-            "golden: skipping, no linker available for the host. \
+        skip(
+            "no linker available for the host. \
              Install the MSVC C++ build tools on windows-msvc, a 64-bit \
-             MinGW-w64 on windows-gnu, or a `cc` driver on Unix."
+             MinGW-w64 on windows-gnu, or a `cc` driver on Unix",
         );
         return None;
     }
     match locate_runtime() {
         Some(r) => Some(r),
         None => {
-            eprintln!(
-                "golden: skipping, raven_runtime staticlib not built. \
-                 Run `cargo build -p raven-runtime` to produce it."
+            skip(
+                "raven_runtime staticlib not built. \
+                 Run `cargo build -p raven-runtime` to produce it",
             );
             None
         }
@@ -242,10 +343,9 @@ fn build_object_inner(source: &str, path: &Path) -> Result<Vec<u8>, String> {
     let tokens = Lexer::new(source.to_string(), path.to_path_buf())
         .tokenize()
         .map_err(|e| format!("lex: {}", e))?;
-    let macro_table =
-        raven::macros::collect_macro_table(&tokens).map_err(|e| format!("macro: {}", e))?;
-    let (tokens, macro_def_sites) =
-        raven::macros::expand_tokens_hygienic(&tokens).map_err(|e| format!("macro: {}", e))?;
+    let (macro_table, tokens, macro_def_sites) =
+        raven::resolve::expand_file_macros(&tokens, &mut FsLoader)
+            .map_err(|e| format!("macro: {}", e))?;
     let (file, interp_def_sites) =
         parse_with_macros(&tokens, macro_table).map_err(|e| format!("parse: {}", e))?;
     let file = expand_with_stdlib(&file).map_err(|e| format!("stdlib: {}", e))?;

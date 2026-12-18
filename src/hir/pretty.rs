@@ -518,7 +518,9 @@ fn pretty_expr(buf: &mut String, expr: &HirExpr, depth: usize) {
             indent(buf, depth);
             buf.push_str(")\n");
         }
-        HirExprKind::ReflectBuiltin { op, type_arg, args } => {
+        HirExprKind::ReflectBuiltin {
+            op, type_arg, args, ..
+        } => {
             let arg = type_arg
                 .as_ref()
                 .map(|t| t.to_string())
@@ -635,6 +637,46 @@ fn pretty_pattern(buf: &mut String, pat: &HirPattern, _depth: usize) {
             let dots = if *inclusive { "..=" } else { ".." };
             write!(buf, "{}{}{}", lo, dots, hi).unwrap();
         }
+        HirPatternKind::Class { ty, pattern, .. } => {
+            write!(buf, "(class {} ", ty).unwrap();
+            pretty_pattern(buf, pattern, _depth);
+            buf.push(')');
+        }
+        HirPatternKind::As { pattern, name } => {
+            pretty_pattern(buf, pattern, _depth);
+            write!(buf, " as {}", name).unwrap();
+        }
+        HirPatternKind::Or(alts) => {
+            for (i, a) in alts.iter().enumerate() {
+                if i > 0 {
+                    buf.push_str(" | ");
+                }
+                pretty_pattern(buf, a, _depth);
+            }
+        }
+        HirPatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            buf.push('[');
+            let mut parts: Vec<String> = Vec::new();
+            for p in prefix {
+                let mut s = String::new();
+                pretty_pattern(&mut s, p, _depth);
+                parts.push(s);
+            }
+            if let Some(r) = rest {
+                parts.push(format!("*{}", r.as_deref().unwrap_or("_")));
+            }
+            for p in suffix {
+                let mut s = String::new();
+                pretty_pattern(&mut s, p, _depth);
+                parts.push(s);
+            }
+            buf.push_str(&parts.join(", "));
+            buf.push(']');
+        }
     }
 }
 
@@ -660,6 +702,7 @@ fn binop(op: HirBinaryOp) -> &'static str {
         HirBinaryOp::Sub => "-",
         HirBinaryOp::Mul => "*",
         HirBinaryOp::Div => "/",
+        HirBinaryOp::FloorDiv => "div",
         HirBinaryOp::Mod => "%",
         HirBinaryOp::Eq => "==",
         HirBinaryOp::Ne => "!=",

@@ -1,0 +1,8 @@
+var counter = 0
+
+fun bump() {
+    global counter
+    counter += 1
+}
+
+fun main() {}

@@ -1,0 +1,6 @@
+import std.process
+
+fun main() {
+    let c = process.Child(id: 0, _owner: "")
+    print(c.id)
+}

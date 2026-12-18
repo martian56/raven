@@ -16,6 +16,26 @@ fn kinds(tokens: &[Token]) -> Vec<TokenKind> {
 }
 
 #[test]
+fn recovery_keeps_the_tokens_around_an_error() {
+    let names = |src: &str| {
+        let (tokens, errors) = Lexer::new(src, "test.rv").tokenize_recover();
+        let names: Vec<String> = tokens
+            .iter()
+            .filter_map(|t| match &t.kind {
+                TokenKind::Identifier(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect();
+        (names.join(" "), errors.len())
+    };
+    assert_eq!(names("a(\"abc\nb()\n"), ("a b".into(), 1));
+    assert_eq!(names("a\n# a comment\nb\n"), ("a b".into(), 1));
+    assert_eq!(names("a(\"x\\q\")\nb\n"), ("a b".into(), 1));
+    assert_eq!(names("a \u{a7} b"), ("a b".into(), 1));
+    assert_eq!(names("a \"\"\"open\nb\n"), ("a b".into(), 1));
+}
+
+#[test]
 fn empty_source_yields_eof_only() {
     let toks = lex("");
     assert_eq!(toks.len(), 1);
@@ -568,4 +588,25 @@ fn dollar_lexes_as_a_standalone_token() {
             TokenKind::Eof,
         ]
     );
+}
+
+#[test]
+fn floor_division_comment_warns() {
+    let count = |src: &str| {
+        crate::error::clear_parse_warnings();
+        lex(src);
+        crate::error::reset_warnings();
+        crate::error::take_warnings().len()
+    };
+    assert_eq!(count("let h = total // 2\n"), 1);
+    assert_eq!(count("let p = (t + 9) // (n)\n"), 1);
+    assert_eq!(count("let p = a // width\n"), 1);
+    assert_eq!(count("x += 1 // count the header\n"), 0);
+    assert_eq!(count("// 2 on its own line\n"), 0);
+    assert_eq!(count("run() // TODO\n"), 0);
+    assert_eq!(count("let p = a // (n + 1)\n"), 1);
+    assert_eq!(count("let x = 1 // 3 retries are needed\n"), 0);
+    assert_eq!(count("let x = 1 // (see below)\n"), 0);
+    assert_eq!(count("let x = 1 /* note\n */ // 2\n"), 0);
+    assert_eq!(count("let x = 1 /* note */ // 2\n"), 1);
 }

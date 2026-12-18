@@ -19,6 +19,8 @@ pub struct HirStmt {
 }
 
 /// Statement node kinds.
+// HIR lives for one lowering pass; boxing every `Let` would only add churn.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum HirStmtKind {
     /// `let name: ty = init`. After lowering, every `let` has an
@@ -42,12 +44,13 @@ pub enum HirStmtKind {
     Defer(HirExpr),
     /// `spawn expr`. Starts a goroutine running the `fun() -> Unit`
     /// closure `expr` produces; MIR lowering emits a `raven_go_spawn`
-    /// call. See `docs/v2/specs/concurrency.md`.
+    /// call. See `docs/guide/tutorials/concurrency.md`.
     Spawn(HirExpr),
 }
 
 /// Where an assignment is writing. Compound-assignment lowering can
 /// produce any of the variants.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum HirAssignTarget {
     /// Plain identifier `name = value`.

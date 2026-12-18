@@ -1,0 +1,9 @@
+// golden:skip
+// Helper for std_type_shadow_import.rv.
+class Event {
+    x: int
+}
+
+fun bump(e: Event) -> Event {
+    return Event(x: e.x + 1)
+}

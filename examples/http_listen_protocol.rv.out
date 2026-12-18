@@ -1,0 +1,21 @@
+bound to 127.0.0.1, port picked: true
+second bind: err kind http
+HEAD: HTTP/1.1 200 OK, length 8, body empty true
+OPTIONS: HTTP/1.1 204 No Content, Allow GET, POST, HEAD, OPTIONS
+DELETE: HTTP/1.1 405 Method Not Allowed, Allow GET, POST, HEAD, OPTIONS
+unknown method: HTTP/1.1 501 Not Implemented
+missing path: HTTP/1.1 404 Not Found
+decoded capture: name=John Doe
+decoded static: spaced
+encoded traversal: HTTP/1.1 404 Not Found
+absolute form: name=abs
+repeated headers: one, two|a=1; b=2
+content-type lines: 1, value application/json
+set-cookie: s=a%3Bb%20c; Path=/xSecure; HttpOnly; SameSite=Lax
+cookie read: a;b c
+gzip: gzip, q=0: -
+expect: HTTP/1.1 100 Continue, then HTTP/1.1 200 OK, got 5
+first listen returned: 127.0.0.1
+restarted: HTTP/1.1 200 OK
+second listen returned
+done

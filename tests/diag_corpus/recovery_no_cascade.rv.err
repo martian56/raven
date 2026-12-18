@@ -1,0 +1,11 @@
+error: expected `)`, found integer `2`
+  ┌─ recovery_no_cascade.rv:2:13
+  │
+2 │     print(1 2)
+  │             ^
+
+error: expected expression, found `)`
+  ┌─ recovery_no_cascade.rv:8:17
+  │
+8 │     let b = (1 +)
+  │                 ^

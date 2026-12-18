@@ -94,8 +94,8 @@ fn executable_has_group_icon(path: &Path) -> bool {
     }
 
     const LOAD_LIBRARY_AS_DATAFILE: u32 = 0x0000_0002;
-    const RT_GROUP_ICON: *const u16 = 14usize as *const u16;
-    const ICON_ID: *const u16 = 1usize as *const u16;
+    const RT_GROUP_ICON: *const u16 = std::ptr::without_provenance(14);
+    const ICON_ID: *const u16 = std::ptr::without_provenance(1);
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     unsafe {
         let module = LoadLibraryExW(
@@ -134,7 +134,7 @@ fn project_with_github_dependency_builds_and_runs() {
     .expect("write pkg toml");
     std::fs::write(
         pkg_dir.join("lib.rv"),
-        "import std/string\nfun shout(s: String) -> String { return s.concat(\"!\") }\n",
+        "import std.string\nfun shout(s: str) -> str { return s.concat(\"!\") }\n",
     )
     .expect("write pkg lib");
 
@@ -148,7 +148,7 @@ fn project_with_github_dependency_builds_and_runs() {
     std::fs::create_dir_all(&src).expect("mkdir src");
     std::fs::write(
         src.join("main.rv"),
-        "import \"github.com/acme/greet/lib\" { shout }\nfun main() { print(shout(\"hi\")) }\n",
+        "from \"github.com/acme/greet/lib\" import shout\nfun main() { print(shout(\"hi\")) }\n",
     )
     .expect("write main");
 
@@ -231,7 +231,7 @@ fn project_with_dependency_bundling_c_builds_and_runs() {
     std::fs::create_dir_all(&src).expect("mkdir src");
     std::fs::write(
         src.join("main.rv"),
-        "import \"github.com/acme/cmath/lib\" { times4 }\nfun main() { print(times4(5)) }\n",
+        "from \"github.com/acme/cmath/lib\" import times4\nfun main() { print(times4(5)) }\n",
     )
     .expect("write main");
 
@@ -280,12 +280,12 @@ fn rvpm_test_links_package_ffi() {
     .expect("write c");
     std::fs::write(
         project.join("lib.rv"),
-        "extern \"C\" {\n    fun c_inc(x: Int) -> Int\n}\nfun inc(x: Int) -> Int { return c_inc(x) }\n",
+        "extern \"C\" {\n    fun c_inc(x: int) -> int\n}\nfun inc(x: int) -> int { return c_inc(x) }\n",
     )
     .expect("write lib");
     std::fs::write(
         project.join("lib_test.rv"),
-        "import std/test { assert_eq_int }\nimport \"./lib\" { inc }\nfun test_inc() { assert_eq_int(inc(4), 5) }\n",
+        "from std.test import assert_eq_int\nfrom \"./lib\" import inc\nfun test_inc() { assert_eq_int(inc(4), 5) }\n",
     )
     .expect("write test");
 
@@ -312,6 +312,7 @@ fn rvpm(project_dir: &Path, cache: &Path, args: &[String]) -> std::process::Outp
         .args(args)
         .current_dir(project_dir)
         .env("RVPM_CACHE_DIR", cache)
+        .env("RVPM_OFFLINE", "1")
         .output()
         .expect("run rvpm")
 }

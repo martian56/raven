@@ -1,101 +1,175 @@
-// std/net: TCP client and server over the raven-runtime C ABI. Sockets
+// std.net: TCP client and server over the raven-runtime C ABI. Sockets
 // cannot cross the FFI, so the runtime keeps them in a registry keyed by an
 // opaque integer id and hands Raven that id; TcpStream and TcpListener wrap
-// the id. Fallible ops return Result<T, Error> tagged with kind "net" via
+// the id. Fallible ops return Result[T, Error] tagged with kind "net" via
 // the runtime's thread-local last-error slot. Goroutines run in parallel, so a
 // program can be both a client and a server at once (spawn a goroutine per
-// accepted connection). See docs/v2/specs/std-net.md.
+// accepted connection). See docs/guide/stdlib/net.md.
 
-import std/error { error_kind }
-import std/string
+from std.error import error_kind
+from std.io import Reader, Writer
+from std.sync import Context
+import std.string
 
-struct TcpStream {
-    id: Int,
+class TcpStream {
+    id: int
 }
 
-struct TcpListener {
-    id: Int,
+class TcpListener {
+    id: int
+}
+
+// A connected byte stream: a TcpStream, or a TlsStream from std.tls. Code
+// written against `Conn` (std.http's server, std.websocket) works over
+// either.
+trait Conn: Reader + Writer {
+    // Like `read`, but give up once `ctx` is cancelled or past its deadline,
+    // with an Err of kind "cancelled" or "deadline". Bytes not read yet stay
+    // for the next read.
+    fun read_ctx(self, ctx: Context, max: int) -> Result[str, Error]
+
+    // Set the read timeout in milliseconds. A value of 0 means no timeout.
+    fun set_read_timeout_ms(self, ms: int)
+
+    // Set the write timeout in milliseconds. A value of 0 means no timeout.
+    fun set_write_timeout_ms(self, ms: int)
+
+    // The remote end's address as "host:port".
+    fun peer_addr(self) -> Result[str, Error]
+
+    // Close the connection.
+    fun close(self)
+}
+
+// A UDP socket: datagrams to and from any address, or one fixed peer after
+// `connect`.
+class UdpSocket {
+    id: int
+}
+
+// A listener for Unix domain socket connections (Linux and other Unix
+// systems). Accepted connections are TcpStreams: the stream methods work the
+// same over either kind of socket.
+class UnixListener {
+    id: int
+}
+
+// A parsed IPv4 or IPv6 address, like Python's `ipaddress.ip_address`.
+class IpAddr {
+    text: str
 }
 
 extern "C" {
-    fun raven_net_last_error() -> String
-    fun raven_net_connect(addr: String) -> Int
-    fun raven_net_listen(addr: String) -> Int
-    fun raven_net_accept(listener_id: Int) -> Int
-    fun raven_net_read(stream_id: Int, max: Int) -> String
-    fun raven_net_write(stream_id: Int, data: String) -> Int
-    fun raven_net_close(stream_id: Int)
-    fun raven_net_set_read_timeout_ms(stream_id: Int, ms: Int)
-    fun raven_net_set_write_timeout_ms(stream_id: Int, ms: Int)
-    fun raven_dns_lookup(host: String) -> String
-    fun raven_net_reachable(addr: String) -> Bool
+    fun raven_net_last_error() -> str
+    fun raven_net_connect(addr: str) -> int
+    fun raven_net_listen(addr: str) -> int
+    fun raven_net_accept(listener_id: int) -> int
+    fun raven_net_read(stream_id: int, max: int) -> str
+    fun raven_net_read_ctx(stream_id: int, max: int, chan: str) -> str
+    fun raven_net_write(stream_id: int, data: str) -> int
+    fun raven_net_close(stream_id: int)
+    fun raven_net_set_read_timeout_ms(stream_id: int, ms: int)
+    fun raven_net_set_write_timeout_ms(stream_id: int, ms: int)
+    fun raven_net_local_addr(id: int) -> str
+    fun raven_net_peer_addr(id: int) -> str
+    fun raven_dns_lookup(host: str) -> str
+    fun raven_net_reachable(addr: str) -> bool
+    fun raven_udp_bind(addr: str) -> int
+    fun raven_udp_connect(id: int, addr: str) -> int
+    fun raven_udp_send_to(id: int, data: str, addr: str) -> int
+    fun raven_udp_send(id: int, data: str) -> int
+    fun raven_udp_recv(id: int, max: int, with_addr: bool) -> str
+    fun raven_udp_set_read_timeout_ms(id: int, ms: int)
+    fun raven_udp_set_broadcast(id: int, on: bool) -> int
+    fun raven_net_set_nodelay(id: int, on: bool) -> int
+    fun raven_net_shutdown(id: int, how: int) -> int
+    fun raven_net_set_keepalive(id: int, on: bool) -> int
+    fun raven_unix_connect(path: str) -> int
+    fun raven_unix_listen(path: str) -> int
+    fun raven_ip_parse(s: str) -> str
+    fun raven_ip_flags(s: str) -> int
+    fun raven_ip_in_network(ip: str, cidr: str) -> int
 }
 
 // An Error tagged with kind "net", its message a context prefix joined to
 // the runtime's last-error text.
-fun net_error(ctx: String) -> Error {
+fun _net_error(ctx: str) -> Error {
     return error_kind("net", ctx.concat(": ").concat(raven_net_last_error()))
 }
 
 // Connect a TCP stream to `addr` ("host:port").
-fun connect(addr: String) -> Result<TcpStream, Error> {
+fun connect(addr: str) -> Result[TcpStream, Error] {
     let id = raven_net_connect(addr)
     if id == 0 {
-        return Err(net_error("connect"))
+        return Err(_net_error("connect ${addr}"))
     }
     if raven_net_last_error().length() > 0 {
-        return Err(net_error("connect"))
+        return Err(_net_error("connect ${addr}"))
     }
-    return Ok(TcpStream { id: id })
+    return Ok(TcpStream(id: id))
 }
 
 // Bind a TCP listener to `addr` ("host:port").
-fun listen(addr: String) -> Result<TcpListener, Error> {
+fun listen(addr: str) -> Result[TcpListener, Error] {
     let id = raven_net_listen(addr)
     if id == 0 {
-        return Err(net_error("listen"))
+        return Err(_net_error("listen ${addr}"))
     }
     if raven_net_last_error().length() > 0 {
-        return Err(net_error("listen"))
+        return Err(_net_error("listen ${addr}"))
     }
-    return Ok(TcpListener { id: id })
+    return Ok(TcpListener(id: id))
 }
 
 impl TcpListener {
     // Block until a connection arrives and return the accepted stream.
-    fun accept(self) -> Result<TcpStream, Error> {
+    fun accept(self) -> Result[TcpStream, Error] {
         let id = raven_net_accept(self.id)
         if id == 0 {
-            return Err(net_error("accept"))
+            return Err(_net_error("accept"))
         }
         if raven_net_last_error().length() > 0 {
-            return Err(net_error("accept"))
+            return Err(_net_error("accept"))
         }
-        return Ok(TcpStream { id: id })
+        return Ok(TcpStream(id: id))
     }
 
-    // Close the listener, releasing the bound port so it can be reused.
+    // The bound address as "host:port", with the real port when bound to
+    // port 0. An IPv6 host is bracketed, as in "[::1]:8080".
+    fun local_addr(self) -> Result[str, Error] = _addr_result(
+        raven_net_local_addr(self.id),
+        "local_addr",
+    )
+
+    // Close the listener, releasing the bound port so it can be reused. An
+    // accept blocked on it returns an Err.
     fun close(self) {
         raven_net_close(self.id)
     }
 }
 
+fun _addr_result(addr: str, ctx: str) -> Result[str, Error] {
+    // An unnamed Unix socket has an empty address without an error.
+    if addr.length() == 0 and raven_net_last_error().length() > 0 {
+        return Err(_net_error(ctx))
+    }
+    return Ok(addr)
+}
+
 impl TcpStream {
-    // Read up to `max` bytes, returning them as a String byte buffer. A
-    // clean EOF yields Ok("").
-    fun read(self, max: Int) -> Result<String, Error> {
+    fun _read(self, max: int) -> Result[str, Error] {
         let data = raven_net_read(self.id, max)
         if raven_net_last_error().length() > 0 {
-            return Err(net_error("read"))
+            return Err(_net_error("read"))
         }
         return Ok(data)
     }
 
-    // Read until EOF, accumulating every byte into one String. Reads in
+    // Read until EOF, accumulating every byte into one str. Reads in
     // 4 KiB chunks; a clean EOF (an empty read) ends the loop.
-    fun read_all(self) -> Result<String, Error> {
-        let out = ""
-        let chunk = self.read(4096)?
+    fun read_all(self) -> Result[str, Error] {
+        var out = ""
+        var chunk = self.read(4096)?
         while chunk.length() > 0 {
             out = out.concat(chunk)
             chunk = self.read(4096)?
@@ -103,27 +177,292 @@ impl TcpStream {
         return Ok(out)
     }
 
-    // Write all bytes of `data`, returning the count written.
-    fun write(self, data: String) -> Result<Int, Error> {
+    fun _write(self, data: str) -> Result[int, Error] {
         let n = raven_net_write(self.id, data)
         if n < 0 {
-            return Err(net_error("write"))
+            return Err(_net_error("write"))
         }
         if raven_net_last_error().length() > 0 {
-            return Err(net_error("write"))
+            return Err(_net_error("write"))
         }
         return Ok(n)
     }
 
-    // Set the read timeout in milliseconds. A value of 0 means no timeout.
-    fun set_read_timeout_ms(self, ms: Int) {
+    // This end's address as "host:port".
+    fun local_addr(self) -> Result[str, Error] = _addr_result(
+        raven_net_local_addr(self.id),
+        "local_addr",
+    )
+
+    // Turn off Nagle's algorithm (`on`) so small writes go out at once, or
+    // turn it back on. Accepted streams start with it off.
+    fun set_nodelay(self, on: bool) -> Result[Unit, Error] = _ok_or(
+        raven_net_set_nodelay(self.id, on),
+        "set_nodelay",
+    )
+
+    // Turn TCP keepalive probes on or off, so a dead peer on an idle
+    // connection is eventually noticed. The probe timing is the system's.
+    fun set_keepalive(self, on: bool) -> Result[Unit, Error] = _ok_or(
+        raven_net_set_keepalive(self.id, on),
+        "set_keepalive",
+    )
+
+    // Close the write side: the peer reads EOF while this end can still read
+    // its reply.
+    fun shutdown_write(self) -> Result[Unit, Error] = _ok_or(
+        raven_net_shutdown(self.id, 1),
+        "shutdown",
+    )
+
+    // Close the read side.
+    fun shutdown_read(self) -> Result[Unit, Error] = _ok_or(
+        raven_net_shutdown(self.id, 0),
+        "shutdown",
+    )
+}
+
+fun _ok_or(code: int, ctx: str) -> Result[Unit, Error] {
+    if code <= 0 {
+        return Err(_net_error(ctx))
+    }
+    return Ok(())
+}
+
+fun _id_or(id: int, ctx: str) -> Result[int, Error] {
+    if id == 0 or raven_net_last_error().byte_len() > 0 {
+        return Err(_net_error(ctx))
+    }
+    return Ok(id)
+}
+
+// Connect to the Unix domain socket at `path` (for example
+// "/var/run/docker.sock"). An Err on Windows.
+fun connect_unix(path: str) -> Result[TcpStream, Error] = Ok(
+    TcpStream(id: _id_or(raven_unix_connect(path), "connect ${path}")?),
+)
+
+// Listen on a Unix domain socket at `path`. Closing the listener removes
+// the socket file. An Err on Windows.
+fun listen_unix(path: str) -> Result[UnixListener, Error] = Ok(
+    UnixListener(id: _id_or(raven_unix_listen(path), "listen ${path}")?),
+)
+
+impl UnixListener {
+    // Block until a connection arrives.
+    fun accept(self) -> Result[TcpStream, Error] = Ok(
+        TcpStream(id: _id_or(raven_net_accept(self.id), "accept")?),
+    )
+
+    // The socket path.
+    fun local_addr(self) -> Result[str, Error] = _addr_result(
+        raven_net_local_addr(self.id),
+        "local_addr",
+    )
+
+    // Close the listener and remove its socket file.
+    fun close(self) {
+        raven_net_close(self.id)
+    }
+}
+
+impl Resource for UnixListener {
+    fun exit(self, failed: bool) {
+        raven_net_close(self.id)
+    }
+}
+
+// Bind a UDP socket to `addr` ("host:port"; port 0 picks a free one).
+fun bind_udp(addr: str) -> Result[UdpSocket, Error] = UdpSocket.bind(addr)
+
+impl UdpSocket {
+    // Bind a UDP socket to `addr` ("host:port"; port 0 picks a free one).
+    fun bind(addr: str) -> Result[UdpSocket, Error] = Ok(
+        UdpSocket(id: _id_or(raven_udp_bind(addr), "bind ${addr}")?),
+    )
+
+    // Send `data` as one datagram to `addr`, returning the bytes sent.
+    fun send_to(self, data: str, addr: str) -> Result[int, Error] {
+        let n = raven_udp_send_to(self.id, data, addr)
+        if n < 0 {
+            return Err(_net_error("send_to ${addr}"))
+        }
+        return Ok(n)
+    }
+
+    // Receive one datagram of up to `max` bytes (a longer one is cut off),
+    // with the sender's "host:port".
+    fun recv_from(self, max: int) -> Result[(str, str), Error] {
+        let raw = raven_udp_recv(self.id, max, true)
+        if raven_net_last_error().byte_len() > 0 {
+            return Err(_net_error("recv_from"))
+        }
+        let nl = raw.byte_index_of("\n")
+        return Ok((raw.byte_slice(nl + 1, raw.byte_len()), raw.byte_slice(0, nl)))
+    }
+
+    // Fix the peer, so `send` and `recv` talk only to `addr`.
+    fun connect(self, addr: str) -> Result[Unit, Error] = _ok_or(
+        raven_udp_connect(self.id, addr),
+        "connect ${addr}",
+    )
+
+    // Send `data` to the connected peer.
+    fun send(self, data: str) -> Result[int, Error] {
+        let n = raven_udp_send(self.id, data)
+        if n < 0 {
+            return Err(_net_error("send"))
+        }
+        return Ok(n)
+    }
+
+    // Receive one datagram of up to `max` bytes from the connected peer.
+    fun recv(self, max: int) -> Result[str, Error] {
+        let data = raven_udp_recv(self.id, max, false)
+        if raven_net_last_error().byte_len() > 0 {
+            return Err(_net_error("recv"))
+        }
+        return Ok(data)
+    }
+
+    // Bound how long a receive waits, in milliseconds (0 waits forever).
+    fun set_read_timeout_ms(self, ms: int) {
+        raven_udp_set_read_timeout_ms(self.id, ms)
+    }
+
+    // Allow sending to a broadcast address.
+    fun set_broadcast(self, on: bool) -> Result[Unit, Error] = _ok_or(
+        raven_udp_set_broadcast(self.id, on),
+        "set_broadcast",
+    )
+
+    // The bound address as "host:port".
+    fun local_addr(self) -> Result[str, Error] = _addr_result(
+        raven_net_local_addr(self.id),
+        "local_addr",
+    )
+
+    fun close(self) {
+        raven_net_close(self.id)
+    }
+}
+
+impl Resource for UdpSocket {
+    fun exit(self, failed: bool) {
+        raven_net_close(self.id)
+    }
+}
+
+// Parse an IPv4 or IPv6 address ("10.0.0.5", "::1", "[::1]").
+fun ip_address(text: str) -> Result[IpAddr, Error] = IpAddr.parse(text)
+
+impl IpAddr {
+    // Parse an IPv4 or IPv6 address ("10.0.0.5", "::1", "[::1]").
+    fun parse(text: str) -> Result[IpAddr, Error] {
+        let canon = raven_ip_parse(text)
+        if canon.byte_len() == 0 {
+            return Err(error_kind("net", "invalid IP address: ${text}"))
+        }
+        return Ok(IpAddr(text: canon))
+    }
+
+    fun is_v4(self) -> bool = (raven_ip_flags(self.text) & 1) != 0
+
+    fun is_v6(self) -> bool = (raven_ip_flags(self.text) & 2) != 0
+
+    fun is_loopback(self) -> bool = (raven_ip_flags(self.text) & 4) != 0
+
+    // RFC 1918 for IPv4, unique local (fc00::/7) for IPv6.
+    fun is_private(self) -> bool = (raven_ip_flags(self.text) & 8) != 0
+
+    fun is_multicast(self) -> bool = (raven_ip_flags(self.text) & 16) != 0
+
+    fun is_unspecified(self) -> bool = (raven_ip_flags(self.text) & 32) != 0
+
+    fun is_link_local(self) -> bool = (raven_ip_flags(self.text) & 64) != 0
+
+    // Whether the address is inside `cidr` ("10.0.0.0/8"). An unparsable
+    // network is an Err; one of the other family is simply false.
+    fun in_network(self, cidr: str) -> Result[bool, Error] {
+        let r = raven_ip_in_network(self.text, cidr)
+        if r < 0 {
+            return Err(error_kind("net", "invalid network: ${cidr}"))
+        }
+        return Ok(r == 1)
+    }
+}
+
+impl ToString for IpAddr {
+    fun to_string(self) -> str = self.text
+}
+
+// Resolve `host` to its IP addresses. An empty result yields an empty list.
+fun dns_lookup(host: str) -> Result[list[str], Error] {
+    let joined = raven_dns_lookup(host)
+    if raven_net_last_error().length() > 0 {
+        return Err(_net_error("dns_lookup"))
+    }
+    return Ok(_split_lines(joined))
+}
+
+// Whether `addr` ("host:port") accepts a TCP connection within a short
+// timeout. A non-failing probe: never returns an error.
+fun reachable(addr: str) -> bool {
+    return raven_net_reachable(addr)
+}
+
+// Split `s` on `\n` into a list. An empty string yields an empty list (not
+// a one-element list of ""), so an empty lookup maps to an empty list.
+fun _split_lines(s: str) -> list[str] {
+    if s.is_empty() {
+        let out: list[str] = []
+        return out
+    }
+    return s.split("\n")
+}
+
+// `with` closes the socket when the block ends.
+impl Reader for TcpStream {
+    // Read up to `n` bytes, returning them as a `str` byte buffer. A clean
+    // EOF yields Ok("").
+    fun read(self, n: int) -> Result[str, Error] = self._read(n)
+}
+
+impl Writer for TcpStream {
+    // Write all bytes of `data`, returning the count written.
+    fun write(self, data: str) -> Result[int, Error] = self._write(data)
+
+    // Writes are not buffered, so there is nothing to flush.
+    fun flush(self) -> Result[Unit, Error] = Ok(())
+}
+
+impl Conn for TcpStream {
+    fun read_ctx(self, ctx: Context, max: int) -> Result[str, Error] {
+        if ctx.is_cancelled() {
+            return Err(ctx.err().unwrap())
+        }
+        let data = raven_net_read_ctx(self.id, max, ctx.done_ch.core)
+        if raven_net_last_error().length() > 0 {
+            if ctx.is_cancelled() {
+                return Err(ctx.err().unwrap())
+            }
+            return Err(_net_error("read"))
+        }
+        return Ok(data)
+    }
+
+    fun set_read_timeout_ms(self, ms: int) {
         raven_net_set_read_timeout_ms(self.id, ms)
     }
 
-    // Set the write timeout in milliseconds. A value of 0 means no timeout.
-    fun set_write_timeout_ms(self, ms: Int) {
+    fun set_write_timeout_ms(self, ms: int) {
         raven_net_set_write_timeout_ms(self.id, ms)
     }
+
+    fun peer_addr(self) -> Result[str, Error] = _addr_result(
+        raven_net_peer_addr(self.id),
+        "peer_addr",
+    )
 
     // Close the stream, releasing the runtime-side socket.
     fun close(self) {
@@ -131,38 +470,14 @@ impl TcpStream {
     }
 }
 
-// Resolve `host` to its IP addresses. An empty result yields an empty list.
-fun dns_lookup(host: String) -> Result<List<String>, Error> {
-    let joined = raven_dns_lookup(host)
-    if raven_net_last_error().length() > 0 {
-        return Err(net_error("dns_lookup"))
+impl Resource for TcpStream {
+    fun exit(self, failed: bool) {
+        raven_net_close(self.id)
     }
-    return Ok(split_lines(joined))
 }
 
-// Whether `addr` ("host:port") accepts a TCP connection within a short
-// timeout. A non-failing probe: never returns an error.
-fun reachable(addr: String) -> Bool {
-    return raven_net_reachable(addr)
-}
-
-// Split `s` on `\n` into a list. An empty string yields an empty list (not
-// a one-element list of ""), so an empty lookup maps to an empty list.
-fun split_lines(s: String) -> List<String> {
-    let out: List<String> = []
-    if s.length() == 0 {
-        return out
+impl Resource for TcpListener {
+    fun exit(self, failed: bool) {
+        raven_net_close(self.id)
     }
-    let n = s.length()
-    let start = 0
-    let i = 0
-    while i < n {
-        if s.char_at(i).starts_with("\n") {
-            out.push(s.substring(start, i))
-            start = i + 1
-        }
-        i = i + 1
-    }
-    out.push(s.substring(start, n))
-    return out
 }

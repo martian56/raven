@@ -1,0 +1,5 @@
+error: `class B(A)` is Python; in Raven a class lists what it extends after a colon: `class B: A { ... }`
+  ┌─ py_class_base.rv:3:8
+  │
+3 │ class B(A) {
+  │        ^

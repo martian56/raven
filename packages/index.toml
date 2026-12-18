@@ -1,0 +1,147 @@
+# The packages `rvpm search` lists and `rvpm add <name>` resolves. To list a
+# library, open a pull request that adds an entry here and a row to
+# docs/guide/libraries.md. The library needs an rv.toml and a semver tag.
+
+[[package]]
+name = "raven-web"
+path = "github.com/martian56/raven-web"
+description = "Static-first frontend library where you never write JavaScript"
+tags = ["web", "frontend", "html"]
+
+[[package]]
+name = "nest-orm"
+path = "github.com/martian56/nest-orm"
+description = "Database-neutral ORM and safe SQL toolkit for PostgreSQL, MySQL and SQLite"
+tags = ["database", "orm", "sql", "postgres", "mysql", "sqlite"]
+
+[[package]]
+name = "raven-postgres"
+path = "github.com/martian56/raven-postgres"
+description = "PostgreSQL client in pure Raven (v3 wire protocol)"
+tags = ["database", "postgres", "sql"]
+
+[[package]]
+name = "raven-mysql"
+path = "github.com/martian56/raven-mysql"
+description = "MySQL client in pure Raven with safe parameters"
+tags = ["database", "mysql", "sql"]
+
+[[package]]
+name = "raven-sqlite"
+path = "github.com/martian56/raven-sqlite"
+description = "SQLite with the engine bundled in"
+tags = ["database", "sqlite", "sql"]
+
+[[package]]
+name = "aviary"
+path = "github.com/martian56/aviary"
+description = "One chat-completion API across many LLM providers: OpenAI, Anthropic, Gemini, Mistral and more"
+tags = ["llm", "ai", "openai", "anthropic", "http"]
+
+[[package]]
+name = "raven-clap"
+path = "github.com/martian56/raven-clap"
+description = "Command-line argument parsing: flags, options, positionals and a generated help screen"
+tags = ["cli", "args", "argparse"]
+
+[[package]]
+name = "raven-prompt"
+path = "github.com/martian56/raven-prompt"
+description = "Interactive terminal prompts: ask, confirm and select"
+tags = ["cli", "terminal", "input"]
+
+[[package]]
+name = "raven-color"
+path = "github.com/martian56/raven-color"
+description = "ANSI terminal colors and styles"
+tags = ["cli", "terminal", "color"]
+
+[[package]]
+name = "raven-table"
+path = "github.com/martian56/raven-table"
+description = "Aligned text tables for the terminal"
+tags = ["cli", "terminal", "table"]
+
+[[package]]
+name = "raven-log"
+path = "github.com/martian56/raven-log"
+description = "Leveled logger with colored output and level filtering"
+tags = ["logging", "log"]
+
+[[package]]
+name = "raven-dotenv"
+path = "github.com/martian56/raven-dotenv"
+description = "Load .env files into a typed config"
+tags = ["config", "env", "dotenv"]
+
+[[package]]
+name = "raven-toml"
+path = "github.com/martian56/raven-toml"
+description = "Parse a practical subset of TOML: typed values, tables and arrays"
+tags = ["config", "toml", "parser"]
+
+[[package]]
+name = "raven-ini"
+path = "github.com/martian56/raven-ini"
+description = "Parse INI config files"
+tags = ["config", "ini", "parser"]
+
+[[package]]
+name = "raven-csv"
+path = "github.com/martian56/raven-csv"
+description = "Read and write CSV (RFC 4180)"
+tags = ["csv", "data", "parser"]
+
+[[package]]
+name = "raven-url"
+path = "github.com/martian56/raven-url"
+description = "URL parsing and query-string handling"
+tags = ["url", "web", "parser"]
+
+[[package]]
+name = "raven-uuid"
+path = "github.com/martian56/raven-uuid"
+description = "UUID generation and parsing"
+tags = ["uuid", "id"]
+
+[[package]]
+name = "raven-validate"
+path = "github.com/martian56/raven-validate"
+description = "Field validation that collects every error"
+tags = ["validation", "forms"]
+
+[[package]]
+name = "plumage"
+path = "github.com/martian56/plumage"
+description = "Terminal UI framework: model-update-view apps with widgets, layout, mouse and flicker-free rendering"
+tags = ["tui", "terminal", "ui"]
+
+[[package]]
+name = "perch"
+path = "github.com/martian56/perch"
+description = "Raw terminal control: raw mode, key and mouse events, terminal size"
+tags = ["tui", "terminal"]
+
+[[package]]
+name = "wingspan"
+path = "github.com/martian56/wingspan"
+description = "Display width of terminal text"
+tags = ["tui", "terminal", "unicode"]
+
+[[package]]
+name = "magpie"
+path = "github.com/martian56/magpie"
+description = "Markdown rendered into styled terminal lines"
+tags = ["tui", "terminal", "markdown"]
+
+[[package]]
+name = "quill"
+path = "github.com/martian56/quill"
+description = "GUI toolkit: native windows, a batched OpenGL renderer and a declarative widget set"
+tags = ["gui", "ui", "opengl"]
+
+[[package]]
+name = "dusk-plugin"
+path = "github.com/martian56/dusk-plugin"
+description = "Write plugins for the dusk terminal editor"
+tags = ["editor", "plugin"]

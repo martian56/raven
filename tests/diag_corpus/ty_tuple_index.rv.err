@@ -1,0 +1,37 @@
+error: cannot index into `(int, str)` with a computed position
+  ┌─ ty_tuple_index.rv:4:13
+  │
+4 │     print(t[i])
+  │             ^
+  │
+  help: a tuple's items can have different types, so the position must be a number written out, like `t[0]`
+
+error: index 2 is out of range for a tuple of 2 items
+  ┌─ ty_tuple_index.rv:5:13
+  │
+5 │     print(t[2])
+  │             ^
+
+error: cannot assign to an item of a tuple
+  ┌─ ty_tuple_index.rv:7:5
+  │
+7 │     p[0] = 3
+  │     ^^^^
+  │
+  help: build a new tuple, or use a list
+
+error: cannot assign to an item of a tuple
+  ┌─ ty_tuple_index.rv:8:5
+  │
+8 │     p[-1] += 1
+  │     ^^^^^
+  │
+  help: build a new tuple, or use a list
+
+error: cannot assign to an item of a tuple
+  ┌─ ty_tuple_index.rv:9:5
+  │
+9 │     p[i] = 4
+  │     ^^^^
+  │
+  help: build a new tuple, or use a list

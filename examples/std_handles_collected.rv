@@ -1,0 +1,43 @@
+// Regex, TlsConfig and Child handles are released when collected, so
+// `free` is optional; calling it, even twice, still works.
+import std.regex
+from std.tls import config
+from std.process import start
+from std.env import os_name
+
+fun main() {
+    var hits = 0
+    for i in range(1000) {
+        let re = regex.compile("a${i}b+").unwrap()
+        if re.is_match("xa${i}bbb") {
+            hits += 1
+        }
+        let _ = config().insecure_skip_verify()
+    }
+    print("matched", hits)
+
+    let kept = regex.compile("[0-9]+").unwrap()
+    var junk: list[str] = []
+    for i in range(100000) {
+        junk.push("s${i}")
+    }
+    print("kept finds", kept.find("abc 42 x").unwrap_or("none"), len(junk))
+    kept.free()
+    kept.free()
+
+    var shell = "sh"
+    var flag = "-c"
+    if os_name() == "windows" {
+        shell = "cmd"
+        flag = "/c"
+    }
+    for i in range(3) {
+        let child = start(shell, [flag, "exit 0"]).unwrap()
+        let _ = child.wait()
+    }
+    let last = start(shell, [flag, "exit 0"]).unwrap()
+    let _ = last.wait()
+    last.free()
+    last.free()
+    print("children done")
+}

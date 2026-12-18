@@ -82,6 +82,8 @@ pub fn collect_declarations(
                         generics,
                         fields: Vec::new(),
                         repr_c: s.repr_c,
+                        base: None,
+                        abstract_methods: s.abstract_methods.clone(),
                         span: s.span.clone(),
                     },
                 );
@@ -107,11 +109,44 @@ pub fn collect_declarations(
                         generics,
                         methods: HashMap::new(),
                         method_order: Vec::new(),
+                        supers: t
+                            .supertraits
+                            .iter()
+                            .filter_map(|p| p.segments.last().map(|s| s.name.clone()))
+                            .collect(),
+                        super_args: Vec::new(),
                         span: t.span.clone(),
                     },
                 );
             }
             _ => {}
+        }
+    }
+
+    let by_name: HashMap<&str, DeclId> = file
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| match &d.kind {
+            DeclKind::Struct(s) => Some((s.name.as_str(), DeclId(i))),
+            _ => None,
+        })
+        .collect();
+    for (idx, decl) in file.items.iter().enumerate() {
+        if let DeclKind::Struct(s) = &decl.kind {
+            let base = s.base.as_deref().and_then(|b| by_name.get(b).copied());
+            if let Some(sig) = env.structs.get_mut(&DeclId(idx)) {
+                sig.base = base;
+            }
+        }
+    }
+
+    // Traits first: a `dyn Trait` type copies the trait's method list when
+    // it is resolved, so a signature resolved before its trait was filled
+    // would build an empty vtable.
+    for (idx, decl) in file.items.iter().enumerate() {
+        if let DeclKind::Trait(t) = &decl.kind {
+            fill_trait(DeclId(idx), t, resolved, env)?;
         }
     }
 
@@ -167,13 +202,13 @@ pub fn collect_declarations(
                     // initializer, like a module-level `let`. A `const` requires
                     // a constant initializer, so a non-literal one is reported
                     // separately during lowering; ask for an annotation here.
-                    None => match literal_ty_of(&c.value) {
+                    None => match literal_ty_of(&c.value, env) {
                         Some(t) => t,
                         None => {
                             return Err(RavenError::ty(
                                 TypeError::Custom(format!(
                                     "cannot infer the type of `const {0}` from this initializer; add a type annotation, for example `const {0}: SomeType = ...`",
-                                    c.name
+                                    c.name.rsplit('.').next().unwrap_or(&c.name)
                                 )),
                                 c.span.clone(),
                             ));
@@ -193,13 +228,13 @@ pub fn collect_declarations(
                     // annotation instead of leaving the binding typed `Error`,
                     // which previously surfaced only as an opaque codegen
                     // failure (`unresolved callee: Unit$<method>`) at each use.
-                    None => match l.init.as_ref().and_then(literal_ty_of) {
+                    None => match l.init.as_ref().and_then(|e| literal_ty_of(e, env)) {
                         Some(t) => t,
                         None => {
                             return Err(RavenError::ty(
                                 TypeError::Custom(format!(
                                     "cannot infer the type of module-level `let {0}` from a non-literal initializer; add a type annotation, for example `let {0}: SomeType = ...`",
-                                    l.name
+                                    l.name.rsplit('.').next().unwrap_or(&l.name)
                                 )),
                                 l.span.clone(),
                             ));
@@ -207,11 +242,14 @@ pub fn collect_declarations(
                     },
                 };
                 env.statics.insert(id, ty);
+                if !l.mutable {
+                    env.immutable_statics.insert(id);
+                }
             }
             DeclKind::Import(_) => {}
             // Macros are expanded before the compiler parses; only the
             // formatter produces this node, so there is no type to collect.
-            DeclKind::Macro(_) => {}
+            DeclKind::Macro(_) | DeclKind::MacroCall(_) | DeclKind::Stmt(_) => {}
         }
     }
 
@@ -225,20 +263,209 @@ pub fn collect_declarations(
             }
         }
     }
+    check_trait_impls(env)?;
     Ok(())
+}
+
+/// Check each trait impl's methods against the trait's signatures.
+fn check_trait_impls(env: &TypeEnv) -> Result<(), RavenError> {
+    for imp in &env.impls {
+        let Some(trait_name) = &imp.trait_name else {
+            continue;
+        };
+        let mut found = env.traits.values().filter(|t| &t.name == trait_name);
+        let (Some(tr), None) = (found.next(), found.next()) else {
+            continue;
+        };
+        let self_ty = imp.self_ty.strip_self().clone();
+        let mut names: Vec<&String> = imp.methods.keys().collect();
+        names.sort();
+        for name in names {
+            if !tr.methods.contains_key(name) {
+                let m = &imp.methods[name];
+                return Err(RavenError::ty(
+                    TypeError::Custom(format!(
+                        "method `{name}` is not a member of trait `{trait_name}`"
+                    )),
+                    m.span.clone(),
+                ));
+            }
+        }
+        for name in &tr.method_order {
+            let want = &tr.methods[name];
+            let Some(have) = imp.methods.get(name) else {
+                return Err(RavenError::ty(
+                    TypeError::Custom(format!(
+                        "`impl {trait_name} for {self_ty}` is missing method `{name}`"
+                    )),
+                    imp.span.clone(),
+                ));
+            };
+            let mut subst: HashMap<ParamId, Ty> = HashMap::new();
+            for (g, a) in tr.generics.iter().zip(imp.trait_args.iter()) {
+                subst.insert(g.id.clone(), a.clone());
+            }
+            if want.generics.len() != have.generics.len() {
+                return Err(sig_mismatch(
+                    trait_name,
+                    name,
+                    have,
+                    format!(
+                        "the trait declares {} type parameter(s), the impl {}",
+                        want.generics.len(),
+                        have.generics.len()
+                    ),
+                ));
+            }
+            for (g, h) in want.generics.iter().zip(have.generics.iter()) {
+                subst.insert(g.id.clone(), Ty::Param(h.id.clone()));
+            }
+            if want.has_self != have.has_self {
+                let detail = if want.has_self {
+                    "the trait method takes `self`, the impl method does not"
+                } else {
+                    "the impl method takes `self`, the trait method does not"
+                };
+                return Err(sig_mismatch(trait_name, name, have, detail.into()));
+            }
+            if want.params.len() != have.params.len() {
+                return Err(sig_mismatch(
+                    trait_name,
+                    name,
+                    have,
+                    format!(
+                        "the trait method takes {} parameter(s), the impl method {}",
+                        want.params.len(),
+                        have.params.len()
+                    ),
+                ));
+            }
+            let norm = |t: &Ty| substitute_self(&super::infer::substitute(t, &subst), &self_ty);
+            let skip = usize::from(want.has_self);
+            for (i, (w, h)) in want
+                .params
+                .iter()
+                .zip(have.params.iter())
+                .enumerate()
+                .skip(skip)
+            {
+                let (w, h) = (norm(w), norm(h));
+                if !sig_ty_eq(&w, &h) {
+                    return Err(sig_mismatch(
+                        trait_name,
+                        name,
+                        have,
+                        format!(
+                            "parameter {} should be `{w}`, but it is `{h}`",
+                            i + 1 - skip
+                        ),
+                    ));
+                }
+            }
+            let (w, h) = (norm(&want.ret), norm(&have.ret));
+            if !sig_ty_eq(&w, &h) {
+                return Err(sig_mismatch(
+                    trait_name,
+                    name,
+                    have,
+                    format!("the return type should be `{w}`, but it is `{h}`"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sig_mismatch(trait_name: &str, name: &str, have: &FnSig, detail: String) -> RavenError {
+    RavenError::ty(
+        TypeError::Custom(format!(
+            "method `{name}` does not match its declaration in trait `{trait_name}`: {detail}"
+        )),
+        have.span.clone(),
+    )
+}
+
+fn sig_ty_eq(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Error, _) | (_, Ty::Error) => true,
+        (Ty::SelfTy(x), y) | (y, Ty::SelfTy(x)) => sig_ty_eq(x, y),
+        (Ty::Option(x), Ty::Option(y)) | (Ty::List(x), Ty::List(y)) => sig_ty_eq(x, y),
+        (Ty::Result(a1, b1), Ty::Result(a2, b2)) => sig_ty_eq(a1, a2) && sig_ty_eq(b1, b2),
+        (
+            Ty::Struct {
+                id: i1, args: a1, ..
+            },
+            Ty::Struct {
+                id: i2, args: a2, ..
+            },
+        )
+        | (
+            Ty::Enum {
+                id: i1, args: a1, ..
+            },
+            Ty::Enum {
+                id: i2, args: a2, ..
+            },
+        ) => i1 == i2 && a1.len() == a2.len() && a1.iter().zip(a2).all(|(x, y)| sig_ty_eq(x, y)),
+        (
+            Ty::Function {
+                params: p1,
+                ret: r1,
+            },
+            Ty::Function {
+                params: p2,
+                ret: r2,
+            },
+        ) => {
+            p1.len() == p2.len()
+                && p1.iter().zip(p2).all(|(x, y)| sig_ty_eq(x, y))
+                && sig_ty_eq(r1, r2)
+        }
+        (Ty::Ffi(FfiTy::CPtr(x)), Ty::Ffi(FfiTy::CPtr(y))) => sig_ty_eq(x, y),
+        (Ty::Dyn { name: n1, .. }, Ty::Dyn { name: n2, .. }) => n1 == n2,
+        _ => a == b,
+    }
+}
+
+fn substitute_self(ty: &Ty, target: &Ty) -> Ty {
+    match ty {
+        Ty::SelfTy(_) => target.clone(),
+        Ty::Option(t) => Ty::Option(Box::new(substitute_self(t, target))),
+        Ty::List(t) => Ty::List(Box::new(substitute_self(t, target))),
+        Ty::Result(a, b) => Ty::Result(
+            Box::new(substitute_self(a, target)),
+            Box::new(substitute_self(b, target)),
+        ),
+        Ty::Struct { id, name, args } => Ty::Struct {
+            id: *id,
+            name: name.clone(),
+            args: args.iter().map(|a| substitute_self(a, target)).collect(),
+        },
+        Ty::Enum { id, name, args } => Ty::Enum {
+            id: *id,
+            name: name.clone(),
+            args: args.iter().map(|a| substitute_self(a, target)).collect(),
+        },
+        Ty::Function { params, ret } => Ty::Function {
+            params: params.iter().map(|a| substitute_self(a, target)).collect(),
+            ret: Box::new(substitute_self(ret, target)),
+        },
+        Ty::Ffi(FfiTy::CPtr(t)) => Ty::Ffi(FfiTy::CPtr(Box::new(substitute_self(t, target)))),
+        other => other.clone(),
+    }
 }
 
 /// The type of a literal initializer expression, or `None` when it is not a
 /// literal. Unwraps parentheses and a single arithmetic negation on a
 /// numeric literal. Used to infer an unannotated module-level `let`.
-fn literal_ty_of(e: &Expr) -> Option<Ty> {
+fn literal_ty_of(e: &Expr, env: &TypeEnv) -> Option<Ty> {
     match &e.kind {
         ExprKind::Int(_) => Some(Ty::Int),
         ExprKind::Float(_) => Some(Ty::Float),
         ExprKind::Bool(_) => Some(Ty::Bool),
         ExprKind::Char(_) => Some(Ty::Char),
         ExprKind::Str(_) | ExprKind::BlockStr(_) => Some(Ty::Str),
-        ExprKind::Paren(inner) => literal_ty_of(inner),
+        ExprKind::Paren(inner) => literal_ty_of(inner, env),
         ExprKind::Unary {
             op: UnaryOp::Neg,
             operand,
@@ -247,6 +474,79 @@ fn literal_ty_of(e: &Expr) -> Option<Ty> {
             ExprKind::Float(_) => Some(Ty::Float),
             _ => None,
         },
+        // `["Food", "Rent"]`: every element a literal of one type.
+        ExprKind::Array(items) if !items.is_empty() => {
+            let first = literal_ty_of(&items[0], env)?;
+            if items[1..]
+                .iter()
+                .all(|i| literal_ty_of(i, env).as_ref() == Some(&first))
+            {
+                Some(Ty::List(Box::new(first)))
+            } else {
+                None
+            }
+        }
+        // A constructor: `Point(0, 0)` is a `Point`, and a tuple of literals
+        // (rewritten to `Tuple2 { _0: .., _1: .. }`) takes its item types.
+        ExprKind::StructLit { name, fields, .. } => {
+            let short = name.rsplit('.').next().unwrap_or(name);
+            let found = env
+                .structs
+                .iter()
+                .find(|(_, s)| s.name == *name)
+                .or_else(|| {
+                    let mut hits = env
+                        .structs
+                        .iter()
+                        .filter(|(_, s)| s.name.rsplit('.').next() == Some(short));
+                    let first = hits.next();
+                    if hits.next().is_some() {
+                        None
+                    } else {
+                        first
+                    }
+                });
+            let (id, sig) = found?;
+            if sig.generics.is_empty() {
+                return Some(Ty::Struct {
+                    id: *id,
+                    name: sig.name.clone(),
+                    args: Vec::new(),
+                });
+            }
+            if !short.starts_with("Tuple") || fields.len() != sig.generics.len() {
+                return None;
+            }
+            let mut args = Vec::with_capacity(fields.len());
+            for i in 0..fields.len() {
+                let field = fields.iter().find(|f| f.name == format!("_{i}"))?;
+                args.push(literal_ty_of(&field.value, env)?);
+            }
+            Some(Ty::Struct {
+                id: *id,
+                name: sig.name.clone(),
+                args,
+            })
+        }
+        // `{"(": ")", "[": "]"}`: every key and every value a literal of one
+        // type each.
+        ExprKind::MapLit(pairs) if !pairs.is_empty() => {
+            let k = literal_ty_of(&pairs[0].0, env)?;
+            let v = literal_ty_of(&pairs[0].1, env)?;
+            let same = pairs.iter().all(|(a, b)| {
+                literal_ty_of(a, env).as_ref() == Some(&k)
+                    && literal_ty_of(b, env).as_ref() == Some(&v)
+            });
+            if !same {
+                return None;
+            }
+            let (id, sig) = env.structs.iter().find(|(_, s)| s.name == "Map")?;
+            Some(Ty::Struct {
+                id: *id,
+                name: sig.name.clone(),
+                args: vec![k, v],
+            })
+        }
         _ => None,
     }
 }
@@ -390,7 +690,7 @@ fn fill_struct(
 /// `CFloat`, `CDouble`, `CStr`, `CPtr<T>`, `CFnPtr`) or a nested `@repr(C)`
 /// struct. There is no size limit: up to 16 bytes the struct crosses in
 /// registers, and a larger one in memory (the System V MEMORY class) or by
-/// reference (Windows x64, AArch64). See `docs/v2/specs/ffi-extensions.md`.
+/// reference (Windows x64, AArch64). See `docs/specs/ffi.md`.
 fn validate_repr_c(id: DeclId, span: &Span, env: &TypeEnv) -> Result<(), RavenError> {
     repr_c_struct_layout(id, span, env, &mut Vec::new())?;
     Ok(())
@@ -408,7 +708,7 @@ fn repr_c_struct_layout(
 ) -> Result<(u32, u32), RavenError> {
     if in_progress.contains(&id) {
         return Err(ty_custom(
-            "a `@repr(C)` struct cannot contain itself by value",
+            "a `@repr(C)` class cannot contain itself by value",
             span,
         ));
     }
@@ -419,7 +719,7 @@ fn repr_c_struct_layout(
     if sig.fields.is_empty() {
         return Err(ty_custom(
             &format!(
-                "`@repr(C)` struct `{}` must have at least one field",
+                "`@repr(C)` class `{}` must have at least one field",
                 sig.name
             ),
             span,
@@ -434,7 +734,7 @@ fn repr_c_struct_layout(
             Ty::Ffi(ffi) => ffi.c_scalar_layout().ok_or_else(|| {
                 ty_custom(
                     &format!(
-                        "field `{}` of `@repr(C)` struct `{}` has type `{}`, which cannot cross the FFI by value; use a C scalar (CInt, CLong, CSize, CFloat, CDouble, CStr, CPtr<T>) or a `@repr(C)` struct",
+                        "field `{}` of `@repr(C)` class `{}` has type `{}`, which cannot cross the FFI by value; use a C scalar (CInt, CLong, CSize, CFloat, CDouble, CStr, CPtr[T]) or a `@repr(C)` struct",
                         f.name, name, f.ty
                     ),
                     &f.span,
@@ -445,7 +745,7 @@ fn repr_c_struct_layout(
                 if !is_repr_c {
                     return Err(ty_custom(
                         &format!(
-                            "field `{}` of `@repr(C)` struct `{}` is `{}`, which is not `@repr(C)`; a struct field must itself be `@repr(C)` to cross the FFI by value",
+                            "field `{}` of `@repr(C)` class `{}` is `{}`, which is not `@repr(C)`; a field must itself be `@repr(C)` to cross the FFI by value",
                             f.name, name, nested_name
                         ),
                         &f.span,
@@ -456,7 +756,7 @@ fn repr_c_struct_layout(
             other => {
                 return Err(ty_custom(
                     &format!(
-                        "field `{}` of `@repr(C)` struct `{}` has type `{}`; a repr(C) struct field must be a C scalar or a `@repr(C)` struct",
+                        "field `{}` of `@repr(C)` class `{}` has type `{}`; a `@repr(C)` field must be a C scalar or a `@repr(C)` class",
                         f.name, name, other
                     ),
                     &f.span,
@@ -570,9 +870,18 @@ fn fill_trait(
         method_order.push(member.name.clone());
         methods.insert(member.name.clone(), sig);
     }
+    let mut super_args: Vec<Vec<Ty>> = Vec::with_capacity(t.supertraits.len());
+    for p in &t.supertraits {
+        let mut args = Vec::new();
+        for g in p.segments.last().map_or(&[][..], |s| &s.generics[..]) {
+            args.push(resolve_ty(g, resolved, env, None, &scope)?);
+        }
+        super_args.push(args);
+    }
     let entry = env.traits.get_mut(&id).expect("trait sig pre populated");
     entry.methods = methods;
     entry.method_order = method_order;
+    entry.super_args = super_args;
     Ok(())
 }
 
@@ -647,6 +956,14 @@ fn fill_impl(i: &Impl, resolved: &ResolvedFile<'_>, env: &mut TypeEnv) -> Result
         None => (&i.trait_or_type, None),
     };
     let self_ty = resolve_type_path(impl_path, resolved, env, None, &scope)?;
+    let trait_args = match (&trait_name, i.trait_or_type.segments.last()) {
+        (Some(_), Some(seg)) => seg
+            .generics
+            .iter()
+            .map(|g| resolve_ty(g, resolved, env, Some(&self_ty), &scope).unwrap_or(Ty::Error))
+            .collect(),
+        _ => Vec::new(),
+    };
 
     let mut methods = HashMap::new();
     for f in &i.items {
@@ -669,6 +986,7 @@ fn fill_impl(i: &Impl, resolved: &ResolvedFile<'_>, env: &mut TypeEnv) -> Result
         generics: impl_generics,
         self_ty,
         trait_name,
+        trait_args,
         methods,
         span: i.span.clone(),
     });
@@ -727,7 +1045,7 @@ pub fn resolve_ty(
             Ok(Ty::Option(Box::new(t)))
         }
         TypeKind::Path(p) => resolve_type_path(p, resolved, env, self_ty, scope),
-        TypeKind::Dyn(p) => resolve_dyn(p, resolved, env),
+        TypeKind::Dyn(p) => resolve_dyn(p, resolved, env, self_ty, scope),
         TypeKind::Function { params, ret } => {
             let mut ps = Vec::with_capacity(params.len());
             for p in params {
@@ -750,6 +1068,8 @@ fn resolve_dyn(
     path: &TypePath,
     resolved: &ResolvedFile<'_>,
     env: &TypeEnv,
+    self_ty: Option<&Ty>,
+    scope: &GenericScope,
 ) -> Result<Ty, RavenError> {
     let head = &path.segments[0];
     let name = &head.name;
@@ -782,9 +1102,25 @@ fn resolve_dyn(
             head.span.clone(),
         ));
     }
+    if !head.generics.is_empty() && head.generics.len() != sig.generics.len() {
+        return Err(RavenError::ty(
+            TypeError::GenericArityMismatch {
+                decl: name.clone(),
+                expected: sig.generics.len(),
+                actual: head.generics.len(),
+            },
+            head.span.clone(),
+        ));
+    }
+    let args = head
+        .generics
+        .iter()
+        .map(|g| resolve_ty(g, resolved, env, self_ty, scope))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Ty::Dyn {
         name: sig.name.clone(),
         methods: sig.method_order.clone(),
+        args,
     })
 }
 
@@ -922,13 +1258,9 @@ fn resolve_type_path(
                 args,
             })
         }
-        Binding::Trait(_) => Err(RavenError::ty(
-            TypeError::Custom(format!(
-                "`{}` is a trait; bare trait types are not yet supported (use `dyn Trait` in a future release)",
-                name
-            )),
-            head.span.clone(),
-        )),
+        // A trait used as a type is a trait object, as `dyn Trait`: any
+        // value whose type implements the trait fits.
+        Binding::Trait(_) => resolve_dyn(path, resolved, env, self_ty, scope),
         Binding::SelfType => self_ty
             .cloned()
             .map(|t| Ty::SelfTy(Box::new(t)))
@@ -1145,7 +1477,7 @@ mod tests {
 
     #[test]
     fn collects_function_signature() {
-        let env = check_source("fun add(a: Int, b: Int) -> Int = a + b\n").unwrap();
+        let env = check_source("fun add(a: int, b: int) -> int = a + b\n").unwrap();
         let sig = env.functions.values().next().expect("one function");
         assert_eq!(sig.params, vec![Ty::Int, Ty::Int]);
         assert_eq!(sig.ret, Ty::Int);
@@ -1153,7 +1485,7 @@ mod tests {
 
     #[test]
     fn collects_struct_fields() {
-        let env = check_source("struct Point { x: Int, y: Int }\n").unwrap();
+        let env = check_source("class Point { x: int, y: int }\n").unwrap();
         let s = env.structs.values().next().expect("one struct");
         assert_eq!(s.fields.len(), 2);
         assert_eq!(s.fields[0].name, "x");
@@ -1162,7 +1494,7 @@ mod tests {
 
     #[test]
     fn collects_generic_function_signature() {
-        let env = check_source("fun id<T>(x: T) -> T = x\n").unwrap();
+        let env = check_source("fun id[T](x: T) -> T = x\n").unwrap();
         let sig = env.functions.values().next().expect("one function");
         assert_eq!(sig.generics.len(), 1);
         assert_eq!(sig.generics[0].id.name, "T");
@@ -1174,7 +1506,7 @@ mod tests {
 
     #[test]
     fn collects_generic_struct_field_types() {
-        let env = check_source("struct Box<T> { value: T }\n").unwrap();
+        let env = check_source("class Box[T] { value: T }\n").unwrap();
         let s = env.structs.values().next().expect("one struct");
         assert_eq!(s.generics.len(), 1);
         match &s.fields[0].ty {
@@ -1185,14 +1517,14 @@ mod tests {
 
     #[test]
     fn option_type_path_resolves() {
-        let env = check_source("fun takes(x: Option<Int>) -> Int = 0\n").unwrap();
+        let env = check_source("fun takes(x: Option[int]) -> int = 0\n").unwrap();
         let sig = env.functions.values().next().unwrap();
         assert_eq!(sig.params, vec![Ty::Option(Box::new(Ty::Int))]);
     }
 
     #[test]
     fn result_type_path_resolves() {
-        let env = check_source("fun work(x: Result<Int, String>) -> Int = 0\n").unwrap();
+        let env = check_source("fun work(x: Result[int, str]) -> int = 0\n").unwrap();
         let sig = env.functions.values().next().unwrap();
         assert_eq!(
             sig.params,
@@ -1203,7 +1535,7 @@ mod tests {
     #[test]
     fn struct_and_impl_collected() {
         let env = check_source(
-            "struct Point { x: Int }\nimpl Point { fun get_x(self) -> Int = self.x }\n",
+            "class Point { x: int }\nimpl Point { fun get_x(self) -> int = self.x }\n",
         )
         .unwrap();
         assert_eq!(env.structs.len(), 1);
@@ -1215,7 +1547,7 @@ mod tests {
 
     #[test]
     fn enum_variants_collected() {
-        let env = check_source("enum Color { Red, Green, Rgb(Int, Int, Int) }\n").unwrap();
+        let env = check_source("enum Color { Red, Green, Rgb(int, int, int) }\n").unwrap();
         let e = env.enums.values().next().expect("one enum");
         assert_eq!(e.variants.len(), 3);
         assert_eq!(e.variants[0].name, "Red");

@@ -9,6 +9,9 @@ on:
       - ".github/workflows/web-deploy.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -18,16 +21,16 @@ jobs:
     
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       
       - name: Install ufazien package
         run: |
-          pip install ufazien-cli
+          pip install ufazien-cli==0.3.2
       
       - name: Deploy to Ufazien
         env:

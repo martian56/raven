@@ -1,0 +1,5 @@
+error: `T` is bounded by `Parent[str]` and, through a supertrait, by `Parent[int]`; a type parameter can have only one application of a generic trait
+  ┌─ supertrait_bound_two_applications.rv:5:12
+  │
+5 │ fun use_it[T: Parent[str] + Child](x: T) -> int {
+  │            ^^^^^^^^^^^^^^^^^^^^^^

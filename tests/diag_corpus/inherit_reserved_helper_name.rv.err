@@ -1,0 +1,5 @@
+error: `__own_f` is reserved for inheritance helpers; rename this method
+  ┌─ inherit_reserved_helper_name.rv:6:5
+  │
+6 │     fun __own_f(self) -> int {
+  │     ^^^^^^^^^^^^^^^^^^^^^^^^^^

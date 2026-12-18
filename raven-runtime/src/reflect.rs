@@ -7,7 +7,7 @@
 //! the `Any` box carries the value's runtime type id. The metadata maps a
 //! type id to its rendered name, its struct flag, and (for a struct) its
 //! field names, per-field type ids, and per-field GC-pointer flags. See
-//! `docs/v2/specs/runtime-reflection.md`.
+//! `docs/guide/language-reference.md`.
 //!
 //! `Any` reuses the `Box` object (`TAG_BOX`): the payload holds the value
 //! (a pointer for heap types, an inline scalar otherwise) and the box's
@@ -308,11 +308,12 @@ mod tests {
     use super::*;
     use std::ffi::CString;
 
-    fn register_point() -> (CString, CString, CString) {
-        let name = CString::new("Point").unwrap();
-        let fx = CString::new("x").unwrap();
-        let fy = CString::new("y").unwrap();
-        let field_names = [fx.as_ptr(), fy.as_ptr()];
+    // The registry keeps the name pointers, and every test re-registers
+    // type 3, so they must be static: a test's own `CString`s would be freed
+    // while a parallel test still reads them.
+    fn register_point() {
+        let name = c"Point";
+        let field_names = [c"x".as_ptr(), c"y".as_ptr()];
         let field_ids = [7u32, 7u32];
         let field_gc = [0u32, 0u32];
         // SAFETY: pointers live for the duration of the call.
@@ -327,7 +328,6 @@ mod tests {
                 field_gc.as_ptr(),
             );
         }
-        (name, fx, fy)
     }
 
     #[test]
@@ -345,7 +345,7 @@ mod tests {
     #[test]
     fn type_name_and_field_names_from_any() {
         std::thread::spawn(|| {
-            let _keep = register_point();
+            register_point();
             let a = raven_any_new(0, 3, 0);
             let s = raven_any_type_name(a);
             // SAFETY: a non-null Raven String with `len` bytes.
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn get_field_reads_a_scalar_field() {
         std::thread::spawn(|| {
-            let _keep = register_point();
+            register_point();
             // Build a Point struct value with x = 11, y = 22.
             use crate::gc::raven_struct_register;
             use crate::object::raven_struct_new;
@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn set_field_writes_matching_and_guards_mismatch() {
         std::thread::spawn(|| {
-            let _keep = register_point();
+            register_point();
             use crate::gc::raven_struct_register;
             use crate::object::raven_struct_new;
             raven_struct_register(3, 0);
@@ -446,7 +446,7 @@ mod tests {
                 raven_gc_live_objects, raven_struct_register,
             };
             use crate::object::{raven_string_new, raven_struct_new};
-            let _keep = register_point();
+            register_point();
             // A scalar slot 0 and a GC pointer slot 1. This uses its own struct
             // id, not Point's (3): the descriptor table is process-global, so
             // reusing id 3 with this fake mask would race the other tests that
@@ -505,6 +505,62 @@ mod tests {
             unsafe {
                 assert_eq!((*list).header.len, 0);
             }
+        })
+        .join()
+        .unwrap();
+    }
+
+    // Each instance of a generic class registers under its own id with its
+    // own field type ids, so the same field name boxes per instance (#1032).
+    #[test]
+    fn get_field_tags_each_generic_instance_with_its_field_type() {
+        std::thread::spawn(|| {
+            use crate::gc::raven_struct_register;
+            use crate::object::raven_struct_new;
+            let field_names = [c"value".as_ptr()];
+            let int_ids = [7u32];
+            let str_ids = [9u32];
+            let no_gc = [0u32];
+            let gc = [1u32];
+            // SAFETY: static names and arrays outlive the program.
+            unsafe {
+                raven_type_register(
+                    41,
+                    c"Box<Int>".as_ptr(),
+                    1,
+                    1,
+                    field_names.as_ptr(),
+                    int_ids.as_ptr(),
+                    no_gc.as_ptr(),
+                );
+                raven_type_register(
+                    42,
+                    c"Box<String>".as_ptr(),
+                    1,
+                    1,
+                    field_names.as_ptr(),
+                    str_ids.as_ptr(),
+                    gc.as_ptr(),
+                );
+            }
+            raven_struct_register(41, 0);
+            raven_struct_register(42, 1);
+            let name = raven_string_from_bytes(b"value".as_ptr(), 5);
+
+            let int_box = raven_struct_new(1, 41);
+            // SAFETY: one writable slot.
+            unsafe { (raven_struct_fields(int_box) as *mut u64).write(5) };
+            let f = raven_any_get_field(raven_any_new(int_box as u64, 41, 1), name);
+            assert_eq!(raven_any_type_id(f), 7);
+            assert_eq!(raven_any_payload(f), 5);
+
+            let s = raven_string_from_bytes(b"x".as_ptr(), 1);
+            let str_box = raven_struct_new(1, 42);
+            // SAFETY: one writable slot.
+            unsafe { (raven_struct_fields(str_box) as *mut u64).write(s as u64) };
+            let f = raven_any_get_field(raven_any_new(str_box as u64, 42, 1), name);
+            assert_eq!(raven_any_type_id(f), 9);
+            assert_eq!(raven_any_payload(f), s as u64);
         })
         .join()
         .unwrap();

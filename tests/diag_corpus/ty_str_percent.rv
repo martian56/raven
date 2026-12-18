@@ -1,0 +1,4 @@
+fun main() {
+    let x = 3
+    print("x=%d" % x)
+}

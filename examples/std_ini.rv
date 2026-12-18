@@ -1,0 +1,33 @@
+import std.ini
+from std.env import parse_dotenv
+
+fun main() {
+    let text = "; settings\n[DEFAULT]\nTimeout = 30\n\n[server]\nhost = example.com\nport: 8080\ndebug = yes\nmotd = hello\n    world\n\n# empty section\n[empty]\n"
+    let cfg = ini.parse(text).unwrap()
+    print(cfg.sections())
+    print(cfg.get("server", "host"), cfg.get("server", "HOST"), cfg.get("server", "missing"))
+    print(
+        cfg.getint("server", "port"),
+        cfg.getboolean("server", "debug"),
+        cfg.getfloat("empty", "timeout"),
+    )
+    print(cfg.getint("server", "host"), cfg.get("nope", "timeout"))
+    print(repr(cfg.get("server", "motd").unwrap()))
+    print(cfg.options("server"))
+    print(cfg.items("empty"))
+    print(cfg.has_section("server"), cfg.has_section("DEFAULT"), cfg.has_option("empty", "timeout"))
+    cfg.set("empty", "Key", "v")
+    cfg.add_section("new")
+    print(cfg.remove_option("server", "debug"), cfg.remove_option("server", "debug"))
+    print(cfg.remove_section("new"))
+    print(cfg)
+    let flat = ini.parse("[s]\n    a = 1\n    b = 2\n      more\n").unwrap()
+    print(flat.items("s"))
+    print(ini.parse("x = 1"))
+    print(ini.parse("[open"))
+
+    let env = parse_dotenv(
+        "# c\nexport A=1\nB = \"two\\nlines\"\nC=plain # note\nD='lit #x'\nnot a pair\n",
+    )
+    print(env)
+}

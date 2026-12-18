@@ -21,7 +21,7 @@
 //! same pointer, so the captured object aliases the original and
 //! mutations through the heap object stay visible.
 //!
-//! See `docs/v2/specs/codegen.md` and `docs/v2/specs/object-layout.md`.
+//! See `docs/specs/object-layout.md`.
 
 use std::collections::HashSet;
 
@@ -305,6 +305,7 @@ fn lift_body(
         lambda_seq: 0,
         enclosing: name.to_string(),
         reflect_types: std::collections::HashMap::new(),
+        display: format!("lambda in {}", cx.display).into(),
     };
 
     // Read each capture from the env into a local bound under its source
@@ -421,6 +422,15 @@ fn record_use(
 }
 
 fn collect_free_expr(
+    expr: &HirExpr,
+    bound: &mut HashSet<String>,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    crate::stack::guard(|| collect_free_expr_inner(expr, bound, seen, out))
+}
+
+fn collect_free_expr_inner(
     expr: &HirExpr,
     bound: &mut HashSet<String>,
     seen: &mut HashSet<String>,
@@ -583,9 +593,26 @@ fn bind_pattern_names(pat: &crate::hir::pattern::HirPattern, bound: &mut HashSet
         HirPatternKind::Binding(name) => {
             bound.insert(name.clone());
         }
-        HirPatternKind::Constructor { elements, .. } => {
+        HirPatternKind::Constructor { elements, .. } | HirPatternKind::Or(elements) => {
             for e in elements {
                 bind_pattern_names(e, bound);
+            }
+        }
+        HirPatternKind::Class { pattern, .. } => bind_pattern_names(pattern, bound),
+        HirPatternKind::As { pattern, name } => {
+            bind_pattern_names(pattern, bound);
+            bound.insert(name.clone());
+        }
+        HirPatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            for e in prefix.iter().chain(suffix.iter()) {
+                bind_pattern_names(e, bound);
+            }
+            if let Some(Some(name)) = rest {
+                bound.insert(name.clone());
             }
         }
         HirPatternKind::Struct { fields, .. } => {

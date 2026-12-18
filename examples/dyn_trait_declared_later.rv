@@ -1,0 +1,27 @@
+// A function that takes a trait object can come before the trait it names:
+// the coercion still builds the full vtable.
+fun describe(s: Shape) -> str = "area ${s.area()}"
+
+fun keep(shapes: list[Shape], s: Shape) {
+    shapes.push(s)
+}
+
+class Square {
+    side: int
+}
+
+trait Shape {
+    fun area(self) -> int
+}
+
+impl Shape for Square {
+    fun area(self) -> int = self.side * self.side
+}
+
+fun main() {
+    let sq = Square(side: 3)
+    let all: list[Shape] = []
+    keep(all, sq)
+    print(describe(sq))
+    print(all[0].area())
+}

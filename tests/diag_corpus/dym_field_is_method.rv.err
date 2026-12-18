@@ -1,0 +1,7 @@
+error: this should be `int`, but it's `fun() -> int`
+  ┌─ dym_field_is_method.rv:8:18
+  │
+8 │     let x: int = C(n: 1).get
+  │                  ^^^^^^^^^^^ this is `fun() -> int`
+  │
+  help: this is a function or method; call it with `(...)`

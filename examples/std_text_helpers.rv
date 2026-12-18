@@ -1,0 +1,33 @@
+import std.textwrap
+import std.html
+import std.string
+from std.textwrap import TextWrapper
+
+fun main() {
+    let long = "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs."
+    print(textwrap.wrap(long, 20))
+    print(textwrap.fill(long, 30, initial_indent: "* ", subsequent_indent: "  "))
+    print(textwrap.wrap("ab cdefghijklmnop", 5))
+    print(textwrap.wrap("ab cdefghijklmnop", 5, break_long_words: false))
+    print(textwrap.shorten("Hello  world, this is long", 15))
+    print(textwrap.shorten("Hello world", 11))
+    print(repr(textwrap.dedent("    a\n      b\n\n    c")))
+    print(repr(textwrap.indent("a\n\nb", "> ")))
+    print(TextWrapper(width: 10, max_lines: 2).wrap(long))
+    print(html.escape("<a href=\"x\">Tom & 'Jerry'</a>"))
+    print(html.escape("<b>", quote: false), html.escape("plain"))
+    print(html.unescape("&lt;p&gt; &amp;amp; &#39;x&#x27; &copy; &bogus; & &#128512;"))
+    print(string.digits, string.ascii_uppercase, len(string.punctuation), repr(string.whitespace))
+    print(
+        "Straße".casefold() == "STRASSE".casefold(),
+        "7".zfill(3),
+        "x".center(5, "*"),
+        "ab".ljust(4, "."),
+    )
+
+    print(
+        textwrap.shorten("Supercalifragilistic", 10),
+        TextWrapper(width: 12, max_lines: 2).wrap("one two three four five six"),
+    )
+    print(textwrap.wrap("", 10), textwrap.fill("a b", 1))
+}

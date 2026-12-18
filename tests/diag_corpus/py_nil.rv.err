@@ -1,0 +1,7 @@
+error: cannot find `nil` in scope
+  ┌─ py_nil.rv:2:12
+  │
+2 │     return nil
+  │            ^^^
+  │
+  help: Raven writes the empty option as `None`

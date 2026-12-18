@@ -1,0 +1,64 @@
+// std.functools: Python's functools for functions over lists and for
+// functions themselves.
+
+// Combine the items left to right with `f`: `reduce((a, b) => a + b, xs)`.
+// Panics on an empty list; `reduce_from` takes a starting value instead.
+fun reduce[T](f: fun(T, T) -> T, xs: list[T]) -> T {
+    if xs.len() == 0 {
+        panic("reduce() of an empty list with no initial value")
+    }
+    var acc = xs[0]
+    var i = 1
+    while i < xs.len() {
+        acc = f(acc, xs[i])
+        i += 1
+    }
+    return acc
+}
+
+// `reduce(f, xs, initial)`: combine from `initial`.
+fun reduce_from[T, A](f: fun(A, T) -> A, xs: list[T], initial: A) -> A = xs.fold(initial, f)
+
+// `f` with its first argument fixed: `partial(add, 1)(2)` is `add(1, 2)`.
+fun partial[A, B, R](f: fun(A, B) -> R, a: A) -> fun(B) -> R = (b: B) -> R => f(a, b)
+
+// `f` with its first argument fixed, for a function of three arguments.
+fun partial3[A, B, C, R](f: fun(A, B, C) -> R, a: A) -> fun(B, C) -> R = (b: B, c: C) -> R => f(
+    a,
+    b,
+    c,
+)
+
+// A version of `f` that remembers each result by argument, like
+// `functools.cache`. Calls inside `f` itself still go to `f`; for a
+// recursive function, keep a `Cache` and look up through it.
+fun memoize[K: Eq + Hash, V](f: fun(K) -> V) -> fun(K) -> V {
+    let values: dict[K, V] = {}
+    let c = Cache(values: values)
+    return (k: K) -> V => c.get(k, f)
+}
+
+// A table of computed results: `cache.get(n, compute)` returns the stored
+// value for `n`, computing and storing it on the first call.
+class Cache[K: Eq + Hash, V] {
+    values: dict[K, V]
+}
+
+impl[K: Eq + Hash, V] Cache[K, V] {
+    fun get(self, k: K, f: fun(K) -> V) -> V {
+        return match self.values.get(k) {
+            case Some(v) { v }
+            case None {
+                let v = f(k)
+                self.values[k] = v
+                v
+            }
+        }
+    }
+
+    fun len(self) -> int = self.values.len()
+
+    fun clear(self) {
+        self.values.clear()
+    }
+}

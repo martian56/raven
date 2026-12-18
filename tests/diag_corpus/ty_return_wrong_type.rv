@@ -1,0 +1,7 @@
+fun f() -> int {
+    return "x"
+}
+
+fun main() {
+    print(f())
+}

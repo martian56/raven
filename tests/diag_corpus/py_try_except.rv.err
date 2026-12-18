@@ -1,0 +1,5 @@
+error: Raven blocks use braces, not `:` and indentation: write `try { ... }`
+  ┌─ py_try_except.rv:2:5
+  │
+2 │     try:
+  │     ^^^

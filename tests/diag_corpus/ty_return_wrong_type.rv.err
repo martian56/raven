@@ -1,0 +1,7 @@
+error: this should be `int`, but it's `str`
+  ┌─ ty_return_wrong_type.rv:2:5
+  │
+2 │     return "x"
+  │     ^^^^^^^^^^ this is `str`
+  │
+  help: `f` is declared to return `int`

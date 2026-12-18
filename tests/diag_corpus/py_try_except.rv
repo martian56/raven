@@ -1,0 +1,4 @@
+fun main() {
+    try:
+        print(1)
+}

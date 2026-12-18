@@ -1,0 +1,13 @@
+ann 31
+bob 27
+cy 40
+ann=31
+bob=27
+cy=40
+ANN 31
+BOB 27
+CY 40
+["ann", "bob", "cy"]
+{31: "ann", 27: "bob", 40: "cy"}
+[31, 27, 40]
+98

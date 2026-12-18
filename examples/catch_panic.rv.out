@@ -1,0 +1,6 @@
+ok: true value=42
+caught: list index out of bounds
+caught: boom
+lock released by the defer
+caught 200 of 200
+still running

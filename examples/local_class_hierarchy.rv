@@ -1,0 +1,17 @@
+import "./local_class_hierarchy_lib" as lib
+from "./local_class_hierarchy_lib" import Sink, Upper, Counted, Tag
+
+fun main() {
+    // Two subclasses of one base, declared in another module.
+    let sinks: list[Sink] = [Upper(), Counted(level: 2)]
+    for s in sinks {
+        print(s.emit("hi"), s.level)
+    }
+    // copy() on a class from another module.
+    let t = Tag("a")
+    let u = t.copy()
+    u.name = "b"
+    print(t.name, u.name, [1, 2].copy())
+    // Constants, class constants, and enum variants through the alias.
+    print(lib.LIMIT, lib.Tag.MAX, Tag.MAX, lib.Shape.Circle(1.5), lib.Shape.Dot)
+}

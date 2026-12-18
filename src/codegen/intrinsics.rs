@@ -11,7 +11,7 @@ pub const PRINT: &str = "print";
 /// Internal stdlib I/O intrinsics. The bundled `std/io` source calls
 /// these to reach the runtime's byte-level I/O symbols; the leading
 /// `__io_` marks them internal (a user uses `std/io`'s exported
-/// functions instead). See `docs/v2/specs/stdlib.md`.
+/// functions instead). See `docs/guide/standard-library.md`.
 ///
 /// `__io_print_str(s: String)` writes the bytes of `s` with no newline.
 pub const IO_PRINT_STR: &str = "__io_print_str";
@@ -22,7 +22,7 @@ pub const IO_READ_LINE: &str = "__io_read_line";
 
 /// Internal panic intrinsic. The bundled `std/test` source calls
 /// `__panic(msg: String)` to abort the process with a message on a failed
-/// assertion; it lowers to the runtime's `raven_panic` symbol. The
+/// assertion; it lowers to the runtime's `raven_panic_at` symbol. The
 /// leading `__` marks it internal (a user calls `std/test`'s assertions).
 pub const PANIC_FN: &str = "__panic";
 
@@ -30,7 +30,7 @@ pub const PANIC_FN: &str = "__panic";
 /// calls these byte-level primitives to build the higher-level utilities
 /// (case mapping, search, trim, ...) in pure Raven. The leading `__str_`
 /// marks them internal; a user calls the exported `std/string` functions
-/// instead. See `docs/v2/specs/std-string.md`.
+/// instead. See `docs/guide/stdlib/string.md`.
 ///
 /// `__str_len(s: String) -> Int` returns the byte length of `s`.
 pub const STR_LEN: &str = "__str_len";
@@ -51,13 +51,13 @@ pub const STR_CONCAT_FN: &str = "__str_concat";
 /// thunk closure capturing what `expr` needs, then emits
 /// `__defer_push(thunk)`, which lowers to the runtime's
 /// `raven_defer_push`. The function epilogue runs the parked thunks at
-/// each return. See `docs/v2/specs/defer.md`.
+/// each return. See `docs/guide/language-reference.md`.
 pub const DEFER_PUSH_FN: &str = "__defer_push";
 
 /// Internal spawn intrinsic. MIR lowering of a `spawn expr` evaluates
 /// `expr` to a `fun() -> Unit` closure and emits `__go_spawn(closure)`,
 /// which lowers to the runtime's `raven_go_spawn`. The runtime starts a
-/// goroutine running the closure. See `docs/v2/specs/concurrency.md`.
+/// goroutine running the closure. See `docs/guide/tutorials/concurrency.md`.
 pub const GO_SPAWN_FN: &str = "__go_spawn";
 
 /// Runtime C symbol the `print` intrinsic dispatches to.
@@ -92,6 +92,16 @@ pub const RUNTIME_STRING_FROM_BYTE: &str = "raven_string_from_byte";
 /// Each MIR mangled name on the left dispatches to the runtime symbol on
 /// the right; see [`crate::mir::intrinsics`].
 pub const RUNTIME_STRING_CONCAT: &str = "raven_string_concat";
+/// Runtime symbols for the n-ary concatenations, in the same order as
+/// [`crate::mir::intrinsics::STR_CONCAT_N`].
+pub const RUNTIME_STRING_CONCAT_N: [&str; 6] = [
+    "raven_string_concat3",
+    "raven_string_concat4",
+    "raven_string_concat5",
+    "raven_string_concat6",
+    "raven_string_concat7",
+    "raven_string_concat8",
+];
 pub const RUNTIME_INT_TO_STRING: &str = "raven_int_to_string";
 pub const RUNTIME_BOOL_TO_STRING: &str = "raven_bool_to_string";
 pub const RUNTIME_FLOAT_TO_STRING: &str = "raven_float_to_string";
@@ -105,6 +115,9 @@ pub const RUNTIME_STRING_EQ: &str = "raven_string_eq";
 /// returning a negative/zero/positive `i64`. Backs `< <= > >=` on `String`.
 pub const RUNTIME_STRING_CMP: &str = "raven_string_cmp";
 
+/// Runtime C symbol finding a `String` among the keys of a string `match`.
+pub const RUNTIME_STRING_MATCH: &str = "raven_string_match";
+
 /// Map a MIR string-runtime intrinsic mangled name to the runtime C
 /// symbol it lowers to, or `None` when `mangled` is not one of them.
 /// These intrinsics share one call shape: each operand lowers to an
@@ -115,11 +128,15 @@ pub fn string_runtime_symbol(mangled: &str) -> Option<&'static str> {
         mir_intr::STR_CONCAT => RUNTIME_STRING_CONCAT,
         mir_intr::STR_EQ => RUNTIME_STRING_EQ,
         mir_intr::STR_CMP => RUNTIME_STRING_CMP,
+        mir_intr::STR_MATCH => RUNTIME_STRING_MATCH,
         mir_intr::INT_TO_STRING => RUNTIME_INT_TO_STRING,
         mir_intr::BOOL_TO_STRING => RUNTIME_BOOL_TO_STRING,
         mir_intr::FLOAT_TO_STRING => RUNTIME_FLOAT_TO_STRING,
         mir_intr::CHAR_TO_STRING => RUNTIME_CHAR_TO_STRING,
-        _ => return None,
+        _ => {
+            let i = mir_intr::STR_CONCAT_N.iter().position(|n| *n == mangled)?;
+            RUNTIME_STRING_CONCAT_N[i]
+        }
     })
 }
 
@@ -139,11 +156,9 @@ pub const RUNTIME_STRUCT_REGISTER: &str = "raven_struct_register";
 /// tracing the union of every variant's pointers.
 pub const RUNTIME_ENUM_REGISTER: &str = "raven_enum_register";
 
-/// Runtime C symbol entering a GC root frame.
-pub const RUNTIME_GC_ENTER_FRAME: &str = "raven_gc_enter_frame";
-
-/// Runtime C symbol leaving the most recent GC root frame.
-pub const RUNTIME_GC_LEAVE_FRAME: &str = "raven_gc_leave_frame";
+/// Runtime C symbol registering the program's accessor for its thread-local
+/// root record chain head.
+pub const RUNTIME_GC_SET_CHAIN_ACCESSOR: &str = "raven_gc_set_chain_accessor";
 
 /// Runtime C symbol registering a single root slot. Used to keep a heap
 /// temporary that an rvalue builds across further allocations reachable
@@ -165,6 +180,9 @@ pub const RUNTIME_GC_EXIT_RUNNING: &str = "raven_gc_exit_running";
 /// back-edges. A single atomic load when no collection is pending; otherwise it
 /// parks the thread until the world resumes.
 pub const RUNTIME_GC_SAFEPOINT: &str = "raven_gc_safepoint";
+/// A generated wrapper around [`RUNTIME_GC_SAFEPOINT`] that preserves every
+/// register, which loops call.
+pub const SAFEPOINT_THUNK: &str = "__raven_safepoint";
 
 /// Runtime C symbol opening a per-call defer frame.
 pub const RUNTIME_DEFER_ENTER_FRAME: &str = "raven_defer_enter_frame";
@@ -187,7 +205,7 @@ pub const RUNTIME_GO_SPAWN: &str = "raven_go_spawn";
 /// element_align == 8`), the same slot width struct and enum fields use,
 /// and sets `elements_are_gc_ptrs` from the static element type so the
 /// collector traces pointer elements and leaves scalar buffers opaque.
-/// See `docs/v2/specs/codegen.md` and `docs/v2/specs/object-layout.md`.
+/// See `docs/specs/object-layout.md`.
 ///
 /// `raven_list_new(element_size, element_align, cap, gc_ptrs) -> List`.
 pub const RUNTIME_LIST_NEW: &str = "raven_list_new";
@@ -197,6 +215,9 @@ pub const RUNTIME_LIST_LEN: &str = "raven_list_len";
 pub const RUNTIME_LIST_ELEMENTS: &str = "raven_list_elements";
 /// `raven_list_push(List, payload_ptr)` appends one eight-byte slot.
 pub const RUNTIME_LIST_PUSH: &str = "raven_list_push";
+/// `raven_list_reserve(List, additional: i64)` grows capacity ahead of pushes.
+pub const RUNTIME_LIST_RESERVE: &str = "raven_list_reserve";
+pub const RUNTIME_LIST_REPEAT_LAST: &str = "raven_list_repeat_last";
 /// `raven_list_pop(List, out_ptr) -> u32` removes the last element into
 /// `out_ptr`, returning `1` on success and `0` when the list is empty.
 pub const RUNTIME_LIST_POP: &str = "raven_list_pop";
@@ -205,9 +226,14 @@ pub const RUNTIME_LIST_POP: &str = "raven_list_pop";
 /// index is out of range.
 pub const RUNTIME_LIST_GET: &str = "raven_list_get";
 
-/// Runtime C symbol reporting a fatal panic and terminating the process.
-/// Used by the out-of-bounds index check.
-pub const RUNTIME_PANIC: &str = "raven_panic";
+/// `raven_panic_at(msg, len, loc)` reports a fatal panic at source location
+/// id `loc` and terminates the process. Every compiled panic site calls it.
+pub const RUNTIME_PANIC_AT: &str = "raven_panic_at";
+/// `raven_debug_register(table)` hands the runtime the program's table of
+/// functions and source locations, emitted by the back end.
+pub const RUNTIME_DEBUG_REGISTER: &str = "raven_debug_register";
+pub const RUNTIME_FLOAT_MOD: &str = "raven_float_mod";
+pub const RUNTIME_FLOAT_FLOORDIV: &str = "raven_float_floordiv";
 
 /// Runtime C symbol allocating a closure object.
 pub const RUNTIME_CLOSURE_NEW: &str = "raven_closure_new";
@@ -223,8 +249,12 @@ pub const RUNTIME_CLOSURE_CAPTURES: &str = "raven_closure_captures";
 pub const RUNTIME_FFI_ALLOC: &str = "raven_ffi_alloc";
 /// Runtime symbol: `raven_ffi_free(p: ptr)`. Backs the `__ptr_free` builtin.
 pub const RUNTIME_FFI_FREE: &str = "raven_ffi_free";
+/// Runtime symbols pinning and unpinning a GC object as a root. Back the
+/// `__ptr_keep` and `__ptr_release` builtins (`ffi.keep`, `ffi.release`).
+pub const RUNTIME_GC_KEEP: &str = "raven_gc_keep";
+pub const RUNTIME_GC_RELEASE: &str = "raven_gc_release";
 
-/// Runtime reflection symbols. See `docs/v2/specs/runtime-reflection.md`.
+/// Runtime reflection symbols. See `docs/guide/language-reference.md`.
 ///
 /// `raven_type_register(type_id, name, is_struct, field_count, field_names,
 /// field_type_ids, field_is_gc_ptr)` registers one type's metadata.

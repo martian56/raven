@@ -1,0 +1,44 @@
+// std.itertools and std.functools.
+import std.itertools as it
+from std.functools import reduce, reduce_from, partial, memoize, Cache
+
+fun add(a: int, b: int) -> int = a + b
+
+fun slow_square(n: int) -> int = n * n
+
+fun fib(n: int, memo: Cache[int, int]) -> int {
+    if n < 2 {
+        return n
+    }
+    return memo.get(n - 1, k => fib(k, memo)) + memo.get(n - 2, k => fib(k, memo))
+}
+
+fun main() {
+    print(it.chain([1, 2], [3]), it.chain_all([[1], [2, 3]]))
+    print(it.product([1, 2], ["x", "y"]))
+    print(it.product_repeat([0, 1], 2))
+    print(it.permutations([1, 2, 3]).len(), it.permutations([1, 2, 3], 2))
+    print(it.combinations([1, 2, 3, 4], 2).len(), it.combinations_with_replacement([1, 2], 2))
+    print(it.accumulate([1, 2, 3], (a, b) => a + b))
+    for (k, run) in it.groupby([1, 1, 2, 3, 3], x => x) {
+        print(k, run)
+    }
+    print(it.islice([0, 1, 2, 3, 4, 5], 1, 5, 2), it.repeat("a", 3))
+    print(it.takewhile(x => x < 3, [1, 2, 3, 1]), it.dropwhile(x => x < 3, [1, 2, 3, 1]))
+    print(it.filterfalse(x => x % 2 == 0, [1, 2, 3]), it.compress([1, 2, 3], [true, false, true]))
+    print(it.zip_longest([1, 2, 3], ["a"]))
+    print(it.pairwise([1, 2, 3]), it.batched([1, 2, 3, 4, 5], 2))
+    print(it.count(10, 5).take(3), it.cycle(["a", "b"]).take(5))
+
+    print(
+        reduce(add, [1, 2, 3, 4]),
+        reduce_from((acc: int, x: str) -> int => acc + len(x), ["ab", "c"], 0),
+    )
+    let inc = partial(add, 1)
+    print(inc(41))
+    let sq = memoize(slow_square)
+    print(sq(9), sq(9))
+    let values: dict[int, int] = {}
+    let memo = Cache(values: values)
+    print(fib(50, memo))
+}

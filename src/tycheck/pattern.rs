@@ -24,7 +24,7 @@ pub fn bind(
     pat: &Pattern,
     scrut_ty: &Ty,
     env: &TypeEnv,
-    locals: &mut HashMap<BindingKey, Ty>,
+    locals: &mut rustc_hash::FxHashMap<BindingKey, Ty>,
 ) -> Result<(), RavenError> {
     match &pat.kind {
         PatternKind::Wildcard => Ok(()),
@@ -46,7 +46,7 @@ pub fn bind(
                 return Err(RavenError::ty(
                     TypeError::TypeMismatch {
                         expected: format!("{}", scrut_ty),
-                        actual: "Int range".into(),
+                        actual: "int range".into(),
                     },
                     pat.span.clone(),
                 ));
@@ -60,8 +60,33 @@ pub fn bind(
             if is_nullary_constructor(name, scrut_ty, env) {
                 return Ok(());
             }
+            check_not_constructor_typo(name, scrut_ty, env, &pat.span)?;
             locals.insert(BindingKey::pattern(&pat.span), scrut_ty.clone());
             Ok(())
+        }
+        PatternKind::As {
+            pattern,
+            name_span,
+            ..
+        } => {
+            bind(pattern, scrut_ty, env, locals)?;
+            let narrowed = narrowed_type(pattern, scrut_ty, env).unwrap_or_else(|| scrut_ty.clone());
+            locals.insert(BindingKey::pattern(name_span), narrowed);
+            Ok(())
+        }
+        PatternKind::Tuple {
+            name: Some(n),
+            elements,
+        } if is_class_pattern(n, scrut_ty, env) => {
+            let class = class_type(n, scrut_ty, env, &pat.span)?;
+            bind_positional(n, elements, &class, env, locals, &pat.span)
+        }
+        PatternKind::Struct { name, .. }
+            if matches!(scrut_ty.strip_self(), Ty::Dyn { .. })
+                || subclass_named(name, scrut_ty, env).is_some() =>
+        {
+            let class = class_type(name, scrut_ty, env, &pat.span)?;
+            bind(pat, &class, env, locals)
         }
         PatternKind::Tuple { name, elements } => match (name.as_deref(), scrut_ty.strip_self()) {
             (Some("Some"), Ty::Option(t)) => {
@@ -127,7 +152,7 @@ pub fn bind(
                     }
                     VariantPayloadSig::Struct(_) => Err(RavenError::ty(
                         TypeError::Custom(format!(
-                            "variant `{}` has named fields, use a struct pattern",
+                            "variant `{}` has named fields; match them by position, as in `case V(a, b)`",
                             variant
                         )),
                         pat.span.clone(),
@@ -161,10 +186,103 @@ pub fn bind(
                 Ok(())
             }
         },
+        PatternKind::Or(alts) => {
+            let mut first: Option<Vec<(String, Ty)>> = None;
+            for alt in alts {
+                let mut alt_locals = rustc_hash::FxHashMap::default();
+                bind(alt, scrut_ty, env, &mut alt_locals)?;
+                let mut names: Vec<(String, Ty)> = Vec::new();
+                pattern_idents(alt, &mut |name, span| {
+                    if let Some(t) = alt_locals.get(&BindingKey::pattern(span)) {
+                        names.push((name.to_string(), t.clone()));
+                    }
+                });
+                names.sort_by(|a, b| a.0.cmp(&b.0));
+                match &first {
+                    None => first = Some(names),
+                    Some(want) => {
+                        let same = want.len() == names.len()
+                            && want.iter().zip(names.iter()).all(|(a, b)| {
+                                a.0 == b.0
+                                    && super::unify::assignable(&a.1, &b.1)
+                                    && super::unify::assignable(&b.1, &a.1)
+                            });
+                        if !same {
+                            let list = |v: &[(String, Ty)]| {
+                                if v.is_empty() {
+                                    "nothing".to_string()
+                                } else {
+                                    v.iter()
+                                        .map(|(n, t)| format!("`{n}: {t}`"))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                }
+                            };
+                            return Err(RavenError::ty(
+                                TypeError::Custom(format!(
+                                    "every alternative of an or-pattern must bind the same names with the same types: the first binds {}, this one binds {}",
+                                    list(want),
+                                    list(&names)
+                                )),
+                                alt.span.clone(),
+                            ));
+                        }
+                    }
+                }
+                locals.extend(alt_locals);
+            }
+            Ok(())
+        }
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            let elem = match scrut_ty.strip_self() {
+                Ty::List(t) => (**t).clone(),
+                Ty::Error => Ty::Error,
+                other => {
+                    return Err(RavenError::ty(
+                        TypeError::TypeMismatch {
+                            expected: format!("{}", other),
+                            actual: "a list pattern".into(),
+                        },
+                        pat.span.clone(),
+                    ))
+                }
+            };
+            for p in prefix.iter().chain(suffix.iter()) {
+                bind(p, &elem, env, locals)?;
+            }
+            if let Some(r) = rest {
+                if let PatternKind::Ident(_) = r.kind {
+                    locals.insert(BindingKey::pattern(&r.span), Ty::List(Box::new(elem)));
+                }
+            }
+            Ok(())
+        }
         PatternKind::Struct { name, fields } => {
-            if let Ty::Struct { id, .. } = scrut_ty.strip_self() {
+            if let Ty::Struct { id, args, .. } = scrut_ty.strip_self() {
                 if let Some(sig) = env.structs.get(id) {
-                    if sig.name != *name {
+                    let subst: HashMap<ParamId, Ty> = sig
+                        .generics
+                        .iter()
+                        .zip(args.iter())
+                        .map(|(p, a)| (p.id.clone(), a.clone()))
+                        .collect();
+                    // A class from another module keeps its namespaced name;
+                    // the pattern spells it as imported.
+                    // Only when no class has the pattern's exact name and
+                    // the short name picks one class.
+                    let short = sig.name.rsplit('.').next() == Some(name.as_str())
+                        && !env.structs.values().any(|s| s.name == *name)
+                        && env
+                            .structs
+                            .values()
+                            .filter(|s| s.name.rsplit('.').next() == Some(name.as_str()))
+                            .count()
+                            == 1;
+                    if sig.name != *name && !short {
                         return Err(RavenError::ty(
                             TypeError::TypeMismatch {
                                 expected: sig.name.clone(),
@@ -176,7 +294,7 @@ pub fn bind(
                     for fpat in fields {
                         let field_ty =
                             sig.field(&fpat.name)
-                                .map(|(_, t)| t.clone())
+                                .map(|(_, t)| substitute(t, &subst))
                                 .ok_or_else(|| {
                                     RavenError::ty(
                                         TypeError::UndefinedField {
@@ -224,6 +342,194 @@ pub fn bind(
     }
 }
 
+/// Whether `Name(...)` over `scrut` is a class pattern: the scrutinee is a
+/// trait object, or the struct named `Name` itself.
+fn is_class_pattern(name: &str, scrut: &Ty, env: &TypeEnv) -> bool {
+    match scrut.strip_self() {
+        Ty::Dyn { .. } => true,
+        Ty::Struct { id, .. } => {
+            env.structs.get(id).is_some_and(|s| s.name == name)
+                || subclass_named(name, scrut, env).is_some()
+        }
+        _ => false,
+    }
+}
+
+/// The class named `name` when it extends the class `scrut` (a class
+/// pattern over a base class value).
+pub(crate) fn subclass_named(name: &str, scrut: &Ty, env: &TypeEnv) -> Option<Ty> {
+    let Ty::Struct { id: base, .. } = scrut.strip_self() else {
+        return None;
+    };
+    let mut found = env.structs.iter().filter(|(id, s)| {
+        *id != base
+            && (s.name == name || s.name.rsplit('.').next() == Some(name))
+            && env.is_subclass(**id, *base)
+    });
+    match (found.next(), found.next()) {
+        (Some((id, s)), None) => Some(Ty::Struct {
+            id: *id,
+            name: s.name.clone(),
+            args: Vec::new(),
+        }),
+        _ => None,
+    }
+}
+
+/// The class a class pattern names. Over a trait object the class must
+/// implement the trait, or the pattern could never match.
+fn class_type(
+    name: &str,
+    scrut: &Ty,
+    env: &TypeEnv,
+    span: &crate::span::Span,
+) -> Result<Ty, RavenError> {
+    let scrut = scrut.strip_self();
+    if let Some(sub) = subclass_named(name, scrut, env) {
+        return Ok(sub);
+    }
+    let Ty::Dyn {
+        name: trait_name, ..
+    } = scrut
+    else {
+        return Ok(scrut.clone());
+    };
+    let found = env
+        .structs
+        .iter()
+        .filter(|(_, s)| s.name == name)
+        .min_by_key(|(_, s)| s.generics.len());
+    let Some((id, sig)) = found else {
+        return Err(RavenError::ty(
+            TypeError::Custom(format!("`{name}` is not a class")),
+            span.clone(),
+        ));
+    };
+    if !sig.generics.is_empty() {
+        return Err(RavenError::ty(
+            TypeError::Custom(format!(
+                "`{name}` is generic; a class pattern on a trait object needs a class without type parameters"
+            )),
+            span.clone(),
+        ));
+    }
+    let ty = Ty::Struct {
+        id: *id,
+        name: sig.name.clone(),
+        args: Vec::new(),
+    };
+    if !super::expr::implements_trait_in(env, &ty, trait_name, 0) {
+        return Err(RavenError::ty(
+            TypeError::Custom(format!(
+                "`{name}` does not implement `{trait_name}`, so a `{scrut}` value is never a `{name}`"
+            )),
+            span.clone(),
+        ));
+    }
+    Ok(ty)
+}
+
+/// Bind `Name(p1, p2)` against the fields of `class` in declaration order.
+fn bind_positional(
+    name: &str,
+    elements: &[Pattern],
+    class: &Ty,
+    env: &TypeEnv,
+    locals: &mut rustc_hash::FxHashMap<BindingKey, Ty>,
+    span: &crate::span::Span,
+) -> Result<(), RavenError> {
+    let Ty::Struct { id, args, .. } = class else {
+        return Ok(());
+    };
+    let Some(sig) = env.structs.get(id) else {
+        return Ok(());
+    };
+    if elements.len() > sig.fields.len() {
+        return Err(RavenError::ty(
+            TypeError::Custom(format!(
+                "`{name}` has {} field(s), but the pattern lists {}",
+                sig.fields.len(),
+                elements.len()
+            )),
+            span.clone(),
+        ));
+    }
+    let subst: HashMap<ParamId, Ty> = sig
+        .generics
+        .iter()
+        .zip(args.iter())
+        .map(|(p, a)| (p.id.clone(), a.clone()))
+        .collect();
+    for (sub, field) in elements.iter().zip(sig.fields.iter()) {
+        bind(sub, &substitute(&field.ty, &subst), env, locals)?;
+    }
+    Ok(())
+}
+
+/// The type a pattern proves its value has: a class pattern over a trait
+/// object narrows to the class.
+pub(crate) fn narrowed_type(pat: &Pattern, scrut: &Ty, env: &TypeEnv) -> Option<Ty> {
+    if !matches!(scrut.strip_self(), Ty::Dyn { .. }) {
+        return match &pat.kind {
+            PatternKind::Tuple { name: Some(n), .. } | PatternKind::Struct { name: n, .. } => {
+                subclass_named(n, scrut, env)
+            }
+            PatternKind::As { pattern, .. } => narrowed_type(pattern, scrut, env),
+            _ => None,
+        };
+    }
+    match &pat.kind {
+        PatternKind::Tuple { name: Some(n), .. } | PatternKind::Struct { name: n, .. } => {
+            class_type(n, scrut, env, &pat.span).ok()
+        }
+        PatternKind::As { pattern, .. } => narrowed_type(pattern, scrut, env),
+        _ => None,
+    }
+}
+
+/// Visit every identifier a pattern could bind, with its span.
+fn pattern_idents(pat: &Pattern, f: &mut dyn FnMut(&str, &crate::span::Span)) {
+    match &pat.kind {
+        PatternKind::Ident(n) => f(n, &pat.span),
+        PatternKind::Tuple { elements, .. } => {
+            for e in elements {
+                pattern_idents(e, f);
+            }
+        }
+        PatternKind::Or(alts) => {
+            if let Some(a) = alts.first() {
+                pattern_idents(a, f);
+            }
+        }
+        PatternKind::As {
+            pattern,
+            name,
+            name_span,
+        } => {
+            pattern_idents(pattern, f);
+            f(name, name_span);
+        }
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            for e in prefix.iter().chain(rest.as_deref()).chain(suffix.iter()) {
+                pattern_idents(e, f);
+            }
+        }
+        PatternKind::Struct { fields, .. } => {
+            for fp in fields {
+                match &fp.pattern {
+                    Some(p) => pattern_idents(p, f),
+                    None => f(&fp.name, &fp.span),
+                }
+            }
+        }
+        PatternKind::Wildcard | PatternKind::Literal(_) | PatternKind::Range { .. } => {}
+    }
+}
+
 fn ensure_arity(
     ctor: &str,
     expected: usize,
@@ -265,4 +571,58 @@ fn is_nullary_constructor(name: &str, scrut_ty: &Ty, env: &TypeEnv) -> bool {
         }
     }
     false
+}
+
+/// A capitalized pattern name must be a unit variant, not a new binding.
+fn check_not_constructor_typo(
+    name: &str,
+    scrut_ty: &Ty,
+    env: &TypeEnv,
+    span: &crate::span::Span,
+) -> Result<(), RavenError> {
+    if !name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        return Ok(());
+    }
+    let (type_name, variants): (String, Vec<(String, usize)>) = match scrut_ty.strip_self() {
+        Ty::Option(_) => (
+            "Option".into(),
+            vec![("Some".into(), 1), ("None".into(), 0)],
+        ),
+        Ty::Result(_, _) => ("Result".into(), vec![("Ok".into(), 1), ("Err".into(), 1)]),
+        Ty::Enum { id, .. } => match env.enums.get(id) {
+            Some(sig) => (
+                sig.name.clone(),
+                sig.variants
+                    .iter()
+                    .map(|v| {
+                        let n = match &v.payload {
+                            VariantPayloadSig::Unit => 0,
+                            VariantPayloadSig::Tuple(t) => t.len(),
+                            VariantPayloadSig::Struct(f) => f.len(),
+                        };
+                        (v.name.clone(), n)
+                    })
+                    .collect(),
+            ),
+            None => return Ok(()),
+        },
+        _ => return Ok(()),
+    };
+    if let Some((_, n)) = variants.iter().find(|(v, _)| v == name) {
+        let holes = vec!["_"; *n].join(", ");
+        return Err(RavenError::ty(
+            TypeError::Custom(format!(
+                "variant `{name}` carries a payload; match it as `{name}({holes})`"
+            )),
+            span.clone(),
+        ));
+    }
+    let mut err = RavenError::ty(
+        TypeError::Custom(format!("`{type_name}` has no variant `{name}`")),
+        span.clone(),
+    );
+    if let Some(s) = crate::error::closest_match(name, variants.iter().map(|(v, _)| v.as_str())) {
+        err = err.with_hint(format!("did you mean `{s}`?"));
+    }
+    Err(err)
 }

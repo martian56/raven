@@ -1,0 +1,7 @@
+error: cannot resolve import `std.maths`
+  ┌─ dym_module.rv:1:8
+  │
+1 │ import std.maths
+  │        ^^^^^^^^^
+  │
+  help: did you mean `std.math`?

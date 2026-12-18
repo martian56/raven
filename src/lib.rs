@@ -1,4 +1,4 @@
-//! Raven v2 compiler library.
+//! Raven compiler library.
 //!
 //! The pipeline (each stage gets its own module as it lands):
 //!
@@ -22,10 +22,12 @@ pub mod codegen;
 pub mod doc;
 pub mod driver;
 pub mod error;
+pub mod exit_status;
 pub mod format;
 pub mod hir;
 pub mod lexer;
 pub mod lock;
+pub mod lsp;
 pub mod macros;
 pub mod manifest;
 pub mod mir;
@@ -34,5 +36,6 @@ pub mod parser;
 pub mod pkg;
 pub mod resolve;
 pub mod span;
+pub mod stack;
 pub mod tycheck;
 pub mod workspace;

@@ -10,6 +10,7 @@ use super::{mir_ty, LowerCx};
 
 /// Lower one HIR statement into the current block.
 pub fn lower_stmt(cx: &mut LowerCx<'_>, stmt: &HirStmt) {
+    cx.mark_loc(&stmt.span);
     match &stmt.kind {
         HirStmtKind::Let { name, ty, init } => {
             let mty = mir_ty(ty, cx.subst);
@@ -69,7 +70,7 @@ pub fn lower_stmt(cx: &mut LowerCx<'_>, stmt: &HirStmt) {
 ///
 /// The operand evaluates to a `fun() -> Unit` closure value; the call
 /// hands it to the runtime, which starts a goroutine running it. See
-/// `docs/v2/specs/concurrency.md`.
+/// `docs/guide/tutorials/concurrency.md`.
 fn lower_spawn(cx: &mut LowerCx<'_>, e: &HirExpr) {
     let closure_op = super::expr::lower_expr(cx, e);
     let closure_ty = MirType::Function {
@@ -101,7 +102,7 @@ fn lower_spawn(cx: &mut LowerCx<'_>, e: &HirExpr) {
 /// `__defer_push`. Pushing at the point the `defer` statement executes
 /// keeps the semantics reached-only and the order dynamic; the function
 /// epilogue runs the parked thunks in LIFO order at every return. See
-/// `docs/v2/specs/defer.md`.
+/// `docs/guide/language-reference.md`.
 fn lower_defer(cx: &mut LowerCx<'_>, e: &HirExpr) {
     cx.builder.mark_has_defer();
 

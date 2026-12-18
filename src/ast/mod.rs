@@ -1,4 +1,4 @@
-//! Abstract Syntax Tree for the Raven v2 grammar.
+//! Abstract Syntax Tree for the Raven grammar.
 //!
 //! Each submodule covers one category of node:
 //!
@@ -13,14 +13,16 @@
 //! re exported here for convenience.
 //!
 //! The grammar this AST encodes is documented in
-//! `docs/v2/specs/parser.md`.
+//! `docs/guide/language-reference.md`.
 
 pub mod decl;
 pub mod expr;
 pub mod pattern;
 pub mod pretty;
+pub mod respan;
 pub mod stmt;
 pub mod ty;
+pub mod visit;
 
 pub use decl::*;
 pub use expr::*;
@@ -36,4 +38,6 @@ use crate::span::Span;
 pub struct File {
     pub items: Vec<Decl>,
     pub span: Span,
+    /// Where the first top-level statement sits, when the file is a script.
+    pub script: Option<Span>,
 }

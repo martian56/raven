@@ -18,3 +18,6 @@ examples/* linguist-detectable=true
 # Golden baselines are diffed byte for byte across platforms: keep LF.
 *.rv.out text eol=lf
 *.rv text eol=lf
+
+# Corpus baselines are compared byte for byte on every platform too.
+tests/*_corpus/** text eol=lf

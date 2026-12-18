@@ -1,22 +1,362 @@
-// std/io: standard input and output. The `__io_*` intrinsics are lowered
-// by the compiler to the raven-runtime C ABI symbols.
+// std.io: standard input and output, in-memory text buffers, and the
+// Reader and Writer traits that files, sockets, and buffers share. The
+// `__io_*` intrinsics are lowered by the compiler to the raven-runtime C ABI
+// symbols.
 
-fun print(s: String) {
+extern "C" {
+    fun raven_io_is_terminal(fd: int) -> bool
+    fun raven_io_eprint(s: str)
+    fun raven_io_read_line_raw() -> str
+    fun raven_io_read(n: int) -> str
+    fun raven_io_read_all() -> str
+    fun raven_io_flush()
+    fun raven_io_write(s: str) -> int
+}
+
+// Whether standard output is a terminal, not a pipe or a file. Use it to
+// decide whether to emit colors or interactive prompts.
+fun is_terminal() -> bool {
+    return raven_io_is_terminal(1)
+}
+
+// Whether standard input is a terminal.
+fun stdin_is_terminal() -> bool {
+    return raven_io_is_terminal(0)
+}
+
+fun print(s: str) {
     __io_print_str(s)
 }
 
-fun println(s: String) {
+fun println(s: str) {
     __io_println_str(s)
+}
+
+// Write to standard error with no newline. Unbuffered, so it shows at once.
+fun eprint(s: str) {
+    raven_io_eprint(s)
+}
+
+// Write to standard error followed by a newline.
+fun eprintln(s: str) {
+    raven_io_eprint(s + "\n")
+}
+
+// Push anything written to standard output so far out to the terminal or
+// pipe.
+fun flush() {
+    raven_io_flush()
 }
 
 // Print `prompt` with no trailing newline, then read one line from stdin
 // without its newline. Empty at end of input.
-fun input(prompt: String) -> String {
+fun input(prompt: str) -> str {
     __io_print_str(prompt)
     __io_read_line()
 }
 
-// Read one line from stdin without its newline. Empty at end of input.
-fun read_line() -> String {
+// Read one line from stdin without its newline. Empty at end of input; use
+// `read_line_opt` to tell an empty line from the end.
+fun read_line() -> str {
     __io_read_line()
+}
+
+fun _chomp(line: str) -> str {
+    var out = line
+    if out.ends_with("\n") {
+        out = __str_substring(out, 0, __str_len(out) - 1)
+        if out.ends_with("\r") {
+            out = __str_substring(out, 0, __str_len(out) - 1)
+        }
+    }
+    return out
+}
+
+// The next line of stdin without its line ending, or None at the end of
+// input.
+fun read_line_opt() -> Option[str] {
+    let raw = raven_io_read_line_raw()
+    if __str_len(raw) == 0 {
+        return None
+    }
+    return Some(_chomp(raw))
+}
+
+// Everything left on stdin.
+fun read_all() -> str = raven_io_read_all()
+
+// The lines of stdin, read as the loop asks for them.
+fun stdin_lines() -> Iterator[str] {
+    while let Some(line) = read_line_opt() {
+        yield line
+    }
+}
+
+// Something to read text from a piece at a time: `read(n)` returns up to
+// `n` bytes, "" at the end.
+trait Reader {
+    fun read(self, n: int) -> Result[str, Error]
+}
+
+// Something to write text to. `write` returns how many bytes it took.
+trait Writer {
+    fun write(self, data: str) -> Result[int, Error]
+
+    fun flush(self) -> Result[Unit, Error]
+}
+
+// Standard input as a Reader.
+class Stdin {
+    fd: int
+}
+
+impl Stdin {
+    fun read_line(self) -> Option[str] = read_line_opt()
+
+    fun read_all(self) -> str = raven_io_read_all()
+}
+
+impl Reader for Stdin {
+    fun read(self, n: int) -> Result[str, Error] = Ok(raven_io_read(n))
+}
+
+// Standard output or standard error as a Writer.
+class Stdout {
+    fd: int
+}
+
+impl Stdout {
+    fun is_terminal(self) -> bool = raven_io_is_terminal(self.fd)
+}
+
+impl Writer for Stdout {
+    fun write(self, data: str) -> Result[int, Error] {
+        if self.fd == 2 {
+            raven_io_eprint(data)
+            return Ok(__str_len(data))
+        }
+        let n = raven_io_write(data)
+        if n < 0 {
+            return Err(Error(kind: "io", message: "write to stdout failed"))
+        }
+        return Ok(n)
+    }
+
+    fun flush(self) -> Result[Unit, Error] {
+        if self.fd == 1 {
+            raven_io_flush()
+        }
+        return Ok(())
+    }
+}
+
+fun stdin() -> Stdin = Stdin(fd: 0)
+
+fun stdout() -> Stdout = Stdout(fd: 1)
+
+fun stderr() -> Stdout = Stdout(fd: 2)
+
+// Builds a string from many pieces without copying it each time, like
+// Java's StringBuilder: `sb.write("a").write_line("b").to_string()`. Its
+// own `write` returns the builder for chaining; as a Writer it returns the
+// byte count like every other Writer.
+class StringBuilder {
+    parts: list[str]
+    size: int
+}
+
+impl StringBuilder {
+    fun new() -> StringBuilder = StringBuilder(parts: [], size: 0)
+
+    fun write(self, s: str) -> StringBuilder {
+        self.parts.push(s)
+        self.size += __str_len(s)
+        return self
+    }
+
+    fun write_line(self, s: str = "") -> StringBuilder {
+        self.parts.push(s)
+        self.parts.push("\n")
+        self.size += __str_len(s) + 1
+        return self
+    }
+
+    // Length in bytes.
+    fun len(self) -> int = self.size
+
+    fun is_empty(self) -> bool = self.size == 0
+
+    fun clear(self) {
+        self.parts.clear()
+        self.size = 0
+    }
+}
+
+impl ToString for StringBuilder {
+    fun to_string(self) -> str {
+        if self.parts.len() > 1 {
+            let joined = "".join(self.parts)
+            self.parts.clear()
+            self.parts.push(joined)
+        }
+        if self.parts.len() == 0 {
+            return ""
+        }
+        return self.parts[0]
+    }
+}
+
+impl Writer for StringBuilder {
+    fun write(self, data: str) -> Result[int, Error] {
+        self.write(data)
+        return Ok(__str_len(data))
+    }
+
+    fun flush(self) -> Result[Unit, Error] = Ok(())
+}
+
+// An in-memory text file, like Python's io.StringIO: write to it, then read
+// it back from the start with `read`, `readline`, or `getvalue`. Positions
+// are byte offsets. Writes always go to the end.
+class StringIO {
+    buf: StringBuilder
+    pos: int
+}
+
+impl StringIO {
+    fun new(initial: str = "") -> StringIO {
+        let sb = StringBuilder.new()
+        sb.write(initial)
+        return StringIO(buf: sb, pos: 0)
+    }
+
+    // Everything written so far.
+    fun getvalue(self) -> str = self.buf.to_string()
+
+    // The read position.
+    fun tell(self) -> int = self.pos
+
+    fun seek(self, pos: int) -> int {
+        self.pos = max(0, min(pos, self.buf.len()))
+        return self.pos
+    }
+
+    // The rest of the buffer from the read position.
+    fun read_all(self) -> str {
+        let all = self.buf.to_string()
+        let out = __str_substring(all, self.pos, __str_len(all))
+        self.pos = __str_len(all)
+        return out
+    }
+
+    // The next line with its `\n`, or "" at the end.
+    fun readline(self) -> str {
+        let all = self.buf.to_string()
+        let n = __str_len(all)
+        var i = self.pos
+        while i < n and __str_byte_at(all, i) != 10 {
+            i += 1
+        }
+        if i < n {
+            i += 1
+        }
+        let out = __str_substring(all, self.pos, i)
+        self.pos = i
+        return out
+    }
+
+    // The remaining lines without their line endings.
+    fun readlines(self) -> list[str] = self.read_all().lines()
+
+    fun close(self) {}
+}
+
+impl Reader for StringIO {
+    fun read(self, n: int) -> Result[str, Error] {
+        let all = self.buf.to_string()
+        let end = min(self.pos + max(n, 0), __str_len(all))
+        let out = __str_substring(all, self.pos, end)
+        self.pos = end
+        return Ok(out)
+    }
+}
+
+impl Writer for StringIO {
+    fun write(self, data: str) -> Result[int, Error] {
+        self.buf.write(data)
+        return Ok(__str_len(data))
+    }
+
+    fun flush(self) -> Result[Unit, Error] = Ok(())
+}
+
+// Reads lines from any Reader, keeping what it read past the last line for
+// the next call.
+class BufReader {
+    inner: Reader
+    pending: str
+    done: bool
+}
+
+impl BufReader {
+    fun new(inner: Reader) -> BufReader = BufReader(inner: inner, pending: "", done: false)
+
+    fun _fill(self) -> Result[bool, Error] {
+        let chunk = self.inner.read(8192)?
+        if __str_len(chunk) == 0 {
+            self.done = true
+            return Ok(false)
+        }
+        self.pending = self.pending + chunk
+        return Ok(true)
+    }
+
+    // The next line without its line ending, or None at the end.
+    fun read_line(self) -> Result[Option[str], Error] {
+        var scanned = 0
+        while true {
+            let n = __str_len(self.pending)
+            var i = scanned
+            while i < n and __str_byte_at(self.pending, i) != 10 {
+                i += 1
+            }
+            if i < n {
+                let line = __str_substring(self.pending, 0, i + 1)
+                self.pending = __str_substring(self.pending, i + 1, n)
+                return Ok(Some(_chomp(line)))
+            }
+            scanned = n
+            if self.done or not self._fill()? {
+                break
+            }
+        }
+        if __str_len(self.pending) == 0 {
+            return Ok(None)
+        }
+        let rest = self.pending
+        self.pending = ""
+        return Ok(Some(rest))
+    }
+
+    // Every remaining line.
+    fun lines(self) -> Result[list[str], Error] {
+        let out: list[str] = []
+        while let Some(line) = self.read_line()? {
+            out.push(line)
+        }
+        return Ok(out)
+    }
+}
+
+impl Reader for BufReader {
+    // Up to `n` bytes, "" at the end.
+    fun read(self, n: int) -> Result[str, Error] {
+        if __str_len(self.pending) == 0 and not self.done {
+            self._fill()?
+        }
+        let take = min(max(n, 0), __str_len(self.pending))
+        let out = __str_substring(self.pending, 0, take)
+        self.pending = __str_substring(self.pending, take, __str_len(self.pending))
+        return Ok(out)
+    }
 }

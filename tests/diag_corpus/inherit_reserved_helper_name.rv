@@ -1,0 +1,19 @@
+class A {
+    fun f(self) -> int {
+        return 1
+    }
+
+    fun __own_f(self) -> int {
+        return 2
+    }
+}
+class B: A {
+    fun f(self) -> int {
+        return 3
+    }
+}
+fun main() {
+    let a: A = B()
+    print(a.f())
+    print(A().__own_f())
+}

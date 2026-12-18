@@ -1,91 +1,105 @@
-// std/fmt: string formatting helpers and a Debug trait. Padding widths
-// count UTF-8 bytes, matching the byte-oriented String model. There is no
+// std.fmt: string formatting helpers and a Debug trait. Padding widths
+// count characters, the same as `${s:>8}`. There is no
 // printf-style format function: string interpolation "${expr}" is the
 // placeholder mechanism, and these are the building blocks. See
-// docs/v2/specs/std-fmt.md.
+// docs/guide/stdlib/fmt.md.
 
-import std/string
-import std/math { floor, fabs }
+import std.string
 
-// `s` repeated `n` times. A non-positive `n` yields the empty string.
-fun repeat(s: String, n: Int) -> String {
-    let out = ""
-    let i = 0
-    while i < n {
-        out = __str_concat(out, s)
-        i = i + 1
-    }
-    return out
+extern "C" {
+    fun raven_float_fixed(x: float, places: int) -> str
 }
 
-// Repeat `fill` just enough whole times to span at least `width` bytes. A
-// non-positive width or an empty fill yields the empty string. The result
-// overshoots `width` by at most fill.len() - 1 bytes.
-fun fill_span(width: Int, fill: String) -> String {
+// `s` repeated `n` times. A non-positive `n` yields the empty string.
+fun repeat(s: str, n: int) -> str {
+    if n <= 0 or s == "" {
+        return ""
+    }
+    return s.repeat(n)
+}
+
+// The number of characters (UTF-8 code points) in `s`.
+fun _width(s: str) -> int {
+    let n = __str_len(s)
+    var count = 0
+    var i = 0
+    while i < n {
+        if (__str_byte_at(s, i) & 192) != 128 {
+            count += 1
+        }
+        i += 1
+    }
+    return count
+}
+
+// Repeat `fill` just enough whole times to span at least `width` characters.
+// A non-positive width or an empty fill yields the empty string. The result
+// overshoots `width` by at most the fill's length minus one.
+fun _fill_span(width: int, fill: str) -> str {
     if width <= 0 {
         return ""
     }
-    let flen = __str_len(fill)
+    let flen = _width(fill)
     if flen == 0 {
         return ""
     }
-    let copies = width / flen
+    var copies = width div flen
     if copies * flen < width {
         copies = copies + 1
     }
     return repeat(fill, copies)
 }
 
-// Left-pad `s` with `fill` until its byte length is at least `width`. A
-// multi-byte `fill` overshoots by at most its length minus one. `width` is
-// compared before any subtraction so a very negative width cannot wrap.
-fun pad_left(s: String, width: Int, fill: String) -> String {
-    let len = __str_len(s)
+// Left-pad `s` with `fill` until it is at least `width` characters long. A
+// multi-character `fill` overshoots by at most its length minus one. `width`
+// is compared before any subtraction so a very negative width cannot wrap.
+fun pad_left(s: str, width: int, fill: str) -> str {
+    let len = _width(s)
     if width <= len {
         return s
     }
-    return __str_concat(fill_span(width - len, fill), s)
+    return __str_concat(_fill_span(width - len, fill), s)
 }
 
-// Right-pad `s` with `fill` until its byte length is at least `width`.
-fun pad_right(s: String, width: Int, fill: String) -> String {
-    let len = __str_len(s)
+// Right-pad `s` with `fill` until it is at least `width` characters long.
+fun pad_right(s: str, width: int, fill: str) -> str {
+    let len = _width(s)
     if width <= len {
         return s
     }
-    return __str_concat(s, fill_span(width - len, fill))
+    return __str_concat(s, _fill_span(width - len, fill))
 }
 
-// Center `s` in a field of byte width `width`, padding with `fill`. An
-// odd amount of padding puts the extra byte on the right.
-fun center(s: String, width: Int, fill: String) -> String {
-    let len = __str_len(s)
+// Center `s` in a field `width` characters wide, padding with `fill`. An
+// odd amount of padding puts the extra character on the right.
+fun center(s: str, width: int, fill: str) -> str {
+    let len = _width(s)
     if width <= len {
         return s
     }
     let pad = width - len
-    let left = pad / 2
+    let left = pad div 2
     let right = pad - left
-    return __str_concat(__str_concat(fill_span(left, fill), s), fill_span(right, fill))
+    return __str_concat(__str_concat(_fill_span(left, fill), s), _fill_span(right, fill))
 }
 
 // Join `parts` with `sep` between adjacent elements.
-fun join(parts: List<String>, sep: String) -> String {
+fun join(parts: list[str], sep: str) -> str {
     let n = parts.len()
-    let out = ""
-    let i = 0
+    let out: list[str] = []
+    var i = 0
     while i < n {
         if i > 0 {
-            out = __str_concat(out, sep)
+            out.push(sep)
         }
-        out = __str_concat(out, parts[i])
+        out.push(parts[i])
         i = i + 1
     }
-    return out
+    return "".join(out)
 }
 
 // Map a 0..15 digit value to its lowercase digit byte (0-9, a-f).
-fun radix_digit(v: Int) -> Int {
+fun _radix_digit(v: int) -> int {
     if v < 10 {
         return 48 + v
     }
@@ -96,7 +110,7 @@ fun radix_digit(v: Int) -> Int {
 // in 2..=16; out of range returns the empty string. Zero is "0". The most
 // negative i64 is handled by accumulating the negative magnitude so no
 // overflow occurs on negation.
-fun to_radix(n: Int, base: Int) -> String {
+fun to_radix(n: int, base: int) -> str {
     if base < 2 {
         return ""
     }
@@ -106,17 +120,24 @@ fun to_radix(n: Int, base: Int) -> String {
     if n == 0 {
         return "0"
     }
-    let neg = n < 0
+    var neg = n < 0
     // Work in the negative domain so INT_MIN has no overflowing negation.
-    let m = n
+    var m = n
     if m > 0 {
         m = 0 - m
     }
-    let out = ""
+    var out = ""
     while m < 0 {
-        let d = 0 - (m % base)
-        out = __str_concat(__str_from_byte(radix_digit(d)), out)
-        m = m / base
+        // `%` and `div` floor, so step toward zero by hand.
+        let r = m % base
+        var d = 0
+        var q = m div base
+        if r != 0 {
+            d = base - r
+            q = q + 1
+        }
+        out = __str_concat(__str_from_byte(_radix_digit(d)), out)
+        m = q
     }
     if neg {
         out = __str_concat("-", out)
@@ -124,21 +145,21 @@ fun to_radix(n: Int, base: Int) -> String {
     return out
 }
 
-fun to_binary(n: Int) -> String {
+fun to_binary(n: int) -> str {
     return to_radix(n, 2)
 }
 
-fun to_octal(n: Int) -> String {
+fun to_octal(n: int) -> str {
     return to_radix(n, 8)
 }
 
-fun to_hex(n: Int) -> String {
+fun to_hex(n: int) -> str {
     return to_radix(n, 16)
 }
 
 // The numeric value of a base digit byte (0-9, a-f, A-F), or -1 when it is
 // not a digit.
-fun radix_value(b: Int) -> Int {
+fun _radix_value(b: int) -> int {
     if b >= 48 {
         if b <= 57 {
             return b - 48
@@ -160,7 +181,7 @@ fun radix_value(b: Int) -> Int {
 // Parse `s` as an integer in `base` (2..=16), with an optional leading sign.
 // Returns `None` on an empty string, a bad digit, or an out-of-range `base`.
 // The inverse of `to_radix`.
-fun from_radix(s: String, base: Int) -> Option<Int> {
+fun from_radix(s: str, base: int) -> Option[int] {
     if base < 2 {
         return None
     }
@@ -171,8 +192,8 @@ fun from_radix(s: String, base: Int) -> Option<Int> {
     if n == 0 {
         return None
     }
-    let i = 0
-    let neg = false
+    var i = 0
+    var neg = false
     let b0 = __str_byte_at(s, 0)
     if b0 == 45 {
         neg = true
@@ -191,9 +212,9 @@ fun from_radix(s: String, base: Int) -> Option<Int> {
     // never has to leave it. A negative number builds down toward min, which
     // also lets the most negative i64 parse. Each step checks for overflow
     // before it happens and returns None instead of wrapping.
-    let acc = 0
+    var acc = 0
     while i < n {
-        let v = radix_value(__str_byte_at(s, i))
+        let v = _radix_value(__str_byte_at(s, i))
         if v < 0 {
             return None
         }
@@ -201,12 +222,12 @@ fun from_radix(s: String, base: Int) -> Option<Int> {
             return None
         }
         if neg {
-            if acc < (min + v) / base {
+            if acc < (min + v + base - 1) div base {
                 return None
             }
             acc = acc * base - v
         } else {
-            if acc > (max - v) / base {
+            if acc > (max - v) div base {
                 return None
             }
             acc = acc * base + v
@@ -217,154 +238,121 @@ fun from_radix(s: String, base: Int) -> Option<Int> {
 }
 
 // Parse a hexadecimal string into an integer. The inverse of `to_hex`.
-fun from_hex(s: String) -> Option<Int> {
+fun from_hex(s: str) -> Option[int] {
     return from_radix(s, 16)
 }
 
-// Map a float digit (0.0..9.0) to its character, with no Int conversion.
-fun float_digit_char(d: Float) -> String {
-    if d < 0.5 {
-        return "0"
+// Format `x` with exactly `decimals` digits after the decimal point, the
+// same as `"${x:.N}"`: rounded correctly from the exact binary value, so
+// `format_float(3.14159, 2)` is "3.14" and `format_float(2.675, 2)` is "2.67"
+// (2.675 is stored a hair below). A negative `decimals` counts as 0.
+fun format_float(x: float, decimals: int) -> str {
+    if decimals < 0 {
+        return raven_float_fixed(x, 0)
     }
-    if d < 1.5 {
-        return "1"
-    }
-    if d < 2.5 {
-        return "2"
-    }
-    if d < 3.5 {
-        return "3"
-    }
-    if d < 4.5 {
-        return "4"
-    }
-    if d < 5.5 {
-        return "5"
-    }
-    if d < 6.5 {
-        return "6"
-    }
-    if d < 7.5 {
-        return "7"
-    }
-    if d < 8.5 {
-        return "8"
-    }
-    return "9"
-}
-
-// Format `x` with exactly `decimals` digits after the decimal point when the
-// requested scale stays finite, rounded half up. `format_float(3.14159, 2)` is
-// "3.14"; `format_float(-2.5, 0)` is "-3". Excessive precision is clamped
-// before the scale or scaled value would become infinite.
-fun format_float(x: Float, decimals: Int) -> String {
-    // Non-finite values have no decimal form: NaN compares false everywhere
-    // (so the scaling loop would never run and pad to "0.00") and infinity
-    // never falls below 1.0 (so the digit loop would spin forever). `x != x`
-    // is true only for NaN; `x * 0.0` is NaN for an infinity and 0 otherwise.
-    if x != x {
-        return "NaN"
-    }
-    if x * 0.0 != 0.0 {
-        if x < 0.0 {
-            return "-inf"
-        }
-        return "inf"
-    }
-    let neg = x < 0.0
-    let v = fabs(x)
-    let places = decimals
-    if places < 0 {
-        places = 0
-    }
-    let scale = 1.0
-    let i = 0
-    while i < places {
-        let next = scale * 10.0
-        if next * 0.0 != 0.0 {
-            places = i
-        } else if (v * next) * 0.0 != 0.0 {
-            places = i
-        } else {
-            scale = next
-            i = i + 1
-        }
-    }
-    let scaled = floor(v * scale + 0.5)
-    let digits = ""
-    let count = 0
-    if scaled < 1.0 {
-        digits = "0"
-        count = 1
-    } else {
-        let w = scaled
-        while w >= 1.0 {
-            let last = w - floor(w / 10.0) * 10.0
-            digits = __str_concat(float_digit_char(last), digits)
-            w = floor(w / 10.0)
-            count = count + 1
-        }
-    }
-    while count <= places {
-        digits = __str_concat("0", digits)
-        count = count + 1
-    }
-    let result = ""
-    if places <= 0 {
-        result = digits
-    } else {
-        let cut = count - places
-        let int_part = digits.substring(0, cut)
-        let frac_part = digits.substring(cut, count)
-        result = __str_concat(__str_concat(int_part, "."), frac_part)
-    }
-    if neg {
-        result = __str_concat("-", result)
-    }
-    return result
+    return raven_float_fixed(x, decimals)
 }
 
 // Decimal `n` zero-padded to byte width `width`. For a negative `n` the
 // '-' stays leftmost and the zero fill goes between the sign and the
 // digits, so pad_int(-7, 4) is "-007".
-fun pad_int(n: Int, width: Int) -> String {
+fun pad_int(n: int, width: int) -> str {
     if n < 0 {
         // Render through `to_string` and strip the leading '-' rather than
-        // negating, which overflows (and stays negative) at Int::MIN, producing
+        // negating, which overflows (and stays negative) at the minimum int, producing
         // a doubled minus sign.
         let s = n.to_string()
-        let digits = s.substring(1, s.length())
+        var digits = s.substring(1, s.length())
         return __str_concat("-", pad_left(digits, width - 1, "0"))
     }
     return pad_left(n.to_string(), width, "0")
 }
 
 trait Debug {
-    fun debug(self) -> String
+    fun debug(self) -> str
 }
 
-impl Debug for Int {
-    fun debug(self) -> String = self.to_string()
+impl Debug for int {
+    fun debug(self) -> str = self.to_string()
 }
 
-impl Debug for Float {
-    fun debug(self) -> String = self.to_string()
+impl Debug for float {
+    fun debug(self) -> str = self.to_string()
 }
 
-impl Debug for Bool {
-    fun debug(self) -> String = self.to_string()
+impl Debug for bool {
+    fun debug(self) -> str = self.to_string()
 }
 
 // Quoted with single quotes. Inner quotes are not escaped.
-impl Debug for Char {
-    fun debug(self) -> String {
+impl Debug for char {
+    fun debug(self) -> str {
         return __str_concat(__str_concat("'", self.to_string()), "'")
     }
 }
 
 // Quoted with double quotes. Inner quotes are not escaped.
-impl Debug for String {
-    fun debug(self) -> String {
+impl Debug for str {
+    fun debug(self) -> str {
         return __str_concat(__str_concat("\"", self), "\"")
     }
+}
+
+// Containers show their items with `debug`, so strings inside are quoted.
+impl[T: Debug] Debug for list[T] {
+    fun debug(self) -> str = "[" + self.map((x: T) -> str => x.debug()).join(", ") + "]"
+}
+
+impl[T: Debug] Debug for Option[T] {
+    fun debug(self) -> str = match self {
+        case Some(v) { "Some(" + v.debug() + ")" }
+        case None { "None" }
+    }
+}
+
+impl[T: Debug, E: Debug] Debug for Result[T, E] {
+    fun debug(self) -> str = match self {
+        case Ok(v) { "Ok(" + v.debug() + ")" }
+        case Err(e) { "Err(" + e.debug() + ")" }
+    }
+}
+
+impl[K: Eq + Hash + Debug, V: Debug] Debug for dict[K, V] {
+    fun debug(self) -> str {
+        let parts: list[str] = []
+        for e in self.entries() {
+            parts.push(e.key.debug() + ": " + e.value.debug())
+        }
+        return "{" + parts.join(", ") + "}"
+    }
+}
+
+impl[T: Eq + Hash + Debug] Debug for set[T] {
+    fun debug(self) -> str {
+        let parts: list[str] = []
+        for x in self.to_list() {
+            parts.push(x.debug())
+        }
+        return "{" + parts.join(", ") + "}"
+    }
+}
+
+impl[A: Debug, B: Debug] Debug for (A, B) {
+    fun debug(self) -> str = "(" + self.0.debug() + ", " + self.1.debug() + ")"
+}
+
+impl[A: Debug, B: Debug, C: Debug] Debug for (A, B, C) {
+    fun debug(self) -> str = "(" + self.0.debug() + ", " + self.1.debug() + ", " + self.2.debug() + ")"
+}
+
+impl[A: Debug, B: Debug, C: Debug, D: Debug] Debug for (A, B, C, D) {
+    fun debug(self) -> str = "(" + self.0.debug() + ", " + self.1.debug() + ", " + self.2.debug() + ", " + self.3.debug() + ")"
+}
+
+impl[A: Debug, B: Debug, C: Debug, D: Debug, E: Debug] Debug for (A, B, C, D, E) {
+    fun debug(self) -> str = "(" + self.0.debug() + ", " + self.1.debug() + ", " + self.2.debug() + ", " + self.3.debug() + ", " + self.4.debug() + ")"
+}
+
+impl[A: Debug, B: Debug, C: Debug, D: Debug, E: Debug, F: Debug] Debug for (A, B, C, D, E, F) {
+    fun debug(self) -> str = "(" + self.0.debug() + ", " + self.1.debug() + ", " + self.2.debug() + ", " + self.3.debug() + ", " + self.4.debug() + ", " + self.5.debug() + ")"
 }

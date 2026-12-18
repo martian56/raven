@@ -1,0 +1,5 @@
+error: Raven blocks use braces, not `:` and indentation: write `{ ... }`
+  ┌─ py_colon_while.rv:3:16
+  │
+3 │     while i < 3:
+  │                ^

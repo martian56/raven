@@ -49,7 +49,15 @@ fn collect_decl(decl: &Decl, id: DeclId, scope: &mut ScopeStack) -> Result<(), R
             // sites, and that lookup is the type checker's job.
         }
         DeclKind::Extern(ext) => {
+            // A bundled module's C functions bind as `std.<module>.<name>`, so
+            // they never reach a user's scope under the bare C name.
+            let module = super::stdlib::bundled_module_of(&decl.span)
+                .filter(|m| super::stdlib::namespaces_externs(m));
             for (item_index, item) in ext.items.iter().enumerate() {
+                let key = match &module {
+                    Some(m) => super::stdlib::mangle_stdlib_fn(m, &item.name),
+                    None => item.name.clone(),
+                };
                 // Two bundled modules may declare the same C symbol (for
                 // example several stdlib modules each declare
                 // `raven_int_to_float`). Redeclaring an extern name is benign:
@@ -57,13 +65,13 @@ fn collect_decl(decl: &Decl, id: DeclId, scope: &mut ScopeStack) -> Result<(), R
                 // linker function, and codegen keys externs by name. Skip the
                 // duplicate rather than reporting a conflict, while still
                 // rejecting a clash with a non-extern declaration.
-                if let Some(existing) = scope.lookup(&item.name) {
+                if let Some(existing) = scope.lookup(&key) {
                     if matches!(existing.binding, Binding::Extern { .. }) {
                         continue;
                     }
                 }
                 scope.insert(
-                    &item.name,
+                    &key,
                     Binding::Extern {
                         decl_id: id,
                         item_index,
@@ -88,7 +96,7 @@ fn collect_decl(decl: &Decl, id: DeclId, scope: &mut ScopeStack) -> Result<(), R
         }
         // Macros are expanded before the compiler parses; this node only
         // appears in the formatter, so it declares no resolvable name.
-        DeclKind::Macro(_) => {}
+        DeclKind::Macro(_) | DeclKind::MacroCall(_) | DeclKind::Stmt(_) => {}
     }
     Ok(())
 }
@@ -111,7 +119,7 @@ mod tests {
 
     #[test]
     fn collects_functions_and_structs() {
-        let file = parse_src("fun foo() {}\nstruct Point { x: Int, y: Int }\nfun bar() {}\n");
+        let file = parse_src("fun foo() {}\nclass Point { x: int, y: int }\nfun bar() {}\n");
         let mut s = ScopeStack::new();
         collect_items(&file, &mut s).unwrap();
         let foo = s.lookup("foo").expect("foo bound");
@@ -132,7 +140,7 @@ mod tests {
 
     #[test]
     fn extern_items_become_module_bindings() {
-        let file = parse_src("extern \"C\" {\nfun puts(s: String) -> Int\n}\n");
+        let file = parse_src("extern \"C\" {\nfun puts(s: str) -> int\n}\n");
         let mut s = ScopeStack::new();
         collect_items(&file, &mut s).unwrap();
         let p = s.lookup("puts").expect("extern fn bound");
@@ -141,7 +149,7 @@ mod tests {
 
     #[test]
     fn impl_blocks_add_no_module_names() {
-        let file = parse_src("struct Point { x: Int }\nimpl Point { fun get(self) -> Int = 1 }\n");
+        let file = parse_src("class Point { x: int }\nimpl Point { fun get(self) -> int = 1 }\n");
         let mut s = ScopeStack::new();
         collect_items(&file, &mut s).unwrap();
         // Point is in scope, `get` is not (it's reachable only through
@@ -153,7 +161,7 @@ mod tests {
 
     #[test]
     fn const_and_let_become_module_bindings() {
-        let file = parse_src("const PI: Int = 3\nlet counter: Int = 0\n");
+        let file = parse_src("let PI: int = 3\nvar counter: int = 0\n");
         let mut s = ScopeStack::new();
         collect_items(&file, &mut s).unwrap();
         assert!(matches!(s.lookup("PI").unwrap().binding, Binding::Const(_)));

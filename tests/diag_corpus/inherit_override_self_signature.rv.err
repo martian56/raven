@@ -1,0 +1,5 @@
+error: `B.f` overrides `A.f` with a different signature, so a call through `A` could not reach it
+  ┌─ inherit_override_self_signature.rv:7:5
+  │
+7 │     fun f(self, x: int) -> int {
+  │     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

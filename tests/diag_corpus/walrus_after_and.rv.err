@@ -1,0 +1,5 @@
+error: a `:=` on the right of `and`/`or` runs only sometimes; bind the value with `let` first
+  ┌─ walrus_after_and.rv:3:23
+  │
+3 │     let ok = true and (n := len(xs)) > 0
+  │                       ^^^^^^^^^^^^^^^^^^

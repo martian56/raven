@@ -12,11 +12,16 @@
 pub struct Comment {
     /// Byte offset of the `//` or `/*`.
     pub start: usize,
+    /// Byte offset just past the comment.
+    pub end: usize,
     /// Canonical comment text (no trailing whitespace; line comments keep
     /// their `//` prefix, block comments their `/* */`).
     pub text: String,
     /// True when only whitespace precedes the comment on its line.
     pub own_line: bool,
+    /// True when code follows a block comment on the line it ends on (a
+    /// following `//` comment does not count).
+    pub code_after: bool,
 }
 
 /// Scan `src` for all comments, in source order.
@@ -56,8 +61,10 @@ pub fn scan(src: &str) -> Vec<Comment> {
                 let raw = &src[start..j];
                 out.push(Comment {
                     start,
+                    end: j,
                     text: raw.trim_end().to_string(),
                     own_line,
+                    code_after: false,
                 });
                 i = j;
                 line_has_code = true;
@@ -71,10 +78,16 @@ pub fn scan(src: &str) -> Vec<Comment> {
                 }
                 j = (j + 2).min(n);
                 let raw = &src[start..j];
+                let mut k = j;
+                while k < n && matches!(bytes[k], b' ' | b'\t' | b'\r') {
+                    k += 1;
+                }
                 out.push(Comment {
                     start,
-                    text: raw.to_string(),
+                    end: j,
+                    text: raw.replace("\r\n", "\n"),
                     own_line,
+                    code_after: k < n && bytes[k] != b'\n' && !src[k..].starts_with("//"),
                 });
                 // A block comment may keep the line "in code" if more follows.
                 line_has_code = true;

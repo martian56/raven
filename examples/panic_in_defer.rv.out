@@ -1,0 +1,5 @@
+body ran
+Some("panic in defer")
+first defer still ran
+Some("b")
+after

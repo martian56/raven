@@ -43,6 +43,12 @@ pub enum DeclKind {
     /// produced only by the formatter (which parses un-expanded source); the
     /// compile pipeline never sees it.
     Macro(MacroDef),
+    /// An item-position macro call such as `def_point!()`. Like `Macro`, only
+    /// the formatter sees it; desugar rejects one that reaches the compiler.
+    MacroCall(crate::ast::MacroCall),
+    /// A statement at the top level of a script; desugar gathers these into
+    /// an implicit `main`.
+    Stmt(crate::ast::Stmt),
 }
 
 /// A declarative macro definition, kept as raw tokens for the formatter to
@@ -88,7 +94,23 @@ pub struct GenericParam {
 pub struct Param {
     pub name: String,
     pub ty: Type,
+    /// `name: T = value`
+    pub default: Option<Expr>,
+    pub kind: ParamKind,
     pub span: Span,
+}
+
+/// How a call fills a parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParamKind {
+    #[default]
+    Plain,
+    /// After `*` or `*args`: only a named argument fills it.
+    KeywordOnly,
+    /// `*name: T`, the extra positional arguments as a `list[T]`.
+    Rest,
+    /// `**name: T`, the extra named arguments as a `dict[str, T]`.
+    Keywords,
 }
 
 /// A struct declaration.
@@ -103,8 +125,36 @@ pub struct Struct {
     pub derives: Vec<String>,
     /// Set by a preceding `@repr(C)` attribute. A repr(C) struct has C
     /// memory layout (fields in declaration order, naturally aligned) and
-    /// may cross the FFI boundary by value. See `docs/v2/specs/std-ffi.md`.
+    /// may cross the FFI boundary by value. See `docs/specs/std-ffi.md`.
     pub repr_c: bool,
+    /// Written as `class` rather than `struct`.
+    pub is_class: bool,
+    /// Methods declared in the body; desugared into impls after parsing.
+    pub methods: Vec<Function>,
+    /// Class constants (`MAX = 10`, `let MAX: int = 10`); desugared into
+    /// module globals named `Class.MAX`.
+    pub consts: Vec<ClassConst>,
+    /// Traits listed after `:`; desugared into impls after parsing.
+    pub implements: Vec<TypePath>,
+    /// The base class, filled in by the inheritance pass from the first
+    /// name after `:` when it names a class.
+    pub base: Option<String>,
+    /// Methods declared without a body (here or in a base class) and not
+    /// implemented. A class with any cannot be constructed.
+    pub abstract_methods: Vec<String>,
+    /// Classes and enums declared in the body, named `Outer.Inner` once
+    /// desugared.
+    pub nested: Vec<Decl>,
+    pub name_span: Span,
+    pub span: Span,
+}
+
+/// A constant in a class body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassConst {
+    pub name: String,
+    pub ty: Option<Type>,
+    pub value: Expr,
     pub span: Span,
 }
 
@@ -113,6 +163,8 @@ pub struct Struct {
 pub struct StructField {
     pub name: String,
     pub ty: Type,
+    /// `field: T = value`
+    pub default: Option<Expr>,
     pub span: Span,
 }
 
@@ -122,6 +174,10 @@ pub struct StructField {
 pub struct Trait {
     pub name: String,
     pub generics: Vec<GenericParam>,
+    /// `trait B: A1 + A2`: traits every implementer of this one also
+    /// implements. Their members are folded into this trait's member list
+    /// before type checking.
+    pub supertraits: Vec<TypePath>,
     pub members: Vec<Function>,
     pub span: Span,
 }
@@ -138,6 +194,9 @@ pub struct Impl {
     /// impls.
     pub for_type: Option<TypePath>,
     pub items: Vec<Function>,
+    /// Generated from the body of a `class`; its methods are distributed to
+    /// the class's trait impls during expansion.
+    pub from_class: bool,
     pub span: Span,
 }
 
@@ -150,6 +209,9 @@ pub struct Enum {
     /// Trait names requested by a preceding `@derive(...)` attribute. See
     /// [`Struct::derives`].
     pub derives: Vec<String>,
+    /// Methods declared in the body after the variants; desugared into an
+    /// inherent impl after parsing.
+    pub methods: Vec<Function>,
     pub span: Span,
 }
 
@@ -158,6 +220,9 @@ pub struct Enum {
 pub struct EnumVariant {
     pub name: String,
     pub payload: VariantPayload,
+    /// The field names of a `V(a: T, b: U)` variant, kept after its
+    /// payload is lowered to a tuple so calls can pass them by name.
+    pub field_names: Vec<String>,
     pub span: Span,
 }
 
@@ -201,6 +266,10 @@ pub struct ImportSelector {
     /// The local name to bind it under, from `name as local`. `None` binds
     /// under `name` itself.
     pub alias: Option<String>,
+    /// Source byte range of `name` or `name as alias`, used by the formatter
+    /// to keep a comment next to its name.
+    pub start: usize,
+    pub end: usize,
 }
 
 impl ImportSelector {
@@ -251,6 +320,8 @@ pub struct LetDecl {
     pub name: String,
     pub ty: Option<Type>,
     pub init: Option<Expr>,
+    /// Declared with `var`; a module `let` cannot be reassigned.
+    pub mutable: bool,
     pub span: Span,
 }
 

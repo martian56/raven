@@ -1,0 +1,30 @@
+// std.unicodedata: Unicode normal forms, as Python's `unicodedata.normalize`.
+// See docs/guide/stdlib/unicodedata.md.
+
+extern "C" {
+    fun raven_unicode_normalize(form: str, s: str) -> str
+    fun raven_unicode_is_normalized(form: str, s: str) -> bool
+    fun raven_str_is_ascii(s: str) -> bool
+}
+
+fun _check_form(form: str) {
+    if form != "NFC" and form != "NFD" and form != "NFKC" and form != "NFKD" {
+        panic("std.unicodedata: unknown normal form " + form + " (use NFC, NFD, NFKC or NFKD)")
+    }
+}
+
+// `s` in normal form `form`: "NFC" (composed), "NFD" (decomposed), or their
+// compatibility variants "NFKC" and "NFKD". Panics on any other form.
+fun normalize(form: str, s: str) -> str {
+    _check_form(form)
+    if raven_str_is_ascii(s) {
+        return s
+    }
+    return raven_unicode_normalize(form, s)
+}
+
+// Whether `s` is already in normal form `form`.
+fun is_normalized(form: str, s: str) -> bool {
+    _check_form(form)
+    return raven_str_is_ascii(s) or raven_unicode_is_normalized(form, s)
+}

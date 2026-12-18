@@ -17,11 +17,40 @@ use super::stmt::HirStmt;
 use super::ty::HirTy;
 
 /// One expression node, with type and span.
-#[derive(Debug, Clone)]
 pub struct HirExpr {
     pub kind: HirExprKind,
     pub ty: HirTy,
     pub span: Span,
+}
+
+// Written out instead of derived so a very deep expression gets more stack.
+impl Clone for HirExpr {
+    fn clone(&self) -> Self {
+        crate::stack::guard(|| HirExpr {
+            kind: self.kind.clone(),
+            ty: self.ty.clone(),
+            span: self.span.clone(),
+        })
+    }
+}
+
+impl Drop for HirExpr {
+    fn drop(&mut self) {
+        let kind = std::mem::replace(&mut self.kind, HirExprKind::Unit);
+        crate::stack::guard(move || drop(kind));
+    }
+}
+
+impl std::fmt::Debug for HirExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::stack::guard(|| {
+            f.debug_struct("HirExpr")
+                .field("kind", &self.kind)
+                .field("ty", &self.ty)
+                .field("span", &self.span)
+                .finish()
+        })
+    }
 }
 
 /// One block: a sequence of statements with an optional trailing
@@ -60,6 +89,10 @@ pub enum PtrBuiltinOp {
     IsNull,
     /// `__ptr_null<T>()`: the null `CPtr<T>`.
     Null,
+    /// `__ptr_keep<T>(value)`: pin a heap value as a GC root.
+    Keep,
+    /// `__ptr_release<T>(value)`: undo one `Keep`.
+    Release,
 }
 
 /// The runtime reflection operations carried by
@@ -78,6 +111,12 @@ pub enum ReflectBuiltinOp {
     GetField,
     /// `set_field(a, name, value)`: write `value` into the named field.
     SetField,
+    /// `isinstance(x, C)`: whether the value behind the trait object `x` is
+    /// a `C` (a compile-time answer for any other `x`).
+    IsInstance,
+    /// `__downcast[C](x)`: the class value `x` viewed as its subclass `C`,
+    /// after a class test proved it is one.
+    Downcast,
 }
 
 /// Binary infix operators. Compound assignment is gone (it is desugared
@@ -88,6 +127,7 @@ pub enum HirBinaryOp {
     Sub,
     Mul,
     Div,
+    FloorDiv,
     Mod,
     Eq,
     Ne,
@@ -120,7 +160,7 @@ pub enum InterpolPart {
     /// A literal text chunk between embedded expressions.
     Text(String),
     /// An embedded expression that should be stringified.
-    Expr(HirExpr),
+    Expr(Box<HirExpr>),
 }
 
 /// Expression node kinds.
@@ -268,7 +308,7 @@ pub enum HirExprKind {
     /// `type_name<T>()` compile-time reflection builtin. Carries the
     /// resolved type argument (a `Ty::Param` for a generic parameter, or a
     /// concrete type), grounded per monomorphization in MIR and rendered to
-    /// a `String` constant. See `docs/v2/specs/reflection.md`.
+    /// a `String` constant. See `docs/guide/language-reference.md`.
     TypeName(HirTy),
     /// `field_names<T>()` compile-time reflection builtin. Carries the
     /// resolved struct type argument, grounded per monomorphization in MIR
@@ -294,7 +334,7 @@ pub enum HirExprKind {
     /// `__ptr_free`). `pointee` is the resolved type argument `T`, grounded
     /// per monomorphization in MIR to pick the load/store width and element
     /// size. `args` are the lowered value operands. See
-    /// `docs/v2/specs/std-ffi.md`.
+    /// `docs/specs/std-ffi.md`.
     PtrBuiltin {
         op: PtrBuiltinOp,
         pointee: HirTy,
@@ -307,11 +347,14 @@ pub enum HirExprKind {
     /// downcast target), grounded per monomorphization in MIR so the box or
     /// compare uses the concrete runtime type tag; it is `None` for the
     /// other three. `args` are the lowered value operands. See
-    /// `docs/v2/specs/runtime-reflection.md`.
+    /// `docs/guide/language-reference.md`.
     ReflectBuiltin {
         op: ReflectBuiltinOp,
         type_arg: Option<HirTy>,
         args: Vec<HirExpr>,
+        /// For `isinstance` and `cast` naming a class: the class and its
+        /// subclasses, any of which passes the test.
+        targets: Vec<HirTy>,
     },
 
     // ----- lambda -----
@@ -358,5 +401,12 @@ pub enum HirExprKind {
         methods: Vec<String>,
         /// The concrete source type being coerced.
         concrete_ty: HirTy,
+        /// Which of `crate::mir::DYN_HEADER` the concrete type implements
+        /// through its trait (`ToString`, `Eq`, `Hash`).
+        header: [bool; 3],
+        /// Subclasses of a class `concrete_ty` that implement the trait,
+        /// with their header flags: a value whose class is one of them gets
+        /// that class's vtable.
+        subclasses: Vec<(HirTy, [bool; 3])>,
     },
 }

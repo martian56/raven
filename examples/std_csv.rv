@@ -1,0 +1,37 @@
+import std.csv
+from std.csv import QUOTE_ALL, DictWriter
+
+fun main() {
+    let text = "name,note\r\nAda,\"said \"\"hi\"\", left\"\n\nBob,\"two\nlines\"\nCy,\n"
+    print(csv.parse(text).unwrap())
+    for rec in csv.DictReader(text).rows().unwrap() {
+        print(rec["name"], repr(rec["note"]))
+    }
+    print(csv.Reader("a;b\n1;2").with_delimiter(";").records())
+    print(csv.parse("x\t\"y\"\tz", delimiter: "\t"))
+    print(csv.parse("\"a\"b,c", quoting: csv.QUOTE_NONE))
+    print(csv.parse("ok\n\"open"))
+    print(csv.parse("a", delimiter: ";;"))
+    print(csv.DictReader("1,2\n3\n1,2,3\n", fieldnames: ["x", "y"], restval: "?").rows())
+
+    let w = csv.Writer(lineterminator: "\n")
+    w.writerow(["name", "note"])
+    w.writerows([["Ada", "said \"hi\", left"], ["Bob", "two\nlines"], [""]])
+    print(w.getvalue())
+    let all = csv.Writer(quoting: QUOTE_ALL, lineterminator: "\n")
+    all.write_row(["a", "1"])
+    print(all.finish())
+    let dw = DictWriter(["id", "name"], lineterminator: "\n", quoting: csv.QUOTE_NONNUMERIC)
+    dw.writeheader()
+    dw.writerow({"id": "1", "name": "Ada"})
+    dw.writerow({"id": "2.5"})
+    print(dw.getvalue())
+    print(csv.stringify([["a", "b,c"], ["d"]]).replace("\r\n", "|"))
+    print(
+        repr(
+            csv.stringify([["1\n", "2", "1,5"]], quoting: csv.QUOTE_NONNUMERIC, lineterminator: "|"),
+        ),
+    )
+    let round = csv.stringify(csv.parse(text).unwrap())
+    print(csv.parse(round).unwrap() == csv.parse(text).unwrap())
+}

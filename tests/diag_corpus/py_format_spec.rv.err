@@ -1,0 +1,5 @@
+error: `,,` in `${n:,,}` is not a format spec; a spec is `[[fill]align][sign][#][0][width][,|_][.precision][type]`, with align one of `< > ^ =` and type one of `b c d e E f F g G n o s x X %`
+  ┌─ py_format_spec.rv:3:11
+  │
+3 │     print("${n:,,}")
+  │           ^^^^^^^^^

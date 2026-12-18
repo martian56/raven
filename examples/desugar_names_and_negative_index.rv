@@ -1,0 +1,19 @@
+fun nums() -> list[int] {
+    print("called")
+    return [1, 2, 3]
+}
+
+fun main() {
+    // Desugared temporaries cannot collide with user names.
+    let __comp1 = [7, 8, 9]
+    let lens = [len(__comp1) for x in [1, 2, 3]]
+    print(lens)
+    print(1, 2, sep: "-")
+
+    // A computed receiver is evaluated once when indexed from the end.
+    let xs = [4, 5, 6]
+    print(xs[-1], nums()[-1], [7, 8, 9][-2])
+
+    let (a, (b, c)) = (1, (2, 3))
+    print(a + b + c)
+}

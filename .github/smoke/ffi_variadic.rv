@@ -1,0 +1,8 @@
+// A variadic C call, dispatched with a per-call signature.
+extern "C" {
+    fun printf(fmt: CStr, ...) -> CInt
+}
+
+fun main() {
+    let _ = printf(c"%d-%s\n", 7, c"ok")
+}

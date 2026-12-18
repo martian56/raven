@@ -1,81 +1,164 @@
-// std/core: the prelude, auto-imported into every program. See
-// docs/v2/specs/core-traits.md.
+// std.core: the prelude, auto-imported into every program. See
+// docs/specs/core-traits.md.
 
 trait ToString {
-    fun to_string(self) -> String
+    fun to_string(self) -> str
+
+    // The text shown inside a list, dict, set, tuple, or Option: strings
+    // and chars are quoted there, everything else prints as to_string.
+    fun repr(self) -> str {
+        return self.to_string()
+    }
 }
 
 trait Eq {
-    fun equals(self, other: Self) -> Bool
+    fun equals(self, other: Self) -> bool
 }
 
 trait Ord {
     // Negative when self < other, zero when equal, positive when self > other.
-    fun compare(self, other: Self) -> Int
+    fun compare(self, other: Self) -> int
+
+    // `<`, `<=`, `>`, and `>=` on classes and tuples.
+    fun lt(self, other: Self) -> bool {
+        return self.compare(other) < 0
+    }
+
+    fun le(self, other: Self) -> bool {
+        return self.compare(other) <= 0
+    }
+
+    fun gt(self, other: Self) -> bool {
+        return self.compare(other) > 0
+    }
+
+    fun ge(self, other: Self) -> bool {
+        return self.compare(other) >= 0
+    }
 }
 
 trait Hash {
-    fun hash(self) -> Int
+    fun hash(self) -> int
 }
 
-trait Iterator<T> {
-    fun next(self) -> Option<T>
+trait Iterator[T] {
+    fun next(self) -> Option[T]
 }
 
-impl ToString for Int {
-    fun to_string(self) -> String = "${self}"
+// What `with x { ... }` calls: `enter` before the block, `exit` after it,
+// with `failed` set when the block left through a failing `?` or `raise`.
+trait Resource {
+    fun enter(self) {}
+
+    fun exit(self, failed: bool)
 }
 
-impl ToString for Float {
-    fun to_string(self) -> String = "${self}"
+// `min(a, b)` and `max(a, b)` when no other `min` or `max` is in scope.
+fun __min2[T: Ord](a: T, b: T) -> T = a if a.compare(b) <= 0 else b
+
+fun __max2[T: Ord](a: T, b: T) -> T = a if a.compare(b) >= 0 else b
+
+// `range(a, b, step)`: from `a` toward `b` by `step`, counting down for a
+// negative step, as in Python.
+fun __print_with(items: list[str], sep: str, end: str) {
+    __io_print_str(sep.join(items) + end)
 }
 
-impl ToString for Bool {
-    fun to_string(self) -> String = "${self}"
+fun __range_step(a: int, b: int, step: int) -> list[int] {
+    if step == 0 {
+        panic("range step must not be zero")
+    }
+    let out: list[int] = []
+    var i = a
+    // Stop before `i + step` would pass the integer limit and wrap.
+    if step > 0 {
+        while i < b {
+            out.push(i)
+            if i > 9223372036854775807 - step {
+                break
+            }
+            i += step
+        }
+    } else {
+        while i > b {
+            out.push(i)
+            if i < -9223372036854775807 - 1 - step {
+                break
+            }
+            i += step
+        }
+    }
+    return out
 }
 
-impl ToString for Char {
-    fun to_string(self) -> String = "${self}"
+impl ToString for int {
+    fun to_string(self) -> str = "${self}"
 }
 
-// `String` is already text: `to_string` is the identity.
-impl ToString for String {
-    fun to_string(self) -> String = self
+impl ToString for float {
+    fun to_string(self) -> str = "${self}"
+}
+
+impl ToString for bool {
+    fun to_string(self) -> str = "${self}"
+}
+
+impl ToString for char {
+    fun to_string(self) -> str = "${self}"
+
+    fun repr(self) -> str = raven_str_repr("${self}", 39)
+}
+
+// `()`, the one value of `Unit`, as the success of a call with nothing to
+// return.
+impl ToString for Unit {
+    fun to_string(self) -> str = "()"
+}
+
+// `str` is already text: `to_string` is the identity.
+impl ToString for str {
+    fun to_string(self) -> str = self
+
+    fun repr(self) -> str = raven_str_repr(self, 34)
 }
 
 // ----- Eq for the built-in scalar types -----
 
-impl Eq for Int {
-    fun equals(self, other: Int) -> Bool = self == other
+impl Eq for int {
+    fun equals(self, other: int) -> bool = self == other
 }
 
-impl Eq for Float {
-    fun equals(self, other: Float) -> Bool {
+impl Eq for float {
+    fun equals(self, other: float) -> bool {
         if self == other {
             return true
         }
         // `Eq` is reflexive, but IEEE says NaN != NaN. Count two NaN as equal so
-        // a Float used as a map key or in a derived struct compares to itself.
-        return self != self && other != other
+        // a float used as a map key or in a derived struct compares to itself.
+        return self != self and other != other
     }
 }
 
-impl Eq for Bool {
-    fun equals(self, other: Bool) -> Bool = self == other
+impl Eq for bool {
+    fun equals(self, other: bool) -> bool = self == other
 }
 
-impl Eq for Char {
-    fun equals(self, other: Char) -> Bool = self == other
+impl Eq for Unit {
+    fun equals(self, other: Unit) -> bool = true
 }
 
-impl Eq for String {
-    fun equals(self, other: String) -> Bool {
+impl Eq for char {
+    fun equals(self, other: char) -> bool = self == other
+}
+
+impl Eq for str {
+    fun equals(self, other: str) -> bool {
         let a = __str_len(self)
         let b = __str_len(other)
         if a != b {
             return false
         }
-        let i = 0
+        var i = 0
         while i < a {
             if __str_byte_at(self, i) != __str_byte_at(other, i) {
                 return false
@@ -91,44 +174,52 @@ impl Eq for String {
 // `==`/`!=` on these compare by value through `equals`: an element type must
 // itself implement `Eq`, which the bound requires.
 
-impl<T: Eq> Eq for Option<T> {
-    fun equals(self, other: Option<T>) -> Bool {
+impl[T: Eq] Eq for Option[T] {
+    fun equals(self, other: Option[T]) -> bool {
         return match self {
-            Some(a) -> match other {
-                Some(b) -> a.equals(b),
-                None -> false,
-            },
-            None -> match other {
-                Some(_) -> false,
-                None -> true,
-            },
+            case Some(a) {
+                match other {
+                    case Some(b) { a.equals(b) }
+                    case None { false }
+                }
+            }
+            case None {
+                match other {
+                    case Some(_) { false }
+                    case None { true }
+                }
+            }
         }
     }
 }
 
-impl<T: Eq, E: Eq> Eq for Result<T, E> {
-    fun equals(self, other: Result<T, E>) -> Bool {
+impl[T: Eq, E: Eq] Eq for Result[T, E] {
+    fun equals(self, other: Result[T, E]) -> bool {
         return match self {
-            Ok(a) -> match other {
-                Ok(b) -> a.equals(b),
-                Err(_) -> false,
-            },
-            Err(a) -> match other {
-                Ok(_) -> false,
-                Err(b) -> a.equals(b),
-            },
+            case Ok(a) {
+                match other {
+                    case Ok(b) { a.equals(b) }
+                    case Err(_) { false }
+                }
+            }
+            case Err(a) {
+                match other {
+                    case Ok(_) { false }
+                    case Err(b) { a.equals(b) }
+                }
+            }
         }
     }
 }
 
-impl<T: Eq> Eq for List<T> {
-    fun equals(self, other: List<T>) -> Bool {
+impl[T: Eq] Eq for list[T] {
+    fun equals(self, other: list[T]) -> bool {
         if self.len() != other.len() {
             return false
         }
-        let i = 0
+        var i = 0
         while i < self.len() {
-            if !self.get(i).equals(other.get(i)) {
+            if not self.get(i).equals(other.get(i)) {
                 return false
             }
             i = i + 1
@@ -139,8 +230,8 @@ impl<T: Eq> Eq for List<T> {
 
 // ----- Ord for the built-in scalar types -----
 
-impl Ord for Int {
-    fun compare(self, other: Int) -> Int {
+impl Ord for int {
+    fun compare(self, other: int) -> int {
         if self < other {
             return -1
         }
@@ -151,8 +242,8 @@ impl Ord for Int {
     }
 }
 
-impl Ord for Float {
-    fun compare(self, other: Float) -> Int {
+impl Ord for float {
+    fun compare(self, other: float) -> int {
         if self < other {
             return -1
         }
@@ -177,8 +268,8 @@ impl Ord for Float {
     }
 }
 
-impl Ord for Char {
-    fun compare(self, other: Char) -> Int {
+impl Ord for char {
+    fun compare(self, other: char) -> int {
         if self < other {
             return -1
         }
@@ -190,8 +281,8 @@ impl Ord for Char {
 }
 
 // `false` sorts before `true`, matching the usual boolean ordering.
-impl Ord for Bool {
-    fun compare(self, other: Bool) -> Int {
+impl Ord for bool {
+    fun compare(self, other: bool) -> int {
         if self == other {
             return 0
         }
@@ -202,15 +293,15 @@ impl Ord for Bool {
     }
 }
 
-impl Ord for String {
-    fun compare(self, other: String) -> Int {
+impl Ord for str {
+    fun compare(self, other: str) -> int {
         let a = __str_len(self)
         let b = __str_len(other)
-        let limit = a
+        var limit = a
         if b < a {
             limit = b
         }
-        let i = 0
+        var i = 0
         while i < limit {
             let ca = __str_byte_at(self, i)
             let cb = __str_byte_at(other, i)
@@ -232,13 +323,12 @@ impl Ord for String {
     }
 }
 
-// Hash for Char is deferred until a Char-to-Int primitive lands.
-impl Hash for Int {
-    fun hash(self) -> Int = self
+impl Hash for int {
+    fun hash(self) -> int = self
 }
 
-impl Hash for Bool {
-    fun hash(self) -> Int {
+impl Hash for bool {
+    fun hash(self) -> int {
         if self {
             return 1
         }
@@ -246,15 +336,1265 @@ impl Hash for Bool {
     }
 }
 
-impl Hash for String {
-    fun hash(self) -> Int {
-        let n = __str_len(self)
-        let h = 0
-        let i = 0
-        while i < n {
-            h = h * 31 + __str_byte_at(self, i)
-            i = i + 1
-        }
-        h
+extern "C" {
+    fun raven_str_hash(s: str) -> int
+    fun raven_repr_enter(id: int) -> bool
+    fun raven_repr_leave(id: int)
+    fun raven_str_repr(s: str, quote: int) -> str
+}
+
+// A derived `to_string` on a class that can hold itself brackets its work
+// with these, so a cycle prints `...` instead of overflowing the stack.
+fun __repr_enter(id: int) -> bool = raven_repr_enter(id)
+
+fun __repr_leave(id: int) {
+    raven_repr_leave(id)
+}
+
+impl Hash for str {
+    fun hash(self) -> int = raven_str_hash(self)
+}
+
+// ----- Option and Result methods -----
+
+impl[T] Option[T] {
+    fun is_some(self) -> bool = match self {
+        case Some(_) { true }
+        case None { false }
     }
+
+    fun is_none(self) -> bool = match self {
+        case Some(_) { false }
+        case None { true }
+    }
+
+    fun unwrap(self) -> T = match self {
+        case Some(v) { v }
+        case None { __panic("called `unwrap` on a `None` value") }
+    }
+
+    fun expect(self, msg: str) -> T = match self {
+        case Some(v) { v }
+        case None { __panic(msg) }
+    }
+
+    fun unwrap_or(self, default: T) -> T = match self {
+        case Some(v) { v }
+        case None { default }
+    }
+
+    fun unwrap_or_else(self, f: fun() -> T) -> T = match self {
+        case Some(v) { v }
+        case None { f() }
+    }
+
+    fun map[U](self, f: fun(T) -> U) -> Option[U] = match self {
+        case Some(v) { Some(f(v)) }
+        case None { None }
+    }
+
+    fun and_then[U](self, f: fun(T) -> Option[U]) -> Option[U] = match self {
+        case Some(v) { f(v) }
+        case None { None }
+    }
+
+    fun or(self, other: Option[T]) -> Option[T] = match self {
+        case Some(v) { Some(v) }
+        case None { other }
+    }
+
+    fun or_else(self, f: fun() -> Option[T]) -> Option[T] = match self {
+        case Some(v) { Some(v) }
+        case None { f() }
+    }
+
+    fun filter(self, pred: fun(T) -> bool) -> Option[T] = match self {
+        case Some(v) { Some(v) if pred(v) else None }
+        case None { None }
+    }
+
+    fun ok_or[E](self, err: E) -> Result[T, E] = match self {
+        case Some(v) { Ok(v) }
+        case None { Err(err) }
+    }
+}
+
+impl[T, E] Result[T, E] {
+    fun is_ok(self) -> bool = match self {
+        case Ok(_) { true }
+        case Err(_) { false }
+    }
+
+    fun is_err(self) -> bool = match self {
+        case Ok(_) { false }
+        case Err(_) { true }
+    }
+
+    fun unwrap(self) -> T = match self {
+        case Ok(v) { v }
+        case Err(_) { __panic("called `unwrap` on an `Err` value") }
+    }
+
+    fun expect(self, msg: str) -> T = match self {
+        case Ok(v) { v }
+        case Err(_) { __panic(msg) }
+    }
+
+    fun unwrap_err(self) -> E = match self {
+        case Ok(_) { __panic("called `unwrap_err` on an `Ok` value") }
+        case Err(e) { e }
+    }
+
+    fun unwrap_or(self, default: T) -> T = match self {
+        case Ok(v) { v }
+        case Err(_) { default }
+    }
+
+    fun unwrap_or_else(self, f: fun(E) -> T) -> T = match self {
+        case Ok(v) { v }
+        case Err(e) { f(e) }
+    }
+
+    fun map[U](self, f: fun(T) -> U) -> Result[U, E] = match self {
+        case Ok(v) { Ok(f(v)) }
+        case Err(e) { Err(e) }
+    }
+
+    fun map_err[F](self, f: fun(E) -> F) -> Result[T, F] = match self {
+        case Ok(v) { Ok(v) }
+        case Err(e) { Err(f(e)) }
+    }
+
+    fun and_then[U](self, f: fun(T) -> Result[U, E]) -> Result[U, E] = match self {
+        case Ok(v) { f(v) }
+        case Err(e) { Err(e) }
+    }
+
+    fun or_else[F](self, f: fun(E) -> Result[T, F]) -> Result[T, F] = match self {
+        case Ok(v) { Ok(v) }
+        case Err(e) { f(e) }
+    }
+
+    fun ok(self) -> Option[T] = match self {
+        case Ok(v) { Some(v) }
+        case Err(_) { None }
+    }
+
+    fun err(self) -> Option[E] = match self {
+        case Ok(_) { None }
+        case Err(e) { Some(e) }
+    }
+}
+
+// ----- list methods -----
+
+impl[T] list[T] {
+    // Each item with its position: `for (i, x) in xs.enumerate()`.
+    fun __enumerate_from(self, start: int) -> list[(int, T)] {
+        let out: list[(int, T)] = []
+        var i = 0
+        while i < self.len() {
+            out.push((start + i, self[i]))
+            i += 1
+        }
+        return out
+    }
+
+    fun enumerate(self) -> list[(int, T)] {
+        let out: list[(int, T)] = []
+        var i = 0
+        while i < self.len() {
+            out.push((i, self[i]))
+            i += 1
+        }
+        return out
+    }
+
+    // `xs + ys`: a new list of both.
+    fun add(self, other: list[T]) -> list[T] {
+        let out: list[T] = []
+        for x in self {
+            out.push(x)
+        }
+        for x in other {
+            out.push(x)
+        }
+        return out
+    }
+
+    // `xs * n`: the items repeated `n` times.
+    // Reverse the list in place.
+    fun reverse(self) {
+        var i = 0
+        var j = self.len() - 1
+        while i < j {
+            let t = self[i]
+            self[i] = self[j]
+            self[j] = t
+            i += 1
+            j -= 1
+        }
+    }
+
+    // `xs.append(x)`, as in Python: the same as `push`.
+    fun append(self, x: T) {
+        self.push(x)
+    }
+
+    // Insert `x` before position `i`, as in Python; `i` at or past the end
+    // appends, and a negative `i` counts from the end.
+    fun insert(self, i: int, x: T) {
+        var at = i + self.len() if i < 0 else i
+        at = max(0, min(at, self.len()))
+        self.push(x)
+        var j = self.len() - 1
+        while j > at {
+            self[j] = self[j - 1]
+            j -= 1
+        }
+        self[at] = x
+    }
+
+    // Remove and return the item at `i` (Python's `pop(i)`). Panics when
+    // `i` is out of range.
+    // `del xs[i]`.
+    fun __delitem(self, i: int) {
+        let _ = self.remove_at(i)
+    }
+
+    fun remove_at(self, i: int) -> T {
+        let at = i + self.len() if i < 0 else i
+        if at < 0 or at >= self.len() {
+            panic("list index out of bounds")
+        }
+        let x = self[at]
+        var j = at
+        while j < self.len() - 1 {
+            self[j] = self[j + 1]
+            j += 1
+        }
+        let _ = self.pop()
+        return x
+    }
+
+    // Remove every item.
+    fun clear(self) {
+        while self.len() > 0 {
+            let _ = self.pop()
+        }
+    }
+
+    // A shallow copy, as in Python.
+    fun copy(self) -> list[T] = self.slice(0, self.len())
+
+    // A copy of the list, for `list(xs)`.
+    fun to_list(self) -> list[T] = self.slice(0, self.len())
+
+    fun mul(self, n: int) -> list[T] {
+        let out: list[T] = []
+        out.reserve(len(self) * n)
+        if len(self) == 1 {
+            if n > 0 {
+                out.push(self[0])
+                out.__repeat_last(n - 1)
+            }
+            return out
+        }
+        var k = 0
+        while k < n {
+            for x in self {
+                out.push(x)
+            }
+            k += 1
+        }
+        return out
+    }
+
+    // Every `k`th item, starting with the first: `(0..10).step(3)`.
+    fun step(self, k: int) -> list[T] {
+        if k <= 0 {
+            panic("step must be positive")
+        }
+        let out: list[T] = []
+        var i = 0
+        while i < self.len() {
+            out.push(self[i])
+            i += k
+        }
+        return out
+    }
+
+    // Pairs of items at the same position, up to the shorter list.
+    fun zip[U](self, other: list[U]) -> list[(T, U)] {
+        let out: list[(T, U)] = []
+        var i = 0
+        while i < self.len() and i < other.len() {
+            out.push((self[i], other[i]))
+            i += 1
+        }
+        return out
+    }
+
+    fun first(self) -> Option[T] = Some(self[0]) if self.len() > 0 else None
+
+    fun last(self) -> Option[T] = Some(self[self.len() - 1]) if self.len() > 0 else None
+
+    fun map[U](self, f: fun(T) -> U) -> list[U] {
+        var out: list[U] = []
+        for x in self {
+            out.push(f(x))
+        }
+        return out
+    }
+
+    fun filter(self, pred: fun(T) -> bool) -> list[T] {
+        var out: list[T] = []
+        for x in self {
+            if pred(x) {
+                out.push(x)
+            }
+        }
+        return out
+    }
+
+    fun fold[A](self, init: A, f: fun(A, T) -> A) -> A {
+        var acc = init
+        for x in self {
+            acc = f(acc, x)
+        }
+        return acc
+    }
+
+    fun each(self, f: fun(T) -> Unit) {
+        for x in self {
+            f(x)
+        }
+    }
+
+    fun any(self, pred: fun(T) -> bool) -> bool {
+        for x in self {
+            if pred(x) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun all(self, pred: fun(T) -> bool) -> bool {
+        for x in self {
+            if not pred(x) {
+                return false
+            }
+        }
+        return true
+    }
+
+    fun find(self, pred: fun(T) -> bool) -> Option[T] {
+        for x in self {
+            if pred(x) {
+                return Some(x)
+            }
+        }
+        return None
+    }
+
+    fun position(self, pred: fun(T) -> bool) -> Option[int] {
+        var i = 0
+        while i < self.len() {
+            if pred(self[i]) {
+                return Some(i)
+            }
+            i += 1
+        }
+        return None
+    }
+
+    fun count(self, pred: fun(T) -> bool) -> int {
+        var n = 0
+        for x in self {
+            if pred(x) {
+                n += 1
+            }
+        }
+        return n
+    }
+
+    fun reversed(self) -> list[T] {
+        var out: list[T] = []
+        var i = self.len() - 1
+        while i >= 0 {
+            out.push(self[i])
+            i -= 1
+        }
+        return out
+    }
+
+    // What `zip`, `any` and `all` read: a list is its own items.
+    fun __items(self) -> list[T] = self
+
+    // The length check behind `let a, *rest = xs` and `let [a, b] = xs`.
+    fun __unpack(self, n: int, star: bool) {
+        let got = self.len()
+        if got < n {
+            let at_least = "at least " if star else ""
+            panic("not enough values to unpack (expected ${at_least}${n}, got ${got})")
+        }
+        if not star and got > n {
+            panic("too many values to unpack (expected ${n}, got ${got})")
+        }
+    }
+
+    // `xs[a:b:k]`, Python's slice with a step. A bound that was left out
+    // takes Python's default, which depends on the sign of the step.
+    fun __step_slice(self, start: int, end: int, step: int, has_start: bool, has_end: bool) -> list[T] {
+        if step == 0 {
+            panic("slice step cannot be zero")
+        }
+        let n = self.len()
+        var out: list[T] = []
+        if step > 0 {
+            var lo = 0
+            if has_start {
+                lo = start + n if start < 0 else start
+                lo = 0 if lo < 0 else (n if lo > n else lo)
+            }
+            var hi = n
+            if has_end {
+                hi = end + n if end < 0 else end
+                hi = 0 if hi < 0 else (n if hi > n else hi)
+            }
+            var i = lo
+            while i < hi {
+                out.push(self[i])
+                i += step
+            }
+        } else {
+            var hi = n - 1
+            if has_start {
+                hi = start + n if start < 0 else start
+                hi = -1 if hi < -1 else (n - 1 if hi > n - 1 else hi)
+            }
+            var lo = -1
+            if has_end {
+                lo = end + n if end < 0 else end
+                lo = -1 if lo < -1 else (n - 1 if lo > n - 1 else lo)
+            }
+            var i = hi
+            while i > lo {
+                out.push(self[i])
+                i += step
+            }
+        }
+        return out
+    }
+
+    // `xs[a..b] = ys`: replace items `a..b` with `ys`, whose length may differ.
+    fun __set_slice(self, start: int, end: int, items: list[T]) {
+        let n = self.len()
+        var lo = start + n if start < 0 else start
+        var hi = end + n if end < 0 else end
+        lo = 0 if lo < 0 else (n if lo > n else lo)
+        hi = lo if hi < lo else (n if hi > n else hi)
+        let add = items.slice(0, items.len())
+        let tail = self.slice(hi, n)
+        while self.len() > lo {
+            let _ = self.pop()
+        }
+        for x in add {
+            self.push(x)
+        }
+        for x in tail {
+            self.push(x)
+        }
+    }
+
+    // `xs[a..b]`. Negative bounds count from the end, and out of range
+    // bounds clamp, as in Python.
+    fun slice(self, start: int, end: int) -> list[T] {
+        let n = self.len()
+        var lo = start + n if start < 0 else start
+        var hi = end + n if end < 0 else end
+        lo = 0 if lo < 0 else lo
+        hi = n if hi > n else hi
+        var out: list[T] = []
+        if hi > lo {
+            out.reserve(hi - lo)
+        }
+        var i = lo
+        while i < hi {
+            out.push(self[i])
+            i += 1
+        }
+        return out
+    }
+
+    fun take(self, n: int) -> list[T] = self.slice(0, n)
+
+    fun skip(self, n: int) -> list[T] = self.slice(n, self.len())
+
+    fun extend(self, other: list[T]) {
+        for x in other {
+            self.push(x)
+        }
+    }
+
+    fun concat(self, other: list[T]) -> list[T] {
+        var out: list[T] = []
+        out.extend(self)
+        out.extend(other)
+        return out
+    }
+
+    // Sort in place by a key: `people.sort_by_key((p: Person) -> int => p.age)`.
+    // The sort is stable.
+    fun sort_by_key[K: Ord](self, key: fun(T) -> K) {
+        let s = self.sorted_by_key(key)
+        var i = 0
+        while i < s.len() {
+            self[i] = s[i]
+            i += 1
+        }
+    }
+
+    fun sorted_by_key[K: Ord](self, key: fun(T) -> K) -> list[T] = self.sorted_by(
+        (a: T, b: T) -> int => key(a).compare(key(b)),
+    )
+
+    // The smallest item by a comparator, or None when empty. The first of
+    // equal items wins.
+    fun min_by(self, cmp: fun(T, T) -> int) -> Option[T] {
+        if self.len() == 0 {
+            return None
+        }
+        var m = self[0]
+        for x in self {
+            if cmp(x, m) < 0 {
+                m = x
+            }
+        }
+        return Some(m)
+    }
+
+    fun max_by(self, cmp: fun(T, T) -> int) -> Option[T] {
+        if self.len() == 0 {
+            return None
+        }
+        var m = self[0]
+        for x in self {
+            if cmp(x, m) > 0 {
+                m = x
+            }
+        }
+        return Some(m)
+    }
+
+    fun min_by_key[K: Ord](self, key: fun(T) -> K) -> Option[T] = self.min_by(
+        (a: T, b: T) -> int => key(a).compare(key(b)),
+    )
+
+    fun max_by_key[K: Ord](self, key: fun(T) -> K) -> Option[T] = self.max_by(
+        (a: T, b: T) -> int => key(a).compare(key(b)),
+    )
+
+    // Consecutive runs of `n` items; the last chunk may be shorter.
+    fun chunks(self, n: int) -> list[list[T]] {
+        if n <= 0 {
+            panic("chunk size must be positive")
+        }
+        let out: list[list[T]] = []
+        var i = 0
+        while i < self.len() {
+            out.push(self.slice(i, i + n))
+            i += n
+        }
+        return out
+    }
+
+    // Every run of `n` adjacent items, overlapping: `[1, 2, 3].windows(2)` is
+    // `[[1, 2], [2, 3]]`.
+    fun windows(self, n: int) -> list[list[T]] {
+        if n <= 0 {
+            panic("window size must be positive")
+        }
+        let out: list[list[T]] = []
+        var i = 0
+        while i + n <= self.len() {
+            out.push(self.slice(i, i + n))
+            i += 1
+        }
+        return out
+    }
+
+    // The items of each list `f` returns, in order.
+    fun flat_map[U](self, f: fun(T) -> list[U]) -> list[U] {
+        let out: list[U] = []
+        for x in self {
+            out.extend(f(x))
+        }
+        return out
+    }
+
+    fun sorted_by(self, cmp: fun(T, T) -> int) -> list[T] {
+        var out: list[T] = []
+        out.extend(self)
+        var n = out.len()
+        var width = 1
+        var buf: list[T] = []
+        buf.extend(out)
+        while width < n {
+            var lo = 0
+            while lo < n {
+                let mid = lo + width if lo + width < n else n
+                let hi = lo + 2 * width if lo + 2 * width < n else n
+                var i = lo
+                var j = mid
+                var k = lo
+                while k < hi {
+                    if i < mid and (j >= hi or cmp(out[i], out[j]) <= 0) {
+                        buf[k] = out[i]
+                        i += 1
+                    } else {
+                        buf[k] = out[j]
+                        j += 1
+                    }
+                    k += 1
+                }
+                lo += 2 * width
+            }
+            let tmp = out
+            out = buf
+            buf = tmp
+            width *= 2
+        }
+        return out
+    }
+}
+
+impl[T: Eq] list[T] {
+    fun contains(self, x: T) -> bool {
+        for y in self {
+            if y.equals(x) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun index_of(self, x: T) -> Option[int] {
+        var i = 0
+        while i < self.len() {
+            if self[i].equals(x) {
+                return Some(i)
+            }
+            i += 1
+        }
+        return None
+    }
+
+    // A copy without consecutive repeats: `[1, 1, 2, 1].dedup()` is
+    // `[1, 2, 1]`. Sort first to drop every repeat, or use `unique`.
+    fun dedup(self) -> list[T] {
+        let out: list[T] = []
+        for x in self {
+            if out.len() == 0 or not out[out.len() - 1].equals(x) {
+                out.push(x)
+            }
+        }
+        return out
+    }
+
+    // Remove the first item equal to `x`, as in Python; false when absent.
+    fun remove(self, x: T) -> bool {
+        return match self.index_of(x) {
+            case Some(i) {
+                let _ = self.remove_at(i)
+                true
+            }
+            case None { false }
+        }
+    }
+}
+
+impl[T: Ord] list[T] {
+    // The index of `x` in this sorted list, or None when absent. Any match
+    // may be returned when `x` repeats.
+    fun binary_search(self, x: T) -> Option[int] {
+        var lo = 0
+        var hi = self.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) div 2
+            let c = self[mid].compare(x)
+            if c == 0 {
+                return Some(mid)
+            }
+            if c < 0 {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return None
+    }
+
+    fun sorted(self) -> list[T] = self.sorted_by((a: T, b: T) -> int => a.compare(b))
+
+    // Sort largest first, in place: `xs.sort(reverse: true)`.
+    fun sort_desc(self) {
+        self.sort()
+        self.reverse()
+    }
+
+    fun sort(self) {
+        var s = self.sorted()
+        var i = 0
+        while i < s.len() {
+            self[i] = s[i]
+            i += 1
+        }
+    }
+
+    fun min(self) -> Option[T] {
+        if self.len() == 0 {
+            return None
+        }
+        var m = self[0]
+        for x in self {
+            if x.compare(m) < 0 {
+                m = x
+            }
+        }
+        return Some(m)
+    }
+
+    fun max(self) -> Option[T] {
+        if self.len() == 0 {
+            return None
+        }
+        var m = self[0]
+        for x in self {
+            if x.compare(m) > 0 {
+                m = x
+            }
+        }
+        return Some(m)
+    }
+}
+
+impl list[int] {
+    fun sum(self) -> int {
+        var s = 0
+        for x in self {
+            s += x
+        }
+        return s
+    }
+}
+
+impl list[float] {
+    fun sum(self) -> float {
+        var s = 0.0
+        for x in self {
+            s += x
+        }
+        return s
+    }
+}
+
+impl list[str] {
+    // One allocation: the lengths are summed first.
+    fun join(self, sep: str) -> str = raven_str_join(self, sep)
+}
+
+impl Hash for char {
+    fun hash(self) -> int = self.to_string().hash()
+}
+
+// ----- Hash and Ord for the built-in generic types -----
+//
+// `None` sorts before any `Some`, `Ok` before any `Err`, and lists compare
+// item by item, a shorter prefix first.
+
+impl[T: Hash] Hash for Option[T] {
+    fun hash(self) -> int = match self {
+        case Some(v) { v.hash() * 31 + 1 }
+        case None { 0 }
+    }
+}
+
+impl[T: Hash, E: Hash] Hash for Result[T, E] {
+    fun hash(self) -> int = match self {
+        case Ok(v) { v.hash() * 31 + 1 }
+        case Err(e) { e.hash() * 31 + 2 }
+    }
+}
+
+impl[T: Hash] Hash for list[T] {
+    fun hash(self) -> int {
+        var h = 17
+        for x in self {
+            h = h * 31 + x.hash()
+        }
+        return h
+    }
+}
+
+impl[T: Ord] Ord for Option[T] {
+    fun compare(self, other: Option[T]) -> int {
+        return match self {
+            case Some(a) {
+                match other {
+                    case Some(b) { a.compare(b) }
+                    case None { 1 }
+                }
+            }
+            case None {
+                match other {
+                    case Some(_) { -1 }
+                    case None { 0 }
+                }
+            }
+        }
+    }
+}
+
+impl[T: Ord, E: Ord] Ord for Result[T, E] {
+    fun compare(self, other: Result[T, E]) -> int {
+        return match self {
+            case Ok(a) {
+                match other {
+                    case Ok(b) { a.compare(b) }
+                    case Err(_) { -1 }
+                }
+            }
+            case Err(a) {
+                match other {
+                    case Ok(_) { 1 }
+                    case Err(b) { a.compare(b) }
+                }
+            }
+        }
+    }
+}
+
+impl[T: Ord] Ord for list[T] {
+    fun compare(self, other: list[T]) -> int {
+        var i = 0
+        while i < self.len() and i < other.len() {
+            let c = self[i].compare(other[i])
+            if c != 0 {
+                return c
+            }
+            i += 1
+        }
+        return self.len().compare(other.len())
+    }
+}
+
+// ----- ToString for the built-in generic types -----
+
+impl[T: ToString] ToString for list[T] {
+    fun to_string(self) -> str {
+        var out = "["
+        var i = 0
+        while i < self.len() {
+            if i > 0 {
+                out = out + ", "
+            }
+            out = out + self[i].repr()
+            i += 1
+        }
+        return out + "]"
+    }
+}
+
+impl[T: ToString] ToString for Option[T] {
+    fun to_string(self) -> str = match self {
+        case Some(v) { "Some(" + v.repr() + ")" }
+        case None { "None" }
+    }
+}
+
+impl[T: ToString, E: ToString] ToString for Result[T, E] {
+    fun to_string(self) -> str = match self {
+        case Ok(v) { "Ok(" + v.repr() + ")" }
+        case Err(e) { "Err(" + e.repr() + ")" }
+    }
+}
+
+// Tuples. `(a, b)` builds a `Tuple2`, `(int, str)` names one, and `t.0`
+// reads its first item.
+class Tuple2[A, B] {
+    _0: A
+    _1: B
+}
+
+impl[A: ToString, B: ToString] ToString for (A, B) {
+    fun to_string(self) -> str {
+        return "(" + self.0.repr() + ", " + self.1.repr() + ")"
+    }
+}
+
+class Tuple3[A, B, C] {
+    _0: A
+    _1: B
+    _2: C
+}
+
+impl[A: ToString, B: ToString, C: ToString] ToString for (A, B, C) {
+    fun to_string(self) -> str {
+        return "(" + self.0.repr() + ", " + self.1.repr() + ", " + self.2.repr() + ")"
+    }
+}
+
+class Tuple4[A, B, C, D] {
+    _0: A
+    _1: B
+    _2: C
+    _3: D
+}
+
+impl[A: ToString, B: ToString, C: ToString, D: ToString] ToString for (A, B, C, D) {
+    fun to_string(self) -> str {
+        return "(" + self.0.repr() + ", " + self.1.repr() + ", " + self.2.repr() + ", " + self.3.repr() + ")"
+    }
+}
+
+class Tuple5[A, B, C, D, E] {
+    _0: A
+    _1: B
+    _2: C
+    _3: D
+    _4: E
+}
+
+impl[A: ToString, B: ToString, C: ToString, D: ToString, E: ToString] ToString for (A, B, C, D, E) {
+    fun to_string(self) -> str {
+        return "(" + self.0.repr() + ", " + self.1.repr() + ", " + self.2.repr() + ", " + self.3.repr() + ", " + self.4.repr() + ")"
+    }
+}
+
+class Tuple6[A, B, C, D, E, F] {
+    _0: A
+    _1: B
+    _2: C
+    _3: D
+    _4: E
+    _5: F
+}
+
+impl[A: ToString, B: ToString, C: ToString, D: ToString, E: ToString, F: ToString] ToString for (A, B, C, D, E, F) {
+    fun to_string(self) -> str {
+        return "(" + self.0.repr() + ", " + self.1.repr() + ", " + self.2.repr() + ", " + self.3.repr() + ", " + self.4.repr() + ", " + self.5.repr() + ")"
+    }
+}
+
+impl[A: Eq, B: Eq] Eq for (A, B) {
+    fun equals(self, other: (A, B)) -> bool {
+        return self.0.equals(other.0) and self.1.equals(other.1)
+    }
+}
+
+impl[A: Hash, B: Hash] Hash for (A, B) {
+    fun hash(self) -> int {
+        var h = self.0.hash()
+        h = h * 31 + self.1.hash()
+        return h
+    }
+}
+
+impl[A: Ord, B: Ord] Ord for (A, B) {
+    fun compare(self, other: (A, B)) -> int {
+        let c0 = self.0.compare(other.0)
+        if c0 != 0 {
+            return c0
+        }
+        return self.1.compare(other.1)
+    }
+}
+
+impl[A: Eq, B: Eq, C: Eq] Eq for (A, B, C) {
+    fun equals(self, other: (A, B, C)) -> bool {
+        return self.0.equals(other.0) and self.1.equals(other.1) and self.2.equals(other.2)
+    }
+}
+
+impl[A: Hash, B: Hash, C: Hash] Hash for (A, B, C) {
+    fun hash(self) -> int {
+        var h = self.0.hash()
+        h = h * 31 + self.1.hash()
+        h = h * 31 + self.2.hash()
+        return h
+    }
+}
+
+impl[A: Ord, B: Ord, C: Ord] Ord for (A, B, C) {
+    fun compare(self, other: (A, B, C)) -> int {
+        let c0 = self.0.compare(other.0)
+        if c0 != 0 {
+            return c0
+        }
+        let c1 = self.1.compare(other.1)
+        if c1 != 0 {
+            return c1
+        }
+        return self.2.compare(other.2)
+    }
+}
+
+impl[A: Eq, B: Eq, C: Eq, D: Eq] Eq for (A, B, C, D) {
+    fun equals(self, other: (A, B, C, D)) -> bool {
+        return self.0.equals(other.0) and self.1.equals(other.1) and self.2.equals(other.2) and self.3.equals(
+            other.3,
+        )
+    }
+}
+
+impl[A: Hash, B: Hash, C: Hash, D: Hash] Hash for (A, B, C, D) {
+    fun hash(self) -> int {
+        var h = self.0.hash()
+        h = h * 31 + self.1.hash()
+        h = h * 31 + self.2.hash()
+        h = h * 31 + self.3.hash()
+        return h
+    }
+}
+
+impl[A: Ord, B: Ord, C: Ord, D: Ord] Ord for (A, B, C, D) {
+    fun compare(self, other: (A, B, C, D)) -> int {
+        let c0 = self.0.compare(other.0)
+        if c0 != 0 {
+            return c0
+        }
+        let c1 = self.1.compare(other.1)
+        if c1 != 0 {
+            return c1
+        }
+        let c2 = self.2.compare(other.2)
+        if c2 != 0 {
+            return c2
+        }
+        return self.3.compare(other.3)
+    }
+}
+
+impl[A: Eq, B: Eq, C: Eq, D: Eq, E: Eq] Eq for (A, B, C, D, E) {
+    fun equals(self, other: (A, B, C, D, E)) -> bool {
+        return self.0.equals(other.0) and self.1.equals(other.1) and self.2.equals(other.2) and self.3.equals(
+            other.3,
+        ) and self.4.equals(other.4)
+    }
+}
+
+impl[A: Hash, B: Hash, C: Hash, D: Hash, E: Hash] Hash for (A, B, C, D, E) {
+    fun hash(self) -> int {
+        var h = self.0.hash()
+        h = h * 31 + self.1.hash()
+        h = h * 31 + self.2.hash()
+        h = h * 31 + self.3.hash()
+        h = h * 31 + self.4.hash()
+        return h
+    }
+}
+
+impl[A: Ord, B: Ord, C: Ord, D: Ord, E: Ord] Ord for (A, B, C, D, E) {
+    fun compare(self, other: (A, B, C, D, E)) -> int {
+        let c0 = self.0.compare(other.0)
+        if c0 != 0 {
+            return c0
+        }
+        let c1 = self.1.compare(other.1)
+        if c1 != 0 {
+            return c1
+        }
+        let c2 = self.2.compare(other.2)
+        if c2 != 0 {
+            return c2
+        }
+        let c3 = self.3.compare(other.3)
+        if c3 != 0 {
+            return c3
+        }
+        return self.4.compare(other.4)
+    }
+}
+
+impl[A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq] Eq for (A, B, C, D, E, F) {
+    fun equals(self, other: (A, B, C, D, E, F)) -> bool {
+        return self.0.equals(other.0) and self.1.equals(other.1) and self.2.equals(other.2) and self.3.equals(
+            other.3,
+        ) and self.4.equals(other.4) and self.5.equals(other.5)
+    }
+}
+
+impl[A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash] Hash for (A, B, C, D, E, F) {
+    fun hash(self) -> int {
+        var h = self.0.hash()
+        h = h * 31 + self.1.hash()
+        h = h * 31 + self.2.hash()
+        h = h * 31 + self.3.hash()
+        h = h * 31 + self.4.hash()
+        h = h * 31 + self.5.hash()
+        return h
+    }
+}
+
+impl[A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord] Ord for (A, B, C, D, E, F) {
+    fun compare(self, other: (A, B, C, D, E, F)) -> int {
+        let c0 = self.0.compare(other.0)
+        if c0 != 0 {
+            return c0
+        }
+        let c1 = self.1.compare(other.1)
+        if c1 != 0 {
+            return c1
+        }
+        let c2 = self.2.compare(other.2)
+        if c2 != 0 {
+            return c2
+        }
+        let c3 = self.3.compare(other.3)
+        if c3 != 0 {
+            return c3
+        }
+        let c4 = self.4.compare(other.4)
+        if c4 != 0 {
+            return c4
+        }
+        return self.5.compare(other.5)
+    }
+}
+
+
+// `x as int`, `x as float`: numeric conversions. A float converted to int truncates
+// toward zero and panics when it is NaN, infinite, or out of range; a bool is 1 or 0.
+impl int {
+    fun as_int(self) -> int = self
+
+    fun as_float(self) -> float = self.to_float()
+
+    fun abs(self) -> int {
+        if self < 0 {
+            if self == -9223372036854775807 - 1 {
+                panic("integer overflow in abs")
+            }
+            return -self
+        }
+        return self
+    }
+
+    // `x ** n` for a non-negative `n`. Panics when the result overflows.
+    fun pow(self, n: int) -> int {
+        if n < 0 {
+            panic("int ** needs a non-negative exponent; use a float")
+        }
+        let r = raven_int_pow_or_min(self, n)
+        if r == -9223372036854775807 - 1 and raven_int_pow_overflows(self, n) {
+            panic("integer overflow in **")
+        }
+        return r
+    }
+}
+
+impl float {
+    fun as_int(self) -> int {
+        if self >= -9223372036854776000.0 and self < 9223372036854776000.0 {
+            return self.to_int()
+        }
+        panic("cannot convert float ${self} to int")
+    }
+
+    fun as_float(self) -> float = self
+
+    fun abs(self) -> float = -self if self < 0.0 else self
+
+    // `x ** y`.
+    fun pow(self, y: float) -> float = raven_float_pow(self, y)
+
+    // The nearest int, halves rounding to the even neighbor as in Python.
+    fun round(self) -> int = raven_float_round_even(self).as_int()
+}
+
+impl bool {
+    fun as_int(self) -> int = 1 if self else 0
+}
+
+extern "C" {
+    fun raven_str_join(parts: list[str], sep: str) -> str
+    fun raven_float_pow(x: float, y: float) -> float
+    fun raven_int_pow_or_min(x: int, n: int) -> int
+    fun raven_int_pow_overflows(x: int, n: int) -> bool
+    fun raven_float_round_even(x: float) -> float
+    fun raven_task_new() -> str
+    fun raven_task_arm(task: str)
+    fun raven_task_finish(task: str)
+    fun raven_task_panicked(task: str) -> bool
+    fun raven_task_panic_message(task: str) -> str
+    fun raven_task_goroutine(task: str) -> int
+    fun raven_chan_recv_begin(chan: str) -> int
+    fun raven_chan_is_closed(chan: str) -> bool
+}
+
+// A panic that ended a task's goroutine, as `Task.try_join` reports it.
+class Panic {
+    message: str
+    goroutine: int
+}
+
+impl ToString for Panic {
+    fun to_string(self) -> str = "goroutine ${self.goroutine} panicked: ${self.message}"
+}
+
+// A goroutine started with `let t = spawn ...`. `join()` waits for it and
+// returns what its body returned. A panic in the body ends only that
+// goroutine: `join()` raises it again in the caller and `try_join()` returns
+// it as an `Err`. A task that panics and is never joined still ends the
+// program, when its handle is collected or at exit.
+class Task[T] {
+    // A runtime object, not text: closed when the body returns or panics.
+    done: str
+    result: Option[T]
+}
+
+impl[T] Task[T] {
+    // Wait for the task and return its result, raising its panic if it had
+    // one.
+    fun join(self) -> T {
+        return match self.try_join() {
+            case Ok(v) { v }
+            case Err(p) { panic(p.message) }
+        }
+    }
+
+    // Wait for the task; `Err` holds its panic.
+    fun try_join(self) -> Result[T, Panic] {
+        raven_chan_recv_begin(self.done)
+        if raven_task_panicked(self.done) {
+            return Err(
+                Panic(
+                    message: raven_task_panic_message(self.done),
+                    goroutine: raven_task_goroutine(self.done),
+                ),
+            )
+        }
+        return match self.result {
+            case Some(v) { Ok(v) }
+            case None {
+                Err(Panic(message: "task has no result", goroutine: raven_task_goroutine(self.done)))
+            }
+        }
+    }
+
+    // Whether the task has finished, without waiting.
+    fun is_done(self) -> bool = raven_chan_is_closed(self.done)
+}
+
+// `let t = spawn f()` and `let t = spawn { ... }`.
+fun __spawn_task[T](f: fun() -> T) -> Task[T] {
+    let t: Task[T] = Task(done: raven_task_new(), result: None)
+    spawn {
+        raven_task_arm(t.done)
+        t.result = Some(f())
+        raven_task_finish(t.done)
+    }
+    return t
 }

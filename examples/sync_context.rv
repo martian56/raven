@@ -1,0 +1,80 @@
+// Cancellation contexts: deadlines and cancels flow from a parent to the
+// contexts derived from it, and context-aware waits stop early.
+from std.sync import background, channel, recv_ctx, send_ctx, join_ctx, Select, sleep_millis
+
+fun main() {
+    let root = background()
+    print("root cancelled: ${root.is_cancelled()} remaining: ${root.remaining_ms()}")
+
+    // Cancelling a parent cancels its children.
+    let parent = root.with_cancel()
+    let child = parent.with_cancel()
+    parent.cancel()
+    print("child cancelled: ${child.is_cancelled()} err: ${child.err().unwrap()}")
+    print("root untouched: ${root.is_cancelled()}")
+
+    // A timeout ends the context on its own.
+    let short = root.with_timeout(20)
+    let left = short.remaining_ms().unwrap()
+    print("has deadline: ${left > 0 and left <= 20}")
+    let ch = channel[int]()
+    match recv_ctx(short, ch) {
+        case Ok(v) { print("got ${v}") }
+        case Err(e) { print("recv_ctx: ${e.kind}") }
+    }
+
+    // A child never outlives its parent's deadline.
+    let nested = short.with_timeout(60000)
+    print("nested deadline kept: ${nested.remaining_ms().unwrap() <= 20}")
+    print("nested err: ${nested.err().unwrap().kind}")
+
+    // sleep returns false when the context ends first.
+    let ctx = root.with_cancel()
+    spawn {
+        sleep_millis(10)
+        ctx.cancel()
+    }
+    print("slept fully: ${ctx.sleep(5000)}")
+    print("short sleep: ${root.sleep(1)}")
+
+    // A worker stops when its context is cancelled.
+    let work = root.with_cancel()
+    let jobs = channel[int]()
+    let worker = spawn {
+        var handled = 0
+        var stopping = false
+        while not stopping {
+            let sel = Select.new()
+            let job = sel.recv(jobs)
+            sel.done(work)
+            if sel.wait() == job.index {
+                handled += 1
+            } else {
+                stopping = true
+            }
+        }
+        return handled
+    }
+    for i in range(5) {
+        jobs.send(i)
+    }
+    work.cancel()
+    print("worker handled: ${worker.join()}")
+
+    // send_ctx and join_ctx give up when the context ends.
+    let gone = root.with_timeout(10)
+    let nobody = channel[int]()
+    print("send_ctx: ${send_ctx(gone, nobody, 1).unwrap().kind}")
+    let slow = spawn {
+        sleep_millis(2000)
+        return 1
+    }
+    match join_ctx(root.with_timeout(10), slow) {
+        case Ok(v) { print("joined ${v}") }
+        case Err(e) { print("join_ctx: ${e.kind}") }
+    }
+    let quick = spawn {
+        return 5
+    }
+    print("join_ctx quick: ${join_ctx(root, quick).unwrap()}")
+}

@@ -1,0 +1,52 @@
+// A generic trait used as a type substitutes its type arguments into the
+// methods called through it.
+
+trait Source[T] {
+    fun get(self) -> T
+}
+
+class Four: Source[int] {
+    fun get(self) -> int = 4
+}
+
+class Name: Source[str] {
+    fun get(self) -> str = "ann"
+}
+
+class Countdown: Iterator[int] {
+    n: int
+
+    fun next(self) -> Option[int] {
+        if self.n == 0 {
+            return None
+        }
+        self.n -= 1
+        return Some(self.n + 1)
+    }
+}
+
+fun use_it(s: Source[int]) -> int = s.get() + 1
+
+fun first[T](s: Source[T]) -> T = s.get()
+
+fun drain(it: Iterator[int]) -> list[int] {
+    let out: list[int] = []
+    while let Some(x) = it.next() {
+        out.push(x * 10)
+    }
+    return out
+}
+
+fun main() {
+    print(use_it(Four()))
+    let n: Source[str] = Name()
+    print(n.get().upper())
+    print(first(n).len())
+    print(drain(Countdown(3)))
+    let sources: list[Source[int]] = [Four(), Four()]
+    var total = 0
+    for s in sources {
+        total += s.get()
+    }
+    print(total)
+}

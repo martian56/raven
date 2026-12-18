@@ -1,0 +1,5 @@
+error: `lambda` is Python; in Raven write `x => ...`
+  ┌─ py_lambda.rv:2:13
+  │
+2 │     let f = lambda x: x + 1
+  │             ^^^^^^

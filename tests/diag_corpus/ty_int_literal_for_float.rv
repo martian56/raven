@@ -1,0 +1,5 @@
+fun half(x: float) -> float = x / 2.0
+
+fun main() {
+    print(half(3))
+}

@@ -1,6 +1,6 @@
 //! End to end smoke test for the Cranelift back end.
 //!
-//! Compiles `examples/v2/hello.rv` with the driver, links the
+//! Compiles `examples/hello.rv` with the driver, links the
 //! resulting object with the `raven-runtime` staticlib using the
 //! toolchain-aware linker (MSVC `link.exe` on windows-msvc, `cc`
 //! elsewhere), runs the binary, and checks that stdout matches
@@ -19,7 +19,7 @@ use raven::hir::lower_file;
 use raven::lexer::Lexer;
 use raven::mir::lower_program;
 use raven::parser::parse_with_macros;
-use raven::resolve::{expand_with_stdlib, FsLoader};
+use raven::resolve::FsLoader;
 use raven::tycheck::check_file;
 
 #[test]
@@ -128,7 +128,11 @@ fn library_qualified_stdlib_import_compiles_and_run() {
     // (`import std/fmt` then `fmt.repeat`). The qualifier must resolve when the
     // file is merged in as a library, which previously failed with "cannot find
     // `fmt` in scope" (it only worked in a main file). Prints `=== hi ===`.
-    compile_link_run_and_check("qualimport/main.rv", "===hi===\n", &runtime);
+    compile_link_run_and_check(
+        "qualimport/main.rv",
+        "===hi===\n4.0 HI ABAB 5.0 5.0\n",
+        &runtime,
+    );
 }
 
 #[test]
@@ -158,7 +162,11 @@ fn enum_construction_compiles_and_runs() {
     // User enum variants constructed in expression position and matched.
     // `Color.Green` (unit) prints `green`; `Shape.Circle(2.0)` and
     // `Shape.Square(3.0)` (payload) print 12 and 9.
-    compile_link_run_and_check("enum_construct.rv", "green\n12\n9\n", &runtime);
+    compile_link_run_and_check(
+        "enum_construct.rv",
+        "green\n12.0\n9.0\n6.0 10.0\n",
+        &runtime,
+    );
 }
 
 #[test]
@@ -184,7 +192,7 @@ fn derive_program_compiles_and_runs() {
     // generic `Pair` derive compares and prints at <Int, String>.
     compile_link_run_and_check(
         "use_derive.rv",
-        "true\nfalse\nPoint { x: 1, y: 2 }\nPoint { x: 1, y: 2 }\ntrue\ntrue\nfalse\ntrue\nfalse\nCircle(3)\nDot\ntrue\nfalse\nPair { first: 1, second: hi }\n",
+        "true\nfalse\nPoint { x: 1, y: 2 }\nPoint { x: 1, y: 2 }\ntrue\ntrue\nfalse\ntrue\nfalse\nCircle(3)\nDot\ntrue\nfalse\nPair { first: 1, second: \"hi\" }\n",
         &runtime,
     );
 }
@@ -199,7 +207,7 @@ fn reflection_program_compiles_and_runs() {
     // per monomorphization, so the same body prints `Int` then `Point`.
     compile_link_run_and_check(
         "use_reflection.rv",
-        "Int\nString\nPoint\n2\nx\ny\nInt\nPoint\nintrospect Point\nfield x\nfield y\n",
+        "int\nstr\nPoint\n2\nx\ny\nint\nPoint\nintrospect Point\nfield x\nfield y\n",
         &runtime,
     );
 }
@@ -215,7 +223,7 @@ fn field_types_program_compiles_and_runs() {
     // reads `String`.
     compile_link_run_and_check(
         "use_field_types.rv",
-        "id: Int\nname: String\nactive: Bool\n--\nInt\nString\n--\nvalue: Int\n",
+        "id: int\nname: str\nactive: bool\n--\nint\nstr\n--\nvalue: int\n",
         &runtime,
     );
 }
@@ -231,7 +239,7 @@ fn variant_reflection_program_compiles_and_runs() {
     // so `Tree<Int>` renders `Int` payloads.
     compile_link_run_and_check(
         "use_variant_reflection.rv",
-        "Circle\nRectangle\nDot\n--\nCircle: Float\nRectangle: Float, Float\nDot\n== generic ==\nLeaf: Int\nBranch: Int, Int\nEmpty\n",
+        "Circle\nRectangle\nDot\n--\nCircle: float\nRectangle: float, float\nDot\n== generic ==\nLeaf: int\nBranch: int, int\nEmpty\n",
         &runtime,
     );
 }
@@ -310,7 +318,6 @@ fn deeply_nested_expression_does_not_overflow() {
     };
     let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
-        .join("v2")
         .join("deep_nesting.rv");
     let tmp = workdir();
     let binary = tmp.join(if cfg!(windows) {
@@ -429,8 +436,9 @@ fn ffi_strlen_program_compiles_and_runs() {
     // C FFI end to end: `extern "C" { fun strlen(s: CStr) -> CSize }` is
     // declared as an imported symbol, resolved against the CRT at link
     // time, and called on the C string literal `c"hello"` (a static
-    // null-terminated buffer). strlen counts 5 bytes; prints 5.
-    compile_link_run_and_check("ffi_strlen.rv", "5\n", &runtime);
+    // null-terminated buffer). strlen counts 5 bytes, and `as int` and
+    // `as float` convert the CSize result.
+    compile_link_run_and_check("ffi_strlen.rv", "5\n6 2.0\n15 true\n", &runtime);
 }
 
 #[test]
@@ -453,7 +461,7 @@ fn ffi_cfloat_program_compiles_and_runs() {
     // returns a C `float`. The Raven `Float` argument 16.0 is narrowed to
     // f32 at the call (fdemote) and the f32 result is widened back to f64
     // (fpromote) before printing; sqrtf(16.0) is 4.
-    compile_link_run_and_check("ffi_cfloat.rv", "4\n", &runtime);
+    compile_link_run_and_check("ffi_cfloat.rv", "4.0\ntrue true 4.5\n", &runtime);
 }
 
 #[test]
@@ -738,11 +746,11 @@ fn math_program_compiles_and_runs() {
     // result lands on a whole number, and the exp(ln(x)) round trip is
     // asserted within a tolerance so the printed output is stable. Prints
     // abs_int 5, min_int 3, max_int 7, clamp_int 10, pow_int 1024, then
-    // sqrt 4, pow 1024, abs 4, floor 3, ceil 4, round 3, trunc 3, the
+    // sqrt 4, pow 1024, abs 4, floor 3, ceil 4 (ints), round 3, trunc 3 (int), the
     // tolerance check true, sin 0, cos 1, and the two constant checks true.
     compile_link_run_and_check(
         "use_math.rv",
-        "5\n3\n7\n10\n1024\n4\n1024\n4\n3\n4\n3\n3\ntrue\n0\n1\ntrue\ntrue\n",
+        "5\n3\n7\n10\n1024\n4.0\n1024.0\n4.0\n3\n4\n3.0\n3\ntrue\n0.0\n1.0\ntrue\ntrue\n",
         &runtime,
     );
 }
@@ -814,8 +822,12 @@ fn iter_pipeline_program_compiles_and_runs() {
     // and `count`. Each consumer is generic over `S: Iterator<T>` where the
     // element type `T` appears only in the bound and the return type, so the
     // monomorphizer recovers it by matching the declared return type against
-    // the concrete call result. Prints 4, then 180, then 3.
-    compile_link_run_and_check("iter_pipeline.rv", "4\n180\n3\n", &runtime);
+    // the concrete call result.
+    compile_link_run_and_check(
+        "iter_pipeline.rv",
+        "4\n180\n3\n[30, 40]\nSome(2) Some(7)\n",
+        &runtime,
+    );
 }
 
 #[test]
@@ -946,7 +958,6 @@ fn env_program_compiles_and_runs() {
     let name = "use_env.rv";
     let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
-        .join("v2")
         .join(name);
     let source =
         std::fs::read_to_string(&source_path).unwrap_or_else(|e| panic!("read {}: {}", name, e));
@@ -1009,7 +1020,6 @@ fn fs_program_compiles_and_runs() {
     let name = "use_fs.rv";
     let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
-        .join("v2")
         .join(name);
     let source =
         std::fs::read_to_string(&source_path).unwrap_or_else(|e| panic!("read {}: {}", name, e));
@@ -1089,9 +1099,8 @@ fn net_program_compiles_and_runs() {
     let Some(runtime) = supported_runtime() else {
         return;
     };
-    // std/net TCP client end to end against a loopback echo server. Raven
-    // v2 has no threads, so a single program cannot be both server and
-    // client: the test side runs the server on a std::thread and the
+    // std/net TCP client end to end against a loopback echo server. The
+    // test side runs the server on a std::thread and the
     // compiled Raven program is the client. The server binds an ephemeral
     // loopback port, the test passes its address to the client through
     // RAVEN_NET_ADDR, the client connects, writes "ping", reads the echo,
@@ -1123,7 +1132,6 @@ fn net_program_compiles_and_runs() {
     let name = "use_net.rv";
     let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
-        .join("v2")
         .join(name);
     let source =
         std::fs::read_to_string(&source_path).unwrap_or_else(|e| panic!("read {}: {}", name, e));
@@ -1221,7 +1229,7 @@ fn http_program_compiles_and_runs() {
         return;
     };
     // std/http client end to end against a loopback mock server. CI has no
-    // external network and Raven v2 has no threads, so the test runs a tiny
+    // external network, so the test runs a tiny
     // HTTP/1.1 server on a std::thread that accepts one connection, reads the
     // request headers, and writes a fixed 200 response. The compiled Raven
     // program GETs that URL (passed through RAVEN_HTTP_URL) and prints the
@@ -1264,7 +1272,6 @@ fn http_program_compiles_and_runs() {
     let name = "use_http.rv";
     let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
-        .join("v2")
         .join(name);
     let source =
         std::fs::read_to_string(&source_path).unwrap_or_else(|e| panic!("read {}: {}", name, e));
@@ -1579,6 +1586,23 @@ fn http_server_decodes_chunked_request_body() {
 }
 
 #[test]
+fn http_middleware_cookies_gzip_and_client() {
+    let Some(runtime) = supported_runtime() else {
+        return;
+    };
+    let expected = "401 no token [\"t-1\"]\n\
+                    200 user=ada trace=t-1\n\
+                    401 bad token\n\
+                    200 [\"session=abc123; Path=/; Max-Age=3600; HttpOnly; Secure; SameSite=Lax\", \"theme=dark; Path=/; SameSite=Lax\"]\n\
+                    session=abc123 theme=dark\n\
+                    true true 6000\n\
+                    false true\n\
+                    got 100 413\n\
+                    stopped\n";
+    compile_link_run_and_check("http_middleware.rv", expected, &runtime);
+}
+
+#[test]
 fn http_sends_binary_body() {
     let Some(runtime) = supported_runtime() else {
         return;
@@ -1743,7 +1767,6 @@ fn time_program_compiles_and_runs() {
     let name = "use_time.rv";
     let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
-        .join("v2")
         .join(name);
     let source =
         std::fs::read_to_string(&source_path).unwrap_or_else(|e| panic!("read {}: {}", name, e));
@@ -2137,6 +2160,35 @@ fn gc_call_args_survive_repeated_collections() {
 }
 
 #[test]
+fn ffi_callback_closure_survives_collections() {
+    let Some(runtime) = supported_runtime() else {
+        return;
+    };
+    // The trampoline address passed for a closure callback used to sit in a
+    // closure-typed slot, so the collector traced a code address as an
+    // object and crashed (#1054).
+    let example = build_example_binary("ffi_callback_closure.rv", &runtime);
+    let expected = "105\n203\n599500\n";
+    for threshold in ["1", "4096"] {
+        let output = Command::new(&example.binary)
+            .env("RAVEN_GC_THRESHOLD", threshold)
+            .output()
+            .expect("run ffi_callback_closure binary");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        if !output.status.success() || stdout != expected {
+            cleanup(&example.tmp);
+            panic!(
+                "ffi_callback_closure diverged at RAVEN_GC_THRESHOLD={threshold}: \
+                 status={:?}\n  expected: {expected:?}\n  actual:   {stdout:?}\n  stderr: {stderr}",
+                output.status
+            );
+        }
+    }
+    cleanup(&example.tmp);
+}
+
+#[test]
 fn list_get_rejects_out_of_range_index() {
     let Some(runtime) = supported_runtime() else {
         return;
@@ -2246,12 +2298,11 @@ struct ExampleBinary {
     tmp: PathBuf,
 }
 
-/// Compile `examples/v2/<name>` to a fresh temp executable and return its
+/// Compile `examples/<name>` to a fresh temp executable and return its
 /// path. Panics on any failure on a supported host.
 fn build_example_binary(name: &str, runtime: &RuntimeStaticLib) -> ExampleBinary {
     let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
-        .join("v2")
         .join(name);
     let source =
         std::fs::read_to_string(&source_path).unwrap_or_else(|e| panic!("read {}: {}", name, e));
@@ -2304,13 +2355,12 @@ fn supported_runtime() -> Option<RuntimeStaticLib> {
     }
 }
 
-/// Compile `examples/v2/<name>`, link it with the runtime, run it, and
+/// Compile `examples/<name>`, link it with the runtime, run it, and
 /// assert its stdout equals `expected`. Panics on any failure on a
 /// supported host so a regression is loud.
 fn compile_link_run_and_check(name: &str, expected: &str, runtime: &RuntimeStaticLib) {
     let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
-        .join("v2")
         .join(name);
     let source =
         std::fs::read_to_string(&source_path).unwrap_or_else(|e| panic!("read {}: {}", name, e));
@@ -2380,16 +2430,17 @@ fn build_object_inner(source: &str, path: &Path) -> Result<Vec<u8>, String> {
     let tokens = Lexer::new(source.to_string(), path.to_path_buf())
         .tokenize()
         .map_err(|e| format!("lex: {}", e))?;
-    let macro_table =
-        raven::macros::collect_macro_table(&tokens).map_err(|e| format!("macro: {}", e))?;
-    let (tokens, mut macro_def_sites) =
-        raven::macros::expand_tokens_hygienic(&tokens).map_err(|e| format!("macro: {}", e))?;
+    let (macro_table, tokens, mut macro_def_sites) =
+        raven::resolve::expand_file_macros(&tokens, &mut FsLoader)
+            .map_err(|e| format!("macro: {}", e))?;
     let (file, interp_def_sites) =
         parse_with_macros(&tokens, macro_table).map_err(|e| format!("parse: {}", e))?;
     macro_def_sites.extend(interp_def_sites);
     // Mirror the driver: merge any imported bundled stdlib modules before
     // resolving. A program with no `std/` imports is unchanged.
-    let file = expand_with_stdlib(&file).map_err(|e| format!("stdlib: {}", e))?;
+    let (file, module_def_sites) = raven::resolve::expand_with_stdlib_ctx(&file, None)
+        .map_err(|e| format!("stdlib: {}", e))?;
+    macro_def_sites.extend(module_def_sites);
     let mut loader = FsLoader;
     let resolved = raven::resolve::resolve_file_ctx(&file, &mut loader, None, macro_def_sites)
         .map_err(|e| format!("resolve: {}", e))?;

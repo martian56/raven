@@ -48,39 +48,36 @@ fn randomized_rooting_survives_threshold_one() {
     // its index in, so the set is diverse but deterministic.
     let base_seed: u64 = env_u64("RAVEN_GC_STRESS_SEED", 0x5eed_1234_abcd_0001);
 
-    let mut failures = Vec::new();
-    for shape in 0..shapes {
-        let mut rng = Rng::new(base_seed ^ shape.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let prog = generate_program(&mut rng);
-        let example = match build_program(&prog.source, &runtime) {
-            Ok(e) => e,
-            Err(e) => {
-                failures.push(format!("shape {shape}: build failed: {e}\n{}", prog.source));
-                continue;
-            }
-        };
-        let expected = format!("{}\n", prog.checksum);
-        for run in 0..repeats {
-            let output = Command::new(&example.binary)
-                .env("RAVEN_GC_THRESHOLD", "1")
-                .output()
-                .expect("run generated binary");
-            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-            if !output.status.success() || stdout != expected {
-                failures.push(format!(
-                    "shape {shape} run {run}: status={:?}\n  expected: {expected:?}\n  \
-                     actual:   {stdout:?}\n  stderr: {stderr}\n  source:\n{}",
-                    output.status, prog.source
-                ));
-                break;
-            }
+    // Shapes are independent, so they run across the machine's cores.
+    // RAVEN_GC_STRESS_JOBS=1 runs them one at a time.
+    let jobs = env_u64(
+        "RAVEN_GC_STRESS_JOBS",
+        std::thread::available_parallelism()
+            .map(|n| n.get() as u64)
+            .unwrap_or(1),
+    )
+    .clamp(1, shapes.max(1));
+    let next = std::sync::atomic::AtomicU64::new(0);
+    let found: std::sync::Mutex<Vec<(u64, String)>> = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| loop {
+                if found.lock().unwrap().len() >= 5 {
+                    break;
+                }
+                let shape = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if shape >= shapes {
+                    break;
+                }
+                if let Some(f) = run_shape(shape, base_seed, repeats, &runtime) {
+                    found.lock().unwrap().push((shape, f));
+                }
+            });
         }
-        cleanup(&example.tmp);
-        if !failures.is_empty() && failures.len() >= 5 {
-            break;
-        }
-    }
+    });
+    let mut found = found.into_inner().unwrap();
+    found.sort_by_key(|(shape, _)| *shape);
+    let failures: Vec<String> = found.into_iter().map(|(_, f)| f).collect();
 
     assert!(
         failures.is_empty(),
@@ -88,6 +85,41 @@ fn randomized_rooting_survives_threshold_one() {
         failures.len(),
         failures.join("\n\n----\n\n")
     );
+}
+
+/// Build and run one shape `repeats` times; the failure, if any.
+fn run_shape(
+    shape: u64,
+    base_seed: u64,
+    repeats: usize,
+    runtime: &RuntimeStaticLib,
+) -> Option<String> {
+    let mut rng = Rng::new(base_seed ^ shape.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let prog = generate_program(&mut rng);
+    let example = match build_program(&prog.source, runtime) {
+        Ok(e) => e,
+        Err(e) => return Some(format!("shape {shape}: build failed: {e}\n{}", prog.source)),
+    };
+    let expected = format!("{}\n", prog.checksum);
+    let mut failure = None;
+    for run in 0..repeats {
+        let output = Command::new(&example.binary)
+            .env("RAVEN_GC_THRESHOLD", "1")
+            .output()
+            .expect("run generated binary");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        if !output.status.success() || stdout != expected {
+            failure = Some(format!(
+                "shape {shape} run {run}: status={:?}\n  expected: {expected:?}\n  \
+                 actual:   {stdout:?}\n  stderr: {stderr}\n  source:\n{}",
+                output.status, prog.source
+            ));
+            break;
+        }
+    }
+    cleanup(&example.tmp);
+    failure
 }
 
 /// A generated program and the checksum it must print.
@@ -105,7 +137,7 @@ fn generate_program(rng: &mut Rng) -> Program {
     let churn = 8 + (rng.next() % 18) as i64;
     let mut checksum: i64 = 0;
     let mut body = String::new();
-    body.push_str("    let total = 0\n");
+    body.push_str("    var total = 0\n");
 
     // A pool of distinct non-trivial String literals, so corruption of one
     // does not accidentally read as another's bytes.
@@ -134,26 +166,26 @@ fn generate_program(rng: &mut Rng) -> Program {
     body.push_str("    print(total)\n");
 
     let source = format!(
-        "import std/string\n\
-         import std/collections {{ Map, Set }}\n\
+        "import std.string\n\
+         from std.collections import Map, Set\n\
          \n\
          @derive(Eq, ToString, Debug)\n\
-         struct Rec {{ id: Int, tag: String }}\n\
+         class Rec {{ id: int, tag: str }}\n\
          \n\
-         struct Nest {{ outer: Int, inner: Rec }}\n\
+         class Nest {{ outer: int, inner: Rec }}\n\
          \n\
          @derive(Eq, ToString)\n\
          enum Variant {{\n\
          \x20   Empty,\n\
-         \x20   One(String),\n\
-         \x20   Two(Int, String),\n\
+         \x20   One(str),\n\
+         \x20   Two(int, str),\n\
          }}\n\
          \n\
-         fun churn(n: Int) -> Int {{\n\
-         \x20   let acc = 0\n\
-         \x20   let i = 0\n\
+         fun churn(n: int) -> int {{\n\
+         \x20   var acc = 0\n\
+         \x20   var i = 0\n\
          \x20   while i < n {{\n\
-         \x20       let junk = Rec {{ id: i, tag: \"scratch\" }}\n\
+         \x20       let junk = Rec(id: i, tag: \"scratch\")\n\
          \x20       acc = acc + junk.id\n\
          \x20       i = i + 1\n\
          \x20   }}\n\
@@ -180,17 +212,17 @@ fn emit_struct_shape(
 ) {
     let id = (rng.next() % 90 + 1) as i64;
     let w = words[(rng.next() as usize) % words.len()];
-    let nested = rng.next() % 2 == 0;
+    let nested = rng.next().is_multiple_of(2);
     let v = next_var(rng);
     if nested {
         body.push_str(&format!(
-            "    let {v} = Nest {{ outer: {id}, inner: Rec {{ id: {id}, tag: \"{w}\" }} }}\n\
+            "    let {v} = Nest(outer: {id}, inner: Rec(id: {id}, tag: \"{w}\"))\n\
              \x20   let _ = churn({churn})\n\
              \x20   if {v}.inner.tag == \"{w}\" {{ total = total + {weight} + {v}.outer }}\n"
         ));
     } else {
         body.push_str(&format!(
-            "    let {v} = Rec {{ id: {id}, tag: \"{w}\" }}\n\
+            "    let {v} = Rec(id: {id}, tag: \"{w}\")\n\
              \x20   let _ = churn({churn})\n\
              \x20   if {v}.tag == \"{w}\" {{ total = total + {weight} + {v}.id }}\n"
         ));
@@ -214,9 +246,9 @@ fn emit_enum_shape(
         "    let {v} = Variant.Two({n}, \"{w}\")\n\
          \x20   let _ = churn({churn})\n\
          \x20   let {v}r = match {v} {{\n\
-         \x20       Empty -> 0,\n\
-         \x20       One(s) -> 1,\n\
-         \x20       Two(k, s) -> if s == \"{w}\" {{ k + {weight} }} else {{ 0 }},\n\
+         \x20       case Empty {{ 0 }}\n\
+         \x20       case One(s) {{ 1 }}\n\
+         \x20       case Two(k, s) {{ k + {weight} if s == \"{w}\" else 0 }}\n\
          \x20   }}\n\
          \x20   total = total + {v}r\n"
     ));
@@ -269,8 +301,8 @@ fn emit_map_shape(
          \x20   {v}.set(\"{k}\", \"{val}\")\n\
          \x20   let _ = churn({churn})\n\
          \x20   match {v}.get(\"{k}\") {{\n\
-         \x20       Some(got) -> {{ if got == \"{val}\" {{ total = total + {weight} }} }}\n\
-         \x20       None -> {{}}\n\
+         \x20       case Some(got) {{ if got == \"{val}\" {{ total = total + {weight} }} }}\n\
+         \x20       case None {{}}\n\
          \x20   }}\n"
     ));
     *checksum += weight;
@@ -314,7 +346,7 @@ fn emit_closure_shape(
         "    let {v}a = {a}\n\
          \x20   let {v}b = {b}\n\
          \x20   let {v}c = {c}\n\
-         \x20   let {v}f = fun(x: Int) -> Int = x + {v}a + {v}b + {v}c + {weight}\n\
+         \x20   let {v}f = (x: int) => x + {v}a + {v}b + {v}c + {weight}\n\
          \x20   let _ = churn({churn})\n\
          \x20   total = total + {v}f(0)\n"
     ));
@@ -337,7 +369,7 @@ fn emit_interp_shape(
     // Build a Rec, then interpolate several of its parts plus extra
     // expressions: the fold concatenates many heap Strings.
     body.push_str(&format!(
-        "    let {v} = Rec {{ id: {id}, tag: \"{w}\" }}\n\
+        "    let {v} = Rec(id: {id}, tag: \"{w}\")\n\
          \x20   let {v}n = {n}\n\
          \x20   let {v}s = \"a=${{{v}.id}}-b=${{{v}.tag}}-c=${{{v}n}}-d=${{{v}.id}}\"\n\
          \x20   let _ = churn({churn})\n\
@@ -360,10 +392,10 @@ fn emit_tostring_shape(
     let w = words[(rng.next() as usize) % words.len()];
     let v = next_var(rng);
     body.push_str(&format!(
-        "    let {v} = Rec {{ id: {id}, tag: \"{w}\" }}\n\
+        "    let {v} = Rec(id: {id}, tag: \"{w}\")\n\
          \x20   let {v}s = {v}.to_string()\n\
          \x20   let _ = churn({churn})\n\
-         \x20   if {v}s == \"Rec {{ id: {id}, tag: {w} }}\" {{ total = total + {weight} }}\n"
+         \x20   if {v}s == \"Rec {{ id: {id}, tag: \\\"{w}\\\" }}\" {{ total = total + {weight} }}\n"
     ));
     *checksum += weight;
 }
@@ -381,17 +413,17 @@ fn emit_any_shape(
     let w = words[(rng.next() as usize) % words.len()];
     let v = next_var(rng);
     body.push_str(&format!(
-        "    let {v} = to_any<Rec>(Rec {{ id: {id}, tag: \"{w}\" }})\n\
+        "    let {v} = to_any[Rec](Rec(id: {id}, tag: \"{w}\"))\n\
          \x20   let _ = churn({churn})\n\
          \x20   let {v}f = get_field({v}, \"id\")\n\
          \x20   match {v}f {{\n\
-         \x20       Some(av) -> {{\n\
-         \x20           match cast<Int>(av) {{\n\
-         \x20               Some(iv) -> {{ if iv == {id} {{ total = total + {weight} }} }}\n\
-         \x20               None -> {{}}\n\
+         \x20       case Some(av) {{\n\
+         \x20           match cast[int](av) {{\n\
+         \x20               case Some(iv) {{ if iv == {id} {{ total = total + {weight} }} }}\n\
+         \x20               case None {{}}\n\
          \x20           }}\n\
          \x20       }}\n\
-         \x20       None -> {{}}\n\
+         \x20       case None {{}}\n\
          \x20   }}\n"
     ));
     *checksum += weight;

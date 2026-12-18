@@ -1,0 +1,33 @@
+// A closure C stores and calls after the Raven caller returned. `keep` pins it
+// as a GC root, so the collections forced below cannot free it.
+from std.ffi import keep, release
+
+extern "C" {
+    fun raven_ffi_store_cb(cb: CFnPtr, data: CPtr[Unit])
+    fun raven_ffi_call_stored(x: CLong) -> CLong
+    fun raven_gc_collect()
+}
+
+fun install(base: CLong) {
+    let tags = ["a", "b", "c"]
+    let handler = (x: CLong) -> CLong => x + base if len(tags) == 3 else x
+    keep(handler)
+    raven_ffi_store_cb(handler, handler)
+}
+
+fun churn() {
+    var junk: list[str] = []
+    for i in range(20000) {
+        junk.append("item ${i}")
+    }
+}
+
+fun main() {
+    install(100)
+    churn()
+    raven_gc_collect()
+    print(raven_ffi_call_stored(5))
+    churn()
+    raven_gc_collect()
+    print(raven_ffi_call_stored(10))
+}

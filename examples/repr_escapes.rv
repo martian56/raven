@@ -1,0 +1,10 @@
+fun main() {
+    print(["a\nb", "q\"x", "t\tz"])
+    print(repr("q\"x\n"))
+    print(Some("a\"b"))
+    print({"k\"": "v\n"})
+    print(['a', '\'', '\n'])
+    let s = "x\\y"
+    print("${s!r}")
+    print(("\u{1}", "é\u{85}"))
+}

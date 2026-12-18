@@ -1,0 +1,11 @@
+enum E {
+    A
+    B
+}
+
+fun main() {
+    let e = E.A
+    match e {
+        case E.A { print(1) }
+    }
+}

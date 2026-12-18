@@ -1,122 +1,442 @@
-// std/string: byte-oriented String methods. Indices, lengths, and slices
-// count UTF-8 bytes, not code points. Case mapping is ASCII only.
+// std.string: str methods. Like Python, `len`, `s[i]`, slices, and every
+// index these methods take or return count characters (code points); the
+// `byte_*` methods count UTF-8 bytes. An ASCII string, the common case,
+// indexes in O(1); other strings are walked from the start.
 
-// Convert a single decimal digit (0..9) to a Float without any FFI, so this
-// module declares no extern symbols that could collide with another stdlib
-// module's. Used by `parse_float`.
-fun digit_to_float(d: Int) -> Float {
-    let f = 0.0
-    let k = 0
-    while k < d {
-        f = f + 1.0
-        k = k + 1
-    }
-    return f
+extern "C" {
+    fun raven_float_fixed(x: float, places: int) -> str
+    fun raven_str_to_upper(s: str) -> str
+    fun raven_str_to_lower(s: str) -> str
+    fun raven_str_to_float(s: str) -> float
+    fun raven_str_is_float(s: str) -> bool
+    fun raven_str_find(s: str, needle: str, start: int) -> int
+    fun raven_str_rfind(s: str, needle: str) -> int
+    fun raven_str_count(s: str, needle: str) -> int
+    fun raven_str_replace(s: str, from: str, to: str) -> str
+    fun raven_str_split(s: str, sep: str) -> list[str]
+    fun raven_str_matches_at(s: str, needle: str, at: int) -> bool
+    fun raven_str_chars(s: str) -> list[str]
+    fun raven_str_char_at(s: str, at: int) -> str
+    fun raven_str_is_ascii(s: str) -> bool
+    fun raven_str_char_len(s: str) -> int
+    fun raven_str_char_index(s: str, i: int) -> str
+    fun raven_str_char_slice(s: str, start: int, end: int) -> str
+    fun raven_str_byte_to_char(s: str, byte: int) -> int
+    fun raven_str_char_to_byte(s: str, i: int) -> int
+    fun raven_str_reverse(s: str) -> str
+    fun raven_str_all_kind(s: str, kind: int) -> bool
+    fun raven_str_trim_unicode(s: str, ends: int) -> str
+    fun raven_fmt_int(x: int, spec: str) -> str
+    fun raven_fmt_float(x: float, spec: str) -> str
+    fun raven_fmt_str(s: str, spec: str) -> str
 }
 
-impl String {
-    fun length(self) -> Int {
-        return __str_len(self)
+// `"${n:,}"`, `"${n:#x}"`, `"${x:.3e}"`: Python's format spec, for a spec
+// that does more than pad.
+impl int {
+    fun __format(self, spec: str) -> str = raven_fmt_int(self, spec)
+}
+
+impl float {
+    fun __format(self, spec: str) -> str = raven_fmt_float(self, spec)
+}
+
+// `"${x:.2}"`: `x` with exactly `places` decimals.
+fun __fmt_float(x: float, places: int) -> str = raven_float_fixed(x, places)
+
+// `"${x:8}"`: a width with no alignment puts numbers on the right, as in
+// Python, and anything else on the left.
+fun __fmt_width[T: ToString](x: T, width: int, fill: str) -> str {
+    let kind = type_name[T]()
+    let right = kind in ["int", "float", "BigInt", "CInt", "CLong", "CSize", "CFloat", "CDouble"]
+    return __fmt_pad(x.to_string(), width, ">" if right else "<", fill)
+}
+
+fun __fmt_right[T: ToString](x: T, width: int, fill: str) -> str = __fmt_pad(
+    x.to_string(),
+    width,
+    ">",
+    fill,
+)
+
+fun __fmt_left[T: ToString](x: T, width: int, fill: str) -> str = __fmt_pad(
+    x.to_string(),
+    width,
+    "<",
+    fill,
+)
+
+// `"${s:>8}"`: `s` padded with `fill` to `width` characters. `align` is
+// "<", ">", or "^". Zero fill keeps a leading minus sign in front.
+fun __fmt_pad(s: str, width: int, align: str, fill: str) -> str {
+    let n = raven_str_char_len(s)
+    if n >= width {
+        return s
+    }
+    let pad = width - n
+    if fill == "0" and s.starts_with("-") {
+        return "-" + __fmt_pad(s.substring(1, s.len()), width - 1, align, fill)
+    }
+    var left = 0
+    if align == ">" {
+        left = pad
+    } else if align == "^" {
+        left = pad div 2
+    }
+    let out: list[str] = []
+    var i = 0
+    while i < left {
+        out.push(fill)
+        i += 1
+    }
+    out.push(s)
+    while i < pad {
+        out.push(fill)
+        i += 1
+    }
+    return "".join(out)
+}
+
+impl str {
+    fun __format(self, spec: str) -> str = raven_fmt_str(self, spec)
+
+    // `s[a:b:k]`: the characters of a stepped slice.
+    fun __step_slice(self, start: int, end: int, step: int, has_start: bool, has_end: bool) -> str {
+        return self.iter().__step_slice(start, end, step, has_start, has_end).join("")
     }
 
-    fun is_empty(self) -> Bool {
+    // `len(s)`: the number of characters.
+    fun len(self) -> int = raven_str_char_len(self)
+
+    // `s[i]`: the character at `i` as a one-character string. A negative `i`
+    // counts from the end; out of range panics.
+    fun index(self, i: int) -> str = raven_str_char_index(self, i)
+
+    fun __from_end(self, k: int) -> str = raven_str_char_index(self, -k)
+
+    // `s[start..end]`: the characters in `start..end`, clamped to the string.
+    // Negative bounds count from the end.
+    fun slice(self, start: int, end: int) -> str = raven_str_char_slice(self, start, end)
+
+    // The characters as one-character strings, for `list(s)` and `s.chars()`.
+    fun to_list(self) -> list[str] = self.iter()
+
+    fun chars(self) -> list[str] = self.iter()
+
+    fun iter(self) -> list[str] = raven_str_chars(self)
+
+    fun length(self) -> int = raven_str_char_len(self)
+
+    fun is_empty(self) -> bool {
         return __str_len(self) == 0
     }
 
-    // Byte offset, not codepoint: for a multi-byte character this returns
-    // one byte of the encoding. Out of range yields the empty string.
-    fun char_at(self, i: Int) -> String {
-        return __str_substring(self, i, i + 1)
+    // The character at `i`, or "" when `i` is out of range.
+    fun char_at(self, i: int) -> str = raven_str_char_slice(self, i, i + 1) if i >= 0 else ""
+
+    // Characters `start..end`, clamped to 0..len. A start past end yields
+    // the empty string. Unlike `slice`, a negative bound clamps to 0.
+    fun substring(self, start: int, end: int) -> str {
+        return raven_str_char_slice(self, start if start > 0 else 0, end if end > 0 else 0)
     }
 
-    // Half-open byte range, clamped to 0..length. A start past end yields
-    // the empty string.
-    fun substring(self, start: Int, end: Int) -> String {
-        return __str_substring(self, start, end)
+    // ----- bytes -----
+    // The length in UTF-8 bytes.
+    fun byte_len(self) -> int = __str_len(self)
+
+    // Bytes `start..end` as a string, clamped; negative bounds count from the
+    // end. A range that cuts a character in half gives a string that is not
+    // valid UTF-8.
+    fun byte_slice(self, start: int, end: int) -> str {
+        let n = __str_len(self)
+        let lo = start + n if start < 0 else start
+        let hi = end + n if end < 0 else end
+        return __str_substring(self, lo, hi)
     }
 
-    fun concat(self, other: String) -> String {
+    // Byte offset of the first `needle`, or -1.
+    fun byte_index_of(self, needle: str) -> int = raven_str_find(self, needle, 0)
+
+    // Byte offset of the last `needle`, or -1.
+    fun byte_last_index_of(self, needle: str) -> int = raven_str_rfind(self, needle)
+
+    // Byte offset of the first `needle`, or None.
+    fun byte_find(self, needle: str) -> Option[int] {
+        let i = raven_str_find(self, needle, 0)
+        return Some(i) if i >= 0 else None
+    }
+
+    fun concat(self, other: str) -> str {
         return __str_concat(self, other)
     }
 
-    fun to_upper(self) -> String {
-        let n = __str_len(self)
-        let out = ""
-        let i = 0
-        while i < n {
-            let b = __str_byte_at(self, i)
-            if b >= 97 {
-                if b <= 122 {
-                    out = __str_concat(out, __str_from_byte(b - 32))
-                } else {
-                    out = __str_concat(out, __str_from_byte(b))
-                }
-            } else {
-                out = __str_concat(out, __str_from_byte(b))
+    // `"ab" * 3`.
+    fun mul(self, n: int) -> str = self.repeat(n)
+
+    // `" ".join(parts)`: the parts with this string between them.
+    fun join(self, parts: list[str]) -> str = parts.join(self)
+
+    // `int(s)` and `float(s)`: the number this string spells. Panics when it
+    // is not one; use parse_int or parse_float for an Option.
+    fun as_int(self) -> int {
+        match self.strip().parse_int() {
+            case Some(n) {
+                return n
             }
-            i = i + 1
+            case None { panic("not an int: \"${self}\"") }
         }
+    }
+
+    fun as_float(self) -> float {
+        match self.strip().parse_float() {
+            case Some(x) {
+                return x
+            }
+            case None { panic("not a float: \"${self}\"") }
+        }
+    }
+
+    fun startswith(self, prefix: str) -> bool = self.starts_with(prefix)
+
+    fun endswith(self, suffix: str) -> bool = self.ends_with(suffix)
+
+    // Python spellings of to_upper, to_lower, and trim.
+    fun upper(self) -> str = self.to_upper()
+
+    fun lower(self) -> str = self.to_lower()
+
+    fun strip(self) -> str = self.trim()
+
+    // Upper case by the Unicode rules, so "straße" becomes "STRASSE".
+    fun to_upper(self) -> str = raven_str_to_upper(self)
+
+    fun to_lower(self) -> str = raven_str_to_lower(self)
+
+    // True when every byte is ASCII (the empty string included).
+    fun is_ascii(self) -> bool = raven_str_is_ascii(self)
+
+    // Index of the first occurrence of `needle`, or None when absent.
+    // `index_of` is the same but returns -1.
+    fun find(self, needle: str) -> Option[int] {
+        let i = self.index_of(needle)
+        return Some(i) if i >= 0 else None
+    }
+
+    // Index of the last occurrence of `needle`, or None when absent.
+    fun rfind(self, needle: str) -> Option[int] {
+        let i = self.last_index_of(needle)
+        return Some(i) if i >= 0 else None
+    }
+
+    // Split on `sep` at most `limit - 1` times from the left, so there are at
+    // most `limit` pieces; the last piece keeps the rest. A `limit` below 1
+    // means no limit.
+    fun splitn(self, sep: str, limit: int) -> list[str] {
+        if limit < 1 or __str_len(sep) == 0 {
+            return self.split(sep)
+        }
+        let out: list[str] = []
+        var rest = self
+        while out.len() < limit - 1 {
+            let i = raven_str_find(rest, sep, 0)
+            if i < 0 {
+                break
+            }
+            out.push(__str_substring(rest, 0, i))
+            rest = __str_substring(rest, i + __str_len(sep), __str_len(rest))
+        }
+        out.push(rest)
         return out
     }
 
-    fun to_lower(self) -> String {
-        let n = __str_len(self)
-        let out = ""
-        let i = 0
-        while i < n {
-            let b = __str_byte_at(self, i)
-            if b >= 65 {
-                if b <= 90 {
-                    out = __str_concat(out, __str_from_byte(b + 32))
-                } else {
-                    out = __str_concat(out, __str_from_byte(b))
-                }
-            } else {
-                out = __str_concat(out, __str_from_byte(b))
-            }
-            i = i + 1
+    // Split on `sep` at most `maxsplit` times from the right, as in Python:
+    // `"a.b.c".rsplit(".", 1)` is `["a.b", "c"]`. A negative `maxsplit`
+    // means no limit.
+    fun rsplit(self, sep: str, maxsplit: int) -> list[str] {
+        if maxsplit < 0 or __str_len(sep) == 0 {
+            return self.split(sep)
         }
+        let out: list[str] = []
+        var rest = self
+        while out.len() < maxsplit {
+            let i = raven_str_rfind(rest, sep)
+            if i < 0 {
+                break
+            }
+            out.push(__str_substring(rest, i + __str_len(sep), __str_len(rest)))
+            rest = __str_substring(rest, 0, i)
+        }
+        out.push(rest)
+        out.reverse()
         return out
     }
 
-    // Remove leading and trailing ASCII whitespace; interior whitespace is
-    // kept.
-    fun trim(self) -> String {
+    // Split at the first `sep`: (before, sep, after), or (self, "", "") when
+    // `sep` is absent, as in Python.
+    fun partition(self, sep: str) -> (str, str, str) {
+        let i = raven_str_find(self, sep, 0)
+        if i < 0 or __str_len(sep) == 0 {
+            return (self, "", "")
+        }
+        let after = __str_substring(self, i + __str_len(sep), __str_len(self))
+        return (__str_substring(self, 0, i), sep, after)
+    }
+
+    // Split at the last `sep`: (before, sep, after), or ("", "", self).
+    fun rpartition(self, sep: str) -> (str, str, str) {
+        let i = raven_str_rfind(self, sep)
+        if i < 0 or __str_len(sep) == 0 {
+            return ("", "", self)
+        }
+        let after = __str_substring(self, i + __str_len(sep), __str_len(self))
+        return (__str_substring(self, 0, i), sep, after)
+    }
+
+    // The rest after `prefix`, or None when the string does not start with it.
+    fun strip_prefix(self, prefix: str) -> Option[str] {
+        if self.starts_with(prefix) {
+            return Some(__str_substring(self, __str_len(prefix), __str_len(self)))
+        }
+        return None
+    }
+
+    // The part before `suffix`, or None when the string does not end with it.
+    fun strip_suffix(self, suffix: str) -> Option[str] {
+        if self.ends_with(suffix) {
+            return Some(__str_substring(self, 0, __str_len(self) - __str_len(suffix)))
+        }
+        return None
+    }
+
+    // Python's `removeprefix`: the string without `prefix`, or unchanged.
+    fun remove_prefix(self, prefix: str) -> str = self.strip_prefix(prefix).unwrap_or(self)
+
+    fun remove_suffix(self, suffix: str) -> str = self.strip_suffix(suffix).unwrap_or(self)
+
+    // True when the string is non-empty and every character is a digit
+    // (`"123"`, `"\u{663}"`).
+    fun is_digit(self) -> bool = self._all_bytes(48, 57, 48, 57, 4)
+
+    // True when the string is non-empty and every character is a letter
+    // (`"abc"`, `"é"`).
+    fun is_alpha(self) -> bool = self._all_bytes(65, 90, 97, 122, 0)
+
+    // True when the string is non-empty and every character is a letter or
+    // digit.
+    fun is_alnum(self) -> bool {
         let n = __str_len(self)
-        let start = 0
-        let scanning = true
+        if n == 0 {
+            return false
+        }
+        var i = 0
+        while i < n {
+            let b = __str_byte_at(self, i)
+            if b >= 128 {
+                return raven_str_all_kind(self, 2)
+            }
+            if not ((b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    // Like `is_digit` and `is_alpha`, but ASCII only.
+    fun is_ascii_digit(self) -> bool = self._all_bytes(48, 57, 48, 57, -1)
+
+    fun is_ascii_alpha(self) -> bool = self._all_bytes(65, 90, 97, 122, -1)
+
+    // ASCII byte ranges first; a non-ASCII byte hands the whole check to the
+    // runtime's Unicode tables for `kind`, or fails when `kind` is -1.
+    fun _all_bytes(self, lo1: int, hi1: int, lo2: int, hi2: int, kind: int) -> bool {
+        let n = __str_len(self)
+        if n == 0 {
+            return false
+        }
+        var i = 0
+        while i < n {
+            let b = __str_byte_at(self, i)
+            if b >= 128 and kind >= 0 {
+                return raven_str_all_kind(self, kind)
+            }
+            if not ((b >= lo1 and b <= hi1) or (b >= lo2 and b <= hi2)) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    // The number of characters, the same as `len`.
+    fun char_count(self) -> int = raven_str_char_len(self)
+
+    // The first character upper case and the rest lower case.
+    fun capitalize(self) -> str {
+        let cs = self.chars()
+        if cs.len() == 0 {
+            return ""
+        }
+        return cs[0].to_upper() + "".join(cs.slice(1, cs.len())).to_lower()
+    }
+
+    // Each word's first letter upper case and its other letters lower case. A
+    // word starts after any character that is not a letter.
+    fun title(self) -> str {
+        let out: list[str] = []
+        var in_word = false
+        for c in self.chars() {
+            let up = c.to_upper()
+            let low = c.to_lower()
+            let letter = up != low
+            out.push(low if in_word else up)
+            in_word = letter
+        }
+        return "".join(out)
+    }
+
+    // Remove leading and trailing whitespace, Unicode spaces such as U+00A0
+    // included; interior whitespace is kept.
+    fun trim(self) -> str {
+        let n = __str_len(self)
+        var start = 0
+        var scanning = true
         while scanning {
             if start >= n {
                 scanning = false
             } else {
-                if is_space_byte(__str_byte_at(self, start)) {
+                if _is_space_byte(__str_byte_at(self, start)) {
                     start = start + 1
                 } else {
                     scanning = false
                 }
             }
         }
-        let end = n
+        var end = n
         scanning = true
         while scanning {
             if end <= start {
                 scanning = false
             } else {
-                if is_space_byte(__str_byte_at(self, end - 1)) {
+                if _is_space_byte(__str_byte_at(self, end - 1)) {
                     end = end - 1
                 } else {
                     scanning = false
                 }
             }
         }
-        return __str_substring(self, start, end)
+        let out = __str_substring(self, start, end)
+        if start < end and (__str_byte_at(self, start) >= 128 or __str_byte_at(self, end - 1) >= 128) {
+            return raven_str_trim_unicode(out, 3)
+        }
+        return out
     }
 
-    fun is_blank(self) -> Bool {
+    fun is_blank(self) -> bool {
         let n = __str_len(self)
-        let i = 0
+        var i = 0
         while i < n {
-            if is_space_byte(__str_byte_at(self, i)) {
+            if _is_space_byte(__str_byte_at(self, i)) {
                 i = i + 1
             } else {
                 return false
@@ -126,96 +446,54 @@ impl String {
     }
 
     // A non-positive count yields the empty string.
-    fun repeat(self, n: Int) -> String {
-        let out = ""
-        let i = 0
-        while i < n {
-            out = __str_concat(out, self)
-            i = i + 1
-        }
-        return out
-    }
-
-    // True when the bytes of `needle` occur starting at byte index `at`.
-    fun matches_at(self, needle: String, at: Int) -> Bool {
-        let m = __str_len(needle)
-        let n = __str_len(self)
-        if at < 0 {
-            return false
-        }
-        if at + m > n {
-            return false
-        }
-        let j = 0
-        while j < m {
-            if __str_byte_at(self, at + j) == __str_byte_at(needle, j) {
-                j = j + 1
-            } else {
-                return false
+    // Doubling, so a long repeat copies O(result) bytes in total.
+    fun repeat(self, n: int) -> str {
+        let out: list[str] = []
+        var piece = self
+        var k = n
+        while k > 0 {
+            if k % 2 == 1 {
+                out.push(piece)
+            }
+            k = k div 2
+            if k > 0 {
+                piece = __str_concat(piece, piece)
             }
         }
-        return true
+        return "".join(out)
     }
 
-    // Byte index of the first occurrence of `needle`, or -1 when absent.
-    // An empty needle matches at 0.
-    fun index_of(self, needle: String) -> Int {
-        let n = __str_len(self)
-        let m = __str_len(needle)
-        if m == 0 {
-            return 0
-        }
-        let i = 0
-        while i + m <= n {
-            if self.matches_at(needle, i) {
-                return i
-            }
-            i = i + 1
-        }
-        return -1
+    // True when `needle` occurs starting at character index `at`.
+    fun matches_at(self, needle: str, at: int) -> bool {
+        return raven_str_matches_at(self, needle, raven_str_char_to_byte(self, at))
     }
 
-    fun contains(self, needle: String) -> Bool {
-        return self.index_of(needle) >= 0
-    }
+    // Index of the first occurrence of `needle`, or -1 when absent. An empty
+    // needle matches at 0.
+    fun index_of(self, needle: str) -> int = raven_str_byte_to_char(
+        self,
+        raven_str_find(self, needle, 0),
+    )
 
-    fun starts_with(self, prefix: String) -> Bool {
-        return self.matches_at(prefix, 0)
-    }
+    fun contains(self, needle: str) -> bool = raven_str_find(self, needle, 0) >= 0
 
-    fun ends_with(self, suffix: String) -> Bool {
+    fun starts_with(self, prefix: str) -> bool = raven_str_matches_at(self, prefix, 0)
+
+    fun ends_with(self, suffix: str) -> bool {
         let n = __str_len(self)
         let m = __str_len(suffix)
         if m > n {
             return false
         }
-        return self.matches_at(suffix, n - m)
+        return raven_str_matches_at(self, suffix, n - m)
     }
 
     // Replace every non-overlapping occurrence of `from`, left to right.
     // An empty `from` returns the input unchanged.
-    fun replace(self, from: String, to: String) -> String {
-        let m = __str_len(from)
-        if m == 0 {
-            return self
-        }
-        let n = __str_len(self)
-        let out = ""
-        let i = 0
-        while i < n {
-            if self.matches_at(from, i) {
-                out = __str_concat(out, to)
-                i = i + m
-            } else {
-                out = __str_concat(out, __str_substring(self, i, i + 1))
-                i = i + 1
-            }
-        }
-        return out
-    }
+    fun replace(self, from: str, to: str) -> str = raven_str_replace(self, from, to)
 
     // The byte value (0..255) at index `i`, or -1 when out of range.
-    fun byte_at(self, i: Int) -> Int {
+    fun byte_at(self, i: int) -> int {
         if i < 0 {
             return -1
         }
@@ -225,64 +503,29 @@ impl String {
         return __str_byte_at(self, i)
     }
 
-    // Byte index of the last occurrence of `needle`, or -1 when absent.
-    fun last_index_of(self, needle: String) -> Int {
-        let m = __str_len(needle)
-        let n = __str_len(self)
-        if m == 0 {
-            return n
-        }
-        let i = n - m
-        while i >= 0 {
-            if self.matches_at(needle, i) {
-                return i
-            }
-            i = i - 1
-        }
-        return -1
-    }
+    // Index of the last occurrence of `needle`, or -1 when absent.
+    fun last_index_of(self, needle: str) -> int = raven_str_byte_to_char(
+        self,
+        raven_str_rfind(self, needle),
+    )
 
     // The number of non-overlapping occurrences of `needle`. An empty needle
     // counts as 0.
-    fun count(self, needle: String) -> Int {
-        let m = __str_len(needle)
-        if m == 0 {
-            return 0
-        }
-        let n = __str_len(self)
-        let total = 0
-        let i = 0
-        while i + m <= n {
-            if self.matches_at(needle, i) {
-                total = total + 1
-                i = i + m
-            } else {
-                i = i + 1
-            }
-        }
-        return total
-    }
+    fun count(self, needle: str) -> int = raven_str_count(self, needle)
 
-    // The string with its bytes reversed. Safe for ASCII; a multi-byte
-    // character's encoding is reversed byte-wise.
-    fun reverse(self) -> String {
-        let n = __str_len(self)
-        let out = ""
-        let i = n - 1
-        while i >= 0 {
-            out = __str_concat(out, __str_substring(self, i, i + 1))
-            i = i - 1
-        }
-        return out
-    }
+    // The characters in reverse order.
+    fun reverse(self) -> str = raven_str_reverse(self)
 
-    // Remove leading ASCII whitespace only.
-    fun trim_start(self) -> String {
+    // Remove leading whitespace only.
+    fun trim_start(self) -> str {
         let n = __str_len(self)
-        let start = 0
+        var start = 0
         while start < n {
-            if is_space_byte(__str_byte_at(self, start)) {
+            let b = __str_byte_at(self, start)
+            if _is_space_byte(b) {
                 start = start + 1
+            } else if b >= 128 {
+                return raven_str_trim_unicode(__str_substring(self, start, n), 1)
             } else {
                 return __str_substring(self, start, n)
             }
@@ -290,13 +533,16 @@ impl String {
         return ""
     }
 
-    // Remove trailing ASCII whitespace only.
-    fun trim_end(self) -> String {
+    // Remove trailing whitespace only.
+    fun trim_end(self) -> str {
         let n = __str_len(self)
-        let end = n
+        var end = n
         while end > 0 {
-            if is_space_byte(__str_byte_at(self, end - 1)) {
+            let b = __str_byte_at(self, end - 1)
+            if _is_space_byte(b) {
                 end = end - 1
+            } else if b >= 128 {
+                return raven_str_trim_unicode(__str_substring(self, 0, end), 2)
             } else {
                 return __str_substring(self, 0, end)
             }
@@ -306,38 +552,17 @@ impl String {
 
     // Split on every non-overlapping occurrence of `sep`, left to right. An
     // empty `sep` returns the whole string as a single element.
-    fun split(self, sep: String) -> List<String> {
-        let out: List<String> = []
-        let m = __str_len(sep)
-        let n = __str_len(self)
-        if m == 0 {
-            out.push(self)
-            return out
-        }
-        let start = 0
-        let i = 0
-        while i + m <= n {
-            if self.matches_at(sep, i) {
-                out.push(__str_substring(self, start, i))
-                i = i + m
-                start = i
-            } else {
-                i = i + 1
-            }
-        }
-        out.push(__str_substring(self, start, n))
-        return out
-    }
+    fun split(self, sep: str) -> list[str] = raven_str_split(self, sep)
 
     // Split on runs of ASCII whitespace, discarding empty pieces. Leading and
     // trailing whitespace produce no empty elements.
-    fun split_whitespace(self) -> List<String> {
-        let out: List<String> = []
+    fun split_whitespace(self) -> list[str] {
+        var out: list[str] = []
         let n = __str_len(self)
-        let i = 0
-        let start = -1
+        var i = 0
+        var start = -1
         while i < n {
-            if is_space_byte(__str_byte_at(self, i)) {
+            if _is_space_byte(__str_byte_at(self, i)) {
                 if start >= 0 {
                     out.push(__str_substring(self, start, i))
                     start = -1
@@ -358,14 +583,14 @@ impl String {
     // Split into lines on `\n`, stripping a trailing `\r` from each line so
     // both Unix and Windows line endings work. A trailing newline does not
     // produce a final empty line.
-    fun lines(self) -> List<String> {
-        let out: List<String> = []
+    fun lines(self) -> list[str] {
+        var out: list[str] = []
         let n = __str_len(self)
-        let start = 0
-        let i = 0
+        var start = 0
+        var i = 0
         while i < n {
             if __str_byte_at(self, i) == 10 {
-                let end = i
+                var end = i
                 if end > start {
                     if __str_byte_at(self, end - 1) == 13 {
                         end = end - 1
@@ -377,7 +602,7 @@ impl String {
             i = i + 1
         }
         if start < n {
-            let end = n
+            var end = n
             if __str_byte_at(self, end - 1) == 13 {
                 end = end - 1
             }
@@ -388,14 +613,14 @@ impl String {
 
     // Parse a base-10 integer with an optional leading `+`/`-`. Returns `None`
     // when the trimmed string is empty or has any non-digit character.
-    fun parse_int(self) -> Option<Int> {
+    fun parse_int(self) -> Option[int] {
         let s = self.trim()
         let n = __str_len(s)
         if n == 0 {
             return None
         }
-        let i = 0
-        let neg = false
+        var i = 0
+        var neg = false
         let b0 = __str_byte_at(s, 0)
         if b0 == 45 {
             neg = true
@@ -416,7 +641,7 @@ impl String {
         // to exceed the range: a negative number is built downward toward `min`,
         // which also lets `i64::MIN` itself parse. Each step checks for overflow
         // before it happens and reports `None` rather than wrapping.
-        let acc = 0
+        var acc = 0
         while i < n {
             let b = __str_byte_at(s, i)
             if b < 48 {
@@ -427,12 +652,12 @@ impl String {
             }
             let d = b - 48
             if neg {
-                if acc < (min + d) / 10 {
+                if acc < (min + d + 9) div 10 {
                     return None
                 }
                 acc = acc * 10 - d
             } else {
-                if acc > (max - d) / 10 {
+                if acc > (max - d) div 10 {
                     return None
                 }
                 acc = acc * 10 + d
@@ -442,129 +667,22 @@ impl String {
         return Some(acc)
     }
 
-    // Parse a floating point number: an optional sign, an integer part, an
-    // optional `.fraction`, and an optional `e`/`E` exponent. Returns `None`
-    // on any trailing or invalid character.
-    fun parse_float(self) -> Option<Float> {
+    // Parse a float the way Python's `float()` does: an optional sign, digits
+    // with an optional `.fraction` and `e` exponent, or `inf`, `infinity`, or
+    // `nan` in any case. The result is correctly rounded. Returns `None` when
+    // the trimmed string is not a number.
+    fun parse_float(self) -> Option[float] {
         let s = self.trim()
-        let n = __str_len(s)
-        if n == 0 {
+        if not raven_str_is_float(s) {
             return None
         }
-        let i = 0
-        let neg = false
-        let b0 = __str_byte_at(s, 0)
-        if b0 == 45 {
-            neg = true
-            i = 1
-        } else {
-            if b0 == 43 {
-                i = 1
-            }
-        }
-        let ten = 10.0
-        let value = 0.0
-        let saw_digit = false
-        while i < n {
-            let b = __str_byte_at(s, i)
-            if b < 48 {
-                break
-            }
-            if b > 57 {
-                break
-            }
-            value = value * ten + digit_to_float(b - 48)
-            saw_digit = true
-            i = i + 1
-        }
-        if i < n {
-            if __str_byte_at(s, i) == 46 {
-                i = i + 1
-                let scale = 1.0
-                while i < n {
-                    let b = __str_byte_at(s, i)
-                    if b < 48 {
-                        break
-                    }
-                    if b > 57 {
-                        break
-                    }
-                    scale = scale / ten
-                    value = value + digit_to_float(b - 48) * scale
-                    saw_digit = true
-                    i = i + 1
-                }
-            }
-        }
-        if saw_digit == false {
-            return None
-        }
-        if i < n {
-            let e = __str_byte_at(s, i)
-            if e == 101 || e == 69 {
-                i = i + 1
-                let exp_neg = false
-                if i < n {
-                    let es = __str_byte_at(s, i)
-                    if es == 45 {
-                        exp_neg = true
-                        i = i + 1
-                    } else {
-                        if es == 43 {
-                            i = i + 1
-                        }
-                    }
-                }
-                let exp = 0
-                let exp_digit = false
-                while i < n {
-                    let b = __str_byte_at(s, i)
-                    if b < 48 {
-                        break
-                    }
-                    if b > 57 {
-                        break
-                    }
-                    exp = exp * 10 + (b - 48)
-                    // Clamp the exponent: a Float overflows to infinity (or
-                    // underflows to zero) well before 1e400, so a larger value
-                    // changes nothing but would make the apply loop below run
-                    // billions of times (a DoS) and could overflow `exp` itself.
-                    if exp > 400 {
-                        exp = 400
-                    }
-                    exp_digit = true
-                    i = i + 1
-                }
-                if exp_digit == false {
-                    return None
-                }
-                let k = 0
-                while k < exp {
-                    if exp_neg {
-                        value = value / ten
-                    } else {
-                        value = value * ten
-                    }
-                    k = k + 1
-                }
-            }
-        }
-        if i < n {
-            return None
-        }
-        if neg {
-            // Multiply by -1 rather than subtract from 0, so a value of 0.0 keeps
-            // its sign: `0.0 - 0.0` is `+0.0`, but `0.0 * -1.0` is `-0.0`.
-            return Some(value * (0.0 - 1.0))
-        }
-        return Some(value)
+        return Some(raven_str_to_float(s))
     }
 }
 
 // ASCII whitespace: space, tab, newline, carriage return, vertical tab,
 // form feed.
-fun is_space_byte(b: Int) -> Bool {
+fun _is_space_byte(b: int) -> bool {
     if b == 32 {
         return true
     }
@@ -585,3 +703,14 @@ fun is_space_byte(b: Int) -> Bool {
     }
     return false
 }
+
+// Character sets, as in Python's string module.
+let ascii_lowercase = "abcdefghijklmnopqrstuvwxyz"
+let ascii_uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+let ascii_letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+let digits = "0123456789"
+let hexdigits = "0123456789abcdefABCDEF"
+let octdigits = "01234567"
+let punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+let whitespace = " \t\n\r\u{b}\u{c}"
+let printable = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ \t\n\r\u{b}\u{c}"

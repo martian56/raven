@@ -1,0 +1,5 @@
+error: `def` is Python; in Raven write `fun`
+  ┌─ py_def.rv:1:1
+  │
+1 │ def main() {
+  │ ^^^

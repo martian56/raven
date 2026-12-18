@@ -1,0 +1,21 @@
+import std.csv
+import std.json
+import std.json as j
+import "./alias_members/a/config" as a
+import "./alias_members/b/config" as b
+from "./alias_members/helper" import quoting_modes
+
+fun main() {
+    // Enums, their variants, and module constants through a module alias.
+    print(csv.QUOTE_MINIMAL, csv.QUOTE_ALL, csv.QUOTE_NONNUMERIC, csv.QUOTE_NONE)
+    let v = json.JsonValue.Int(3)
+    print(v, j.JsonValue.Null, json.stringify(j.JsonValue.Array([v, json.JsonValue.Bool(true)])))
+    match v {
+        case Int(n) { print("int", n) }
+        case _ { print("other") }
+    }
+    // Two modules with the same file name, each through its own alias.
+    print(a.LIMIT, b.LIMIT, b.NAME)
+    // A stdlib constant imported by name inside another module.
+    print(quoting_modes())
+}

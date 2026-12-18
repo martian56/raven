@@ -28,6 +28,7 @@ pub enum MirBinOp {
     Sub,
     Mul,
     Div,
+    FloorDiv,
     Mod,
     Eq,
     Ne,
@@ -64,6 +65,10 @@ pub enum ListMethodOp {
     IsEmpty,
     /// `push(self, x)`: append `x`, mutating the shared heap object.
     Push,
+    /// `reserve(self, n)`: make room for `n` more elements.
+    Reserve,
+    /// `__repeat_last(self, n)`: append `n` more copies of the last element.
+    RepeatLast,
     /// `pop(self) -> T`: remove and return the last element. Panics when
     /// the list is empty.
     Pop,
@@ -145,6 +150,8 @@ pub enum MirRvalue {
     IndexAccess {
         base: MirOperand,
         index: MirOperand,
+        /// False when an enclosing check already proved `index` in range.
+        checked: bool,
     },
     ArrayLit {
         ty: MirType,
@@ -212,11 +219,13 @@ pub enum MirRvalue {
         trait_name: String,
         /// The trait's method names in declaration order (vtable slots).
         methods: Vec<String>,
+        /// Which `DYN_HEADER` methods the concrete type implements.
+        header: [bool; 3],
     },
     /// Raw FFI pointer load: read the pointee of type `pointee` from the
     /// address `addr` (a pointer-width value). The back end emits a single
     /// Cranelift `load` of the pointee's machine type. See
-    /// `docs/v2/specs/std-ffi.md`.
+    /// `docs/specs/std-ffi.md`.
     PtrLoad {
         addr: MirOperand,
         pointee: MirType,
@@ -239,7 +248,7 @@ pub enum MirRvalue {
     /// non-capturing top-level function is passed where a `CFnPtr` is
     /// expected. The function is compiled under the platform C ABI, so the
     /// resulting pointer is callable directly by C. See
-    /// `docs/v2/specs/std-ffi.md`.
+    /// `docs/specs/std-ffi.md`.
     FnAddr {
         mangled: String,
     },
@@ -266,11 +275,34 @@ pub enum MirRvalue {
         param_tys: Vec<MirType>,
         ret_ty: MirType,
     },
+    /// Whether the concrete type behind the `dyn Trait` value `value` is one
+    /// of `targets`. One compare per target against the vtable's type id;
+    /// a class test passes the class and its subclasses.
+    DynIs {
+        value: MirOperand,
+        targets: Vec<MirType>,
+    },
+    /// Whether the class value `value` is one of `targets`, by the type id in
+    /// its object header.
+    StructIs {
+        value: MirOperand,
+        targets: Vec<MirType>,
+    },
+    /// The concrete value stored in the `dyn Trait` value `value`. Only
+    /// valid after a `DynIs` test proved its type.
+    DynData {
+        value: MirOperand,
+    },
+    /// Whether two `dyn Trait` values hold the same concrete type.
+    DynSameType {
+        a: MirOperand,
+        b: MirOperand,
+    },
     /// `to_any<T>(v)`: box `value` (of `value_ty`) into a fresh `Any`,
     /// tagging it with `value_ty`'s runtime type id. The back end interns
     /// the id, widens a scalar value into the eight-byte payload, and sets
     /// the GC-pointer flag from `value_ty`. See
-    /// `docs/v2/specs/runtime-reflection.md`.
+    /// `docs/guide/language-reference.md`.
     AnyBox {
         value: MirOperand,
         value_ty: MirType,
@@ -340,10 +372,12 @@ pub enum MirStatement {
         base: MirOperand,
         index: MirOperand,
         value: MirOperand,
+        /// False when an enclosing check already proved `index` in range.
+        checked: bool,
     },
     /// Raw FFI pointer store: write `value` (of type `pointee`) to the
     /// address `addr`. The back end emits a single Cranelift `store` of the
-    /// pointee's machine type. See `docs/v2/specs/std-ffi.md`.
+    /// pointee's machine type. See `docs/specs/std-ffi.md`.
     PtrStore {
         addr: MirOperand,
         value: MirOperand,
@@ -352,6 +386,12 @@ pub enum MirStatement {
     /// Raw FFI free: hand `addr` to the runtime `raven_ffi_free`.
     PtrFree {
         addr: MirOperand,
+    },
+    /// Pin (`keep`) or unpin a heap value as a GC root through the runtime's
+    /// `raven_gc_keep` / `raven_gc_release`.
+    GcPin {
+        value: MirOperand,
+        keep: bool,
     },
     /// Store `value` into a mutable module-level global's data slot. `name` is
     /// the global's mangled symbol. The slot is registered as a permanent GC
@@ -364,6 +404,26 @@ pub enum MirStatement {
     StorageLive(MirLocal),
     StorageDead(MirLocal),
     Nop,
+    /// The source line the following statements come from. Emits no code;
+    /// the back end tags instructions with it so a panic can say where it
+    /// happened.
+    Loc(MirLoc),
+}
+
+/// A source position carried by [`MirStatement::Loc`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirLoc {
+    pub file: std::sync::Arc<std::path::PathBuf>,
+    pub line: u32,
+    /// The function the line is in, as shown in a backtrace.
+    pub func: std::sync::Arc<str>,
+}
+
+impl MirLoc {
+    /// True for code from the standard library bundled into the compiler.
+    pub fn is_bundled(&self) -> bool {
+        self.file.starts_with("<bundled>")
+    }
 }
 
 /// The terminator that closes a basic block.
@@ -382,6 +442,26 @@ pub enum MirTerminator {
     },
     Return(MirOperand),
     Unreachable,
+}
+
+impl MirTerminator {
+    /// The blocks control can flow to next.
+    pub fn successors(&self) -> Vec<MirBlockId> {
+        match self {
+            MirTerminator::Goto(b) => vec![*b],
+            MirTerminator::SwitchInt {
+                targets, otherwise, ..
+            } => targets
+                .iter()
+                .map(|(_, b)| *b)
+                .chain(std::iter::once(*otherwise))
+                .collect(),
+            MirTerminator::SwitchEnum {
+                targets, otherwise, ..
+            } => targets.iter().map(|(_, b)| *b).chain(*otherwise).collect(),
+            MirTerminator::Return(_) | MirTerminator::Unreachable => Vec::new(),
+        }
+    }
 }
 
 /// Declaration of one local variable.
@@ -422,7 +502,7 @@ pub struct MirFunction {
     pub span: Span,
     /// True when the function body registers at least one `defer`. Codegen
     /// opens a runtime defer frame on entry and runs it at every return
-    /// path only for such functions. See `docs/v2/specs/defer.md`.
+    /// path only for such functions. See `docs/guide/language-reference.md`.
     pub has_defer: bool,
 }
 
@@ -522,7 +602,7 @@ pub struct ReflectField {
 /// Runtime reflection metadata for one monomorphic type. The back end
 /// emits one `raven_type_register` call per entry at program startup so a
 /// boxed value of the type can report its name and (for a struct) walk its
-/// fields. See `docs/v2/specs/runtime-reflection.md`.
+/// fields. See `docs/guide/language-reference.md`.
 #[derive(Debug, Clone)]
 pub struct ReflectType {
     /// The rendered type name (`Point`, `Int`, `Pair<Int, String>`).

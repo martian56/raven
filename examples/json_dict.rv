@@ -1,0 +1,25 @@
+from std.http import Response
+from std.json import FromJson, JsonValue, ToJson, decode, stringify
+
+@derive(ToJson, FromJson)
+class Item {
+    name: str
+    tags: dict[str, int]
+}
+
+fun main() {
+    let m: dict[str, int] = {"a": 1, "b": 2}
+    print(Response.json(m).body)
+    let nested: dict[str, list[str]] = {"x": ["p", "q"]}
+    print(Response.json(nested).body)
+    let it = Item(name: "n", tags: {"k": 3})
+    print(stringify(it.to_json()))
+    let back: dict[str, int] = decode("{\"z\": 9, \"y\": 8}").unwrap()
+    print(back["z"] + back["y"])
+    let item: Item = decode("{\"name\": \"m\", \"tags\": {\"q\": 4}}").unwrap()
+    print(item.tags["q"])
+    let raw: JsonValue = decode("[1, true]").unwrap()
+    print(Response.json(raw).body)
+    let bad: Result[dict[str, int], Error] = decode("[1]")
+    print(bad.is_err())
+}

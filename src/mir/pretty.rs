@@ -96,7 +96,13 @@ fn pretty_function(buf: &mut String, f: &MirFunction, depth: usize) {
 fn pretty_block(buf: &mut String, block: &MirBlock, depth: usize) {
     indent(buf, depth);
     writeln!(buf, "(bb{}", block.id.0).unwrap();
-    for s in &block.statements {
+    // Source locations only feed panic reports; leaving them out keeps the
+    // dumps about the program's shape.
+    for s in block
+        .statements
+        .iter()
+        .filter(|s| !matches!(s, MirStatement::Loc(_)))
+    {
         pretty_stmt(buf, s, depth + 1);
     }
     pretty_terminator(buf, &block.terminator, depth + 1);
@@ -124,7 +130,9 @@ fn pretty_stmt(buf: &mut String, s: &MirStatement, depth: usize) {
             pretty_operand(buf, value);
             buf.push_str(")\n");
         }
-        MirStatement::StoreIndex { base, index, value } => {
+        MirStatement::StoreIndex {
+            base, index, value, ..
+        } => {
             buf.push_str("(store-index ");
             pretty_operand(buf, base);
             buf.push(' ');
@@ -149,9 +157,15 @@ fn pretty_stmt(buf: &mut String, s: &MirStatement, depth: usize) {
             pretty_operand(buf, addr);
             buf.push_str(")\n");
         }
+        MirStatement::GcPin { value, keep } => {
+            buf.push_str(if *keep { "(gc-keep " } else { "(gc-release " });
+            pretty_operand(buf, value);
+            buf.push_str(")\n");
+        }
         MirStatement::StorageLive(l) => writeln!(buf, "(storage-live _{})", l.0).unwrap(),
         MirStatement::StorageDead(l) => writeln!(buf, "(storage-dead _{})", l.0).unwrap(),
         MirStatement::Nop => writeln!(buf, "(nop)").unwrap(),
+        MirStatement::Loc(l) => writeln!(buf, "(loc {})", l.line).unwrap(),
     }
 }
 
@@ -212,7 +226,7 @@ fn pretty_rvalue(buf: &mut String, r: &MirRvalue) {
             pretty_operand(buf, base);
             write!(buf, " #{})", index).unwrap();
         }
-        MirRvalue::IndexAccess { base, index } => {
+        MirRvalue::IndexAccess { base, index, .. } => {
             buf.push_str("(index ");
             pretty_operand(buf, base);
             buf.push(' ');
@@ -237,6 +251,8 @@ fn pretty_rvalue(buf: &mut String, r: &MirRvalue) {
                 crate::mir::ir::ListMethodOp::Len => "len",
                 crate::mir::ir::ListMethodOp::IsEmpty => "is_empty",
                 crate::mir::ir::ListMethodOp::Push => "push",
+                crate::mir::ir::ListMethodOp::Reserve => "reserve",
+                crate::mir::ir::ListMethodOp::RepeatLast => "__repeat_last",
                 crate::mir::ir::ListMethodOp::Pop => "pop",
                 crate::mir::ir::ListMethodOp::Get => "get",
             };
@@ -339,6 +355,34 @@ fn pretty_rvalue(buf: &mut String, r: &MirRvalue) {
         MirRvalue::AnyCast { any, target_ty, .. } => {
             write!(buf, "(any-cast {} ", target_ty).unwrap();
             pretty_operand(buf, any);
+            buf.push(')');
+        }
+        MirRvalue::DynIs { value, targets } => {
+            buf.push_str("(dyn-is ");
+            pretty_operand(buf, value);
+            for t in targets {
+                write!(buf, " {}", t).unwrap();
+            }
+            buf.push(')');
+        }
+        MirRvalue::StructIs { value, targets } => {
+            buf.push_str("(struct-is ");
+            pretty_operand(buf, value);
+            for t in targets {
+                write!(buf, " {}", t).unwrap();
+            }
+            buf.push(')');
+        }
+        MirRvalue::DynData { value } => {
+            buf.push_str("(dyn-data ");
+            pretty_operand(buf, value);
+            buf.push(')');
+        }
+        MirRvalue::DynSameType { a, b } => {
+            buf.push_str("(dyn-same-type ");
+            pretty_operand(buf, a);
+            buf.push(' ');
+            pretty_operand(buf, b);
             buf.push(')');
         }
         MirRvalue::AnyTypeName { any } => {
@@ -444,6 +488,7 @@ fn binop_name(op: MirBinOp) -> &'static str {
         MirBinOp::Sub => "-",
         MirBinOp::Mul => "*",
         MirBinOp::Div => "/",
+        MirBinOp::FloorDiv => "div",
         MirBinOp::Mod => "%",
         MirBinOp::Eq => "==",
         MirBinOp::Ne => "!=",

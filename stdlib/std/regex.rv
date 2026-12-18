@@ -1,92 +1,304 @@
-// std/regex: regular expressions over the raven-runtime C ABI, backed by
+// std.regex: regular expressions over the raven-runtime C ABI, backed by
 // the Rust `regex` crate (RE2-style, no backreferences or lookaround). A
 // compiled pattern cannot cross the FFI, so the runtime keeps it in a
 // registry keyed by an opaque integer id and hands Raven that id; the
 // Regex struct wraps the id. compile is fallible and returns
-// Result<Regex, Error> tagged with kind "regex" via the runtime's
-// thread-local last-error slot. List results cross the FFI as a single
-// length-prefixed String decoded back into a List in Raven, so an element may
-// contain any byte (a newline included). There is no destructor, so a
-// caller should `free` a pattern when done; not freeing leaks the
-// registry entry for the life of the process. See
-// docs/v2/specs/std-regex.md.
+// Result[Regex, Error] tagged with kind "regex" via the runtime's
+// thread-local last-error slot. `list` results cross the FFI as a single
+// length-prefixed str decoded back into a list in Raven, so an element may
+// contain any byte (a newline included). A pattern is released when it is
+// garbage collected; `free` releases it earlier. See
+// docs/guide/stdlib/regex.md.
 
-import std/error
+import std.error
 
-struct Regex {
-    id: Int,
+class Regex {
+    id: int
+    _owner: str
+    // The pattern as compiled, flags included, for the anchored variants.
+    _pattern: str = ""
 }
 
+// Flags for `compile` and the module functions, with Python's values.
+// Combine them with `|`.
+let IGNORECASE = 2
+let I = 2
+let MULTILINE = 8
+let M = 8
+let DOTALL = 16
+let S = 16
+let VERBOSE = 64
+let X = 64
+
 extern "C" {
-    fun raven_regex_last_error() -> String
-    fun raven_regex_compile(pattern: String) -> Int
-    fun raven_regex_is_match(id: Int, text: String) -> Bool
-    fun raven_regex_has_match(id: Int, text: String) -> Bool
-    fun raven_regex_find(id: Int, text: String) -> String
-    fun raven_regex_find_all(id: Int, text: String) -> String
-    fun raven_regex_captures(id: Int, text: String) -> String
-    fun raven_regex_replace_all(id: Int, text: String, repl: String) -> String
-    fun raven_regex_split(id: Int, text: String) -> String
-    fun raven_regex_free(id: Int)
+    fun raven_regex_last_error() -> str
+    fun raven_regex_compile(pattern: str) -> int
+    fun raven_regex_is_match(id: int, text: str) -> bool
+    fun raven_regex_has_match(id: int, text: str) -> bool
+    fun raven_regex_find(id: int, text: str) -> str
+    fun raven_regex_find_all(id: int, text: str) -> str
+    fun raven_regex_captures(id: int, text: str) -> str
+    fun raven_regex_replace_all(id: int, text: str, repl: str) -> str
+    fun raven_regex_split(id: int, text: str) -> str
+    fun raven_regex_owner(id: int) -> str
+    fun raven_handle_free(owner: str)
+    fun raven_regex_find_span(id: int, text: str, from: int) -> int
+    fun raven_regex_capture_names(id: int) -> str
+    fun raven_str_byte_to_char(s: str, byte: int) -> int
+    fun raven_str_char_to_byte(s: str, i: int) -> int
+    fun raven_regex_captures_at(id: int, text: str, from: int) -> str
+    fun raven_str_find(s: str, needle: str, start: int) -> int
 }
 
 // Compile `pattern` into a reusable Regex. An invalid pattern is an Err
 // tagged with kind "regex" carrying the underlying syntax error.
-fun compile(pattern: String) -> Result<Regex, Error> {
-    let id = raven_regex_compile(pattern)
+fun compile(pattern: str, flags: int = 0) -> Result[Regex, Error] {
+    let full = _flag_prefix(flags) + pattern
+    let id = raven_regex_compile(full)
     if id == 0 {
-        return Err(Error { kind: "regex", message: raven_regex_last_error() })
+        return Err(Error(kind: "regex", message: raven_regex_last_error()))
     }
-    return Ok(Regex { id: id })
+    return Ok(Regex(id: id, _owner: raven_regex_owner(id), _pattern: full))
+}
+
+fun _flag_prefix(flags: int) -> str {
+    var f = ""
+    if flags & 2 != 0 {
+        f += "i"
+    }
+    if flags & 8 != 0 {
+        f += "m"
+    }
+    if flags & 16 != 0 {
+        f += "s"
+    }
+    if flags & 64 != 0 {
+        f += "x"
+    }
+    return "(?${f})" if f != "" else ""
 }
 
 impl Regex {
     // Whether the pattern matches anywhere in `text`.
-    fun is_match(self, text: String) -> Bool {
+    fun is_match(self, text: str) -> bool {
         return raven_regex_is_match(self.id, text)
     }
 
     // The first match in `text`, or None when there is no match. A
     // matched empty string is Some("").
-    fun find(self, text: String) -> Option<String> {
+    fun find(self, text: str) -> Option[str] {
         if raven_regex_has_match(self.id, text) {
             return Some(raven_regex_find(self.id, text))
         }
         return None
     }
 
+    // The character range `(start, end)` of the first match, or None, so
+    // `text[start..end]` is the match.
+    fun find_span(self, text: str) -> Option[(int, int)] = self.find_span_at(text, 0)
+
+    // The first match starting at or after character `from`.
+    fun find_span_at(self, text: str, from: int) -> Option[(int, int)] {
+        let at = raven_str_char_to_byte(text, from)
+        if at < 0 {
+            return None
+        }
+        let packed = raven_regex_find_span(self.id, text, at)
+        if packed < 0 {
+            return None
+        }
+        let start = raven_str_byte_to_char(text, packed >> 32)
+        return Some((start, raven_str_byte_to_char(text, packed & 4294967295)))
+    }
+
+    // The character ranges of every non-overlapping match.
+    fun find_all_spans(self, text: str) -> list[(int, int)] {
+        let out: list[(int, int)] = []
+        let n = len(text)
+        var from = 0
+        while from <= n {
+            match self.find_span_at(text, from) {
+                case None {
+                    break
+                }
+                case Some(span) {
+                    out.push(span)
+                    from = span.1 if span.1 > span.0 else span.1 + 1
+                }
+            }
+        }
+        return out
+    }
+
+    // The name of each capture group in order, "" for an unnamed one. Group 0
+    // is the whole match and has no name.
+    fun capture_names(self) -> list[str] = _decode_list(raven_regex_capture_names(self.id))
+
+    // The named groups of the first match, by name. An unmatched optional
+    // group maps to "". No match yields an empty dict.
+    fun named_captures(self, text: str) -> dict[str, str] {
+        let out: dict[str, str] = {}
+        let groups = self.captures(text)
+        let names = self.capture_names()
+        var i = 0
+        while i < groups.len() and i < names.len() {
+            if names[i] != "" {
+                out[names[i]] = groups[i]
+            }
+            i += 1
+        }
+        return out
+    }
+
     // Every non-overlapping match in `text`. No matches yields an empty
-    // list.
-    fun find_all(self, text: String) -> List<String> {
-        return decode_list(raven_regex_find_all(self.id, text))
+    // `list`.
+    fun find_all(self, text: str) -> list[str] {
+        return _decode_list(raven_regex_find_all(self.id, text))
     }
 
     // The capture groups of the first match: group 0 (the whole match)
     // first, then groups 1, 2, and so on. An unmatched optional group is
     // an empty string. No match yields an empty list.
-    fun captures(self, text: String) -> List<String> {
+    fun captures(self, text: str) -> list[str] {
         if raven_regex_has_match(self.id, text) {
-            return decode_list(raven_regex_captures(self.id, text))
+            return _decode_list(raven_regex_captures(self.id, text))
         }
-        let empty: List<String> = []
+        let empty: list[str] = []
         return empty
     }
 
     // Replace every match in `text` with `repl`. `$1`, `${1}`, and
     // `$name` group references in `repl` are honored.
-    fun replace_all(self, text: String, repl: String) -> String {
+    fun replace_all(self, text: str, repl: str) -> str {
         return raven_regex_replace_all(self.id, text, repl)
     }
 
     // Split `text` on the pattern.
-    fun split(self, text: String) -> List<String> {
-        return decode_list(raven_regex_split(self.id, text))
+    fun split(self, text: str) -> list[str] {
+        return _decode_list(raven_regex_split(self.id, text))
     }
 
-    // Release the compiled pattern. There is no destructor, so call this
-    // when done; not freeing leaks the registry entry.
+    // The first match anywhere in `text`, as Python's `Pattern.search`.
+    fun search(self, text: str) -> Option[Match] = _match_at(self, text, 0, self.capture_names())
+
+    // A match at the start of `text`, as Python's `Pattern.match` (`match`
+    // is a keyword in Raven).
+    fun match_start(self, text: str) -> Option[Match] = _match_at(
+        _anchored(self._pattern, false),
+        text,
+        0,
+        self.capture_names(),
+    )
+
+    // A match covering all of `text`, as Python's `Pattern.fullmatch`.
+    fun fullmatch(self, text: str) -> Option[Match] = _match_at(
+        _anchored(self._pattern, true),
+        text,
+        0,
+        self.capture_names(),
+    )
+
+    // Every match in order, empty ones included, as Python's `finditer`.
+    fun finditer(self, text: str) -> list[Match] = self._matches(text, 0)
+
+    // The first `limit` matches (all when 0).
+    fun _matches(self, text: str, limit: int) -> list[Match] {
+        let out: list[Match] = []
+        let names = self.capture_names()
+        let n = __str_len(text)
+        var from = 0
+        while from <= n and (limit <= 0 or len(out) < limit) {
+            match _match_at(self, text, from, names) {
+                case None {
+                    break
+                }
+                case Some(m) {
+                    out.push(m)
+                    let s = m._spans[0]
+                    let e = m._spans[1]
+                    from = e if e > s else _next_char(text, e)
+                }
+            }
+        }
+        return out
+    }
+
+    // Python's `findall`: the whole matches when the pattern has no groups,
+    // group 1 when it has one, and the first group otherwise (use
+    // `findall_groups` for all of them). A group that did not take part is "".
+    fun findall(self, text: str) -> list[str] {
+        let groups = len(self.capture_names()) - 1
+        return [m.group(1 if groups >= 1 else 0) for m in self.finditer(text)]
+    }
+
+    // Every match's groups 1, 2, ... ("" for one that did not take part).
+    fun findall_groups(self, text: str) -> list[list[str]] {
+        let out: list[list[str]] = []
+        for m in self.finditer(text) {
+            let row: list[str] = []
+            for i in range(1, m.group_count() + 1) {
+                row.push(m.group(i))
+            }
+            out.push(row)
+        }
+        return out
+    }
+
+    // `text` with the first `count` matches (all when 0) replaced by `repl`,
+    // where `\1`, `\g<1>` and `\g<name>` insert a group, as Python's `sub`.
+    fun sub(self, repl: str, text: str, count: int = 0) -> str = self.subn(repl, text, count).0
+
+    // `sub` plus the number of replacements made.
+    fun subn(self, repl: str, text: str, count: int = 0) -> (str, int) {
+        let parts = _parse_template(repl)
+        let names = self.capture_names()
+        return self._sub(text, count, (m: Match) -> str => _expand(parts, m, names))
+    }
+
+    // `sub` with each replacement computed by `f` from the match.
+    fun sub_with(self, f: fun(Match) -> str, text: str, count: int = 0) -> str = self._sub(
+        text,
+        count,
+        f,
+    ).0
+
+    fun _sub(self, text: str, count: int, f: fun(Match) -> str) -> (str, int) {
+        let out: list[str] = []
+        var last = 0
+        var done = 0
+        for m in self._matches(text, count) {
+            out.push(__str_substring(text, last, m._spans[0]))
+            out.push(f(m))
+            last = m._spans[1]
+            done += 1
+        }
+        out.push(__str_substring(text, last, __str_len(text)))
+        return ("".join(out), done)
+    }
+
+    // Python's `split`: the pieces between matches, with the groups of each
+    // match in between when the pattern has groups, at most `maxsplit`
+    // splits when it is not 0.
+    fun split_max(self, text: str, maxsplit: int = 0) -> list[str] {
+        let out: list[str] = []
+        var last = 0
+        var done = 0
+        for m in self._matches(text, maxsplit) {
+            out.push(__str_substring(text, last, m._spans[0]))
+            for i in range(1, m.group_count() + 1) {
+                out.push(m.group(i))
+            }
+            last = m._spans[1]
+            done += 1
+        }
+        out.push(__str_substring(text, last, __str_len(text)))
+        return out
+    }
+
+    // Release the compiled pattern now instead of when it is collected.
+    // Calling it again does nothing.
     fun free(self) {
-        raven_regex_free(self.id)
+        raven_handle_free(self._owner)
     }
 }
 
@@ -96,12 +308,12 @@ impl Regex {
 // newline-joined encoding was not, and it distinguishes an empty list (no
 // elements) from a one-element list holding the empty string. An empty input
 // decodes to an empty list.
-fun decode_list(s: String) -> List<String> {
-    let out: List<String> = []
+fun _decode_list(s: str) -> list[str] {
+    let out: list[str] = []
     let n = __str_len(s)
-    let i = 0
+    var i = 0
     while i < n {
-        let len = 0
+        var len = 0
         while i < n {
             let b = __str_byte_at(s, i)
             if b == 58 {
@@ -111,8 +323,301 @@ fun decode_list(s: String) -> List<String> {
             len = len * 10 + (b - 48)
             i = i + 1
         }
-        out.push(s.substring(i, i + len))
+        out.push(__str_substring(s, i, i + len))
         i = i + len
     }
     return out
+}
+
+// One match, as Python's `re.Match`. Positions count characters.
+class Match {
+    string: str
+    // Byte offsets: start and end of group 0, 1, ... (-1 when a group did
+    // not take part).
+    _spans: list[int]
+    _names: list[str]
+
+    // Group `i` (0 is the whole match); "" when the group did not take part.
+    fun group(self, i: int = 0) -> str {
+        let s = self._spans[2 * i]
+        if s < 0 {
+            return ""
+        }
+        return __str_substring(self.string, s, self._spans[2 * i + 1])
+    }
+
+    // The group called `name`; "" when it did not take part.
+    fun named(self, name: str) -> str {
+        for i in range(len(self._names)) {
+            if self._names[i] == name {
+                return self.group(i)
+            }
+        }
+        panic("no such group: ${repr(name)}")
+    }
+
+    // Whether group `i` took part in the match.
+    fun matched(self, i: int) -> bool = self._spans[2 * i] >= 0
+
+    fun group_count(self) -> int = len(self._spans) div 2 - 1
+
+    // Groups 1, 2, ..., None for one that did not take part.
+    fun groups(self) -> list[Option[str]] {
+        let out: list[Option[str]] = []
+        for i in range(1, self.group_count() + 1) {
+            out.push(Some(self.group(i)) if self.matched(i) else None)
+        }
+        return out
+    }
+
+    // The named groups by name, None for one that did not take part.
+    fun groupdict(self) -> dict[str, Option[str]] {
+        let out: dict[str, Option[str]] = {}
+        for i in range(1, len(self._names)) {
+            if self._names[i] != "" {
+                out[self._names[i]] = Some(self.group(i)) if self.matched(i) else None
+            }
+        }
+        return out
+    }
+
+    // Character offset where group `i` starts, -1 when it did not take part.
+    fun start(self, i: int = 0) -> int {
+        let b = self._spans[2 * i]
+        return raven_str_byte_to_char(self.string, b) if b >= 0 else -1
+    }
+
+    fun end(self, i: int = 0) -> int {
+        let b = self._spans[2 * i + 1]
+        return raven_str_byte_to_char(self.string, b) if b >= 0 else -1
+    }
+
+    fun span(self, i: int = 0) -> (int, int) = (self.start(i), self.end(i))
+}
+
+impl ToString for Match {
+    fun to_string(self) -> str = "<Match span=(${self.start()}, ${self.end()}) match=${repr(self.group())}>"
+}
+
+fun _match_at(r: Regex, text: str, from: int, names: list[str]) -> Option[Match] {
+    let raw = raven_regex_captures_at(r.id, text, from)
+    if raw == "" {
+        return None
+    }
+    let spans: list[int] = []
+    var v = 0
+    var neg = false
+    for k in range(__str_len(raw)) {
+        let b = __str_byte_at(raw, k)
+        if b == 44 {
+            spans.push(-v if neg else v)
+            v = 0
+            neg = false
+        } else if b == 45 {
+            neg = true
+        } else {
+            v = v * 10 + b - 48
+        }
+    }
+    return Some(Match(string: text, _spans: spans, _names: names))
+}
+
+// The byte offset of the character after the one at `at`.
+fun _next_char(text: str, at: int) -> int {
+    var k = at + 1
+    let n = __str_len(text)
+    while k < n and (__str_byte_at(text, k) & 192) == 128 {
+        k += 1
+    }
+    return k
+}
+
+let _cache: dict[str, Regex] = {}
+
+fun _cached(pattern: str) -> Regex {
+    if let Some(r) = _cache.get(pattern) {
+        return r
+    }
+    match compile(pattern) {
+        case Ok(r) {
+            if len(_cache) >= 512 {
+                _cache.clear()
+            }
+            _cache[pattern] = r
+            return r
+        }
+        case Err(e) { panic("regex: ${e.message}") }
+    }
+}
+
+fun _anchored(pattern: str, full: bool) -> Regex {
+    // `\A` pins the match to the start, so a miss does not scan the text.
+    // A verbose pattern may end in a `#` comment, which would swallow the
+    // closing `)`; a newline ends it (and is ignored in verbose mode).
+    let close = "\n)" if _verbose(pattern) and pattern.contains("#") else ")"
+    return _cached("\\A(?:" + pattern + close + ("\\z" if full else ""))
+}
+
+// Whether a `(?...)` flag group in `pattern` turns on `x` (verbose mode).
+fun _verbose(pattern: str) -> bool {
+    let n = __str_len(pattern)
+    var k = raven_str_find(pattern, "(?", 0)
+    while k >= 0 {
+        var j = k + 2
+        while j < n {
+            let b = __str_byte_at(pattern, j)
+            if b == 120 {
+                return true
+            }
+            if b == 45 or b == 58 or b == 41 or not ((b >= 97 and b <= 122) or (b >= 65 and b <= 90)) {
+                break
+            }
+            j += 1
+        }
+        k = raven_str_find(pattern, "(?", k + 2)
+    }
+    return false
+}
+
+fun _get(pattern: str, flags: int) -> Regex = _cached(_flag_prefix(flags) + pattern)
+
+// One piece of a `sub` template: literal text, or a group by number or name.
+class _Part {
+    text: str = ""
+    group: int = -1
+    name: str = ""
+}
+
+fun _parse_template(repl: str) -> list[_Part] {
+    let parts: list[_Part] = []
+    if not repl.contains("\\") {
+        parts.push(_Part(text: repl))
+        return parts
+    }
+    var lit = ""
+    let n = __str_len(repl)
+    var k = 0
+    while k < n {
+        let b = __str_byte_at(repl, k)
+        if b != 92 or k + 1 >= n {
+            lit += __str_from_byte(b)
+            k += 1
+            continue
+        }
+        let c = __str_byte_at(repl, k + 1)
+        if c >= 48 and c <= 57 {
+            var g = c - 48
+            k += 2
+            if k < n and __str_byte_at(repl, k) >= 48 and __str_byte_at(repl, k) <= 57 {
+                g = g * 10 + __str_byte_at(repl, k) - 48
+                k += 1
+            }
+            parts.push(_Part(text: lit))
+            lit = ""
+            parts.push(_Part(group: g))
+        } else if c == 103 and k + 2 < n and __str_byte_at(repl, k + 2) == 60 {
+            let close = raven_str_find(repl, ">", k + 3)
+            if close < 0 {
+                panic("regex: missing > in group reference")
+            }
+            let ref = __str_substring(repl, k + 3, close)
+            parts.push(_Part(text: lit))
+            lit = ""
+            match ref.parse_int() {
+                case Some(g) { parts.push(_Part(group: g)) }
+                case None { parts.push(_Part(name: ref)) }
+            }
+            k = close + 1
+        } else {
+            lit += if c == 110 {
+                "\n"
+            } else if c == 116 {
+                "\t"
+            } else if c == 114 {
+                "\r"
+            } else if c == 92 {
+                "\\"
+            } else {
+                "\\" + __str_from_byte(c)
+            }
+            k += 2
+        }
+    }
+    parts.push(_Part(text: lit))
+    return parts
+}
+
+fun _expand(parts: list[_Part], m: Match, names: list[str]) -> str {
+    let out: list[str] = []
+    for p in parts {
+        if p.group >= 0 {
+            if p.group > m.group_count() {
+                panic("regex: invalid group reference ${p.group}")
+            }
+            out.push(m.group(p.group))
+        } else if p.name != "" {
+            out.push(m.named(p.name))
+        } else {
+            out.push(p.text)
+        }
+    }
+    return "".join(out)
+}
+
+// ----- Python's `re` module functions -----
+// These compile `pattern` (with a small cache) and panic on an invalid
+// pattern, as Python raises `re.error`; use `compile` to get a Result.
+
+fun search(pattern: str, text: str, flags: int = 0) -> Option[Match] = _get(pattern, flags).search(
+    text,
+)
+
+// Python's `re.match`: a match at the start of `text`.
+fun match_start(pattern: str, text: str, flags: int = 0) -> Option[Match] = _get(pattern, flags).match_start(
+    text,
+)
+
+fun fullmatch(pattern: str, text: str, flags: int = 0) -> Option[Match] = _get(pattern, flags).fullmatch(
+    text,
+)
+
+fun findall(pattern: str, text: str, flags: int = 0) -> list[str] = _get(pattern, flags).findall(
+    text,
+)
+
+fun finditer(pattern: str, text: str, flags: int = 0) -> list[Match] = _get(pattern, flags).finditer(
+    text,
+)
+
+fun sub(pattern: str, repl: str, text: str, count: int = 0, flags: int = 0) -> str = _get(
+    pattern,
+    flags,
+).sub(repl, text, count)
+
+fun subn(pattern: str, repl: str, text: str, count: int = 0, flags: int = 0) -> (str, int) = _get(
+    pattern,
+    flags,
+).subn(repl, text, count)
+
+fun sub_with(pattern: str, f: fun(Match) -> str, text: str, count: int = 0, flags: int = 0) -> str = _get(
+    pattern,
+    flags,
+).sub_with(f, text, count)
+
+fun split(pattern: str, text: str, maxsplit: int = 0, flags: int = 0) -> list[str] = _get(
+    pattern,
+    flags,
+).split_max(text, maxsplit)
+
+// `text` with every regex special character backslash-escaped.
+fun escape(text: str) -> str {
+    let special = "()[]{}?*+-|^$\\.&~# \t\n\r\u{b}\u{c}"
+    let out: list[str] = []
+    for c in text {
+        if special.contains(c) {
+            out.push("\\")
+        }
+        out.push(c)
+    }
+    return "".join(out)
 }

@@ -1,0 +1,7 @@
+class Point {
+    x: int
+}
+
+fun f(p: Piont) -> int = 1
+
+fun main() {}

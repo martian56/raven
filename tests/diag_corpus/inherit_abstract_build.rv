@@ -1,0 +1,7 @@
+class Shape {
+
+    fun area(self) -> float
+}
+fun main() {
+    let s = Shape()
+}

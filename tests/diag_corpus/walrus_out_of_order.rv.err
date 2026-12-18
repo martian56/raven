@@ -1,0 +1,5 @@
+error: this `:=` would run before code to its left; bind the value with `let` on the line before
+  ┌─ walrus_out_of_order.rv:2:14
+  │
+2 │     if g() + (n := len(xs)) > 1 {
+  │              ^^^^^^^^^^^^^^

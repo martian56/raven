@@ -1,0 +1,54 @@
+enum Wrap[T] {
+    Empty,
+    Full(T),
+}
+
+enum Tree[T] {
+    Leaf,
+    Node(Tree[T], T, Tree[T]),
+}
+
+fun unwrap[T](w: Wrap[T], d: T) -> T {
+    let v = match w {
+        case Empty { d }
+        case Full(x) { x }
+    }
+    return v
+}
+
+fun get[T](w: Wrap[T], d: T) -> T {
+    match w {
+        case Full(x) { return x }
+        case Empty { return d }
+    }
+    return d
+}
+
+fun walk[T](t: Tree[T], f: fun(T) -> Unit) {
+    match t {
+        case Leaf { }
+        case Node(l, v, r) {
+            walk(l, f)
+            f(v)
+            walk(r, f)
+        }
+    }
+}
+
+fun main() {
+    print(unwrap(Wrap.Full(41), 0))
+    print(unwrap(Wrap.Full("yes"), "no"))
+    print(get(Wrap.Full(5), 0))
+    let w: Wrap[str] = Wrap.Full("hi")
+    match w {
+        case Full(s) { print(s) }
+        case Empty { print("empty") }
+    }
+    let t = Tree.Node(Tree.Node(Tree.Leaf, 1, Tree.Leaf), 2, Tree.Leaf)
+    walk(t, x => print(x))
+    print(Wrap.Full(3))
+    print(w)
+    print(Wrap.Full(3) == Wrap.Full(3), Wrap.Full(3) == Wrap.Full(4))
+    let e: Wrap[int] = Wrap.Empty
+    print(e == Wrap.Full(1), e)
+}

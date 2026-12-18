@@ -1,0 +1,23 @@
+class Animal {
+    fun sound(self) -> int = 1
+}
+
+class Dog: Animal {
+    fun sound(self) -> int = 2
+}
+
+trait Speaker {
+    fun sound(self) -> str
+}
+
+impl Speaker for Animal {
+    fun sound(self) -> str = "generic"
+}
+
+impl Speaker for Dog {
+    fun sound(self) -> str = "woof"
+}
+
+fun main() {
+    print(Dog().sound())
+}

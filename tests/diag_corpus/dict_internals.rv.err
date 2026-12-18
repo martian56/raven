@@ -1,0 +1,15 @@
+error: `_count` is private to the module that declares `set`
+  ┌─ dict_internals.rv:4:5
+  │
+4 │     s._count = 0
+  │     ^^^^^^^^
+  │
+  help: a name that starts with `_` is only visible in its own module
+
+error: `_used` is private to the module that declares `dict`
+  ┌─ dict_internals.rv:5:11
+  │
+5 │     print(d._used, "${d._slots}", d.count)
+  │           ^^^^^^^
+  │
+  help: a name that starts with `_` is only visible in its own module

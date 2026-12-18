@@ -1,0 +1,15 @@
+a circle of radius 1.0
+a rect 2.0 wide
+a dot
+something else
+circle with area 3.0
+rect height 3.0
+circle with area 0.0
+Circle { r: 1.0 }
+first: Rect { w: 2.0, h: 3.0 }
+Circle { r: 1.0 } <Blob object>
+true false
+true true
+2
+true false
+on the y axis at 5

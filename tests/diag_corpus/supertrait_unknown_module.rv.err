@@ -1,0 +1,5 @@
+error: cannot find trait `nonexistent.A`
+  ┌─ supertrait_unknown_module.rv:4:10
+  │
+4 │ trait B: nonexistent.A {}
+  │          ^^^^^^^^^^^^^

@@ -1,0 +1,5 @@
+error: Raven has no `r"..."` strings; a block string `"""..."""` keeps backslashes as written
+  ┌─ py_raw_string.rv:2:11
+  │
+2 │     print(r"a.b")
+  │           ^

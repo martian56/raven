@@ -12,13 +12,27 @@ crate-type = ["rlib", "staticlib"]
 name = "raven_runtime"
 
 [dependencies]
+mimalloc = { version = "0.1", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+iana-time-zone = "0.1"
 corosensei = "0.3.4"
+mio = { version = "1", features = ["os-poll", "net"] }
+memchr = "2"
 regex = "1"
+ring = "0.17"
+flate2 = "1"
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
+unicode-normalization = "0.1"
+ctrlc = { version = "3", features = ["termination"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pemfile = "2"
 ureq = "2.12"
-webpki-roots = "0.26"
+webpki-roots = "1.0"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+

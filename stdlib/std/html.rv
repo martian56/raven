@@ -1,0 +1,234 @@
+// std.html: escaping text for HTML and reading entities back, after
+// Python's html module. See docs/guide/stdlib/html.md.
+
+extern "C" {
+    fun raven_str_from_code_point(n: int) -> str
+}
+
+// `s` with `&`, `<`, and `>` replaced by entities, and with `quote` also
+// `"` and `'`, so it is safe in element text and attribute values.
+fun escape(s: str, quote: bool = true) -> str {
+    var out = ""
+    var seg = 0
+    let n = __str_len(s)
+    for k in range(n) {
+        let c = __str_byte_at(s, k)
+        let rep = if c == 38 {
+            "&amp;"
+        } else if c == 60 {
+            "&lt;"
+        } else if c == 62 {
+            "&gt;"
+        } else if quote and c == 34 {
+            "&quot;"
+        } else if quote and c == 39 {
+            "&#x27;"
+        } else {
+            ""
+        }
+        if rep != "" {
+            out += __str_substring(s, seg, k) + rep
+            seg = k + 1
+        }
+    }
+    if seg == 0 {
+        return s
+    }
+    return out + __str_substring(s, seg, n)
+}
+
+// The HTML5 entities that also work without the closing `;`, in code point
+// order from U+00A0.
+let _LATIN1 = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml"
+
+// What `&#128;` to `&#159;` mean: the Windows-1252 characters, as browsers
+// and Python read them.
+let _CP1252 = [8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 141, 381, 143, 144, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 157, 382, 376]
+
+// The code point of an entity that may be written without `;`, or -1.
+fun _legacy(name: str) -> int {
+    match name {
+        case "amp" | "AMP" {
+            return 38
+        }
+        case "lt" | "LT" {
+            return 60
+        }
+        case "gt" | "GT" {
+            return 62
+        }
+        case "quot" | "QUOT" {
+            return 34
+        }
+        case "COPY" {
+            return 169
+        }
+        case "REG" {
+            return 174
+        }
+        case _ {
+            let names = _LATIN1.split(" ")
+            for i in range(len(names)) {
+                if names[i] == name {
+                    return 160 + i
+                }
+            }
+            return -1
+        }
+    }
+}
+
+fun _named(name: str) -> Option[str] {
+    let c = _legacy(name)
+    if c >= 0 {
+        return Some(raven_str_from_code_point(c))
+    }
+    match name {
+        case "apos" {
+            return Some("'")
+        }
+        case "trade" {
+            return Some("\u{2122}")
+        }
+        case "hellip" {
+            return Some("\u{2026}")
+        }
+        case "mdash" {
+            return Some("\u{2014}")
+        }
+        case "ndash" {
+            return Some("\u{2013}")
+        }
+        case "lsquo" {
+            return Some("\u{2018}")
+        }
+        case "rsquo" {
+            return Some("\u{2019}")
+        }
+        case "ldquo" {
+            return Some("\u{201c}")
+        }
+        case "rdquo" {
+            return Some("\u{201d}")
+        }
+        case "bull" {
+            return Some("\u{2022}")
+        }
+        case "euro" {
+            return Some("\u{20ac}")
+        }
+        case _ {
+            return None
+        }
+    }
+}
+
+// The text of `&#n;`, as Python's html.unescape reads it.
+fun _charref(n: int) -> str {
+    if n == 0 {
+        return "\u{fffd}"
+    }
+    if n == 13 {
+        return "\r"
+    }
+    if n >= 128 and n <= 159 {
+        return raven_str_from_code_point(_CP1252[n - 128])
+    }
+    if n > 1114111 or (n >= 55296 and n <= 57343) {
+        return "\u{fffd}"
+    }
+    if (n >= 1 and n <= 8) or n == 11 or (n >= 14 and n <= 31) or n == 127 or (n >= 64976 and n <= 65007) or n % 65536 == 65534 or n % 65536 == 65535 {
+        return ""
+    }
+    return raven_str_from_code_point(n)
+}
+
+fun _digit(c: int, hex: bool) -> int {
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if hex and c >= 97 and c <= 102 {
+        return c - 87
+    }
+    if hex and c >= 65 and c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+fun _name_byte(c: int) -> bool {
+    return c != 9 and c != 10 and c != 12 and c != 32 and c != 60 and c != 38 and c != 35 and c != 59
+}
+
+// `s` with character references turned back into characters, as Python's
+// `html.unescape`: numeric references (`&#39;`, `&#x27;`) and the HTML
+// entities this module knows, with `;` optional where HTML5 allows it
+// (`&amp`, `&eacute`), and `&#128;` to `&#159;` read as Windows-1252. Any
+// other `&` text is left as it is.
+fun unescape(s: str) -> str {
+    if not s.contains("&") {
+        return s
+    }
+    var out = ""
+    var seg = 0
+    var k = 0
+    let n = __str_len(s)
+    while k < n {
+        if __str_byte_at(s, k) != 38 {
+            k += 1
+            continue
+        }
+        var rep = ""
+        var end = -1
+        if k + 1 < n and __str_byte_at(s, k + 1) == 35 {
+            var j = k + 2
+            let hex = j < n and (__str_byte_at(s, j) == 120 or __str_byte_at(s, j) == 88)
+            if hex {
+                j += 1
+            }
+            let start = j
+            var v = 0
+            while j < n and _digit(__str_byte_at(s, j), hex) >= 0 {
+                if v <= 1114111 {
+                    v = v * (if hex { 16 } else { 10 }) + _digit(__str_byte_at(s, j), hex)
+                }
+                j += 1
+            }
+            if j > start {
+                if j < n and __str_byte_at(s, j) == 59 {
+                    j += 1
+                }
+                rep = _charref(v)
+                end = j
+            }
+        } else {
+            var j = k + 1
+            while j < n and j - k <= 32 and _name_byte(__str_byte_at(s, j)) {
+                j += 1
+            }
+            let name = __str_substring(s, k + 1, j)
+            if j < n and __str_byte_at(s, j) == 59 and _named(name).is_some() {
+                rep = _named(name).unwrap()
+                end = j + 1
+            } else {
+                var x = __str_len(name)
+                while x >= 2 and end < 0 {
+                    let c = _legacy(__str_substring(name, 0, x))
+                    if c >= 0 {
+                        rep = raven_str_from_code_point(c)
+                        end = k + 1 + x
+                    }
+                    x -= 1
+                }
+            }
+        }
+        if end < 0 {
+            k += 1
+            continue
+        }
+        out += __str_substring(s, seg, k) + rep
+        seg = end
+        k = end
+    }
+    return out + __str_substring(s, seg, n)
+}

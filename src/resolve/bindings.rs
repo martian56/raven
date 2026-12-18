@@ -5,10 +5,7 @@
 //! Bindings are intentionally loose references (indices and spans) rather
 //! than direct pointers so the resolved file can be passed across module
 //! boundaries without lifetime knots.
-//!
-//! See `docs/v2/specs/resolver.md` for the full catalog of variants.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -121,6 +118,9 @@ pub struct ResolvedImport {
     /// module-alias call `alias.fn()` resolves to `<prefix>.fn`. `None` for
     /// an external import resolved without a package context.
     pub mangled_prefix: Option<String>,
+    /// Names of the C functions a stdlib module declares in `extern "C"`,
+    /// which keep their C names: `math.sqrt(x)` calls `sqrt`.
+    pub externs: Vec<String>,
     pub span: Span,
 }
 
@@ -132,7 +132,7 @@ pub struct ResolvedImport {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolutionMap {
     /// Map from identifier use site key to its bound declaration.
-    pub uses: HashMap<UseKey, Binding>,
+    pub uses: rustc_hash::FxHashMap<UseKey, Binding>,
     /// Resolved imports in declaration order. Indexed by [`ImportId`].
     pub imports: Vec<ResolvedImport>,
 }

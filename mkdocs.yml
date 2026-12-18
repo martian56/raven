@@ -75,62 +75,121 @@ markdown_extensions:
   - toc:
       permalink: true
 
+exclude_docs: |
+  superpowers/
+
 plugins:
   - search:
       lang: en
 
 nav:
   - Home: index.md
-  - Getting Started: v2/guide/getting-started.md
-  - Language Reference: v2/guide/language-reference.md
+  - Getting Started: guide/getting-started.md
+  - Language Reference: guide/language-reference.md
+  - Raven for Python developers: guide/python.md
+  - Editor setup: guide/editor.md
+  - Libraries: guide/libraries.md
+  - Debugging: guide/debugging.md
   - Tutorials:
-    - Word-frequency counter: v2/guide/tutorials/word-frequency.md
-    - Modeling data with structs and enums: v2/guide/tutorials/task-tracker.md
-    - Error handling with Option, Result, and ?: v2/guide/tutorials/error-handling.md
-    - Generics and traits: v2/guide/tutorials/generics-and-traits.md
-    - Concurrency with goroutines and channels: v2/guide/tutorials/concurrency.md
-    - A guestbook HTTP server: v2/guide/tutorials/http-server.md
-    - Calling C from Raven: v2/guide/tutorials/c-interop.md
-    - Testing your code: v2/guide/tutorials/testing.md
-    - Building and publishing a library: v2/guide/tutorials/publishing-a-library.md
+    - Word-frequency counter: guide/tutorials/word-frequency.md
+    - Modeling data with structs and enums: guide/tutorials/task-tracker.md
+    - Error handling with Option, Result, and ?: guide/tutorials/error-handling.md
+    - Generics and traits: guide/tutorials/generics-and-traits.md
+    - Concurrency with goroutines and channels: guide/tutorials/concurrency.md
+    - A guestbook HTTP server: guide/tutorials/http-server.md
+    - Calling C from Raven: guide/tutorials/c-interop.md
+    - Testing your code: guide/tutorials/testing.md
+    - Building and publishing a library: guide/tutorials/publishing-a-library.md
   - Standard Library:
-    - Overview: v2/guide/standard-library.md
-    - Core traits: v2/guide/stdlib/core.md
+    - Overview: guide/standard-library.md
+    - Core traits: guide/stdlib/core.md
+    - std.builtins: guide/stdlib/builtins.md
     - Text and formatting:
-      - std/string: v2/guide/stdlib/string.md
-      - std/fmt: v2/guide/stdlib/fmt.md
-      - std/regex: v2/guide/stdlib/regex.md
-      - std/encoding: v2/guide/stdlib/encoding.md
+      - std.string: guide/stdlib/string.md
+      - std.fmt: guide/stdlib/fmt.md
+      - std.regex: guide/stdlib/regex.md
+      - std.textwrap: guide/stdlib/textwrap.md
+      - std.html: guide/stdlib/html.md
+      - std.difflib: guide/stdlib/difflib.md
+      - std.pprint: guide/stdlib/pprint.md
+      - std.unicodedata: guide/stdlib/unicodedata.md
+      - std.bytes: guide/stdlib/bytes.md
+      - std.compress: guide/stdlib/compress.md
+      - std.crypto: guide/stdlib/crypto.md
+      - std.secrets: guide/stdlib/secrets.md
+      - std.encoding: guide/stdlib/encoding.md
+      - std.url: guide/stdlib/url.md
+      - std.uuid: guide/stdlib/uuid.md
+    - Data formats:
+      - std.csv: guide/stdlib/csv.md
+      - std.toml: guide/stdlib/toml.md
+      - std.ini: guide/stdlib/ini.md
+      - std.xml: guide/stdlib/xml.md
+      - std.mail: guide/stdlib/mail.md
+      - std.mimetypes: guide/stdlib/mimetypes.md
+      - std.archive: guide/stdlib/archive.md
     - Data structures and iteration:
-      - std/collections: v2/guide/stdlib/collections.md
-      - std/list: v2/guide/stdlib/list.md
-      - std/iter: v2/guide/stdlib/iter.md
-      - std/cmp: v2/guide/stdlib/cmp.md
-      - std/hash: v2/guide/stdlib/hash.md
+      - std.collections: guide/stdlib/collections.md
+      - std.list: guide/stdlib/list.md
+      - std.iter: guide/stdlib/iter.md
+      - std.itertools: guide/stdlib/itertools.md
+      - std.functools: guide/stdlib/functools.md
+      - std.heapq: guide/stdlib/heapq.md
+      - std.bisect: guide/stdlib/bisect.md
+      - std.cmp: guide/stdlib/cmp.md
+      - std.hash: guide/stdlib/hash.md
     - Numbers:
-      - std/math: v2/guide/stdlib/math.md
-      - std/random: v2/guide/stdlib/random.md
+      - std.math: guide/stdlib/math.md
+      - std.random: guide/stdlib/random.md
+      - std.statistics: guide/stdlib/statistics.md
+      - std.bigint: guide/stdlib/bigint.md
+      - std.decimal: guide/stdlib/decimal.md
+      - std.fractions: guide/stdlib/fractions.md
     - Input, output, and the system:
-      - std/io: v2/guide/stdlib/io.md
-      - std/fs: v2/guide/stdlib/fs.md
-      - std/path: v2/guide/stdlib/path.md
-      - std/env: v2/guide/stdlib/env.md
-      - std/process: v2/guide/stdlib/process.md
-      - std/time: v2/guide/stdlib/time.md
+      - std.io: guide/stdlib/io.md
+      - std.fs: guide/stdlib/fs.md
+      - std.path: guide/stdlib/path.md
+      - std.glob: guide/stdlib/glob.md
+      - std.shutil: guide/stdlib/shutil.md
+      - std.tempfile: guide/stdlib/tempfile.md
+      - std.log: guide/stdlib/log.md
+      - std.env: guide/stdlib/env.md
+      - std.cli: guide/stdlib/cli.md
+      - std.process: guide/stdlib/process.md
+      - std.shlex: guide/stdlib/shlex.md
+      - std.template: guide/stdlib/template.md
+      - std.time: guide/stdlib/time.md
+      - std.calendar: guide/stdlib/calendar.md
     - Networking:
-      - std/net: v2/guide/stdlib/net.md
-      - std/http: v2/guide/stdlib/http.md
-      - std/tls: v2/guide/stdlib/tls.md
-      - std/json: v2/guide/stdlib/json.md
+      - std.net: guide/stdlib/net.md
+      - std.http: guide/stdlib/http.md
+      - std.tls: guide/stdlib/tls.md
+      - std.websocket: guide/stdlib/websocket.md
+      - std.json: guide/stdlib/json.md
     - Concurrency, errors, FFI, testing:
-      - std/sync: v2/guide/stdlib/sync.md
-      - std/error: v2/guide/stdlib/error.md
-      - std/option: v2/guide/stdlib/option.md
-      - std/ffi: v2/guide/stdlib/ffi.md
-      - std/test: v2/guide/stdlib/test.md
+      - std.sync: guide/stdlib/sync.md
+      - std.signal: guide/stdlib/signal.md
+      - std.error: guide/stdlib/error.md
+      - std.option: guide/stdlib/option.md
+      - std.ffi: guide/stdlib/ffi.md
+      - std.test: guide/stdlib/test.md
   - rvpm:
-    - Overview and commands: v2/guide/rvpm.md
-    - Distributing applications: v2/specs/rvpm-dist.md
+    - Overview and commands: guide/rvpm.md
+    - Distributing applications: specs/rvpm-dist.md
+  - Internals:
+    - Core traits: specs/core-traits.md
+    - derive: specs/derive.md
+    - C FFI: specs/ffi.md
+    - std.ffi: specs/std-ffi.md
+    - std.error: specs/std-error.md
+    - std.hash: specs/std-hash.md
+    - std.iter: specs/std-iter.md
+    - std.path: specs/std-path.md
+    - Runtime crate: specs/runtime.md
+    - Object layout: specs/object-layout.md
+    - Garbage collector: specs/gc.md
+    - M:N scheduler: specs/mn-scheduler.md
+    - Multi-core parallelism: specs/concurrency-parallelism.md
   - GitHub: https://github.com/martian56/raven
   - VS Code Marketplace: https://marketplace.visualstudio.com/items?itemName=martian56.raven-language
 

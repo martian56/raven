@@ -1,0 +1,11 @@
+class P {
+    x: int
+
+    fun __init__(self, x: int) {
+        self.x = x * 10
+    }
+}
+
+fun main() {
+    print(P(x: 1).x)
+}

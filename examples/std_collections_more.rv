@@ -1,0 +1,74 @@
+// Deque maxlen/rotate/indexing, ChainMap, KeyedPriorityQueue, std.heapq, std.bisect.
+from std.collections import Deque, ChainMap, KeyedPriorityQueue
+import std.heapq
+import std.bisect
+
+class Job {
+    name: str
+    priority: int
+}
+
+fun main() {
+    let recent: Deque[int] = Deque.with_maxlen(3)
+    for i in range(5) {
+        recent.append(i)
+    }
+    print(recent, recent[0], recent[-1], len(recent))
+    recent.rotate(1)
+    print(recent)
+    recent.rotate(-2)
+    print(recent)
+    recent.appendleft(9)
+    let fronted: Deque[int] = Deque.new()
+    fronted.push_front(1)
+    fronted.push_front(2)
+    fronted.push_front(3)
+    fronted.rotate(1)
+    print(fronted, len(fronted))
+    print(recent)
+    for x in recent {
+        print(x)
+    }
+
+    let defaults = {"color": "red", "size": "M"}
+    let user = {"color": "blue"}
+    let cm = ChainMap.of([user, defaults])
+    print(cm["color"], cm["size"], cm.get("missing"), cm.keys(), len(cm))
+    cm["size"] = "L"
+    print(user, defaults)
+    let child = cm.new_child({"color": "green"})
+    print(child["color"], child.parents()["color"])
+
+    let pq = KeyedPriorityQueue.by_key((j: Job) => -j.priority)
+    pq.push(Job("low", 1))
+    pq.push(Job("high", 9))
+    pq.push(Job("mid", 5))
+    pq.push(Job("high2", 9))
+    while not pq.is_empty() {
+        print(pq.pop().unwrap().name)
+    }
+
+    let h: list[int] = []
+    for x in [5, 1, 8, 3, 2] {
+        heapq.heappush(h, x)
+    }
+    print(heapq.heappop(h), heapq.heappop(h), h[0])
+    let xs = [9, 4, 7, 1]
+    heapq.heapify(xs)
+    print(xs[0], heapq.nlargest(2, [3, 1, 4, 1, 5]), heapq.nsmallest(2, [3, 1, 4, 1, 5]))
+    print(heapq.merge([[1, 4, 9], [2, 3], [5]]))
+    print(heapq.nlargest_by(2, ["bb", "a", "cccc", "dd"], s => len(s)))
+    print(bisect.bisect_left([1, 3, 5], 4), bisect.bisect_right([1, 3, 3], 3), bisect.bisect_left([1, 3, 3], 3))
+    let sorted_xs = [1, 3, 5]
+    bisect.insort(sorted_xs, 4)
+    print(sorted_xs)
+    print(grade(33), grade(77), grade(95), bisect.bisect_left([1, 2, 2, 2, 3], 2, 2), bisect.bisect_right_by(["a", "bb", "ccc"], 2, s => len(s)))
+    let hq = [3, 1, 2]
+    heapq.heapify(hq)
+    print(heapq.heappushpop(hq, 0), heapq.heapreplace(hq, 7), hq[0], heapq.heappop([0][0..0]))
+}
+
+fun grade(score: int) -> str {
+    let cutoffs = [60, 70, 80, 90]
+    return "FDCBA"[bisect.bisect_right(cutoffs, score)]
+}

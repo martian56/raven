@@ -1,40 +1,39 @@
-// std/test: assertions for writing test programs in Raven. A test is a
-// Raven program whose `main` calls these assertions; a failed assertion
-// calls the runtime panic, aborting with a message and a nonzero exit.
-// There is no discovery or registration framework. See
-// docs/v2/specs/std-test.md.
+// std.test: assertions for tests. `rvpm test` runs every `fun test_*()` in
+// `*_test.rv` files, each in its own process; a failed assertion panics, which
+// fails that test. See docs/guide/stdlib/test.md.
 
-fun assert(cond: Bool) {
-    if !cond {
-        __panic("assertion failed")
-    }
-}
+from std.sync import catch_panic
+from std.env import exit
 
-fun assert_msg(cond: Bool, msg: String) {
-    if !cond {
+// How many catches (assert_panics, or rvpm's teardown dispatcher) are
+// running; inside one, `skip` panics instead of ending the process.
+let _skip_catchers: list[int] = [0]
+
+fun assert_msg(cond: bool, msg: str) {
+    if not cond {
         __panic(msg)
     }
 }
 
-fun assert_true(cond: Bool) {
-    if !cond {
+fun assert_true(cond: bool) {
+    if not cond {
         __panic("assertion failed: expected true")
     }
 }
 
-fun assert_false(cond: Bool) {
+fun assert_false(cond: bool) {
     if cond {
         __panic("assertion failed: expected false")
     }
 }
 
-fun assert_eq_int(a: Int, b: Int) {
+fun assert_eq_int(a: int, b: int) {
     if a != b {
         __panic("assertion failed: ${a} != ${b}")
     }
 }
 
-fun assert_eq_str(a: String, b: String) {
+fun assert_eq_str(a: str, b: str) {
     if a != b {
         __panic("assertion failed: ${a} != ${b}")
     }
@@ -42,14 +41,14 @@ fun assert_eq_str(a: String, b: String) {
 
 // Assert two values of any `Eq + ToString` type are equal, with both values
 // shown in the failure message.
-fun assert_eq<T: Eq + ToString>(a: T, b: T) {
+fun assert_eq[T: Eq + ToString](a: T, b: T) {
     if a.equals(b) == false {
         __panic("assertion failed: ${a} != ${b}")
     }
 }
 
 // Assert two values of any `Eq + ToString` type are not equal.
-fun assert_ne<T: Eq + ToString>(a: T, b: T) {
+fun assert_ne[T: Eq + ToString](a: T, b: T) {
     if a.equals(b) {
         __panic("assertion failed: ${a} == ${b}")
     }
@@ -57,14 +56,14 @@ fun assert_ne<T: Eq + ToString>(a: T, b: T) {
 
 // Assert two floats are within `eps` of each other (the right way to compare
 // floats).
-fun assert_eq_float(a: Float, b: Float, eps: Float) {
+fun assert_eq_float(a: float, b: float, eps: float) {
     // A NaN operand makes every comparison false, so `d > eps` would not catch
     // it and the assertion would silently pass. NaN is never equal to anything
     // (including itself), so reject it explicitly. `v != v` is true only for NaN.
-    if a != a || b != b {
+    if a != a or b != b {
         __panic("assertion failed: ${a} != ${b} within ${eps}")
     }
-    let d = a - b
+    var d = a - b
     if d < 0.0 {
         d = 0.0 - d
     }
@@ -74,33 +73,110 @@ fun assert_eq_float(a: Float, b: Float, eps: Float) {
 }
 
 // Assert an option holds a value.
-fun assert_some<T>(o: Option<T>) {
+fun assert_some[T](o: Option[T]) {
     match o {
-        Some(v) -> {}
-        None -> __panic("assertion failed: expected Some, got None"),
+        case Some(v) {}
+        case None { __panic("assertion failed: expected Some, got None") }
     }
 }
 
 // Assert an option is empty.
-fun assert_none<T>(o: Option<T>) {
+fun assert_none[T](o: Option[T]) {
     match o {
-        Some(v) -> __panic("assertion failed: expected None, got Some"),
-        None -> {}
+        case Some(v) { __panic("assertion failed: expected None, got Some") }
+        case None {}
     }
 }
 
-// Assert a result is `Ok`.
-fun assert_ok<T, E>(r: Result<T, E>) {
+// Assert a result is `Ok`; the failure shows the error.
+fun assert_ok[T, E: ToString](r: Result[T, E]) {
     match r {
-        Ok(v) -> {}
-        Err(e) -> __panic("assertion failed: expected Ok, got Err"),
+        case Ok(v) {}
+        case Err(e) { __panic("assertion failed: expected Ok, got Err(${e})") }
     }
 }
 
-// Assert a result is `Err`.
-fun assert_err<T, E>(r: Result<T, E>) {
+// Assert a result is `Err`; the failure shows the value.
+fun assert_err[T: ToString, E](r: Result[T, E]) {
     match r {
-        Ok(v) -> __panic("assertion failed: expected Err, got Ok"),
-        Err(e) -> {}
+        case Ok(v) { __panic("assertion failed: expected Err, got Ok(${v})") }
+        case Err(e) {}
     }
+}
+
+// Assert that calling `f` panics. When `contains` is not empty, the panic message must
+// include it. Returns the message.
+fun assert_panics[T](f: fun() -> T, contains: str = "") -> str {
+    let run = () => {
+        let _ = f()
+    }
+    _skip_catchers[0] = _skip_catchers[0] + 1
+    let caught = catch_panic(run)
+    _skip_catchers[0] = _skip_catchers[0] - 1
+    match caught {
+        case Some(msg) {
+            if contains != "" and not msg.contains(contains) {
+                __panic("assertion failed: panic message \"${msg}\" does not contain \"${contains}\"")
+            }
+            return msg
+        }
+        case None {
+            __panic("assertion failed: expected a panic")
+            return ""
+        }
+    }
+}
+
+// Assert `a` is close to `b`: within `rel` of the larger magnitude or within
+// `abs`, as `pytest.approx` and `math.isclose`.
+fun assert_approx(a: float, b: float, rel: float = 0.000001, abs: float = 0.000000000001) {
+    if a == b {
+        return
+    }
+    var d = a - b
+    if d < 0.0 {
+        d = 0.0 - d
+    }
+    var ma = a if a >= 0.0 else 0.0 - a
+    let mb = b if b >= 0.0 else 0.0 - b
+    if mb > ma {
+        ma = mb
+    }
+    if a != a or b != b or not (d <= rel * ma or d <= abs) {
+        __panic("assertion failed: ${a} is not approximately ${b}")
+    }
+}
+
+// Assert the string `haystack` contains `needle`.
+fun assert_contains(haystack: str, needle: str) {
+    if not haystack.contains(needle) {
+        __panic("assertion failed: \"${haystack}\" does not contain \"${needle}\"")
+    }
+}
+
+// Assert the list `xs` holds `x`.
+fun assert_in[T: Eq + ToString](x: T, xs: list[T]) {
+    for v in xs {
+        if v.equals(x) {
+            return
+        }
+    }
+    __panic("assertion failed: ${x} not in the list")
+}
+
+// Stop the current test and report it as skipped, not failed: the process
+// prints `rvpm-skip: <reason>` and exits with code 77, which `rvpm test`
+// reads as a skip.
+fun skip(reason: str) {
+    if _skip_catchers[0] > 0 {
+        __panic("raven-test-skip: " + reason)
+    }
+    print("rvpm-skip: " + reason)
+    exit(77)
+}
+
+// Make `skip` panic (true) or end the process (false). `rvpm test` turns
+// this on while a test runs under `teardown_each`, so teardown still runs.
+fun skip_raises(on: bool) {
+    _skip_catchers[0] = _skip_catchers[0] + (1 if on else -1)
 }

@@ -1,0 +1,11 @@
+error: cannot find `a` in scope
+  ┌─ py_tuple_assign.rv:4:5
+  │
+4 │     a, b = pair()
+  │     ^
+
+error: cannot find `b` in scope
+  ┌─ py_tuple_assign.rv:4:8
+  │
+4 │     a, b = pair()
+  │        ^

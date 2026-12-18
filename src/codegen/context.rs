@@ -7,10 +7,17 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use cranelift_codegen::ir::{types, AbiParam, ArgumentPurpose, InstBuilder, Signature, Type};
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::Context;
+
+/// `TAG_STRING` in the runtime's object header.
+const STATIC_STRING_TAG: u32 = 0x01;
+/// The runtime's `ASCII` bit of a string header's `cap`.
+const STATIC_STRING_ASCII: u32 = 1 << 29;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectModule, ObjectProduct};
@@ -87,6 +94,7 @@ pub struct ModuleCx {
     fn_params: HashMap<String, Vec<MirType>>,
     /// Interned string literal data ids keyed by the literal's bytes.
     strings: BTreeMap<Vec<u8>, DataId>,
+    static_strings: BTreeMap<Vec<u8>, DataId>,
     /// Counter for unique data symbol names.
     string_counter: u32,
     /// The C entry shim and the Raven `main` it wraps, recorded during
@@ -98,13 +106,13 @@ pub struct ModuleCx {
     /// Each distinct heap aggregate type gets one descriptor id; the
     /// `main` shim registers every descriptor with the collector before
     /// running the program so a struct is always traceable.
-    descriptors: HashMap<String, StructDescriptor>,
+    descriptors: BTreeMap<String, StructDescriptor>,
     /// Per-variant GC pointer masks for enum types, keyed by the enum's type id
     /// and then by variant discriminant. An enum is traced by its active
     /// variant's mask (selected at run time by the discriminant), not the union
     /// of every variant, so a scalar payload sharing a slot with a pointer
     /// payload in another variant is not mistaken for a pointer.
-    enum_variants: HashMap<u32, BTreeMap<u32, u64>>,
+    enum_variants: BTreeMap<u32, BTreeMap<u32, u64>>,
     /// Counter handing out the next struct descriptor id.
     next_type_id: u32,
     /// Emitted vtables keyed by `<concrete_type>$<trait>`. Each value is
@@ -114,6 +122,10 @@ pub struct ModuleCx {
     vtables: HashMap<String, DataId>,
     /// Counter handing out unique vtable data symbol names.
     vtable_counter: u32,
+    gc_stop_flag: Option<DataId>,
+    frame_chain: Option<DataId>,
+    chain_accessor: Option<FuncId>,
+    unit_variants: HashMap<String, DataId>,
     /// Counter handing out unique reflection-metadata data symbol names.
     reflect_counter: u32,
     /// C layouts of `@repr(C)` structs, keyed by mangled struct name. A
@@ -128,6 +140,16 @@ pub struct ModuleCx {
     /// `main` shim pushes each as a permanent GC root before running the
     /// global initializers, so a heap value stored into one stays reachable.
     global_roots: Vec<DataId>,
+    /// Source locations interned for panic reports, as (file, line, function
+    /// name). The index into this list is the location id compiled code
+    /// passes to `raven_panic_at`.
+    locs: Vec<LocKey>,
+    loc_ids: HashMap<LocKey, u32>,
+    /// The location id in effect while lowering.
+    cur_loc: u32,
+    /// Per compiled function: its id, display name, code size, and the
+    /// (code offset, location id) runs Cranelift reported for it.
+    debug_funcs: Vec<DebugFunc>,
 }
 
 /// The exported `main` shim plus the Raven `main` it dispatches to.
@@ -145,6 +167,39 @@ struct MainEntry {
 /// register as the process status.
 const RAVEN_MAIN_SYMBOL: &str = "__raven_main";
 
+type LocKey = (Arc<PathBuf>, u32, Arc<str>);
+type DebugFunc = (FuncId, String, u32, Vec<(u32, u32)>);
+
+/// Location id meaning "unknown"; also Cranelift's default source location.
+pub const NO_LOC: u32 = u32::MAX;
+
+/// `file` as a panic report shows it: relative to the directory the compiler
+/// ran in when it is inside it, with forward slashes.
+/// `cwd` lists the directory as given and canonicalized, since the file may
+/// be spelled either way (a Windows temp path can be a short 8.3 name).
+fn display_path(file: &std::path::Path, cwd: &[PathBuf]) -> String {
+    let plain = |p: &std::path::Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        s.strip_prefix("//?/").map(str::to_string).unwrap_or(s)
+    };
+    let file = plain(file);
+    for dir in cwd.iter().map(|d| plain(d)) {
+        let dir = dir.trim_end_matches('/');
+        if let Some(rest) = file.strip_prefix(dir).and_then(|r| r.strip_prefix('/')) {
+            return rest.to_string();
+        }
+    }
+    file
+}
+
+fn push_run(runs: &mut Vec<(u32, u32)>, start: u32, loc: u32) {
+    match runs.last_mut() {
+        Some(last) if last.1 == loc => {}
+        Some(last) if last.0 == start => last.1 = loc,
+        _ => runs.push((start, loc)),
+    }
+}
+
 impl ModuleCx {
     /// Build a fresh context wrapping `module`.
     pub fn new(module: ObjectModule) -> Self {
@@ -157,18 +212,48 @@ impl ModuleCx {
             variadic_externs: std::collections::HashSet::new(),
             fn_params: HashMap::new(),
             strings: BTreeMap::new(),
+            static_strings: BTreeMap::new(),
             string_counter: 0,
             main_entry: None,
-            descriptors: HashMap::new(),
-            enum_variants: HashMap::new(),
+            descriptors: BTreeMap::new(),
+            enum_variants: BTreeMap::new(),
             next_type_id: 0,
             vtables: HashMap::new(),
             vtable_counter: 0,
+            gc_stop_flag: None,
+            frame_chain: None,
+            chain_accessor: None,
+            unit_variants: HashMap::new(),
             reflect_counter: 0,
             repr_c_structs: HashMap::new(),
             globals: HashMap::new(),
             global_roots: Vec::new(),
+            locs: Vec::new(),
+            loc_ids: HashMap::new(),
+            cur_loc: NO_LOC,
+            debug_funcs: Vec::new(),
         }
+    }
+
+    /// Intern `loc` as compiled into the current function.
+    pub fn intern_loc(&mut self, loc: &crate::mir::ir::MirLoc) -> u32 {
+        let key = (loc.file.clone(), loc.line, loc.func.clone());
+        if let Some(&id) = self.loc_ids.get(&key) {
+            return id;
+        }
+        let id = self.locs.len() as u32;
+        self.locs.push(key.clone());
+        self.loc_ids.insert(key, id);
+        id
+    }
+
+    /// The source location id panic sites lowered now report.
+    pub fn current_loc(&self) -> u32 {
+        self.cur_loc
+    }
+
+    pub fn set_current_loc(&mut self, id: u32) {
+        self.cur_loc = id;
     }
 
     /// Declare a writable data slot for every mutable module-level global and
@@ -185,12 +270,138 @@ impl ModuleCx {
                 .declare_data(&g.name, Linkage::Local, true, false)?;
             let mut desc = DataDescription::new();
             desc.define(vec![0u8; 8].into_boxed_slice());
+            desc.set_align(8);
             self.module.define_data(id, &desc)?;
             self.globals.insert(g.name.clone(), id);
             if crate::codegen::layout::is_gc_pointer(&g.ty) {
                 self.global_roots.push(id);
             }
         }
+        Ok(())
+    }
+
+    /// The runtime's `RAVEN_GC_STOP_PENDING` flag, imported on first use.
+    pub fn gc_stop_flag(&mut self) -> Result<DataId, CodegenError> {
+        if let Some(id) = self.gc_stop_flag {
+            return Ok(id);
+        }
+        let id = self
+            .module
+            .declare_data("RAVEN_GC_STOP_PENDING", Linkage::Import, true, false)?;
+        self.gc_stop_flag = Some(id);
+        Ok(id)
+    }
+
+    /// The rooted slot caching the one shared value of a payload-less enum
+    /// variant, defined on first use.
+    pub fn unit_variant_slot(
+        &mut self,
+        enum_mangle: &str,
+        variant: usize,
+    ) -> Result<DataId, CodegenError> {
+        let key: String = format!("__raven_unit_{enum_mangle}_{variant}")
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        if let Some(id) = self.unit_variants.get(&key) {
+            return Ok(*id);
+        }
+        let id = self
+            .module
+            .declare_data(&key, Linkage::Local, true, false)?;
+        let mut desc = DataDescription::new();
+        desc.define(vec![0u8; 8].into_boxed_slice());
+        desc.set_align(8);
+        self.module.define_data(id, &desc)?;
+        self.global_roots.push(id);
+        self.unit_variants.insert(key, id);
+        Ok(id)
+    }
+
+    /// The thread-local head of the GC root record chain, defined on first use.
+    pub fn frame_chain(&mut self) -> Result<DataId, CodegenError> {
+        if let Some(id) = self.frame_chain {
+            return Ok(id);
+        }
+        let id = self
+            .module
+            .declare_data("__raven_frame_chain", Linkage::Local, true, true)?;
+        let mut desc = DataDescription::new();
+        desc.define(vec![0u8; 8].into_boxed_slice());
+        desc.set_align(8);
+        self.module.define_data(id, &desc)?;
+        self.frame_chain = Some(id);
+        Ok(id)
+    }
+
+    /// A function returning the calling thread's address of the chain head,
+    /// defined on first use. The runtime calls it to reach the chain, and a
+    /// function's return path calls it to unlink its record: a goroutine can
+    /// park in a callee and resume on another worker thread, so the address
+    /// taken at entry may belong to a different thread by then. A call is
+    /// used because Cranelift treats `tls_value` as pure and would reuse the
+    /// entry's value.
+    pub fn chain_accessor(&mut self) -> Result<FuncId, CodegenError> {
+        if let Some(id) = self.chain_accessor {
+            return Ok(id);
+        }
+        let ptr = self.pointer_type();
+        let chain = self.frame_chain()?;
+        let mut sig = Signature::new(self.module.target_config().default_call_conv);
+        sig.returns.push(AbiParam::new(ptr));
+        let id = self
+            .module
+            .declare_function("__raven_frame_chain_addr", Linkage::Local, &sig)?;
+        let mut ctx = Context::new();
+        ctx.func.signature = sig;
+        let gv = self.module.declare_data_in_func(chain, &mut ctx.func);
+        let mut fb = FunctionBuilderContext::new();
+        {
+            let frontend = self.module.isa().frontend_config();
+            let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb);
+            let block = builder.create_block();
+            builder.switch_to_block(block);
+            builder.seal_block(block);
+            let addr = builder.ins().tls_value(ptr, gv);
+            builder.ins().return_(&[addr]);
+            builder.finalize(frontend);
+        }
+        self.module
+            .define_function(id, &mut ctx)
+            .map_err(|e| CodegenError::Codegen(format!("define chain accessor: {}", e)))?;
+        self.chain_accessor = Some(id);
+        Ok(id)
+    }
+
+    /// A wrapper around `raven_gc_safepoint` that saves every register it
+    /// touches, so a loop that polls the safepoint keeps its values in
+    /// registers instead of spilling them around the (rarely taken) call.
+    fn define_safepoint_thunk(&mut self) -> Result<(), CodegenError> {
+        let target = self
+            .runtime_id(intrinsics::RUNTIME_GC_SAFEPOINT)
+            .expect("safepoint declared first");
+        let sig = Signature::new(CallConv::PreserveAll);
+        let id = self
+            .module
+            .declare_function(intrinsics::SAFEPOINT_THUNK, Linkage::Local, &sig)?;
+        let mut ctx = Context::new();
+        ctx.func.signature = sig;
+        let callee = self.module.declare_func_in_func(target, &mut ctx.func);
+        let mut fb = FunctionBuilderContext::new();
+        {
+            let frontend = self.module.isa().frontend_config();
+            let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb);
+            let block = builder.create_block();
+            builder.switch_to_block(block);
+            builder.seal_block(block);
+            builder.ins().call(callee, &[]);
+            builder.ins().return_(&[]);
+            builder.finalize(frontend);
+        }
+        self.module
+            .define_function(id, &mut ctx)
+            .map_err(|e| CodegenError::Codegen(format!("define safepoint thunk: {}", e)))?;
+        self.runtime.insert(intrinsics::SAFEPOINT_THUNK, id);
         Ok(())
     }
 
@@ -221,9 +432,17 @@ impl ModuleCx {
     ///
     /// Method symbols must already be declared as functions (they are,
     /// because every reachable impl method is in the function table).
+    ///
+    /// The vtable opens with a fixed header (see `crate::mir::DYN_HEADER`):
+    /// the concrete type id, a static `String` naming the type for the
+    /// default `to_string`, then the concrete type's `to_string`, `equals`
+    /// and `hash`, each null when the type has none.
     pub fn intern_vtable(
         &mut self,
         key: &str,
+        type_id: u32,
+        type_name: &str,
+        header_symbols: &[String],
         method_symbols: &[String],
     ) -> Result<DataId, CodegenError> {
         if let Some(id) = self.vtables.get(key) {
@@ -235,13 +454,44 @@ impl ModuleCx {
         let data_id = self
             .module
             .declare_data(&name, Linkage::Local, false, false)?;
+        let repr = self.intern_static_string(format!("<{type_name} object>").as_bytes())?;
 
         let mut desc = DataDescription::new();
-        // A zeroed buffer of N pointer slots; each slot's bits are filled
-        // by a function-address relocation written below.
-        let total = ptr_bytes * method_symbols.len().max(1);
-        desc.define(vec![0u8; total].into_boxed_slice());
+        // Zeroed pointer slots; the type id is written in place and every
+        // other filled slot is an address relocation.
+        let first_method = crate::mir::DYN_METHODS_START;
+        let total = ptr_bytes * (first_method + method_symbols.len());
+        let mut bytes = vec![0u8; total];
+        bytes[..ptr_bytes].copy_from_slice(&(type_id as u64).to_le_bytes()[..ptr_bytes]);
+        desc.define(bytes.into_boxed_slice());
+        desc.set_align(8);
+        let repr_gv = self.module.declare_data_in_data(repr, &mut desc);
+        desc.write_data_addr(ptr_bytes as u32, repr_gv, 0);
+        // A header method is used only with the header's shape: `equals`
+        // takes the receiver and one value, `to_string` and `hash` only the
+        // receiver. A same-named method of another shape keeps the default.
+        for (i, sym) in header_symbols.iter().enumerate() {
+            let arity = if crate::mir::DYN_HEADER[i] == "equals" {
+                2
+            } else {
+                1
+            };
+            let fits = |id: FuncId| {
+                self.module
+                    .declarations()
+                    .get_function_decl(id)
+                    .signature
+                    .params
+                    .len()
+                    == arity
+            };
+            if let Some(func_id) = self.function_id(sym).filter(|id| fits(*id)) {
+                let func_ref = self.module.declare_func_in_data(func_id, &mut desc);
+                desc.write_function_addr(((2 + i) * ptr_bytes) as u32, func_ref);
+            }
+        }
         for (i, sym) in method_symbols.iter().enumerate() {
+            let i = first_method + i;
             let func_id = self.function_id(sym).ok_or_else(|| {
                 CodegenError::Unsupported(format!(
                     "vtable slot {} references undefined method symbol `{}`",
@@ -260,7 +510,7 @@ impl ModuleCx {
     /// return the descriptor the main shim needs to call `raven_type_register`.
     /// The type id matches the GC descriptor id (interned by mangle), so a
     /// boxed value's runtime id and its metadata always agree. See
-    /// `docs/v2/specs/runtime-reflection.md`.
+    /// `docs/guide/language-reference.md`.
     fn intern_reflect_metadata(
         &mut self,
         mangle: &str,
@@ -440,6 +690,45 @@ impl ModuleCx {
         Ok(id)
     }
 
+    /// A string literal as a prebuilt `String` object in writable data, so
+    /// using it allocates nothing. Strings are immutable, the collector only
+    /// sweeps its own heap pages, and marking just stamps the header, so a
+    /// static object is safe to hand out as an ordinary GC pointer.
+    pub fn intern_static_string(&mut self, bytes: &[u8]) -> Result<DataId, CodegenError> {
+        if let Some(id) = self.static_strings.get(bytes) {
+            return Ok(*id);
+        }
+        let text = self.intern_string(bytes)?;
+        let name = format!("__raven_strobj_{}", self.static_strings.len());
+        let id = self
+            .module
+            .declare_data(&name, Linkage::Local, true, false)?;
+        let len = u32::try_from(bytes.len()).map_err(|_| {
+            CodegenError::Unsupported("string literal longer than 4 GiB".to_string())
+        })?;
+        let mut object = Vec::with_capacity(24);
+        object.extend_from_slice(&STATIC_STRING_TAG.to_le_bytes());
+        object.extend_from_slice(&0u32.to_le_bytes());
+        // `cap` carries the runtime's ASCII bit, so indexing an ASCII literal
+        // never scans it.
+        let cap = if bytes.is_ascii() {
+            len | STATIC_STRING_ASCII
+        } else {
+            len
+        };
+        object.extend_from_slice(&len.to_le_bytes());
+        object.extend_from_slice(&cap.to_le_bytes());
+        object.extend_from_slice(&0u64.to_le_bytes());
+        let mut desc = DataDescription::new();
+        desc.define(object.into_boxed_slice());
+        desc.set_align(8);
+        let gv = self.module.declare_data_in_data(text, &mut desc);
+        desc.write_data_addr(16, gv, 0);
+        self.module.define_data(id, &desc)?;
+        self.static_strings.insert(bytes.to_vec(), id);
+        Ok(id)
+    }
+
     /// Intern a C string literal as a static, read-only,
     /// null-terminated byte buffer and return its data id.
     ///
@@ -487,6 +776,13 @@ impl ModuleCx {
         sig = self.make_sig(&[ptr, ptr], &[]);
         self.declare_runtime(intrinsics::RUNTIME_PRINT_STR, &sig)?;
 
+        // raven_float_mod(a: f64, b: f64) -> f64
+        sig = self.make_sig(&[types::F64, types::F64], &[types::F64]);
+        self.declare_runtime(intrinsics::RUNTIME_FLOAT_MOD, &sig)?;
+
+        sig = self.make_sig(&[types::F64, types::F64], &[types::F64]);
+        self.declare_runtime(intrinsics::RUNTIME_FLOAT_FLOORDIV, &sig)?;
+
         // raven_read_line() -> String ptr
         sig = self.make_sig(&[], &[ptr]);
         self.declare_runtime(intrinsics::RUNTIME_READ_LINE, &sig)?;
@@ -507,13 +803,9 @@ impl ModuleCx {
         sig = self.make_sig(&[i32t, i32t, i64t], &[]);
         self.declare_runtime(intrinsics::RUNTIME_ENUM_REGISTER, &sig)?;
 
-        // raven_gc_enter_frame(roots: ptr, count: usize)
-        sig = self.make_sig(&[ptr, ptr], &[]);
-        self.declare_runtime(intrinsics::RUNTIME_GC_ENTER_FRAME, &sig)?;
-
-        // raven_gc_leave_frame()
-        sig = self.make_sig(&[], &[]);
-        self.declare_runtime(intrinsics::RUNTIME_GC_LEAVE_FRAME, &sig)?;
+        // raven_gc_set_chain_accessor(f: ptr)
+        sig = self.make_sig(&[ptr], &[]);
+        self.declare_runtime(intrinsics::RUNTIME_GC_SET_CHAIN_ACCESSOR, &sig)?;
 
         // raven_gc_push_root(slot: ptr)
         sig = self.make_sig(&[ptr], &[]);
@@ -528,6 +820,7 @@ impl ModuleCx {
         self.declare_runtime(intrinsics::RUNTIME_GC_ENTER_RUNNING, &sig)?;
         self.declare_runtime(intrinsics::RUNTIME_GC_EXIT_RUNNING, &sig)?;
         self.declare_runtime(intrinsics::RUNTIME_GC_SAFEPOINT, &sig)?;
+        self.define_safepoint_thunk()?;
 
         // raven_defer_enter_frame()
         sig = self.make_sig(&[], &[]);
@@ -562,6 +855,11 @@ impl ModuleCx {
         sig = self.make_sig(&[ptr, ptr], &[]);
         self.declare_runtime(intrinsics::RUNTIME_LIST_PUSH, &sig)?;
 
+        // raven_list_reserve(List ptr, additional: i64)
+        sig = self.make_sig(&[ptr, types::I64], &[]);
+        self.declare_runtime(intrinsics::RUNTIME_LIST_RESERVE, &sig)?;
+        self.declare_runtime(intrinsics::RUNTIME_LIST_REPEAT_LAST, &sig)?;
+
         // raven_list_pop(List ptr, out ptr) -> u32
         sig = self.make_sig(&[ptr, ptr], &[i32t]);
         self.declare_runtime(intrinsics::RUNTIME_LIST_POP, &sig)?;
@@ -570,9 +868,13 @@ impl ModuleCx {
         sig = self.make_sig(&[ptr, i32t, ptr], &[i32t]);
         self.declare_runtime(intrinsics::RUNTIME_LIST_GET, &sig)?;
 
-        // raven_panic(msg ptr, len: usize) -> ! (no Cranelift return)
-        sig = self.make_sig(&[ptr, ptr], &[]);
-        self.declare_runtime(intrinsics::RUNTIME_PANIC, &sig)?;
+        // raven_panic_at(msg ptr, len: usize, loc: u32) -> ! (no Cranelift return)
+        sig = self.make_sig(&[ptr, ptr, i32t], &[]);
+        self.declare_runtime(intrinsics::RUNTIME_PANIC_AT, &sig)?;
+
+        // raven_debug_register(table ptr)
+        sig = self.make_sig(&[ptr], &[]);
+        self.declare_runtime(intrinsics::RUNTIME_DEBUG_REGISTER, &sig)?;
 
         // raven_closure_new(fn_ptr, size: u32, align: u32, count: u32,
         //                   ptr_count: u32) -> ptr
@@ -619,6 +921,10 @@ impl ModuleCx {
         // raven_string_concat(String ptr, String ptr) -> String ptr
         sig = self.make_sig(&[ptr, ptr], &[ptr]);
         self.declare_runtime(intrinsics::RUNTIME_STRING_CONCAT, &sig)?;
+        for (i, name) in intrinsics::RUNTIME_STRING_CONCAT_N.iter().enumerate() {
+            sig = self.make_sig(&vec![ptr; i + 3], &[ptr]);
+            self.declare_runtime(name, &sig)?;
+        }
 
         // raven_string_eq(String ptr, String ptr) -> i8 (Bool)
         sig = self.make_sig(&[ptr, ptr], &[types::I8]);
@@ -627,6 +933,7 @@ impl ModuleCx {
         // raven_string_cmp(String ptr, String ptr) -> i64 (Int: -1/0/1)
         sig = self.make_sig(&[ptr, ptr], &[i64t]);
         self.declare_runtime(intrinsics::RUNTIME_STRING_CMP, &sig)?;
+        self.declare_runtime(intrinsics::RUNTIME_STRING_MATCH, &sig)?;
 
         // raven_int_to_string(i64) -> String ptr
         sig = self.make_sig(&[i64t], &[ptr]);
@@ -651,8 +958,10 @@ impl ModuleCx {
         // raven_ffi_free(p: ptr)
         sig = self.make_sig(&[ptr], &[]);
         self.declare_runtime(intrinsics::RUNTIME_FFI_FREE, &sig)?;
+        self.declare_runtime(intrinsics::RUNTIME_GC_KEEP, &sig)?;
+        self.declare_runtime(intrinsics::RUNTIME_GC_RELEASE, &sig)?;
 
-        // Runtime reflection. See `docs/v2/specs/runtime-reflection.md`.
+        // Runtime reflection. See `docs/guide/language-reference.md`.
         // raven_type_register(type_id: u32, name: ptr, is_struct: u32,
         //   field_count: u32, field_names: ptr, field_type_ids: ptr,
         //   field_is_gc_ptr: ptr)
@@ -727,7 +1036,7 @@ impl ModuleCx {
     /// The symbol is recorded in the function table under its raw C name
     /// so a `Call` to that name resolves to the import; the linker
     /// satisfies it from the CRT (for `strlen`, `abs`, ...) or a library
-    /// supplied on the link line. See `docs/v2/specs/ffi.md`.
+    /// supplied on the link line. See `docs/specs/ffi.md`.
     pub fn declare_externs(&mut self, program: &MirProgram) -> Result<(), CodegenError> {
         let ptr = self.pointer_type();
         // Only declare a foreign function the program actually references.
@@ -814,9 +1123,7 @@ impl ModuleCx {
     /// by-value struct expands to its register slots' types, a single pointer
     /// (by reference), or a stack-passed aggregate (`StructArgument`, the
     /// System V MEMORY class, parameters only); a scalar uses its C machine
-    /// type. `is_param` selects the parameter vs return form for the MEMORY
-    /// class, which is passed on the stack as an argument but returned through
-    /// the `sret` pointer the return list echoes.
+    /// type. A struct returned through the `sret` pointer adds no return.
     fn push_abi(
         out: &mut Vec<AbiParam>,
         plan: Option<super::function::RegPlan>,
@@ -826,17 +1133,14 @@ impl ModuleCx {
     ) {
         use super::function::RegPlan;
         match plan {
+            // A struct returned through the sret pointer has no return value:
+            // Cranelift hands the pointer back itself.
+            Some(RegPlan::ByRef | RegPlan::Memory(_)) if !is_param => {}
             Some(RegPlan::ByRef) => out.push(AbiParam::new(ptr)),
-            Some(RegPlan::Memory(size)) => {
-                if is_param {
-                    out.push(AbiParam::special(
-                        ptr,
-                        ArgumentPurpose::StructArgument(size),
-                    ));
-                } else {
-                    out.push(AbiParam::new(ptr));
-                }
-            }
+            Some(RegPlan::Memory(size)) => out.push(AbiParam::special(
+                ptr,
+                ArgumentPurpose::StructArgument(size),
+            )),
             Some(RegPlan::Regs(slots)) => {
                 for s in slots {
                     out.push(AbiParam::new(s.ty));
@@ -924,13 +1228,175 @@ impl ModuleCx {
 
     /// Lower the body of every declared MIR function.
     pub fn define_functions(&mut self, program: &MirProgram) -> Result<(), CodegenError> {
+        let mut built = Vec::with_capacity(program.functions.len());
         for func in &program.functions {
-            self.define_one(func)?;
+            self.cur_loc = NO_LOC;
+            built.push(self.build_one(func)?);
+        }
+        // Build the IR in order (it declares symbols in the module), compile
+        // the functions on every core, then define them in order.
+        let isa = self.module.isa();
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(built.len().max(1));
+        let chunk = built.len().div_ceil(threads).max(1);
+        let errors: Vec<Option<String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = built
+                .chunks_mut(chunk)
+                .map(|part| {
+                    // Cranelift recurses over deep expression trees; give
+                    // these workers the same headroom as the main compiler
+                    // thread instead of the 2 MB default.
+                    std::thread::Builder::new()
+                        .stack_size(256 * 1024 * 1024)
+                        .spawn_scoped(scope, move || {
+                            for (_, ctx, name) in part.iter_mut() {
+                                let mut plane = cranelift_codegen::control::ControlPlane::default();
+                                if let Err(e) = ctx.compile(isa, &mut plane) {
+                                    return Some(format!(
+                                        "define {}: Compilation error: {}",
+                                        name, e.inner
+                                    ));
+                                }
+                            }
+                            None
+                        })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| match h {
+                    Ok(h) => h
+                        .join()
+                        .unwrap_or_else(|_| Some("codegen thread panicked".into())),
+                    Err(e) => Some(format!("could not start a codegen thread: {e}")),
+                })
+                .collect()
+        });
+        if let Some(msg) = errors.into_iter().flatten().next() {
+            return Err(CodegenError::Codegen(msg));
+        }
+        for ((func_id, ctx, name), func) in built.iter().zip(&program.functions) {
+            let compiled = ctx.compiled_code().expect("compiled above");
+            // Runs of (start offset, location id); code outside any
+            // Cranelift range maps to NO_LOC.
+            let mut runs: Vec<(u32, u32)> = Vec::new();
+            let mut end = 0;
+            for r in compiled.buffer.get_srclocs_sorted() {
+                let loc = if r.loc.is_abs() {
+                    r.loc.as_abs()
+                } else {
+                    r.loc.relocate(ctx.func.params.base_srcloc())
+                };
+                let loc = if loc.is_default() { NO_LOC } else { loc.bits() };
+                if r.start > end {
+                    push_run(&mut runs, end, NO_LOC);
+                }
+                push_run(&mut runs, r.start, loc);
+                end = r.end;
+            }
+            push_run(&mut runs, end, NO_LOC);
+            self.debug_funcs.push((
+                *func_id,
+                func.origin.clone(),
+                compiled.code_buffer().len() as u32,
+                runs,
+            ));
+            self.module
+                .define_function_bytes(
+                    *func_id,
+                    compiled.buffer.min_alignment as u64,
+                    compiled.code_buffer(),
+                    &compiled
+                        .buffer
+                        .relocs()
+                        .iter()
+                        .map(|r| {
+                            cranelift_module::ModuleReloc::from_mach_reloc(r, &ctx.func, *func_id)
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .map_err(|e| CodegenError::Codegen(format!("define {}: {}", name, e)))?;
         }
         if self.main_entry.is_some() {
             self.define_main_shim(program)?;
         }
         Ok(())
+    }
+
+    /// Emit the table `raven_panic_at` reads to name functions and lines.
+    /// The layout is documented in the runtime's `debug.rs`.
+    fn define_debug_table(&mut self) -> Result<DataId, CodegenError> {
+        let cwd: Vec<PathBuf> = std::env::current_dir()
+            .into_iter()
+            .flat_map(|d| [d.canonicalize().ok(), Some(d)])
+            .flatten()
+            .collect();
+        let mut strings: Vec<u8> = Vec::new();
+        let mut seen: HashMap<String, (u32, u32)> = HashMap::new();
+        let mut intern = |s: String| -> (u32, u32) {
+            *seen.entry(s).or_insert_with_key(|s| {
+                let at = (strings.len() as u32, s.len() as u32);
+                strings.extend_from_slice(s.as_bytes());
+                at
+            })
+        };
+        let n_funcs = self.debug_funcs.len();
+        let n_ranges: usize = self.debug_funcs.iter().map(|f| f.3.len()).sum();
+        let ranges_off = 40 + 32 * n_funcs;
+        let locs_off = ranges_off + 8 * n_ranges;
+        let strings_off = locs_off + 24 * self.locs.len();
+        let mut bytes = vec![0u8; strings_off];
+        let put32 =
+            |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        let put64 =
+            |b: &mut [u8], at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        put64(&mut bytes, 0, n_funcs as u64);
+        put64(&mut bytes, 8, self.locs.len() as u64);
+        put64(&mut bytes, 16, ranges_off as u64);
+        put64(&mut bytes, 24, locs_off as u64);
+        put64(&mut bytes, 32, strings_off as u64);
+        let mut range = 0;
+        for (i, (_, name, size, runs)) in self.debug_funcs.iter().enumerate() {
+            let f = 40 + 32 * i;
+            let (name_off, name_len) = intern(name.clone());
+            put32(&mut bytes, f + 8, *size);
+            put32(&mut bytes, f + 12, range as u32);
+            put32(&mut bytes, f + 16, runs.len() as u32);
+            put32(&mut bytes, f + 20, name_off);
+            put32(&mut bytes, f + 24, name_len);
+            for &(start, loc) in runs {
+                let r = ranges_off + 8 * range;
+                put32(&mut bytes, r, start);
+                put32(&mut bytes, r + 4, loc);
+                range += 1;
+            }
+        }
+        for (i, (file, line, func)) in self.locs.iter().enumerate() {
+            let (off, len) = intern(display_path(file, &cwd));
+            let (func_off, func_len) = intern(func.to_string());
+            let l = locs_off + 24 * i;
+            put32(&mut bytes, l, off);
+            put32(&mut bytes, l + 4, len);
+            put32(&mut bytes, l + 8, *line);
+            put32(&mut bytes, l + 12, func_off);
+            put32(&mut bytes, l + 16, func_len);
+        }
+        bytes.extend_from_slice(&strings);
+
+        let mut desc = DataDescription::new();
+        desc.define(bytes.into_boxed_slice());
+        desc.set_align(8);
+        for (i, (func_id, ..)) in self.debug_funcs.iter().enumerate() {
+            let fref = self.module.declare_func_in_data(*func_id, &mut desc);
+            desc.write_function_addr(40 + 32 * i as u32, fref);
+        }
+        let id = self
+            .module
+            .declare_data("__raven_debug_table", Linkage::Local, false, false)?;
+        self.module.define_data(id, &desc)?;
+        Ok(id)
     }
 
     /// Emit the body of the `int main(void)` shim: register every type's GC
@@ -964,6 +1430,17 @@ impl ModuleCx {
         };
 
         let callee = self.module.declare_func_in_func(raven_main, &mut ctx.func);
+        let debug_table = self.define_debug_table()?;
+        let debug_table = self.module.declare_data_in_func(debug_table, &mut ctx.func);
+        let debug_register = self
+            .runtime_id(intrinsics::RUNTIME_DEBUG_REGISTER)
+            .map(|id| self.module.declare_func_in_func(id, &mut ctx.func));
+        let accessor = self.chain_accessor()?;
+        let accessor_ref = self.module.declare_func_in_func(accessor, &mut ctx.func);
+        let set_accessor_ref = self
+            .runtime_id(intrinsics::RUNTIME_GC_SET_CHAIN_ACCESSOR)
+            .map(|id| self.module.declare_func_in_func(id, &mut ctx.func));
+        let ptr_ty = self.module.target_config().pointer_type();
         // Collect descriptors and the registration symbol before the
         // builder borrows the function, so the closure below only needs
         // the resolved references.
@@ -1031,10 +1508,19 @@ impl ModuleCx {
             .map(|id| self.module.declare_func_in_func(id, &mut ctx.func));
         let mut builder_ctx = FunctionBuilderContext::new();
         {
+            let frontend = self.module.isa().frontend_config();
             let mut builder = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
             let block = builder.create_block();
             builder.switch_to_block(block);
             builder.seal_block(block);
+            if let Some(set) = set_accessor_ref {
+                let f = builder.ins().func_addr(ptr_ty, accessor_ref);
+                builder.ins().call(set, &[f]);
+            }
+            if let Some(register) = debug_register {
+                let table = builder.ins().symbol_value(ptr_ty, debug_table);
+                builder.ins().call(register, &[table]);
+            }
             // Enter the running set first: the main thread runs compiled Raven,
             // so a parallel collection must wait for it to reach a safepoint.
             if let Some(enter) = enter_running_ref {
@@ -1110,7 +1596,7 @@ impl ModuleCx {
             }
             let zero = builder.ins().iconst(types::I32, 0);
             builder.ins().return_(&[zero]);
-            builder.finalize();
+            builder.finalize(frontend);
         }
 
         self.module
@@ -1119,7 +1605,7 @@ impl ModuleCx {
         Ok(())
     }
 
-    fn define_one(&mut self, func: &MirFunction) -> Result<(), CodegenError> {
+    fn build_one(&mut self, func: &MirFunction) -> Result<(FuncId, Context, String), CodegenError> {
         let func_id = self
             .functions
             .get(&func.name)
@@ -1133,11 +1619,7 @@ impl ModuleCx {
             let mut lowering = FunctionLowering::new(self, &mut ctx.func, func);
             lowering.lower()?;
         }
-
-        self.module
-            .define_function(func_id, &mut ctx)
-            .map_err(|e| CodegenError::Codegen(format!("define {}: {}", func.name, e)))?;
-        Ok(())
+        Ok((func_id, ctx, func.name.clone()))
     }
 
     /// Consume the context and return the Cranelift `ObjectProduct`

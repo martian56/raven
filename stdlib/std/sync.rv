@@ -1,61 +1,233 @@
-// std/sync: goroutine-style concurrency over the raven-runtime scheduler,
-// which runs goroutines in parallel on a per-core worker pool. A Channel wraps
-// an opaque runtime id, the same registry pattern std/net uses for sockets.
-// send and recv block (suspending the goroutine back to the scheduler) when the
-// channel is full or empty. This slice carries Int values; a goroutine body is
-// started with the `spawn` keyword. See docs/v2/specs/concurrency.md.
+// std.sync: goroutine-style concurrency over the raven-runtime scheduler,
+// which runs goroutines in parallel on a per-core worker pool. Channels,
+// selects, timers, tasks, pools, and contexts are built on runtime channel
+// cores; see docs/guide/stdlib/sync.md.
+
+from std.error import error_kind, Error
+from std.signal import Interrupts
 
 extern "C" {
-    fun raven_channel_new() -> Int
-    fun raven_channel_new_buffered(cap: Int) -> Int
-    fun raven_channel_send(id: Int, value: Int)
-    fun raven_channel_recv(id: Int) -> Int
     fun raven_go_yield()
-    fun raven_waitgroup_new() -> Int
-    fun raven_waitgroup_add(id: Int, delta: Int)
-    fun raven_waitgroup_wait(id: Int)
-    fun raven_sleep_millis(ms: Int)
-    fun raven_select_new() -> Int
-    fun raven_select_add(set_id: Int, chan_id: Int)
-    fun raven_select_recv(set_id: Int) -> Int
-    fun raven_select_value() -> Int
-    fun raven_select_free(set_id: Int)
-    fun raven_channel_free(id: Int)
-    fun raven_waitgroup_free(id: Int)
+    fun raven_waitgroup_new() -> int
+    fun raven_waitgroup_add(id: int, delta: int)
+    fun raven_waitgroup_wait(id: int)
+    fun raven_sleep_millis(ms: int)
+    fun raven_waitgroup_free(id: int)
+    fun raven_panic_guard_new(wait_group: int) -> int
+    fun raven_panic_guard_arm(id: int)
+    fun raven_panic_guard_panicked(id: int) -> bool
+    fun raven_panic_guard_message(id: int) -> str
+    fun raven_panic_guard_free(id: int)
+    fun raven_sema_new(permits: int) -> str
+    fun raven_sema_acquire(sema: str)
+    fun raven_sema_try_acquire(sema: str) -> bool
+    fun raven_sema_release(sema: str)
+    fun raven_atomic_obj_new(value: int) -> str
+    fun raven_atomic_obj_load(cell: str) -> int
+    fun raven_atomic_obj_store(cell: str, value: int)
+    fun raven_atomic_obj_add(cell: str, delta: int) -> int
+    fun raven_atomic_obj_cas(cell: str, expected: int, new: int) -> bool
+    fun raven_atomic_obj_swap(cell: str, value: int) -> int
+    fun raven_waitgroup_owner(id: int) -> str
+    fun raven_chan_new(cap: int) -> str
+    fun raven_chan_send_begin(chan: str) -> int
+    fun raven_chan_try_send_begin(chan: str) -> int
+    fun raven_chan_send_end(chan: str)
+    fun raven_chan_offer_end(chan: str)
+    fun raven_chan_recv_begin(chan: str) -> int
+    fun raven_chan_try_recv_begin(chan: str) -> int
+    fun raven_chan_recv_end(chan: str)
+    fun raven_chan_close(chan: str) -> bool
+    fun raven_chan_close_with(chan: str, reason: int) -> bool
+    fun raven_chan_reason(chan: str) -> int
+    fun raven_chan_is_closed(chan: str) -> bool
+    fun raven_chan_len(chan: str) -> int
+    fun raven_chan_cap(chan: str) -> int
+    fun raven_chan_link(parent: str, child: str)
+    fun raven_chan_timer(ms: int, periodic: bool) -> str
+    fun raven_chan_close_after(chan: str, ms: int, reason: int)
+    fun raven_chan_timer_stop(chan: str) -> bool
+    fun raven_select_set_new() -> str
+    fun raven_select_set_add(set: str, chan: str, send: bool) -> int
+    fun raven_select_set_wait(set: str, block: bool) -> int
+    fun raven_select_set_closed(set: str) -> bool
+    fun raven_time_monotonic_nanos() -> int
 }
 
-// A channel of Int values. The id keys the runtime's channel registry.
-struct Channel {
-    id: Int,
+// The `str` fields below hold runtime objects (a lock, an atomic, or a
+// channel), not text. The collector releases what they hold once nothing
+// refers to them, so these types need no `free`.
+
+// Run `f` on its own goroutine and wait for it. Returns None when `f`
+// finished, or Some(message) when it panicked: the panic runs that goroutine's
+// pending defers and ends it, instead of the whole program. Goroutines `f`
+// spawns are not covered, and a lock `f` held without a `defer` to release it
+// stays held. `let t = spawn f()` followed by `t.try_join()` does the same.
+fun catch_panic(f: fun() -> Unit) -> Option[str] {
+    let wg = raven_waitgroup_new()
+    raven_waitgroup_add(wg, 1)
+    let guard = raven_panic_guard_new(wg)
+    spawn {
+        raven_panic_guard_arm(guard)
+        f()
+        raven_waitgroup_add(wg, -1)
+    }
+    raven_waitgroup_wait(wg)
+    raven_waitgroup_free(wg)
+    let panicked = raven_panic_guard_panicked(guard)
+    let message = raven_panic_guard_message(guard)
+    raven_panic_guard_free(guard)
+    if panicked {
+        return Some(message)
+    }
+    return None
+}
+
+// A channel of `T` values. Values wait in `items` (so the collector sees
+// them) from `head` on; `core` counts them, parks blocked goroutines, and
+// is locked while a value moves in or out.
+class Channel[T] {
+    core: str
+    items: list[T]
+    head: int
+}
+
+fun _new_channel[T](cap: int) -> Channel[T] {
+    let items: list[T] = []
+    return Channel(core: raven_chan_new(cap), items: items, head: 0)
 }
 
 // Create an unbuffered (rendezvous) channel.
-fun channel() -> Channel {
-    return Channel { id: raven_channel_new() }
+fun channel[T]() -> Channel[T] {
+    return _new_channel(0)
 }
 
 // Create a buffered channel of capacity `cap`.
-fun channel_buffered(cap: Int) -> Channel {
-    return Channel { id: raven_channel_new_buffered(cap) }
+fun channel_buffered[T](cap: int) -> Channel[T] {
+    return _new_channel(cap)
 }
 
-impl Channel {
-    // Send `value`, blocking until the channel can accept it.
-    fun send(self, value: Int) {
-        raven_channel_send(self.id, value)
+impl[T] Channel[T] {
+    // Send `value`, blocking until a receiver takes it (or, on a buffered
+    // channel, until it fits in the buffer). Panics if the channel is
+    // closed; a send already waiting when it closes still completes.
+    fun send(self, value: T) {
+        let r = raven_chan_send_begin(self.core)
+        if r == 0 {
+            panic("send on a closed channel")
+        }
+        self.items.push(value)
+        if r == 2 {
+            raven_chan_offer_end(self.core)
+        } else {
+            raven_chan_send_end(self.core)
+        }
     }
 
-    // Receive a value, blocking until one is available.
-    fun recv(self) -> Int {
-        return raven_channel_recv(self.id)
+    // Send `value` if the channel can take it right now; returns whether it
+    // did. Panics if the channel is closed.
+    fun try_send(self, value: T) -> bool {
+        let r = raven_chan_try_send_begin(self.core)
+        if r == 0 {
+            panic("send on a closed channel")
+        }
+        if r < 0 {
+            return false
+        }
+        self._put(value)
+        return true
     }
 
-    // Release the channel's runtime registry entry. The channel must not be
-    // used afterward. Call this when done to avoid leaking the entry; there is
-    // no destructor.
-    fun free(self) {
-        raven_channel_free(self.id)
+    // Send `value`, giving up after `ms` milliseconds; returns whether it was
+    // sent. Panics if the channel is closed.
+    fun send_timeout(self, value: T, ms: int) -> bool {
+        if self.try_send(value) {
+            return true
+        }
+        let sel = Select.new()
+        let arm = sel.send(self, value)
+        sel.after(ms)
+        return sel.wait() == arm.index
     }
+
+    fun _put(self, value: T) {
+        self.items.push(value)
+        raven_chan_send_end(self.core)
+    }
+
+    // Receive a value, blocking until one is available. Panics once the
+    // channel is closed and drained; `recv_opt` and `for v in ch` stop there
+    // instead.
+    fun recv(self) -> T {
+        if raven_chan_recv_begin(self.core) == 0 {
+            panic("receive from a closed channel")
+        }
+        return self._take()
+    }
+
+    // Receive a value, or None once the channel is closed and drained.
+    fun recv_opt(self) -> Option[T] {
+        if raven_chan_recv_begin(self.core) == 0 {
+            return None
+        }
+        return Some(self._take())
+    }
+
+    fun _take(self) -> T {
+        let value = self.items[self.head]
+        self.head += 1
+        if self.head >= 64 and self.head * 2 >= self.items.len() {
+            self.items = self.items.slice(self.head, self.items.len())
+            self.head = 0
+        }
+        raven_chan_recv_end(self.core)
+        return value
+    }
+
+    // Receive a value, or None if none arrives within `ms` milliseconds or
+    // the channel is closed and drained.
+    fun recv_timeout(self, ms: int) -> Option[T] {
+        let ready = self.try_recv()
+        if ready.is_some() or ms <= 0 {
+            return ready
+        }
+        let sel = Select.new()
+        let arm = sel.recv(self)
+        sel.after(ms)
+        sel.wait()
+        return arm.received
+    }
+
+    // Receive a value that is already waiting, or None without blocking.
+    fun try_recv(self) -> Option[T] {
+        if raven_chan_try_recv_begin(self.core) <= 0 {
+            return None
+        }
+        return Some(self._take())
+    }
+
+    // Close the channel. Values already sent can still be received; after
+    // that `recv_opt` returns None and `for v in ch` ends. Sending on a closed
+    // channel panics. Closing twice does nothing.
+    fun close(self) {
+        raven_chan_close(self.core)
+    }
+
+    fun is_closed(self) -> bool = raven_chan_is_closed(self.core)
+
+    // How many values are waiting to be received.
+    fun len(self) -> int = raven_chan_len(self.core)
+
+    // The buffer capacity (0 for an unbuffered channel).
+    fun capacity(self) -> int = raven_chan_cap(self.core)
+
+    // Kept for older code: the collector releases the channel.
+    fun free(self) {}
+}
+
+impl[T] Iterator[T] for Channel[T] {
+    // `for v in ch` receives until the channel is closed and drained.
+    fun next(self) -> Option[T] = self.recv_opt()
 }
 
 // Yield control to the scheduler so other ready goroutines can run.
@@ -64,51 +236,77 @@ fun yield_now() {
 }
 
 // Sleep the current goroutine for `ms` milliseconds.
-fun sleep_millis(ms: Int) {
+fun sleep_millis(ms: int) {
     raven_sleep_millis(ms)
 }
 
-// A mutual-exclusion lock built on a one-slot channel that holds a single
-// token: the token present means unlocked, taken means locked. `lock` takes
-// the token (blocking until it is returned), `unlock` returns it.
-struct Mutex {
-    ch: Channel,
+// A mutual-exclusion lock. Locking and unlocking a free lock is a single
+// atomic operation; a goroutine that finds it held parks until `unlock`
+// hands the lock to it.
+class Mutex {
+    sema: str
 }
 
 // Create an unlocked mutex.
 fun mutex() -> Mutex {
-    let m = Mutex { ch: channel_buffered(1) }
-    m.ch.send(0)
-    return m
+    return Mutex(sema: raven_sema_new(1))
 }
 
 impl Mutex {
+    fun new() -> Mutex = mutex()
+
     // Acquire the lock, blocking until it is free.
     fun lock(self) {
-        let _ = self.ch.recv()
+        raven_sema_acquire(self.sema)
     }
+
+    // Acquire the lock if it is free right now; returns whether it did.
+    fun try_lock(self) -> bool = raven_sema_try_acquire(self.sema)
 
     // Release the lock. Call only while holding it.
     fun unlock(self) {
-        self.ch.send(0)
+        raven_sema_release(self.sema)
+    }
+
+    // Run `f` holding the lock and return its result. The lock is released
+    // however `f` ends, including by a panic.
+    fun with_lock[R](self, f: fun() -> R) -> R {
+        raven_sema_acquire(self.sema)
+        defer raven_sema_release(self.sema)
+        return f()
+    }
+}
+
+// `with m { ... }` holds the lock for the block.
+impl Resource for Mutex {
+    fun enter(self) {
+        raven_sema_acquire(self.sema)
+    }
+
+    fun exit(self, failed: bool) {
+        raven_sema_release(self.sema)
     }
 }
 
 // A wait group: wait for a set of goroutines to finish. `add` raises the
 // outstanding count before spawning work, `done` lowers it as each finishes,
 // and `wait` blocks until the count returns to zero.
-struct WaitGroup {
-    id: Int,
+class WaitGroup {
+    id: int
+    owner: str
 }
 
 // Create a wait group with a zero count.
 fun wait_group() -> WaitGroup {
-    return WaitGroup { id: raven_waitgroup_new() }
+    let id = raven_waitgroup_new()
+    return WaitGroup(id: id, owner: raven_waitgroup_owner(id))
 }
 
 impl WaitGroup {
+    fun new() -> WaitGroup = wait_group()
+
     // Add `n` to the outstanding count (call before spawning the work).
-    fun add(self, n: Int) {
+    fun add(self, n: int) {
         raven_waitgroup_add(self.id, n)
     }
 
@@ -122,30 +320,762 @@ impl WaitGroup {
         raven_waitgroup_wait(self.id)
     }
 
-    // Release the wait group's runtime registry entry. Call when done to avoid
-    // leaking the entry; there is no destructor.
+    // Release the wait group's runtime entry now instead of when the wait
+    // group is collected. It must not be used afterward.
     fun free(self) {
         raven_waitgroup_free(self.id)
     }
 }
 
+// Wait on several channel operations at once, each with its own element
+// type: receives, sends, and timers. Add arms, then call `wait` (block until
+// one is ready) or `poll` (the `default` arm: -1 when none is ready). Both
+// return the index of the arm that ran; when several are ready the one
+// added first wins. Exactly one operation happens per call, and a select
+// can be waited on again.
+class Select {
+    set: str
+    arms: list[fun(bool) -> Unit]
+    // Timers made by `after`, stopped once an arm fires.
+    timers: list[Timer]
+}
+
+// A receive arm. After it fires, `received` is the value, or None when the
+// channel was closed and drained.
+class RecvArm[T] {
+    index: int
+    received: Option[T]
+}
+
+impl[T] RecvArm[T] {
+    // The received value. Panics if the arm fired because the channel closed.
+    fun value(self) -> T {
+        return match self.received {
+            case Some(v) { v }
+            case None { panic("receive from a closed channel") }
+        }
+    }
+
+    // False when the arm fired because the channel was closed and drained.
+    fun ok(self) -> bool = self.received.is_some()
+}
+
+class SendArm {
+    index: int
+}
+
+impl Select {
+    fun new() -> Select {
+        let arms: list[fun(bool) -> Unit] = []
+        let timers: list[Timer] = []
+        return Select(set: raven_select_set_new(), arms: arms, timers: timers)
+    }
+
+    fun _add(self, core: str, send: bool, finish: fun(bool) -> Unit) -> int {
+        self.arms.push(finish)
+        return raven_select_set_add(self.set, core, send)
+    }
+
+    // Receive from `ch`.
+    fun recv[T](self, ch: Channel[T]) -> RecvArm[T] {
+        let arm: RecvArm[T] = RecvArm(index: 0, received: None)
+        arm.index = self._add(
+            ch.core,
+            false,
+            (closed: bool) => if closed {
+                arm.received = None
+            } else {
+                arm.received = Some(ch._take())
+            },
+        )
+        return arm
+    }
+
+    // Send `value` on `ch`. Panics if `ch` is closed when the arm is picked.
+    fun send[T](self, ch: Channel[T], value: T) -> SendArm {
+        let index = self._add(
+            ch.core,
+            true,
+            (closed: bool) => {
+                if closed {
+                    panic("send on a closed channel")
+                }
+                ch._put(value)
+            },
+        )
+        return SendArm(index: index)
+    }
+
+    // Fire when `t` does.
+    fun timer(self, t: Timer) -> int {
+        return self._add(t.core, false, (closed: bool) => raven_chan_recv_end(t.core))
+    }
+
+    // Fire on the next tick of `t`.
+    fun ticker(self, t: Ticker) -> int {
+        return self._add(t.core, false, (closed: bool) => raven_chan_recv_end(t.core))
+    }
+
+    // Fire on the next stop request `sub` receives (see std.signal).
+    fun signal(self, sub: Interrupts) -> int {
+        return self._add(sub.core, false, (closed: bool) => raven_chan_recv_end(sub.core))
+    }
+
+    // Fire after `ms` milliseconds. The timer stops once any arm fires.
+    fun after(self, ms: int) -> int {
+        let t = after(ms)
+        self.timers.push(t)
+        return self.timer(t)
+    }
+
+    // Fire once `ctx` is cancelled or past its deadline.
+    fun done(self, ctx: Context) -> int {
+        return self._add(ctx.done_ch.core, false, (closed: bool) => {})
+    }
+
+    // Block until one arm is ready, run it, and return its index.
+    fun wait(self) -> int = self._run(true)
+
+    // Run an arm that is ready now and return its index, or return -1.
+    fun poll(self) -> int = self._run(false)
+
+    fun _run(self, block: bool) -> int {
+        let i = raven_select_set_wait(self.set, block)
+        if i >= 0 {
+            let finish = self.arms[i]
+            finish(raven_select_set_closed(self.set))
+            for t in self.timers {
+                t.stop()
+            }
+        }
+        return i
+    }
+}
+
 // The outcome of a `select_recv`: `index` is the position in the channel list
-// of the channel that produced a value (or -1 if the list was empty), and
-// `value` is that value.
-struct SelectResult {
-    index: Int,
-    value: Int,
+// of the channel that produced a value, and `value` is that value.
+class SelectResult[T] {
+    index: int
+    value: T
 }
 
 // Block until one of `channels` has a value to receive, then return its index
 // in the list and the value. When several are ready the lowest index wins.
-fun select_recv(channels: List<Channel>) -> SelectResult {
-    let set = raven_select_new()
-    for ch in channels {
-        raven_select_add(set, ch.id)
+// Panics if the channel picked is closed and drained.
+fun select_recv[T](channels: list[Channel[T]]) -> SelectResult[T] {
+    if channels.len() == 0 {
+        panic("select_recv needs at least one channel")
     }
-    let index = raven_select_recv(set)
-    let value = raven_select_value()
-    raven_select_free(set)
-    return SelectResult { index: index, value: value }
+    let sel = Select.new()
+    let arms: list[RecvArm[T]] = []
+    for ch in channels {
+        arms.push(sel.recv(ch))
+    }
+    let index = sel.wait()
+    return SelectResult(index: index, value: arms[index].value())
+}
+
+// Like `select_recv`, but gives up after `ms` milliseconds and returns None.
+fun select_recv_timeout[T](channels: list[Channel[T]], ms: int) -> Option[SelectResult[T]] {
+    let sel = Select.new()
+    let arms: list[RecvArm[T]] = []
+    for ch in channels {
+        arms.push(sel.recv(ch))
+    }
+    sel.after(ms)
+    let index = sel.wait()
+    if index == channels.len() {
+        return None
+    }
+    return Some(SelectResult(index: index, value: arms[index].value()))
+}
+
+// A one-shot timer. `wait` blocks the calling goroutine (not its thread) until
+// the time is up.
+class Timer {
+    core: str
+}
+
+// A timer that fires once after `ms` milliseconds.
+fun after(ms: int) -> Timer {
+    return Timer(core: raven_chan_timer(ms, false))
+}
+
+impl Timer {
+    // Wait for the timer to fire.
+    fun wait(self) {
+        raven_chan_recv_begin(self.core)
+        raven_chan_recv_end(self.core)
+    }
+
+    // Cancel the timer. Returns false if it had already fired.
+    fun stop(self) -> bool = raven_chan_timer_stop(self.core)
+}
+
+// Fires every `ms` milliseconds until stopped. Ticks nobody waits for are
+// dropped, so a slow loop does not build a backlog.
+class Ticker {
+    core: str
+}
+
+fun ticker(ms: int) -> Ticker {
+    return Ticker(core: raven_chan_timer(ms, true))
+}
+
+impl Ticker {
+    // Wait for the next tick.
+    fun tick(self) {
+        raven_chan_recv_begin(self.core)
+        raven_chan_recv_end(self.core)
+    }
+
+    fun stop(self) {
+        raven_chan_timer_stop(self.core)
+    }
+}
+
+// An integer shared between goroutines, updated without a lock.
+class AtomicInt {
+    cell: str
+}
+
+impl AtomicInt {
+    fun new(value: int) -> AtomicInt = AtomicInt(cell: raven_atomic_obj_new(value))
+
+    fun load(self) -> int = raven_atomic_obj_load(self.cell)
+
+    fun store(self, value: int) {
+        raven_atomic_obj_store(self.cell, value)
+    }
+
+    // Add `delta` and return the new value.
+    fun add(self, delta: int) -> int = raven_atomic_obj_add(self.cell, delta)
+
+    // Store `value` and return the previous value.
+    fun swap(self, value: int) -> int = raven_atomic_obj_swap(self.cell, value)
+
+    // Set to `new` if the current value is `expected`; returns whether it was.
+    fun compare_and_swap(self, expected: int, new: int) -> bool = raven_atomic_obj_cas(
+        self.cell,
+        expected,
+        new,
+    )
+
+    // Kept for older code: the collector frees the cell.
+    fun free(self) {}
+}
+
+// A lock with shared readers and one exclusive writer. A waiting writer blocks
+// new readers, so a steady stream of reads cannot starve it.
+class RwLock {
+    gate: Mutex
+    state: Mutex
+    resource: Mutex
+    readers: int
+}
+
+impl RwLock {
+    fun new() -> RwLock = RwLock(gate: mutex(), state: mutex(), resource: mutex(), readers: 0)
+
+    fun read_lock(self) {
+        self.gate.lock()
+        self.state.lock()
+        self.readers += 1
+        if self.readers == 1 {
+            self.resource.lock()
+        }
+        self.state.unlock()
+        self.gate.unlock()
+    }
+
+    fun read_unlock(self) {
+        self.state.lock()
+        self.readers -= 1
+        if self.readers == 0 {
+            self.resource.unlock()
+        }
+        self.state.unlock()
+    }
+
+    fun write_lock(self) {
+        self.gate.lock()
+        self.resource.lock()
+        self.gate.unlock()
+    }
+
+    fun write_unlock(self) {
+        self.resource.unlock()
+    }
+
+    // Run `f` holding a read lock and return its result.
+    fun with_read[R](self, f: fun() -> R) -> R {
+        self.read_lock()
+        defer self.read_unlock()
+        return f()
+    }
+
+    // Run `f` holding the write lock and return its result.
+    fun with_write[R](self, f: fun() -> R) -> R {
+        self.write_lock()
+        defer self.write_unlock()
+        return f()
+    }
+}
+
+// Runs a function once, however many goroutines call `call` at the same time.
+// Callers that arrive while it runs wait for it to finish.
+class Once {
+    lock: Mutex
+    done: bool
+}
+
+impl Once {
+    fun new() -> Once = Once(lock: mutex(), done: false)
+
+    fun call(self, f: fun() -> Unit) {
+        self.lock.lock()
+        defer self.lock.unlock()
+        if not self.done {
+            f()
+            self.done = true
+        }
+    }
+
+    fun is_done(self) -> bool = self.done
+}
+
+// Limits how many goroutines hold a permit at once.
+class Semaphore {
+    sema: str
+}
+
+impl Semaphore {
+    fun new(permits: int) -> Semaphore = Semaphore(sema: raven_sema_new(permits))
+
+    // Take a permit, waiting while none are free.
+    fun acquire(self) {
+        raven_sema_acquire(self.sema)
+    }
+
+    // Take a permit if one is free right now; returns whether it did.
+    fun try_acquire(self) -> bool = raven_sema_try_acquire(self.sema)
+
+    // Return a permit.
+    fun release(self) {
+        raven_sema_release(self.sema)
+    }
+
+    // Run `f` holding a permit and return its result.
+    fun with_permit[R](self, f: fun() -> R) -> R {
+        raven_sema_acquire(self.sema)
+        defer raven_sema_release(self.sema)
+        return f()
+    }
+}
+
+// `with s { ... }` holds a permit for the block.
+impl Resource for Semaphore {
+    fun enter(self) {
+        raven_sema_acquire(self.sema)
+    }
+
+    fun exit(self, failed: bool) {
+        raven_sema_release(self.sema)
+    }
+}
+
+// A flag goroutines can wait on, like Python's `threading.Event`. It stays
+// set until `clear`.
+class Event {
+    ch: Channel[int]
+    _lock: Mutex = mutex()
+}
+
+impl Event {
+    fun new() -> Event = Event(ch: channel())
+
+    // Set the flag and wake every waiter.
+    fun set(self) {
+        self._lock.lock()
+        self.ch.close()
+        self._lock.unlock()
+    }
+
+    // Reset the flag, so later `wait` calls block until the next `set`.
+    fun clear(self) {
+        self._lock.lock()
+        if self.ch.is_closed() {
+            self.ch = channel()
+        }
+        self._lock.unlock()
+    }
+
+    fun is_set(self) -> bool {
+        self._lock.lock()
+        let ch = self.ch
+        self._lock.unlock()
+        return ch.is_closed()
+    }
+
+    fun _current(self) -> Channel[int] {
+        self._lock.lock()
+        let ch = self.ch
+        self._lock.unlock()
+        return ch
+    }
+
+    // Block until the flag is set.
+    fun wait(self) {
+        self._current().recv_opt()
+    }
+
+    // Block until the flag is set or `ms` milliseconds pass; returns whether
+    // it was set.
+    fun wait_timeout(self, ms: int) -> bool {
+        let ch = self._current()
+        ch.recv_timeout(ms)
+        return ch.is_closed()
+    }
+}
+
+// A condition variable, like Python's `threading.Condition`: goroutines
+// holding `lock` wait for another to `notify` them.
+class Condition {
+    lock: Mutex = mutex()
+    _guard: Mutex = mutex()
+    _waiters: list[Channel[int]] = []
+}
+
+impl Condition {
+    fun new() -> Condition = Condition()
+
+    // A condition over an existing lock.
+    fun with_lock(lock: Mutex) -> Condition = Condition(lock: lock)
+
+    fun acquire(self) {
+        self.lock.lock()
+    }
+
+    fun release(self) {
+        self.lock.unlock()
+    }
+
+    // Release the lock, wait for a `notify`, and take the lock again. Call
+    // only while holding the lock.
+    fun wait(self) {
+        let _ = self.wait_timeout(0)
+    }
+
+    // `wait` for at most `ms` milliseconds (0 waits forever); returns false
+    // when the time ran out.
+    fun wait_timeout(self, ms: int) -> bool {
+        let ch: Channel[int] = channel()
+        self._guard.lock()
+        self._waiters.push(ch)
+        self._guard.unlock()
+        self.lock.unlock()
+        var woke = true
+        if ms > 0 {
+            ch.recv_timeout(ms)
+            self._guard.lock()
+            woke = ch.is_closed()
+            if not woke {
+                for i in range(len(self._waiters)) {
+                    if self._waiters[i] is ch {
+                        self._waiters.remove_at(i)
+                        break
+                    }
+                }
+            }
+            self._guard.unlock()
+        } else {
+            ch.recv_opt()
+        }
+        self.lock.lock()
+        return woke
+    }
+
+    // Wait until `pred()` is true, checking it each time the condition is
+    // notified. Call while holding the lock.
+    fun wait_for(self, pred: fun() -> bool) {
+        while not pred() {
+            self.wait()
+        }
+    }
+
+    // Wake up to `n` waiting goroutines.
+    fun notify(self, n: int = 1) {
+        self._guard.lock()
+        var k = 0
+        while k < n and len(self._waiters) > 0 {
+            self._waiters.remove_at(0).close()
+            k += 1
+        }
+        self._guard.unlock()
+    }
+
+    // Wake every waiting goroutine.
+    fun notify_all(self) {
+        self._guard.lock()
+        for ch in self._waiters {
+            ch.close()
+        }
+        self._waiters.clear()
+        self._guard.unlock()
+    }
+}
+
+impl Resource for Condition {
+    fun enter(self) {
+        self.lock.lock()
+    }
+
+    fun exit(self, failed: bool) {
+        self.lock.unlock()
+    }
+}
+
+// A barrier for a fixed number of goroutines, like Python's
+// `threading.Barrier`: each `wait` blocks until `parties` goroutines are
+// waiting, then all go on and the barrier resets.
+class Barrier {
+    parties: int
+    _guard: Mutex = mutex()
+    _count: int = 0
+    _gate: Channel[int] = channel()
+}
+
+impl Barrier {
+    fun new(parties: int) -> Barrier {
+        if parties < 1 {
+            panic("Barrier needs at least one party")
+        }
+        return Barrier(parties: parties)
+    }
+
+    // Wait for the other parties; returns this goroutine's arrival index,
+    // 0 to parties - 1.
+    fun wait(self) -> int {
+        self._guard.lock()
+        let index = self._count
+        self._count += 1
+        if self._count == self.parties {
+            let gate = self._gate
+            self._gate = channel()
+            self._count = 0
+            self._guard.unlock()
+            gate.close()
+            return index
+        }
+        let gate = self._gate
+        self._guard.unlock()
+        gate.recv_opt()
+        return index
+    }
+
+    // How many goroutines are waiting now.
+    fun n_waiting(self) -> int {
+        self._guard.lock()
+        let n = self._count
+        self._guard.unlock()
+        return n
+    }
+}
+
+// Runs submitted functions on goroutines, at most `workers` at a time, like
+// Python's `concurrent.futures.ThreadPoolExecutor`. `submit` returns a
+// `Task` to join for the result.
+class Pool {
+    permits: Semaphore
+    pending: WaitGroup
+}
+
+impl Pool {
+    fun new(workers: int) -> Pool {
+        if workers < 1 {
+            panic("Pool.new needs at least one worker")
+        }
+        return Pool(permits: Semaphore.new(workers), pending: wait_group())
+    }
+
+    // Run `f` once a worker is free. A panic in `f` is kept in the task.
+    fun submit[R](self, f: fun() -> R) -> Task[R] {
+        let permits = self.permits
+        let pending = self.pending
+        pending.add(1)
+        return spawn _pool_run(permits, pending, f)
+    }
+
+    // Apply `f` to every item on the pool and return the results in order.
+    // Raises the first panic, in item order, after every call has finished.
+    fun map[A, R](self, items: list[A], f: fun(A) -> R) -> list[R] {
+        let tasks: list[Task[R]] = []
+        for item in items {
+            tasks.push(self.submit(() => f(item)))
+        }
+        let out: list[R] = []
+        var failure: Option[str] = None
+        for t in tasks {
+            match t.try_join() {
+                case Ok(v) { out.push(v) }
+                case Err(p) {
+                    if failure.is_none() {
+                        failure = Some(p.message)
+                    }
+                }
+            }
+        }
+        if failure.is_some() {
+            panic(failure.unwrap())
+        }
+        return out
+    }
+
+    // Block until every submitted function has finished.
+    fun wait(self) {
+        self.pending.wait()
+    }
+}
+
+fun _pool_run[R](permits: Semaphore, pending: WaitGroup, f: fun() -> R) -> R {
+    permits.acquire()
+    defer pending.done()
+    defer permits.release()
+    return f()
+}
+
+// Wait for every task and return the results in order, raising the first
+// panic.
+fun join_all[R](tasks: list[Task[R]]) -> list[R] {
+    let out: list[R] = []
+    for t in tasks {
+        out.push(t.join())
+    }
+    return out
+}
+
+// Cancellation and deadlines passed down a call tree, like Go's
+// `context.Context` or asyncio task cancellation. `background()` is never
+// cancelled; `with_cancel` and `with_timeout` derive a child that is
+// cancelled when its parent is, when `cancel` is called, or when its
+// deadline passes.
+class Context {
+    done_ch: Channel[int]
+    // Monotonic deadline in milliseconds, 0 for none.
+    deadline: int
+}
+
+let _CANCELLED = 1
+
+let _DEADLINE = 3
+
+fun _now_ms() -> int = raven_time_monotonic_nanos() div 1000000
+
+// A context that is never cancelled, the root of a context tree.
+fun background() -> Context {
+    return Context(done_ch: channel(), deadline: 0)
+}
+
+impl Context {
+    fun background() -> Context = background()
+
+    // A child that can be cancelled on its own.
+    fun with_cancel(self) -> Context {
+        let child = Context(done_ch: channel(), deadline: self.deadline)
+        raven_chan_link(self.done_ch.core, child.done_ch.core)
+        return child
+    }
+
+    // A child cancelled after `ms` milliseconds, or earlier with its parent.
+    fun with_timeout(self, ms: int) -> Context {
+        let child = self.with_cancel()
+        let due = _now_ms() + ms
+        if child.deadline == 0 or due < child.deadline {
+            child.deadline = due
+            raven_chan_close_after(child.done_ch.core, ms, _DEADLINE)
+        }
+        return child
+    }
+
+    // Cancel this context and every context derived from it.
+    fun cancel(self) {
+        raven_chan_close_with(self.done_ch.core, _CANCELLED)
+        raven_chan_timer_stop(self.done_ch.core)
+    }
+
+    fun is_cancelled(self) -> bool = raven_chan_is_closed(self.done_ch.core)
+
+    // Why the context ended: an Error of kind "cancelled" or "deadline", or
+    // None while it is live.
+    fun err(self) -> Option[Error] {
+        let reason = raven_chan_reason(self.done_ch.core)
+        if reason == 0 {
+            return None
+        }
+        if reason == _DEADLINE {
+            return Some(error_kind("deadline", "context deadline exceeded"))
+        }
+        return Some(error_kind("cancelled", "context cancelled"))
+    }
+
+    // Milliseconds left before the deadline (0 once it passed), or None
+    // without one.
+    fun remaining_ms(self) -> Option[int] {
+        if self.deadline == 0 {
+            return None
+        }
+        return Some(max(self.deadline - _now_ms(), 0))
+    }
+
+    // A channel that is closed once the context ends; receive from it or use
+    // `Select.done` to wait for that alongside other work.
+    fun done(self) -> Channel[int] = self.done_ch
+
+    // Sleep `ms` milliseconds unless the context ends first; returns false
+    // when it did.
+    fun sleep(self, ms: int) -> bool {
+        let sel = Select.new()
+        let timer = sel.after(ms)
+        sel.done(self)
+        return sel.wait() == timer
+    }
+}
+
+// Receive from `ch` unless `ctx` ends first.
+fun recv_ctx[T](ctx: Context, ch: Channel[T]) -> Result[T, Error] {
+    let sel = Select.new()
+    let arm = sel.recv(ch)
+    sel.done(ctx)
+    if sel.wait() == arm.index {
+        return match arm.received {
+            case Some(v) { Ok(v) }
+            case None { Err(error_kind("closed", "receive from a closed channel")) }
+        }
+    }
+    return Err(ctx.err().unwrap())
+}
+
+// Send `value` on `ch` unless `ctx` ends first.
+fun send_ctx[T](ctx: Context, ch: Channel[T], value: T) -> Option[Error] {
+    let sel = Select.new()
+    let arm = sel.send(ch, value)
+    sel.done(ctx)
+    if sel.wait() == arm.index {
+        return None
+    }
+    return ctx.err()
+}
+
+// Wait for `task` unless `ctx` ends first.
+fun join_ctx[R](ctx: Context, task: Task[R]) -> Result[R, Error] {
+    let sel = Select.new()
+    let done = sel._add(task.done, false, (closed: bool) => {})
+    sel.done(ctx)
+    if sel.wait() == done {
+        return match task.try_join() {
+            case Ok(v) { Ok(v) }
+            case Err(p) { Err(error_kind("panic", p.message)) }
+        }
+    }
+    return Err(ctx.err().unwrap())
 }

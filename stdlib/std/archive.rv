@@ -1,0 +1,708 @@
+// std.archive: read and write zip and tar archives (tar optionally gzipped),
+// after Python's zipfile and tarfile. Archives are handled in memory.
+// Extraction refuses entries that would land outside the target directory.
+// See docs/guide/stdlib/archive.md.
+
+import std.error
+from std.bytes import ByteWriter
+from std.compress import deflate, inflate, gzip, gunzip
+from std.fs import read, write, create_dir_all, join, dirname, walk, is_dir, is_symlink
+from std.time import DateTime
+
+extern "C" {
+    fun raven_str_find(s: str, needle: str, start: int) -> int
+}
+
+fun _arc_error(msg: str) -> Error = Error(kind: "archive", message: msg)
+
+fun _crc_table() -> list[int] {
+    let t: list[int] = []
+    for n in range(256) {
+        var c = n
+        for _ in range(8) {
+            if (c & 1) == 1 {
+                c = (c >> 1) ^ 3988292384
+            } else {
+                c = c >> 1
+            }
+        }
+        t.push(c)
+    }
+    return t
+}
+
+let _CRC: list[int] = _crc_table()
+
+// The CRC-32 of `data`, as zip and gzip use.
+fun crc32(data: str) -> int {
+    var c = 4294967295
+    let n = __str_len(data)
+    var i = 0
+    while i < n {
+        c = _CRC[(c ^ __str_byte_at(data, i)) & 255] ^ (c >> 8)
+        i += 1
+    }
+    return c ^ 4294967295
+}
+
+fun _u16(d: str, at: int) -> int = __str_byte_at(d, at) | (__str_byte_at(d, at + 1) << 8)
+
+fun _u32(d: str, at: int) -> int = _u16(d, at) | (_u16(d, at + 2) << 16)
+
+// A path inside an archive that is safe to create under a directory: not
+// absolute, no drive, no `..` step. Returns the cleaned relative path.
+fun safe_path(name: str) -> Result[str, Error] {
+    let p = name.replace("\\", "/")
+    if p.starts_with("/") or p.contains(":") {
+        return Err(_arc_error("refusing absolute path " + name))
+    }
+    let parts: list[str] = []
+    for part in p.split("/") {
+        if part == ".." {
+            return Err(_arc_error("refusing path that leaves the target: " + name))
+        }
+        if part != "" and part != "." {
+            parts.push(part)
+        }
+    }
+    if len(parts) == 0 {
+        return Err(_arc_error("empty path in archive"))
+    }
+    return Ok("/".join(parts))
+}
+
+// Whether `name` is the archive root directory entry (`./`, `.`), which
+// tar writes for `tar -cf x.tar -C dir .`. Absolute names never are.
+fun _is_root(name: str, is_dir: bool) -> bool {
+    let p = name.replace("\\", "/")
+    if not is_dir or p.starts_with("/") or p == "" {
+        return false
+    }
+    for part in p.split("/") {
+        if part != "" and part != "." {
+            return false
+        }
+    }
+    return true
+}
+
+// Checks a member path before extraction; the root directory entry is allowed.
+fun _check_member(name: str, is_dir: bool) -> Result[Unit, Error] {
+    if _is_root(name, is_dir) {
+        return Ok(())
+    }
+    safe_path(name)?
+    return Ok(())
+}
+
+fun _extract_one(dest: str, name: str, is_dir: bool, data: str) -> Result[Unit, Error] {
+    if _is_root(name, is_dir) {
+        return Ok(())
+    }
+    let rel = safe_path(name)?
+    // A symlink already under `dest` must not carry a write outside it.
+    var at = dest
+    for part in rel.split("/") {
+        at = join(at, part)
+        if is_symlink(at) {
+            return Err(_arc_error("refusing to extract through the symlink " + at))
+        }
+    }
+    let target = join(dest, rel)
+    if is_dir {
+        create_dir_all(target)?
+        return Ok(())
+    }
+    let parent = dirname(target)
+    if parent != "" {
+        create_dir_all(parent)?
+    }
+    write(target, data)?
+    return Ok(())
+}
+
+// ----- zip -----
+
+// One member of a zip archive.
+class ZipEntry {
+    name: str
+    size: int
+    compressed_size: int
+    is_dir: bool
+    crc: int
+    method: int
+    // Last modified time from the archive, as "YYYY-MM-DD HH:MM:SS".
+    modified: str
+    _offset: int
+}
+
+fun _dos_time(date: int, time: int) -> str {
+    let y = ((date >> 9) & 127) + 1980
+    let parts = [(date >> 5) & 15, date & 31, (time >> 11) & 31, (time >> 5) & 63, (time & 31) * 2]
+    let p: list[str] = []
+    for v in parts {
+        p.push("0${v}" if v < 10 else "${v}")
+    }
+    return "${y}-" + p[0] + "-" + p[1] + " " + p[2] + ":" + p[3] + ":" + p[4]
+}
+
+// A zip archive opened for reading.
+class ZipReader {
+    _data: str
+    _entries: list[ZipEntry]
+
+    // Read the archive at `path`.
+    fun open(path: str) -> Result[ZipReader, Error] = ZipReader.from_bytes(read(path)?)
+
+    // Read an archive held in memory.
+    fun from_bytes(data: str) -> Result[ZipReader, Error] {
+        let n = __str_len(data)
+        var eocd = -1
+        var i = n - 22
+        let stop = max(0, n - 65557)
+        while i >= stop {
+            if __str_byte_at(data, i) == 80 and _u32(data, i) == 101010256 {
+                eocd = i
+                break
+            }
+            i -= 1
+        }
+        if eocd < 0 {
+            return Err(_arc_error("not a zip archive (no end of central directory)"))
+        }
+        let count = _u16(data, eocd + 10)
+        let cd_offset = _u32(data, eocd + 16)
+        if cd_offset == 4294967295 or count == 65535 {
+            return Err(_arc_error("zip64 archives are not supported"))
+        }
+        let entries: list[ZipEntry] = []
+        var at = cd_offset
+        for _ in range(count) {
+            if at + 46 > n or _u32(data, at) != 33639248 {
+                return Err(_arc_error("corrupt central directory"))
+            }
+            let flags = _u16(data, at + 8)
+            let name_len = _u16(data, at + 28)
+            let extra_len = _u16(data, at + 30)
+            let comment_len = _u16(data, at + 32)
+            let name = __str_substring(data, at + 46, at + 46 + name_len)
+            if (flags & 1) == 1 {
+                return Err(_arc_error("encrypted entry " + name + " is not supported"))
+            }
+            entries.push(
+                ZipEntry(
+                    name: name,
+                    size: _u32(data, at + 24),
+                    compressed_size: _u32(data, at + 20),
+                    is_dir: name.ends_with("/"),
+                    crc: _u32(data, at + 16),
+                    method: _u16(data, at + 10),
+                    modified: _dos_time(_u16(data, at + 14), _u16(data, at + 12)),
+                    _offset: _u32(data, at + 42),
+                ),
+            )
+            at += 46 + name_len + extra_len + comment_len
+        }
+        return Ok(ZipReader(_data: data, _entries: entries))
+    }
+
+    // Every member, in archive order.
+    fun entries(self) -> list[ZipEntry] = self._entries
+
+    // The member names, in archive order.
+    fun names(self) -> list[str] {
+        let out: list[str] = []
+        for e in self._entries {
+            out.push(e.name)
+        }
+        return out
+    }
+
+    fun _entry(self, name: str) -> Option[ZipEntry] {
+        for e in self._entries {
+            if e.name == name {
+                return Some(e)
+            }
+        }
+        return None
+    }
+
+    // Whether the archive has a member called `name`.
+    fun contains(self, name: str) -> bool = self._entry(name).is_some()
+
+    // The contents of member `name`, checked against its CRC.
+    fun read(self, name: str) -> Result[str, Error] {
+        match self._entry(name) {
+            case Some(e) {
+                return self._read_entry(e)
+            }
+            case None {
+                return Err(_arc_error("no member named " + name))
+            }
+        }
+    }
+
+    fun _read_entry(self, e: ZipEntry) -> Result[str, Error] {
+        let d = self._data
+        let at = e._offset
+        if at + 30 > __str_len(d) or _u32(d, at) != 67324752 {
+            return Err(_arc_error("corrupt local header for " + e.name))
+        }
+        let start = at + 30 + _u16(d, at + 26) + _u16(d, at + 28)
+        let end = start + e.compressed_size
+        if end > __str_len(d) {
+            return Err(_arc_error("truncated data for " + e.name))
+        }
+        let raw = __str_substring(d, start, end)
+        var out = ""
+        if e.method == 0 {
+            out = raw
+        } else if e.method == 8 {
+            out = inflate(raw)?
+        } else {
+            return Err(_arc_error("unsupported compression method ${e.method} for " + e.name))
+        }
+        if crc32(out) != e.crc or __str_len(out) != e.size {
+            return Err(_arc_error("checksum mismatch for " + e.name))
+        }
+        return Ok(out)
+    }
+
+    // Extract every member under `dest`, creating directories as needed.
+    // Fails, before writing anything, if a member path is absolute or
+    // climbs out with `..`.
+    fun extract_all(self, dest: str) -> Result[int, Error] {
+        for e in self._entries {
+            _check_member(e.name, e.is_dir)?
+        }
+        create_dir_all(dest)?
+        for e in self._entries {
+            if e.is_dir {
+                _extract_one(dest, e.name, true, "")?
+                continue
+            }
+            _extract_one(dest, e.name, false, self._read_entry(e)?)?
+        }
+        return Ok(len(self._entries))
+    }
+}
+
+class _ZipItem {
+    name: str
+    data: str
+    stored: str
+    method: int
+    crc: int
+    offset: int
+}
+
+// Builds a zip archive in memory. Finish with `to_bytes()` or `save(path)`.
+class ZipWriter {
+    _items: list[_ZipItem] = []
+    _out: ByteWriter = ByteWriter.new()
+    _date: int = 33
+    _time: int = 0
+
+    fun new() -> ZipWriter {
+        let w = ZipWriter()
+        let now = DateTime.now()
+        w._date = ((now.year() - 1980) << 9) | (now.month() << 5) | now.day()
+        w._time = (now.hour() << 11) | (now.minute() << 5) | (now.second() div 2)
+        return w
+    }
+
+    // Add a file with `data` as its contents, deflated unless that would not
+    // make it smaller (or `compress` is false).
+    fun add_file(self, name: str, data: str, compress: bool = true) -> Result[Unit, Error] {
+        let clean = safe_path(name)?
+        var stored = data
+        var method = 0
+        if compress and __str_len(data) > 0 {
+            let packed = deflate(data)
+            if __str_len(packed) < __str_len(data) {
+                stored = packed
+                method = 8
+            }
+        }
+        self._add(
+            _ZipItem(
+                name: clean,
+                data: data,
+                stored: stored,
+                method: method,
+                crc: crc32(data),
+                offset: 0,
+            ),
+        )
+        return Ok(())
+    }
+
+    // Add a directory entry.
+    fun add_dir(self, name: str) -> Result[Unit, Error] {
+        let clean = safe_path(name)?
+        self._add(_ZipItem(name: clean + "/", data: "", stored: "", method: 0, crc: 0, offset: 0))
+        return Ok(())
+    }
+
+    fun _add(self, item: _ZipItem) {
+        item.offset = self._out.len()
+        self._out.u32_le(67324752).u16_le(20).u16_le(2048).u16_le(item.method)
+        self._out.u16_le(self._time).u16_le(self._date).u32_le(item.crc)
+        self._out.u32_le(__str_len(item.stored)).u32_le(__str_len(item.data))
+        self._out.u16_le(__str_len(item.name)).u16_le(0).bytes(item.name).bytes(item.stored)
+        self._items.push(item)
+    }
+
+    // The finished archive's bytes.
+    fun to_bytes(self) -> str {
+        let w = ByteWriter.new()
+        w.bytes(self._out.finish())
+        let cd_start = w.len()
+        for item in self._items {
+            w.u32_le(33639248).u16_le(788).u16_le(20).u16_le(2048).u16_le(item.method)
+            w.u16_le(self._time).u16_le(self._date).u32_le(item.crc)
+            w.u32_le(__str_len(item.stored)).u32_le(__str_len(item.data))
+            w.u16_le(__str_len(item.name)).u16_le(0).u16_le(0).u16_le(0).u16_le(0)
+            let attrs = 1106051088 if item.name.ends_with("/") else 2175008768
+            w.u32_le(attrs).u32_le(item.offset).bytes(item.name)
+        }
+        let cd_size = w.len() - cd_start
+        let n = len(self._items)
+        w.u32_le(101010256).u16_le(0).u16_le(0).u16_le(n).u16_le(n)
+        w.u32_le(cd_size).u32_le(cd_start).u16_le(0)
+        return w.finish()
+    }
+
+    // Write the finished archive to `path`.
+    fun save(self, path: str) -> Result[Unit, Error] = write(path, self.to_bytes())
+}
+
+// ----- tar -----
+
+// One member of a tar archive. `kind` is "file", "dir", "symlink", "link",
+// or "other".
+class TarEntry {
+    name: str
+    size: int
+    kind: str
+    mode: int
+    mtime: int
+    link: str
+    _offset: int
+
+    fun is_dir(self) -> bool = self.kind == "dir"
+
+    fun is_file(self) -> bool = self.kind == "file"
+}
+
+fun _octal(d: str, start: int, len_: int) -> int {
+    var v = 0
+    var i = start
+    let end = start + len_
+    while i < end {
+        let b = __str_byte_at(d, i)
+        if b >= 48 and b <= 55 {
+            v = v * 8 + (b - 48)
+        } else if b != 32 and v > 0 {
+            break
+        }
+        i += 1
+    }
+    return v
+}
+
+fun _cstr(d: str, start: int, len_: int) -> str {
+    var end = start
+    let stop = start + len_
+    while end < stop and __str_byte_at(d, end) != 0 {
+        end += 1
+    }
+    return __str_substring(d, start, end)
+}
+
+fun _pax_path(body: str) -> str {
+    var at = 0
+    let n = __str_len(body)
+    var found = ""
+    while at < n {
+        let sp = raven_str_find(body, " ", at)
+        if sp < 0 {
+            break
+        }
+        if sp - at > 20 {
+            break
+        }
+        let rec_len = __str_substring(body, at, sp).parse_int() or 0
+        if rec_len <= sp - at or at + rec_len > n {
+            break
+        }
+        let rec = __str_substring(body, sp + 1, min(at + rec_len - 1, n))
+        if rec.starts_with("path=") {
+            found = rec.byte_slice(5, rec.byte_len())
+        }
+        at += rec_len
+    }
+    return found
+}
+
+// A tar archive opened for reading. Gzipped data (`.tar.gz`, `.tgz`) is
+// detected and decompressed.
+class TarReader {
+    _data: str
+    _entries: list[TarEntry]
+
+    fun open(path: str) -> Result[TarReader, Error] = TarReader.from_bytes(read(path)?)
+
+    fun from_bytes(raw: str) -> Result[TarReader, Error] {
+        var data = raw
+        if __str_len(raw) >= 2 and __str_byte_at(raw, 0) == 31 and __str_byte_at(raw, 1) == 139 {
+            data = gunzip(raw)?
+        }
+        let n = __str_len(data)
+        let entries: list[TarEntry] = []
+        var at = 0
+        var long_name = ""
+        while at + 512 <= n {
+            if __str_byte_at(data, at) == 0 and _octal(data, at + 124, 12) == 0 and _cstr(data, at, 100) == "" {
+                break
+            }
+            let stored_sum = _octal(data, at + 148, 8)
+            var sum = 256
+            for i in range(512) {
+                if i < 148 or i >= 156 {
+                    sum += __str_byte_at(data, at + i)
+                }
+            }
+            if sum != stored_sum {
+                return Err(_arc_error("bad tar header checksum at byte ${at}"))
+            }
+            let size = _octal(data, at + 124, 12)
+            let flag = __str_byte_at(data, at + 156)
+            let body_at = at + 512
+            if body_at + size > n {
+                return Err(_arc_error("truncated tar member at byte ${at}"))
+            }
+            let next = body_at + ((size + 511) div 512) * 512
+            if flag == 76 {
+                long_name = _cstr(data, body_at, size)
+                at = next
+                continue
+            }
+            if flag == 120 {
+                long_name = _pax_path(__str_substring(data, body_at, body_at + size))
+                at = next
+                continue
+            }
+            if flag == 103 {
+                at = next
+                continue
+            }
+            var name = _cstr(data, at, 100)
+            let prefix = _cstr(data, at + 345, 155)
+            if __str_substring(data, at + 257, at + 262) == "ustar" and prefix != "" {
+                name = prefix + "/" + name
+            }
+            if long_name != "" {
+                name = long_name
+                long_name = ""
+            }
+            var kind = "other"
+            if flag == 48 or flag == 0 or flag == 55 {
+                kind = "dir" if name.ends_with("/") else "file"
+            } else if flag == 53 {
+                kind = "dir"
+            } else if flag == 50 {
+                kind = "symlink"
+            } else if flag == 49 {
+                kind = "link"
+            }
+            entries.push(
+                TarEntry(
+                    name: name,
+                    size: size,
+                    kind: kind,
+                    mode: _octal(data, at + 100, 8),
+                    mtime: _octal(data, at + 136, 12),
+                    link: _cstr(data, at + 157, 100),
+                    _offset: body_at,
+                ),
+            )
+            at = next
+        }
+        return Ok(TarReader(_data: data, _entries: entries))
+    }
+
+    fun entries(self) -> list[TarEntry] = self._entries
+
+    fun names(self) -> list[str] {
+        let out: list[str] = []
+        for e in self._entries {
+            out.push(e.name)
+        }
+        return out
+    }
+
+    // The contents of the file member `name`.
+    fun read(self, name: str) -> Result[str, Error] {
+        for e in self._entries {
+            if e.name == name and e.kind == "file" {
+                return Ok(__str_substring(self._data, e._offset, e._offset + e.size))
+            }
+        }
+        return Err(_arc_error("no file member named " + name))
+    }
+
+    // Extract files and directories under `dest`. Links and special files
+    // are skipped; a member path that is absolute or climbs out with `..`
+    // fails the whole call before anything is written.
+    fun extract_all(self, dest: str) -> Result[int, Error] {
+        for e in self._entries {
+            _check_member(e.name, e.kind == "dir")?
+        }
+        create_dir_all(dest)?
+        var count = 0
+        for e in self._entries {
+            if e.kind == "dir" {
+                _extract_one(dest, e.name, true, "")?
+                count += 1
+            } else if e.kind == "file" {
+                _extract_one(dest, e.name, false, __str_substring(self._data, e._offset, e._offset + e.size))?
+                count += 1
+            }
+        }
+        return Ok(count)
+    }
+}
+
+fun _octal_field(v: int, width: int) -> str {
+    var digits = ""
+    var x = v
+    if x == 0 {
+        digits = "0"
+    }
+    while x > 0 {
+        digits = "${x % 8}" + digits
+        x = x div 8
+    }
+    let pad = width - 1 - len(digits)
+    return "0" * max(0, pad) + digits + "\u{0}"
+}
+
+fun _field(s: str, width: int) -> str {
+    let b = s.byte_slice(0, min(s.byte_len(), width))
+    return b + "\u{0}" * (width - b.byte_len())
+}
+
+// Builds a tar archive in memory (ustar format, GNU long names past 100
+// bytes). Finish with `to_bytes()` or `save(path)`.
+class TarWriter {
+    _parts: list[str] = []
+    _mtime: int = 0
+
+    fun new() -> TarWriter {
+        let w = TarWriter()
+        w._mtime = DateTime.now().millis div 1000
+        return w
+    }
+
+    fun _header(self, name: str, size: int, flag: str, mode: int) {
+        if name.byte_len() > 100 {
+            self._header("././@LongLink", name.byte_len() + 1, "L", 420)
+            self._parts.push(name + "\u{0}" + "\u{0}" * ((512 - (name.byte_len() + 1) % 512) % 512))
+        }
+        var h = _field(name, 100) + _octal_field(mode, 8) + _octal_field(0, 8) + _octal_field(0, 8)
+        h += _octal_field(size, 12) + _octal_field(self._mtime, 12) + "        " + flag
+        h += _field("", 100) + "ustar\u{0}00" + _field("", 32) + _field("", 32)
+        h += _octal_field(0, 8) + _octal_field(0, 8) + _field("", 155) + _field("", 12)
+        var sum = 0
+        for i in range(512) {
+            sum += __str_byte_at(h, i)
+        }
+        let chk = _octal_field(sum, 7) + " "
+        self._parts.push(h.byte_slice(0, 148) + chk + h.byte_slice(156, 512))
+    }
+
+    // Add a file with `data` as its contents.
+    fun add_file(self, name: str, data: str, mode: int = 420) -> Result[Unit, Error] {
+        let clean = safe_path(name)?
+        let n = __str_len(data)
+        self._header(clean, n, "0", mode)
+        self._parts.push(data + "\u{0}" * ((512 - n % 512) % 512))
+        return Ok(())
+    }
+
+    // Add a directory entry.
+    fun add_dir(self, name: str, mode: int = 493) -> Result[Unit, Error] {
+        let clean = safe_path(name)?
+        self._header(clean + "/", 0, "5", mode)
+        return Ok(())
+    }
+
+    // The finished archive, gzipped when `compress` is true.
+    fun to_bytes(self, compress: bool = false) -> str {
+        let raw = "".join(self._parts) + "\u{0}" * 1024
+        return gzip(raw) if compress else raw
+    }
+
+    // Write the archive to `path`, gzipped when the name ends in `.gz` or
+    // `.tgz`.
+    fun save(self, path: str) -> Result[Unit, Error] {
+        let z = path.ends_with(".gz") or path.ends_with(".tgz")
+        return write(path, self.to_bytes(z))
+    }
+}
+
+// ----- whole directories -----
+
+// Pack the directory `root_dir` into `base_name` plus the format's extension
+// and return the archive path, as Python's `shutil.make_archive`. `format` is
+// "zip", "tar", or "gztar". Symlinks are skipped.
+fun make_archive(base_name: str, format: str, root_dir: str) -> Result[str, Error] {
+    let paths = walk(root_dir)?
+    let cut = len(root_dir.remove_suffix("/").remove_suffix("\\")) + 1
+    if format == "zip" {
+        let w = ZipWriter.new()
+        for p in paths {
+            if is_symlink(p) {
+                continue
+            }
+            let rel = p.slice(cut, len(p)).replace("\\", "/")
+            if is_dir(p) {
+                w.add_dir(rel)?
+                continue
+            }
+            w.add_file(rel, read(p)?)?
+        }
+        let out = base_name + ".zip"
+        w.save(out)?
+        return Ok(out)
+    }
+    if format != "tar" and format != "gztar" {
+        return Err(_arc_error("unknown archive format " + format + " (use zip, tar, or gztar)"))
+    }
+    let t = TarWriter.new()
+    for p in paths {
+        if is_symlink(p) {
+            continue
+        }
+        let rel = p.slice(cut, len(p)).replace("\\", "/")
+        if is_dir(p) {
+            t.add_dir(rel)?
+            continue
+        }
+        t.add_file(rel, read(p)?)?
+    }
+    let out = base_name + (".tar.gz" if format == "gztar" else ".tar")
+    t.save(out)?
+    return Ok(out)
+}
+
+// Extract the zip, tar, or tar.gz archive at `path` into `dest`, choosing
+// the reader by the file's contents. Returns how many members were written.
+fun unpack_archive(path: str, dest: str) -> Result[int, Error] {
+    let data = read(path)?
+    if __str_len(data) >= 4 and __str_byte_at(data, 0) == 80 and __str_byte_at(data, 1) == 75 {
+        return ZipReader.from_bytes(data)?.extract_all(dest)
+    }
+    return TarReader.from_bytes(data)?.extract_all(dest)
+}

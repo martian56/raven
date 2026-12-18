@@ -1,0 +1,159 @@
+// std.heapq: binary heap functions over a plain list, as Python's heapq. The
+// list's first item is always its smallest. See docs/guide/stdlib/heapq.md.
+
+fun _sift_up[T: Ord](h: list[T], start: int) {
+    var i = start
+    while i > 0 {
+        let parent = (i - 1) div 2
+        if h[i].compare(h[parent]) >= 0 {
+            break
+        }
+        let t = h[i]
+        h[i] = h[parent]
+        h[parent] = t
+        i = parent
+    }
+}
+
+fun _sift_down[T: Ord](h: list[T], start: int) {
+    let n = len(h)
+    var i = start
+    while true {
+        let l = 2 * i + 1
+        let r = l + 1
+        var smallest = i
+        if l < n and h[l].compare(h[smallest]) < 0 {
+            smallest = l
+        }
+        if r < n and h[r].compare(h[smallest]) < 0 {
+            smallest = r
+        }
+        if smallest == i {
+            break
+        }
+        let t = h[i]
+        h[i] = h[smallest]
+        h[smallest] = t
+        i = smallest
+    }
+}
+
+// Push `x` onto the heap `h`.
+fun heappush[T: Ord](h: list[T], x: T) {
+    h.push(x)
+    _sift_up(h, len(h) - 1)
+}
+
+// Pop the smallest item, or None when `h` is empty.
+fun heappop[T: Ord](h: list[T]) -> Option[T] {
+    let n = len(h)
+    if n == 0 {
+        return None
+    }
+    let top = h[0]
+    let last = h.remove_at(n - 1)
+    if n > 1 {
+        h[0] = last
+        _sift_down(h, 0)
+    }
+    return Some(top)
+}
+
+// Push `x`, then pop the smallest, in one step.
+fun heappushpop[T: Ord](h: list[T], x: T) -> T {
+    if len(h) > 0 and h[0].compare(x) < 0 {
+        let top = h[0]
+        h[0] = x
+        _sift_down(h, 0)
+        return top
+    }
+    return x
+}
+
+// Pop the smallest, then push `x`; panics when `h` is empty.
+fun heapreplace[T: Ord](h: list[T], x: T) -> T {
+    if len(h) == 0 {
+        panic("heapreplace on an empty heap")
+    }
+    let top = h[0]
+    h[0] = x
+    _sift_down(h, 0)
+    return top
+}
+
+// Rearrange `xs` in place into a heap.
+fun heapify[T: Ord](xs: list[T]) {
+    var i = len(xs) div 2 - 1
+    while i >= 0 {
+        _sift_down(xs, i)
+        i -= 1
+    }
+}
+
+// The `n` smallest items, smallest first.
+fun nsmallest[T: Ord](n: int, xs: list[T]) -> list[T] {
+    let s = xs.sorted()
+    return s[0..max(0, min(n, len(s)))]
+}
+
+// The `n` largest items, largest first.
+fun nlargest[T: Ord](n: int, xs: list[T]) -> list[T] {
+    let s = xs.sorted()
+    let out: list[T] = []
+    var i = len(s) - 1
+    while i >= 0 and len(out) < n {
+        out.push(s[i])
+        i -= 1
+    }
+    return out
+}
+
+// The `n` items with the smallest `key`, in key order; ties keep input order.
+fun nsmallest_by[T, K: Ord](n: int, xs: list[T], key: fun(T) -> K) -> list[T] {
+    let s = xs.sorted_by_key(key)
+    return s[0..max(0, min(n, len(s)))]
+}
+
+// The `n` items with the largest `key`, largest first; ties keep input order.
+fun nlargest_by[T, K: Ord](n: int, xs: list[T], key: fun(T) -> K) -> list[T] {
+    let keyed: list[(K, int)] = []
+    for i in range(len(xs)) {
+        keyed.push((key(xs[i]), i))
+    }
+    let order = keyed.sorted_by(
+        (a, b) => {
+            let c = b.0.compare(a.0)
+            return c if c != 0 else a.1 - b.1
+        },
+    )
+    let out: list[T] = []
+    for p in order[0..max(0, min(n, len(order)))] {
+        out.push(xs[p.1])
+    }
+    return out
+}
+
+// Merge lists that are each sorted into one sorted list.
+fun merge[T: Ord](lists: list[list[T]]) -> list[T] {
+    let out: list[T] = []
+    let pos: list[int] = []
+    for _ in lists {
+        pos.push(0)
+    }
+    while true {
+        var best = -1
+        for i in range(len(lists)) {
+            if pos[i] < len(lists[i]) {
+                if best < 0 or lists[i][pos[i]].compare(lists[best][pos[best]]) < 0 {
+                    best = i
+                }
+            }
+        }
+        if best < 0 {
+            break
+        }
+        out.push(lists[best][pos[best]])
+        pos[best] = pos[best] + 1
+    }
+    return out
+}

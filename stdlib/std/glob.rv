@@ -1,0 +1,74 @@
+// std.glob: Python's glob and fnmatch. Paths come back with `/`
+// separators, sorted within each directory. See docs/guide/stdlib/glob.md.
+
+extern "C" {
+    fun raven_fs_glob(pattern: str) -> str
+    fun raven_fs_fnmatch(name: str, pattern: str, fold: bool) -> bool
+    fun raven_env_os_name() -> str
+}
+
+fun _split_nul(joined: str) -> list[str] {
+    if joined.length() == 0 {
+        let empty: list[str] = []
+        return empty
+    }
+    return joined.split(__str_from_byte(0))
+}
+
+// The paths matching `pattern`. `*`, `?`, and `[abc]` match within a name,
+// `**` matches any number of directories, and a name starting with `.`
+// matches only a pattern that starts with `.`. A pattern ending in `/`
+// matches only directories. On Windows matching ignores case.
+fun glob(pattern: str) -> list[str] = _split_nul(raven_fs_glob(pattern))
+
+// `glob` relative to `root_dir`, returning paths relative to it.
+fun glob_in(root_dir: str, pattern: str) -> list[str] {
+    var base = root_dir
+    if not (base.ends_with("/") or base.ends_with("\\")) {
+        base = base + "/"
+    }
+    let out: list[str] = []
+    let n = base.length()
+    for p in _split_nul(raven_fs_glob(escape(base) + pattern)) {
+        out.push(p.substring(n, p.length()))
+    }
+    return out
+}
+
+// Whether `pattern` holds any of `*`, `?`, or `[`.
+fun has_magic(pattern: str) -> bool {
+    return pattern.contains("*") or pattern.contains("?") or pattern.contains("[")
+}
+
+// `s` with `*`, `?`, and `[` wrapped in brackets, so it matches only itself.
+fun escape(s: str) -> str {
+    var out = ""
+    for c in s {
+        if c == "*" or c == "?" or c == "[" {
+            out = out + "[" + c + "]"
+        } else {
+            out = out + c
+        }
+    }
+    return out
+}
+
+// Whether `name` matches the shell pattern: `*`, `?`, `[abc]`, `[!abc]`,
+// `[a-z]`. Like Python, case is ignored on Windows.
+fun fnmatch(name: str, pattern: str) -> bool {
+    return raven_fs_fnmatch(name, pattern, raven_env_os_name() == "windows")
+}
+
+// `fnmatch` where case always matters.
+fun fnmatchcase(name: str, pattern: str) -> bool = raven_fs_fnmatch(name, pattern, false)
+
+// The names that match `pattern`.
+fun filter(names: list[str], pattern: str) -> list[str] {
+    let out: list[str] = []
+    for n in names {
+        if fnmatch(n, pattern) {
+            out.push(n)
+        }
+    }
+    return out
+}

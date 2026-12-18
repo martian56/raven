@@ -1,0 +1,193 @@
+// Comparisons on a T: Ord, std.iter iterators as Iterator[T], and a
+// try whose every branch returns.
+
+fun drain(it: Iterator[int]) -> int {
+    var n = 0
+    for x in it {
+        n += x
+    }
+    return n
+}
+
+fun gen() -> Iterator[int] {
+    yield 1
+    yield 2
+}
+
+fun evens(xs: list[int]) -> Iterator[int] {
+    return xs.iter()
+}
+
+class Bag {
+    items: list[int] = []
+
+    fun iter(self) -> Iterator[int] = self.items.iter()
+}
+
+fun largest[T: Ord](xs: list[T]) -> T {
+    var best = xs[0]
+    for x in xs {
+        if x > best {
+            best = x
+        }
+    }
+    return best
+}
+
+fun between[T: Ord](lo: T, x: T, hi: T) -> bool = lo <= x < hi
+
+fun parse(s: str) -> Result[int, Error] {
+    return s.parse_int().ok_or(error("bad"))
+}
+
+fun safe(s: str) -> int {
+    try {
+        return parse(s)?
+    } except e {
+        print("failed: ${e.message}")
+        return -1
+    }
+}
+
+fun strict(s: str) -> int {
+    try {
+        return parse(s)?
+    } except e {
+        panic("bad")
+    }
+}
+
+fun mapped(it: Iterator[int]) -> Iterator[int] {
+    return it.map((x: int) -> int => x + 1)
+}
+
+fun less[T: Ord](a: T, b: T) -> bool = a < b
+
+fun at_least[T: Ord](a: T, b: T) -> bool = a >= b
+
+fun own_panic() {
+    let panic = (s: str) => print(s)
+    try {
+        panic("body")
+    } except e {
+        panic("handler")
+    }
+    print("after")
+}
+
+fun nested(n: int) -> int {
+    try {
+        try {
+            if n > 1 {
+                return parse("2")?
+            } else {
+                return parse("x")?
+            }
+        } except e {
+            return -2
+        }
+    } except e {
+        return 3
+    }
+}
+
+impl[T] Iterator[T] for Cell[T] {
+    fun next(self) -> Option[T] = Some(self.value)
+}
+
+class Cell[T] {
+    value: T
+}
+
+fun cell(n: int) -> Iterator[int] = Cell(n)
+
+fun noop(x: int) {}
+
+fun unpacked_panic() {
+    let (panic, n) = (noop, 0)
+    try {
+        panic(n)
+    } finally {
+        print("cleanup")
+    }
+    print("still here")
+}
+
+fun break_in_finally() {
+    var n = 0
+    loop {
+        try {
+            return
+        } finally {
+            n += 1
+            if n == 1 {
+                break
+            }
+        }
+    }
+}
+
+fun parenthesized(s: str) -> int {
+    try {
+        return parse(s)?
+    } except e {
+        (panic("bad"))
+    }
+}
+
+class Limits {
+    LIMIT = 7
+
+    fun value(self) -> int {
+        if let Some(LIMIT) = "".find("x") {
+            return 0
+        }
+        return LIMIT
+    }
+}
+
+fun shadowed_panics() {
+    fun inner(panic: fun(int) -> ()) {
+        try {
+            (panic(0))
+        } finally {
+            print("inner cleanup")
+        }
+    }
+    inner(noop)
+    let calls = [
+        () => {
+            try {
+                (panic(1))
+            } finally {
+                print("list cleanup")
+            }
+        } for panic in [noop]
+    ]
+    calls[0]()
+    print("shadowed panics return")
+}
+
+fun main() {
+    shadowed_panics()
+    break_in_finally()
+    print("returned")
+    print(parenthesized("5"), Limits().value())
+    unpacked_panic()
+    print(nested(1), nested(2))
+    print(cell(1) == cell(1), cell(1) == cell(2), cell(5))
+    own_panic()
+    print((0.0).lt(0.0 / 0.0))
+    print(strict("3"), drain(mapped([1, 2].iter())))
+    let nan = 0.0 / 0.0
+    print(less(nan, 1.0), at_least(nan, 1.0), less('a', 'b'), less((1, 2), (1, 3)))
+    print(drain(gen()), drain(gen().map(x => x * 2)), drain(evens([1, 2, 3])))
+    var total = 0
+    for x in Bag([4, 5]) {
+        total += x
+    }
+    print(total)
+    print(largest([3, 9, 2]), largest(["b", "z", "a"]), between(1, 2, 3), between("a", "z", "m"))
+    print(safe("4"), safe("x"))
+    print(drain(gen().take(5)), drain(gen().filter(x => x > 1)), drain([1, 2].iter().map(x => x * 10)))
+}

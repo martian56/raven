@@ -16,17 +16,31 @@ use super::LowerCtx;
 /// Lower one statement into one or more HIR statements.
 pub(crate) fn lower_stmt(stmt: &Stmt, cx: &LowerCtx<'_>) -> Result<Vec<HirStmt>, RavenError> {
     match &stmt.kind {
+        StmtKind::LetElse { .. }
+        | StmtKind::LetTuple { .. }
+        | StmtKind::Assert { .. }
+        | StmtKind::ChainAssign { .. }
+        | StmtKind::Fun(_)
+        | StmtKind::Yield(_)
+        | StmtKind::With { .. }
+        | StmtKind::Try { .. }
+        | StmtKind::Raise(_)
+        | StmtKind::Pass => {
+            unreachable!("surface syntax is desugared after parsing")
+        }
         StmtKind::Let {
             name,
             ty: _,
             init,
             mutable: _,
         } => {
-            let init = init
-                .as_ref()
-                .ok_or_else(|| super::ty_error("missing initializer in let", &stmt.span))?;
-            let init_ty = cx.ty_at(&init.span);
-            let lowered_init = lower_expr(init, &init_ty, cx)?;
+            let lowered_init = match init {
+                Some(init) => {
+                    let init_ty = cx.ty_at(&init.span);
+                    lower_expr(init, &init_ty, cx)?
+                }
+                None => zero_value(cx.ty_at(&stmt.span), &stmt.span)?,
+            };
             let ty = lowered_init.ty.clone();
             Ok(vec![HirStmt {
                 kind: HirStmtKind::Let {
@@ -97,6 +111,51 @@ pub(crate) fn lower_stmt(stmt: &Stmt, cx: &LowerCtx<'_>) -> Result<Vec<HirStmt>,
                 span: stmt.span.clone(),
             }])
         }
+        StmtKind::Assign { target, op, value } if cx.typed.types.is_operator(&stmt.span) => {
+            let call =
+                crate::ast::set_index_call(target, *op, value, &stmt.span).expect("index target");
+            let lowered = lower_expr(&call, &Ty::Error, cx)?;
+            Ok(vec![HirStmt {
+                kind: HirStmtKind::Expr(lowered),
+                span: stmt.span.clone(),
+            }])
+        }
+        StmtKind::Assign { target, value, .. }
+            if matches!(
+                cx.typed
+                    .types
+                    .members
+                    .get(&crate::resolve::UseKey::from_span(&stmt.span)),
+                Some(crate::tycheck::Member::Set(_))
+            ) =>
+        {
+            let Some(crate::tycheck::Member::Set(setter)) = cx
+                .typed
+                .types
+                .members
+                .get(&crate::resolve::UseKey::from_span(&stmt.span))
+            else {
+                unreachable!("matched above");
+            };
+            let crate::ast::ExprKind::Field { receiver, .. } = &target.kind else {
+                unreachable!("a property set targets a field");
+            };
+            let r = lower_expr(receiver, &Ty::Error, cx)?;
+            let v = lower_expr(value, &Ty::Error, cx)?;
+            let call = HirExpr {
+                kind: HirExprKind::MethodCall {
+                    receiver: Box::new(r),
+                    name: setter.clone(),
+                    args: vec![v],
+                },
+                ty: Ty::Unit,
+                span: stmt.span.clone(),
+            };
+            Ok(vec![HirStmt {
+                kind: HirStmtKind::Expr(call),
+                span: stmt.span.clone(),
+            }])
+        }
         StmtKind::Assign { target, op, value } => match op {
             AssignOp::Assign => {
                 let tgt = lower_assign_target(target, cx)?;
@@ -131,6 +190,41 @@ fn compound_to_binop(op: AssignOp) -> HirBinaryOp {
         AssignOp::BitXor => HirBinaryOp::BitXor,
         AssignOp::Shl => HirBinaryOp::Shl,
         AssignOp::Shr => HirBinaryOp::Shr,
+        AssignOp::Pow => unreachable!("`**=` is desugared after parsing"),
         AssignOp::Assign => HirBinaryOp::Add, // unreachable: handled by caller
     }
+}
+
+/// The starting value of a `var` declared without one.
+fn zero_value(ty: Ty, span: &crate::span::Span) -> Result<HirExpr, RavenError> {
+    let kind = match &ty {
+        Ty::Int => HirExprKind::Int(0),
+        Ty::Float => HirExprKind::Float(0.0),
+        Ty::Bool => HirExprKind::Bool(false),
+        Ty::Str => HirExprKind::Str(String::new()),
+        // A reference starts out null. The variables this covers are the
+        // ones generated code declares, and each is assigned before it is
+        // read.
+        Ty::Struct { .. }
+        | Ty::Enum { .. }
+        | Ty::Option(_)
+        | Ty::Result(..)
+        | Ty::List(_)
+        | Ty::Function { .. } => HirExprKind::PtrBuiltin {
+            op: crate::hir::expr::PtrBuiltinOp::Null,
+            pointee: Ty::Unit,
+            args: Vec::new(),
+        },
+        _ => {
+            return Err(super::ty_error(
+                format!("a variable of type `{ty}` needs a starting value"),
+                span,
+            ))
+        }
+    };
+    Ok(HirExpr {
+        kind,
+        ty,
+        span: span.clone(),
+    })
 }

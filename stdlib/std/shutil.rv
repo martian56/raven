@@ -1,0 +1,53 @@
+// std.shutil: Python's high level file operations over std.fs. See
+// docs/guide/stdlib/shutil.md.
+
+from std.fs import (
+    DiskUsage,
+    copy as fs_copy,
+    copy_tree as fs_copy_tree,
+    remove_tree as fs_remove_tree,
+    move as fs_move,
+    which as fs_which,
+    disk_usage as fs_disk_usage,
+    is_dir as fs_is_dir,
+    join as fs_join,
+    basename as fs_basename,
+)
+
+// Copy the contents and permission bits of the file `src` to `dst` and
+// return `dst`.
+fun copyfile(src: str, dst: str) -> Result[str, Error] {
+    fs_copy(src, dst)?
+    return Ok(dst)
+}
+
+// Like `copyfile`, but a `dst` that is a directory receives a file of the
+// same name inside it. Returns the path written.
+fun copy(src: str, dst: str) -> Result[str, Error] {
+    var target = dst
+    if fs_is_dir(dst) {
+        target = fs_join(dst, fs_basename(src))
+    }
+    fs_copy(src, target)?
+    return Ok(target)
+}
+
+// Copy a directory tree to `dst`, which must not exist. Links are copied as
+// links. Returns `dst`.
+fun copytree(src: str, dst: str) -> Result[str, Error] {
+    fs_copy_tree(src, dst)?
+    return Ok(dst)
+}
+
+// Remove a directory tree. Links inside are removed, not followed.
+fun rmtree(path: str) -> Result[Unit, Error] = fs_remove_tree(path)
+
+// Move a file or directory, falling back to copy and delete across volumes.
+// Returns the destination path.
+fun move(src: str, dst: str) -> Result[str, Error] = fs_move(src, dst)
+
+// The full path of the program `name` on PATH, or None.
+fun which(name: str) -> Option[str] = fs_which(name)
+
+// Total, used, and free bytes of the volume holding `path`.
+fun disk_usage(path: str) -> Result[DiskUsage, Error] = fs_disk_usage(path)

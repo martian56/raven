@@ -1,0 +1,33 @@
+// Goroutines that push to one list without a lock may lose pushes, but the
+// list stays memory safe: every element read back is one some goroutine wrote.
+from std.sync import wait_group
+
+fun main() {
+    let wg = wait_group()
+    let words: list[str] = []
+    let nums: list[int] = []
+    wg.add(8)
+    for w in range(8) {
+        spawn {
+            for i in range(50000) {
+                words.push("w${w}-${i}")
+                nums.push(i)
+            }
+            wg.done()
+        }
+    }
+    wg.wait()
+    var bad = 0
+    for s in words {
+        if not s.starts_with("w") {
+            bad += 1
+        }
+    }
+    for n in nums {
+        if n < 0 or n >= 50000 {
+            bad += 1
+        }
+    }
+    print(words.len() <= 400000 and words.len() > 0)
+    print("bad ${bad}")
+}

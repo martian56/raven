@@ -1,0 +1,19 @@
+trait Maker {
+    fun make() -> int
+}
+
+class C {
+    n: int
+}
+
+impl C {
+    fun make(self) -> int = self.n
+}
+
+impl Maker for C {
+    fun make() -> int = 5
+}
+
+fun main() {
+    print(C.make())
+}

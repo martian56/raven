@@ -1,0 +1,34 @@
+// golden:skip
+// Helper module imported by local_class_hierarchy.rv.
+
+let LIMIT = 3
+
+class Sink {
+    level: int = 0
+
+    fun emit(self, line: str) -> str
+}
+
+class Upper: Sink {
+    fun emit(self, line: str) -> str = line.upper()
+}
+
+class Counted: Sink {
+    seen: int = 0
+
+    fun emit(self, line: str) -> str {
+        self.seen += 1
+        return "${self.seen}: ${line}"
+    }
+}
+
+class Tag {
+    MAX = 9
+
+    name: str
+}
+
+enum Shape {
+    Circle(r: float),
+    Dot,
+}

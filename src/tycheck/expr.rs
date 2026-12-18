@@ -21,7 +21,7 @@ use crate::span::Span;
 
 use super::builtin;
 use super::collect::{resolve_ty, scope_from_params, GenericScope};
-use super::env::{FnSig, GenericParamSig, TypeEnv, VariantPayloadSig};
+use super::env::{span_key, FnSig, GenericParamSig, SpanKey, TypeEnv, VariantPayloadSig};
 use super::infer::{substitute, InferCtx};
 use super::pattern;
 use super::ty::InferVarId;
@@ -33,15 +33,59 @@ use super::TypeMap;
 /// recording each expression's inferred type in `types`.
 pub fn check_bodies(
     resolved: &ResolvedFile<'_>,
-    env: &TypeEnv,
+    env: &mut TypeEnv,
     types: &mut TypeMap,
+    lazy_implicit: bool,
 ) -> Result<(), Vec<RavenError>> {
     // Each top-level item recovers at its own boundary, so an error in one
     // function or impl method does not hide errors in the next.
     let mut errors: Vec<RavenError> = Vec::new();
+    // In lazy mode the bodies of implicitly derived impls wait until checked
+    // code needs them; a demanded body can demand more, so repeat until none
+    // is added. The ones never demanded are left out of HIR.
+    let mut waiting: Vec<(&Decl, usize)> = Vec::new();
+    let impl_at: HashMap<SpanKey, usize> = if lazy_implicit {
+        env.impls
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| crate::resolve::derive::is_implicit_span(&s.span))
+            .map(|(i, s)| (span_key(&s.span), i))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     for decl in &resolved.file.items {
+        if let DeclKind::Impl(i) = &decl.kind {
+            if crate::resolve::derive::is_implicit_span(&i.span) {
+                if let Some(&idx) = impl_at.get(&span_key(&i.span)) {
+                    waiting.push((decl, idx));
+                    continue;
+                }
+            }
+        }
         errors.extend(check_decl_body(decl, resolved, env, types));
     }
+    loop {
+        let demanded = env.implicit_demand.borrow().clone();
+        let (now, later): (Vec<_>, Vec<_>) = waiting
+            .into_iter()
+            .partition(|(_, idx)| demanded.contains(idx));
+        waiting = later;
+        if now.is_empty() {
+            break;
+        }
+        for (decl, _) in now {
+            errors.extend(check_decl_body(decl, resolved, env, types));
+        }
+    }
+    if lazy_implicit && std::env::var_os("RAVEN_TIMINGS").is_some() {
+        eprintln!(
+            "  (implicit impls checked {} of {})",
+            impl_at.len() - waiting.len(),
+            impl_at.len()
+        );
+    }
+    env.skipped_implicit = waiting.iter().map(|(d, _)| span_key(&d.span)).collect();
     dedup_errors(&mut errors);
     if errors.is_empty() {
         Ok(())
@@ -70,10 +114,11 @@ fn check_decl_body(
     types: &mut TypeMap,
 ) -> Vec<RavenError> {
     match &decl.kind {
-        DeclKind::Function(f) => check_function(f, None, &[], resolved, env, types),
+        DeclKind::Function(f) => check_function(f, None, None, &[], resolved, env, types),
         DeclKind::Impl(i) => {
             let mut errors: Vec<RavenError> = Vec::new();
-            let impl_sig = env.impls.iter().find(|s| s.span == i.span).cloned();
+            let impl_idx_at = env.impl_at(&i.span);
+            let impl_sig = impl_idx_at.map(|idx| env.impls[idx].clone());
             let impl_generics = impl_sig
                 .as_ref()
                 .map(|s| s.generics.clone())
@@ -99,10 +144,40 @@ fn check_decl_body(
                     Ty::Error
                 }
             };
+            let trait_name = impl_sig.as_ref().and_then(|s| s.trait_name.as_deref());
+            let impl_idx = trait_name
+                .filter(|_| env.has_shadowed())
+                .and(impl_idx_at);
             for f in &i.items {
+                if let Some(why) = impl_idx.and_then(|idx| env.shadow_conflict(idx, &f.name)) {
+                    let this = trait_name.unwrap_or_default();
+                    let other = impl_idx.and_then(|idx| env.clashing_trait(idx, &f.name));
+                    let (msg, hint) = match other {
+                        Some(other) => (
+                            format!(
+                                "`{self_ty}` gets `{}` from both `{other}` and `{this}`; {why}",
+                                f.name
+                            ),
+                            "rename the method in one of the traits",
+                        ),
+                        None => (
+                            format!(
+                                "`{self_ty}` has its own `{}` and one from `{this}`; {why}",
+                                f.name
+                            ),
+                            "rename the type's own method",
+                        ),
+                    };
+                    errors.push(
+                        RavenError::ty(TypeError::Custom(msg), f.span.clone()).with_hint(hint),
+                    );
+                    continue;
+                }
+                let default_of = trait_name.filter(|_| crate::span::in_default_copy(&f.span));
                 errors.extend(check_function(
                     f,
                     Some(&self_ty),
+                    default_of,
                     &impl_generics,
                     resolved,
                     env,
@@ -112,16 +187,15 @@ fn check_decl_body(
             errors
         }
         DeclKind::Trait(t) => {
-            // Default bodies in trait declarations: walk them without
-            // a concrete Self because we treat `Self` as an error
-            // marker for now; trait default bodies that reference Self
-            // remain limited in this release.
+            // A default body is checked in each impl that receives a copy,
+            // where `Self` is the implementing type. One that mentions `Self`
+            // cannot be checked on its own.
             let mut errors: Vec<RavenError> = Vec::new();
             for m in &t.members {
-                if matches!(m.body, FunctionBody::None) {
+                if matches!(m.body, FunctionBody::None) || mentions_self(m) {
                     continue;
                 }
-                errors.extend(check_function(m, None, &[], resolved, env, types));
+                errors.extend(check_function(m, None, None, &[], resolved, env, types));
             }
             errors
         }
@@ -160,6 +234,7 @@ fn check_decl_body(
                 if let Ty::List(elem) = &expected {
                     cx.array_hint = Some((**elem).clone());
                 }
+                cx.expect_dyn(&expected);
                 let actual = cx.check_expr_recover(init);
                 if !matches!(expected, Ty::Error) {
                     cx.unify_recover(&expected, &actual, &init.span);
@@ -175,7 +250,7 @@ fn check_decl_body(
         | DeclKind::Import(_)
         // Macros are expanded before the compiler parses; only the formatter
         // produces this node, so there is no body to check.
-        | DeclKind::Macro(_) => Vec::new(),
+        | DeclKind::Macro(_) | DeclKind::MacroCall(_) | DeclKind::Stmt(_) => Vec::new(),
     }
 }
 
@@ -192,6 +267,7 @@ fn const_id_of(decl: &Decl, resolved: &ResolvedFile<'_>) -> crate::resolve::Decl
 fn check_function(
     f: &Function,
     self_ty: Option<&Ty>,
+    default_of: Option<&str>,
     extra_generics: &[GenericParamSig],
     resolved: &ResolvedFile<'_>,
     env: &TypeEnv,
@@ -222,6 +298,8 @@ fn check_function(
     let mut cx =
         Checker::new(resolved, env, types, self_ty.cloned(), ret_ty.clone()).with_scope(full_scope);
     cx.errors = setup_errors;
+    cx.default_of = default_of.map(str::to_string);
+    cx.in_main = self_ty.is_none() && f.name == "main" && ret_ty == Ty::Unit;
     // Record the trait bounds of every in-scope generic parameter (the
     // enclosing impl's plus this function's own) so a method call on a
     // `Ty::Param` value can resolve through its bound.
@@ -251,12 +329,20 @@ fn check_function(
     match &f.body {
         FunctionBody::Block(b) => {
             let body_ty = cx.check_block(b).unwrap_or(Ty::Error);
-            if b.trailing.is_some() && !matches!(ret_ty.strip_self(), Ty::Unit | Ty::Error) {
+            let tail_is_unit = matches!(cx.infer.resolve(&body_ty), Ty::Unit);
+            if b.trailing.is_some()
+                && tail_is_unit
+                && !cx.diverges
+                && !matches!(ret_ty.strip_self(), Ty::Unit | Ty::Error)
+            {
+                cx.push_error(missing_return(&ret_ty, &f.span));
+            } else if b.trailing.is_some() && !matches!(ret_ty.strip_self(), Ty::Unit | Ty::Error) {
                 cx.unify_recover(&ret_ty, &body_ty, &b.span);
-            } else if !matches!(ret_ty, Ty::Unit | Ty::Error) {
-                // No trailing expression and a non unit return type.
-                // Acceptable as long as the body contains explicit
-                // returns; we do not analyze control flow here.
+            } else if !matches!(ret_ty.strip_self(), Ty::Unit | Ty::Error)
+                && !cx.diverges
+                && cx.errors.is_empty()
+            {
+                cx.push_error(missing_return(&ret_ty, &f.span));
             }
         }
         FunctionBody::Expr(e) => {
@@ -279,7 +365,7 @@ struct Checker<'a, 'b> {
     /// The current function's declared return type.
     return_ty: Ty,
     /// Local variable types keyed by the binding's declaration span.
-    locals: HashMap<BindingKey, Ty>,
+    locals: rustc_hash::FxHashMap<BindingKey, Ty>,
     /// Lexical scope of generic parameters from the enclosing
     /// declaration (impl + method).
     generic_scope: GenericScope,
@@ -295,10 +381,16 @@ struct Checker<'a, 'b> {
     /// binding's declared `List<T>` type while its initializer is checked.
     /// An empty `[]` has no element to infer from, so it adopts this hint.
     array_hint: Option<Ty>,
+    /// The expected type of the next checked expression when it holds a
+    /// `dyn Trait`, so `Some(x)`, a tuple or a dict literal can convert
+    /// their parts. `check_expr` moves it into `cur_hint` for that one
+    /// expression.
+    expect: Option<Ty>,
+    cur_hint: Option<Ty>,
     /// Accumulated diagnostics for this body. Statement and item checking
     /// recover at their boundaries (binding a failed value to `Ty::Error`)
     /// and push the error here instead of returning it, so one compile can
-    /// report many independent errors. See `docs/v2/specs/tycheck.md`.
+    /// report many independent errors.
     errors: Vec<RavenError>,
     /// Binding keys of `const` locals in this body, used to reject a
     /// reassignment of an immutable local.
@@ -313,6 +405,34 @@ struct Checker<'a, 'b> {
     /// Reset to empty when checking a lambda body, since a loop does not extend
     /// across a nested function.
     loop_kinds: Vec<bool>,
+    /// Control cannot reach the current point.
+    diverges: bool,
+    /// The `if` or `match` about to be checked is a statement, so its value is
+    /// discarded and its branches need not agree on a type.
+    discard_value: bool,
+    /// The expression about to be checked is a condition, so a non-`bool`
+    /// value is tested for truthiness.
+    in_cond: bool,
+    /// Per enclosing loop: whether it is broken out of, and the break value type.
+    loop_breaks: Vec<(bool, Option<Ty>)>,
+    /// Types of diverging expressions; unsolved ones default to `Unit`.
+    never_vars: Vec<super::ty::InferVarId>,
+    /// Operators whose operands were both unsolved when checked, as in the
+    /// lambda `(a, b) => a + b`; judged once the body's calls pin the types.
+    deferred_ops: Vec<(Ty, Ty, BinaryOp, Span)>,
+    /// Printed values whose type still had unsolved parts, rechecked once
+    /// deferred iterator element types are known.
+    deferred_to_string: Vec<(Ty, Span)>,
+    /// Checking the program's `main`, where `?` may stop the program.
+    in_main: bool,
+    /// Expected parameter types for the lambda argument being checked.
+    lambda_hint: Option<Vec<Ty>>,
+    /// Checking `s[i]`, which calls `index` itself and takes no overload.
+    in_subscript: bool,
+    /// The trait whose default method this is, copied into an impl. A call
+    /// on `self` there means the trait's method even when the type has an
+    /// inherent one of the same name.
+    default_of: Option<String>,
 }
 
 /// Keys used by the locals map. Mirrors the resolver's `Binding`
@@ -353,32 +473,123 @@ impl<'a, 'b> Checker<'a, 'b> {
         // bound is verified the moment its variable resolves to a concrete
         // type (catches, for example, an inferred `Map` key with no `Hash`).
         let mut infer = InferCtx::new();
-        infer.set_trait_impls(
-            env.impls
-                .iter()
-                .filter_map(|i| {
-                    i.trait_name
-                        .as_ref()
-                        .map(|t| (t.clone(), i.self_ty.clone()))
-                })
-                .collect(),
-        );
+        infer.set_trait_impls(env.trait_impl_pairs());
         Self {
             resolved,
             env,
             types,
             self_ty,
             return_ty,
-            locals: HashMap::new(),
+            locals: Default::default(),
             generic_scope: GenericScope::new(),
             param_bounds: HashMap::new(),
             infer,
             array_hint: None,
+            expect: None,
+            cur_hint: None,
             errors: Vec::new(),
             const_locals: std::collections::HashSet::new(),
             recorded: Vec::new(),
             loop_kinds: Vec::new(),
+            diverges: false,
+            discard_value: false,
+            in_cond: false,
+            loop_breaks: Vec::new(),
+            never_vars: Vec::new(),
+            deferred_ops: Vec::new(),
+            deferred_to_string: Vec::new(),
+            in_main: false,
+            lambda_hint: None,
+            in_subscript: false,
+            default_of: None,
         }
+    }
+
+    fn check_arg(&mut self, arg: &Expr, expected: &Ty) -> Result<Ty, RavenError> {
+        if let ExprKind::Lambda { .. } = &arg.kind {
+            if let Ty::Function { params, .. } = self.infer.resolve(expected) {
+                self.lambda_hint = Some(params);
+            }
+        }
+        // A list literal passed for `list[Trait]` converts each element.
+        let prev_hint = self.array_hint.take();
+        if let ExprKind::Array(_) = &arg.kind {
+            if let Ty::List(elem) = self.infer.resolve(expected) {
+                let base_class = matches!(&*elem, Ty::Struct { id, .. }
+                    if self.env.is_subclassed(*id));
+                if matches!(*elem, Ty::Dyn { .. }) || base_class {
+                    self.array_hint = Some(*elem);
+                }
+            }
+        }
+        self.expect_dyn(expected);
+        let r = self.check_expr(arg);
+        self.array_hint = prev_hint;
+        self.lambda_hint = None;
+        r
+    }
+
+    fn expect_dyn(&mut self, expected: &Ty) {
+        let t = self.infer.resolve(expected);
+        if t.has_dyn() {
+            self.expect = Some(t);
+        }
+    }
+
+    /// An unsolved operand takes the other operand's type.
+    fn binary(&mut self, l: &Ty, r: &Ty, op: BinaryOp, span: &Span) -> Result<Ty, RavenError> {
+        let l = self.infer.resolve(l);
+        let r = self.infer.resolve(r);
+        let want = match op {
+            BinaryOp::And | BinaryOp::Or => Some(Ty::Bool),
+            _ => None,
+        };
+        for side in [&l, &r] {
+            if let Ty::Var(_) = side {
+                let other = if std::ptr::eq(side, &l) { &r } else { &l };
+                let target = match (&want, other) {
+                    (Some(t), _) => Some(t.clone()),
+                    (None, Ty::Var(_)) => None,
+                    (None, o) => Some(o.strip_self().clone()),
+                };
+                if let Some(t) = target {
+                    self.unify(side, &t, span)?;
+                }
+            }
+        }
+        let l = self.infer.resolve(&l);
+        let r = self.infer.resolve(&r);
+        if let (Ty::Var(_), Ty::Var(_)) = (&l, &r) {
+            use BinaryOp::*;
+            match op {
+                Add | Sub | Mul | Div | FloorDiv | Mod | Lt | Le | Gt | Ge | Eq | Ne => {
+                    self.unify(&l, &r, span)?;
+                    self.deferred_ops
+                        .push((l.clone(), r.clone(), op, span.clone()));
+                    return Ok(match op {
+                        Div => Ty::Float,
+                        Add | Sub | Mul | FloorDiv | Mod => l,
+                        _ => Ty::Bool,
+                    });
+                }
+                BitAnd | BitOr | BitXor | Shl | Shr => {
+                    self.unify(&l, &Ty::Int, span)?;
+                    self.unify(&r, &Ty::Int, span)?;
+                    return Ok(Ty::Int);
+                }
+                _ => {}
+            }
+        }
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            self.env.demand_trait("Eq", &l);
+        }
+        check_binary(&l, &r, op, span)
+    }
+
+    fn never_ty(&mut self, span: &Span) -> Ty {
+        let v = self.infer.fresh(span.clone());
+        self.never_vars.push(v);
+        Ty::Var(v)
     }
 
     fn with_scope(mut self, scope: GenericScope) -> Self {
@@ -438,6 +649,41 @@ impl<'a, 'b> Checker<'a, 'b> {
     }
 
     /// Convenience: resolve an AST type using the current generic scope.
+    /// A generic class named without its type arguments in a local's
+    /// annotation (`list[Task]`) gets fresh variables, solved from use.
+    fn fill_bare_generics(&mut self, t: Ty, span: &Span) -> Ty {
+        match t {
+            Ty::Struct { id, name, args } => {
+                let n = self.env.structs.get(&id).map_or(0, |s| s.generics.len());
+                let args = self.fill_args(args, n, span);
+                Ty::Struct { id, name, args }
+            }
+            Ty::Enum { id, name, args } => {
+                let n = self.env.enums.get(&id).map_or(0, |e| e.generics.len());
+                let args = self.fill_args(args, n, span);
+                Ty::Enum { id, name, args }
+            }
+            Ty::Option(t) => Ty::Option(Box::new(self.fill_bare_generics(*t, span))),
+            Ty::List(t) => Ty::List(Box::new(self.fill_bare_generics(*t, span))),
+            Ty::Result(a, b) => Ty::Result(
+                Box::new(self.fill_bare_generics(*a, span)),
+                Box::new(self.fill_bare_generics(*b, span)),
+            ),
+            other => other,
+        }
+    }
+
+    fn fill_args(&mut self, args: Vec<Ty>, n: usize, span: &Span) -> Vec<Ty> {
+        if args.is_empty() && n > 0 {
+            return (0..n)
+                .map(|_| Ty::Var(self.infer.fresh(span.clone())))
+                .collect();
+        }
+        args.into_iter()
+            .map(|a| self.fill_bare_generics(a, span))
+            .collect()
+    }
+
     fn resolve_ast_ty(&self, t: &crate::ast::Type) -> Result<Ty, RavenError> {
         resolve_ty(
             t,
@@ -458,22 +704,55 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// and unification succeeds.
     fn unify(&mut self, expected: &Ty, actual: &Ty, span: &Span) -> Result<(), RavenError> {
         let exp_resolved = self.infer.resolve(expected);
-        if let Ty::Dyn { name, methods } = exp_resolved.strip_self() {
+        if let Ty::Dyn {
+            name,
+            methods,
+            args,
+        } = exp_resolved.strip_self()
+        {
             let act_resolved = self.infer.resolve(actual);
             let concrete = act_resolved.strip_self().clone();
-            if self.implements_trait(&concrete, name) {
+            // A trait object is already boxed; one of another trait upcasts
+            // below.
+            if !matches!(concrete, Ty::Dyn { .. })
+                && self.implements_trait(&concrete, name)
+                && self.impl_trait_args_match(&concrete, name, args)
+            {
                 self.types.record_coercion(
                     span,
                     crate::tycheck::DynCoercion {
                         trait_name: name.clone(),
                         methods: methods.clone(),
+                        args: args.clone(),
                         concrete_ty: concrete,
                     },
                 );
                 return Ok(());
             }
+            // A `dyn Greeter` passes as a `dyn Named` when `Named` is on
+            // its chain of first supertraits, whose methods open the vtable,
+            // applied to the same type arguments.
+            if let Ty::Dyn {
+                name: sub,
+                args: sub_args,
+                ..
+            } = &concrete
+            {
+                if self.dyn_upcasts(sub, sub_args, name, args, span) {
+                    return Ok(());
+                }
+            }
             // A `dyn Trait` target with a concrete actual that does not
             // implement the trait: fall through to the mismatch report.
+        }
+        // A subclass value where its base class is expected: the layouts
+        // share a prefix, so the value passes as is.
+        if let Ty::Struct { id: base, .. } = exp_resolved.strip_self() {
+            if let Ty::Struct { id: sub, .. } = self.infer.resolve(actual).strip_self() {
+                if sub != base && self.env.is_subclass(*sub, *base) {
+                    return Ok(());
+                }
+            }
         }
         match self.infer.unify(expected, actual, span) {
             Ok(()) => Ok(()),
@@ -498,6 +777,10 @@ impl<'a, 'b> Checker<'a, 'b> {
                     && matches!(act_resolved.strip_self(), Ty::Int)
                 {
                     err = err.with_hint("did you mean to call `.to_float()`?");
+                } else if matches!(act_resolved.strip_self(), Ty::Function { .. })
+                    && !matches!(exp_resolved.strip_self(), Ty::Function { .. } | Ty::Var(_))
+                {
+                    err = err.with_hint("this is a function or method; call it with `(...)`");
                 }
                 // For OccursCheck, propagate the original
                 if matches!(e, RavenError::Type(ref b, _, _) if matches!(**b, TypeError::OccursCheck { .. }))
@@ -520,18 +803,164 @@ impl<'a, 'b> Checker<'a, 'b> {
         }
     }
 
+    /// Report `let (a, b) = value` when `value` is not a tuple of that many
+    /// elements. The temporary becomes `Error` so the per-element reads do
+    /// not add follow-on errors.
+    fn check_destructure_arity(&mut self, n: usize, ty: Ty, span: &Span) -> Ty {
+        let resolved = self.infer.resolve(&ty);
+        let actual = match resolved.strip_self() {
+            Ty::Struct { name, args, .. }
+                if name
+                    .strip_prefix("Tuple")
+                    .and_then(|k| k.parse::<usize>().ok())
+                    == Some(args.len()) =>
+            {
+                Some(args.len())
+            }
+            Ty::Var(_) | Ty::Error | Ty::Param(_) | Ty::List(_) => return ty,
+            _ => None,
+        };
+        if actual == Some(n) {
+            return ty;
+        }
+        let msg = match actual {
+            Some(k) => format!(
+                "this pattern has {n} elements, but the value is a tuple of {k}: `{resolved}`"
+            ),
+            None => {
+                format!("this pattern has {n} elements, but the value is `{resolved}`, not a tuple")
+            }
+        };
+        self.push_error(RavenError::ty(TypeError::Custom(msg), span.clone()));
+        Ty::Error
+    }
+
+    /// The non-generic class named `name`.
+    fn class_named(&self, name: &str, span: &Span) -> Result<Ty, RavenError> {
+        self.env
+            .structs
+            .iter()
+            .find(|(_, s)| s.name == name && s.generics.is_empty())
+            .map(|(id, s)| Ty::Struct {
+                id: *id,
+                name: s.name.clone(),
+                args: Vec::new(),
+            })
+            .ok_or_else(|| {
+                RavenError::ty(
+                    TypeError::Custom(format!("`{name}` is not a class without type parameters")),
+                    span.clone(),
+                )
+            })
+    }
+
+    /// A trait object can only hold a class that implements its trait.
+    fn check_class_of(&self, class: &Ty, object: &Ty, span: &Span) -> Result<(), RavenError> {
+        let Ty::Dyn {
+            name: trait_name, ..
+        } = object
+        else {
+            return Ok(());
+        };
+        if !matches!(class, Ty::Struct { .. }) {
+            return Err(RavenError::ty(
+                TypeError::Custom(format!(
+                    "a `{object}` value holds a class; `{class}` is not one"
+                )),
+                span.clone(),
+            ));
+        }
+        if !self.implements_trait(class, trait_name) {
+            return Err(RavenError::ty(
+                TypeError::Custom(format!(
+                    "`{class}` does not implement `{trait_name}`, so a `{object}` value is never a `{class}`"
+                )),
+                span.clone(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether a `dyn sub[sub_args]` converts to `dyn want[want_args]`:
+    /// `want` must be on `sub`'s chain of first supertraits, applied to the
+    /// same type arguments.
+    fn dyn_upcasts(
+        &mut self,
+        sub: &str,
+        sub_args: &[Ty],
+        want: &str,
+        want_args: &[Ty],
+        span: &Span,
+    ) -> bool {
+        let env = self.env;
+        let find = |n: &str| env.traits.values().find(|t| t.name == n);
+        let Some(target) = find(want) else {
+            return false;
+        };
+        let mut cur = sub.to_string();
+        let mut cur_args = sub_args.to_vec();
+        for _ in 0..env.traits.len() {
+            let Some(have) = find(&cur) else {
+                return false;
+            };
+            let Some(first) = have.supers.first() else {
+                return false;
+            };
+            let subst: HashMap<ParamId, Ty> = have
+                .generics
+                .iter()
+                .map(|g| g.id.clone())
+                .zip(cur_args.iter().cloned())
+                .collect();
+            let next: Vec<Ty> = have
+                .super_args
+                .first()
+                .map(|a| a.iter().map(|t| substitute(t, &subst)).collect())
+                .unwrap_or_default();
+            if first == want {
+                // Unify, so a target argument still being inferred binds.
+                return have.method_order.starts_with(&target.method_order)
+                    && next.len() == want_args.len()
+                    && next
+                        .iter()
+                        .zip(want_args)
+                        .all(|(a, b)| self.infer.unify(b, a, span).is_ok());
+            }
+            cur = first.clone();
+            cur_args = next;
+        }
+        false
+    }
+
+    /// Whether the impl of `trait_name` for `concrete` names the type
+    /// arguments `args` (`class S: Source[int]` fits `Source[int]`, not
+    /// `Source[str]`). A trait without arguments always matches.
+    fn impl_trait_args_match(&self, concrete: &Ty, trait_name: &str, args: &[Ty]) -> bool {
+        if args.is_empty() {
+            return true;
+        }
+        let args: Vec<Ty> = args.iter().map(|a| self.infer.resolve(a)).collect();
+        self.env.impls_of_trait(trait_name).iter().any(|&idx| {
+            let imp = &self.env.impls[idx];
+            let params: Vec<&ParamId> = imp.generics.iter().map(|g| &g.id).collect();
+            let mut subst: HashMap<ParamId, Ty> = HashMap::new();
+            if !match_impl_ty(imp.self_ty.strip_self(), concrete, &params, &mut subst) {
+                return false;
+            }
+            imp.trait_args.len() == args.len()
+                && imp.trait_args.iter().zip(args.iter()).all(|(t, a)| {
+                    let t = substitute(t, &subst);
+                    assignable(&t, a) && assignable(a, &t)
+                })
+        })
+    }
+
     /// Whether `concrete` has a trait impl for the trait named `trait_name`.
     /// Used to validate a `dyn Trait` unsizing coercion. The match is by
     /// the implementing type's identity (ignoring `Self` wrappers) and the
     /// impl's recorded trait name.
     fn implements_trait(&self, concrete: &Ty, trait_name: &str) -> bool {
-        if concrete.is_error() {
-            return true;
-        }
-        self.env.impls.iter().any(|imp| {
-            imp.trait_name.as_deref() == Some(trait_name)
-                && super::env::tys_equal(&imp.self_ty, concrete)
-        })
+        implements_trait_in(self.env, concrete, trait_name, 0)
     }
 
     /// Require that a value of type `ty` can be rendered to a `String`
@@ -582,6 +1011,10 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
             }
             other if self.implements_trait(other, "ToString") => Ok(()),
+            other if other.has_var() => {
+                self.deferred_to_string.push((other.clone(), span.clone()));
+                Ok(())
+            }
             other => Err(RavenError::ty(
                 TypeError::BoundNotSatisfied {
                     ty: format!("{}", other),
@@ -601,14 +1034,59 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// `CannotInferType` errors. Also resolves locals so subsequent
     /// stages see concrete types.
     fn finalize_types(&mut self) -> Result<(), RavenError> {
+        for (trait_name, ty) in self.infer.bound_types() {
+            self.env.demand_trait(&trait_name, &ty);
+        }
+        for v in std::mem::take(&mut self.never_vars) {
+            if self.infer.resolve(&Ty::Var(v)).has_var() {
+                let span = Span::new(std::sync::Arc::new(Default::default()), 0, 0, 1, 1);
+                let _ = self.infer.unify(&Ty::Var(v), &Ty::Unit, &span);
+            }
+        }
+        for (l, r, op, span) in std::mem::take(&mut self.deferred_ops) {
+            let l = self.infer.resolve(&l);
+            let r = self.infer.resolve(&r);
+            if l.has_var() || r.has_var() {
+                continue;
+            }
+            if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                self.env.demand_trait("Eq", &l);
+            }
+            // A class operator dispatches to its method, which needs the type
+            // while checking; an untyped operand cannot use one.
+            if matches!(l.strip_self(), Ty::Struct { .. } | Ty::Enum { .. }) {
+                self.push_error(
+                    RavenError::ty(
+                        TypeError::Custom(format!(
+                            "`{}` on `{}` needs the operand types written out",
+                            op.symbol(),
+                            l
+                        )),
+                        span.clone(),
+                    )
+                    .with_hint("annotate the lambda parameters, as in `(a: T, b: T) => ...`"),
+                );
+                continue;
+            }
+            if let Err(e) = check_binary(&l, &r, op, &span) {
+                self.push_error(e);
+            }
+        }
         // First settle any deferred `Iterator<T>` element links: a call
         // such as `collect(pipeline)` leaves the element type `T` to be
         // inferred from the concrete argument bound to `S: Iterator<T>`.
         // Map each concrete source type to its iterator element by
         // structurally matching the `next` method's `Option<T>` return.
-        let impls = self.env.impls.clone();
-        let elem_of = move |ty: &Ty| -> Option<Ty> { iterator_elem_concrete(&impls, ty) };
+        let env = self.env;
+        let elem_of = move |ty: &Ty| -> Option<Ty> { iterator_elem_concrete(&env.impls, ty) };
         self.infer.solve_iterator_links(&elem_of)?;
+        for (ty, span) in std::mem::take(&mut self.deferred_to_string) {
+            if !self.infer.resolve(&ty).has_var() {
+                if let Err(e) = self.require_to_string(&ty, &span) {
+                    self.push_error(e);
+                }
+            }
+        }
 
         // Resolve only the entries this body recorded, replacing each value
         // with its resolved form and raising CannotInferType if a variable
@@ -632,6 +1110,11 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
             self.types.types.insert(k, resolved);
         }
+        for member in self.types.members.values_mut() {
+            if let super::Member::ViaList { elem, .. } = member {
+                *elem = infer.resolve(elem);
+            }
+        }
         // Judge deferred bounds on non-simple, fully concrete resolved types.
         // The eager check only judged simple types; a concrete instantiation
         // like `List<Int>` or `Pair<Int>` whose constructor has no impl of the
@@ -650,8 +1133,12 @@ impl<'a, 'b> Checker<'a, 'b> {
                 if b.trait_name == "Iterator" {
                     continue;
                 }
+                // The head check alone lets `list[(str, int)]` through a
+                // `ToJson` bound because `list[T]` has an impl; the full check
+                // also requires the impl's own bounds on the element type.
                 if first_err.is_none()
-                    && !super::wf::type_constructor_has_impl(self.env, &resolved, &b.trait_name)
+                    && (!super::wf::type_constructor_has_impl(self.env, &resolved, &b.trait_name)
+                        || !implements_trait_in(self.env, &resolved, &b.trait_name, 0))
                 {
                     first_err = Some(
                         RavenError::ty(
@@ -661,11 +1148,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                             },
                             b.span.clone(),
                         )
-                        .with_hint(format!(
-                            "`{ty}` does not implement `{tr}`; add `@derive({tr})` to its definition, or write an `impl {tr} for {ty}`",
-                            ty = resolved,
-                            tr = b.trait_name
-                        )),
+                        .with_hint(super::wf::missing_impl_hint(&resolved, &b.trait_name)),
                     );
                 }
             }
@@ -764,6 +1247,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         // Each statement recovers at its own boundary: a failed statement
         // records its error and the block continues, so unrelated errors in
         // later statements are still reported in one compile.
+        let outer = std::mem::take(&mut self.diverges);
         for stmt in &block.stmts {
             self.check_stmt(stmt);
         }
@@ -771,6 +1255,12 @@ impl<'a, 'b> Checker<'a, 'b> {
             Some(e) => self.check_expr_recover(e),
             None => Ty::Unit,
         };
+        let ty = if self.diverges && block.trailing.is_none() {
+            self.never_ty(&block.span)
+        } else {
+            ty
+        };
+        self.diverges |= outer;
         self.record(&block.span, ty.clone());
         Ok(ty)
     }
@@ -781,8 +1271,20 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// later references do not cascade into spurious "undefined" errors.
     fn check_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
+            StmtKind::LetElse { .. }
+            | StmtKind::LetTuple { .. }
+            | StmtKind::Assert { .. }
+            | StmtKind::ChainAssign { .. }
+            | StmtKind::Fun(_)
+            | StmtKind::Yield(_)
+            | StmtKind::With { .. }
+            | StmtKind::Try { .. }
+            | StmtKind::Raise(_)
+            | StmtKind::Pass => {
+                unreachable!("surface syntax is desugared after parsing")
+            }
             StmtKind::Let {
-                name: _,
+                name,
                 ty,
                 init,
                 mutable,
@@ -802,7 +1304,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                             if let Err(e) = super::wf::check_type(self.env, &d, &stmt.span) {
                                 self.push_error(e);
                             }
-                            Some(d)
+                            Some(self.fill_bare_generics(d, &stmt.span))
                         }
                         Err(e) => {
                             self.push_error(e);
@@ -816,6 +1318,9 @@ impl<'a, 'b> Checker<'a, 'b> {
                 let prev_hint = self.array_hint.take();
                 if let Some(Ty::List(elem)) = &declared {
                     self.array_hint = Some((**elem).clone());
+                }
+                if let Some(d) = &declared {
+                    self.expect_dyn(&d.clone());
                 }
                 let init_ty = init.as_ref().map(|e| self.check_expr_recover(e));
                 self.array_hint = prev_hint;
@@ -832,17 +1337,31 @@ impl<'a, 'b> Checker<'a, 'b> {
                         Ty::Var(self.infer.fresh(stmt.span.clone()))
                     }
                 };
+                let final_ty = match destructure_arity(name) {
+                    Some(n) => self.check_destructure_arity(n, final_ty, &stmt.span),
+                    None => final_ty,
+                };
                 self.locals
                     .insert(BindingKey::local(&stmt.span), final_ty.clone());
                 self.record(&stmt.span, final_ty);
             }
             StmtKind::Return(e) => {
+                let ret = self.return_ty.clone();
                 let actual = match e {
-                    Some(expr) => self.check_expr_recover(expr),
+                    Some(expr) => {
+                        self.expect_dyn(&ret);
+                        self.check_expr_recover(expr)
+                    }
                     None => Ty::Unit,
                 };
-                let ret = self.return_ty.clone();
-                self.unify_recover(&ret, &actual, &stmt.span);
+                // A coercion to a trait object is recorded where the value
+                // is, so lowering wraps the returned value.
+                let at = match e {
+                    Some(expr) if self.infer.resolve(&ret).has_dyn() => &expr.span,
+                    _ => &stmt.span,
+                };
+                self.unify_recover(&ret, &actual, at);
+                self.diverges = true;
             }
             StmtKind::Break(e) => {
                 match self.loop_kinds.last() {
@@ -862,9 +1381,23 @@ impl<'a, 'b> Checker<'a, 'b> {
                     )),
                     _ => {}
                 }
-                if let Some(expr) = e {
-                    self.check_expr_recover(expr);
+                let value_ty = e.as_ref().map(|expr| self.check_expr_recover(expr));
+                if let Some(entry) = self.loop_breaks.last_mut() {
+                    entry.0 = true;
+                    let prev = entry.1.take();
+                    let next = match (prev, value_ty) {
+                        (None, v) => v.or(Some(Ty::Unit)),
+                        (Some(p), v) => {
+                            let v = v.unwrap_or(Ty::Unit);
+                            self.unify_recover(&p, &v, &stmt.span);
+                            Some(p)
+                        }
+                    };
+                    if let Some(entry) = self.loop_breaks.last_mut() {
+                        entry.1 = next;
+                    }
                 }
+                self.diverges = true;
             }
             StmtKind::Continue => {
                 if self.loop_kinds.is_empty() {
@@ -873,6 +1406,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                         stmt.span.clone(),
                     ));
                 }
+                self.diverges = true;
             }
             StmtKind::Defer(e) => {
                 self.check_expr_recover(e);
@@ -890,22 +1424,147 @@ impl<'a, 'b> Checker<'a, 'b> {
                 // Reassigning a `const` local is rejected: the binding is
                 // immutable. Only a direct `name = ...` is guarded here.
                 if let ExprKind::Ident { name, .. } = &target.kind {
-                    let is_const = matches!(
-                        self.resolved.map.lookup(&target.span),
-                        Some(crate::resolve::Binding::Local(decl))
-                            if self.const_locals.contains(&BindingKey::local(decl))
-                    );
+                    let is_const = match self.resolved.map.lookup(&target.span) {
+                        Some(crate::resolve::Binding::Local(decl)) => {
+                            self.const_locals.contains(&BindingKey::local(decl))
+                        }
+                        Some(crate::resolve::Binding::Const(_)) => true,
+                        Some(crate::resolve::Binding::Static(id)) => {
+                            self.env.immutable_statics.contains(id)
+                        }
+                        _ => false,
+                    };
                     if is_const {
-                        self.push_error(RavenError::ty(
-                            TypeError::Custom(format!(
-                                "cannot assign to `{}` because it is a `const` binding",
-                                name
-                            )),
-                            target.span.clone(),
-                        ));
+                        self.push_error(
+                            RavenError::ty(
+                                TypeError::Custom(format!(
+                                    "cannot assign to `{name}`: it is declared with `let`"
+                                )),
+                                target.span.clone(),
+                            )
+                            .with_hint(format!("declare it with `var {name}` to reassign it")),
+                        );
+                    }
+                }
+                // `x.name = v` through a setter.
+                if let ExprKind::Field { receiver, name } = &target.kind {
+                    if let Some(setter) = self.property_setter(receiver, name) {
+                        if *op != AssignOp::Assign {
+                            self.push_error(RavenError::ty(
+                                TypeError::Custom(format!(
+                                    "`{name}` is a property; write `x.{name} = x.{name} op value`"
+                                )),
+                                stmt.span.clone(),
+                            ));
+                            return;
+                        }
+                        if let Err(e) = self.check_method_call(
+                            receiver,
+                            &setter,
+                            &[],
+                            std::slice::from_ref(value),
+                            &stmt.span,
+                        ) {
+                            self.push_error(e);
+                        }
+                        self.types
+                            .members
+                            .insert(UseKey::from_span(&stmt.span), super::Member::Set(setter));
+                        return;
                     }
                 }
                 let target_ty = self.check_expr_recover(target);
+                if let ExprKind::Index { receiver, .. } = &target.kind {
+                    let recv = self
+                        .types
+                        .lookup(&receiver.span)
+                        .map(|t| self.infer.resolve(t));
+                    if matches!(recv.as_ref().map(|t| t.strip_self()), Some(Ty::Str)) {
+                        self.push_error(
+                            RavenError::ty(
+                                TypeError::Custom("cannot assign through an index into a `str`".into()),
+                                target.span.clone(),
+                            )
+                            .with_hint("a str is immutable; build a new one, for example with slices and `+`"),
+                        );
+                        return;
+                    }
+                }
+                if let ExprKind::Index { receiver, .. } = &target.kind {
+                    let t = self
+                        .types
+                        .lookup(&receiver.span)
+                        .map(|t| self.infer.resolve(t));
+                    if let Some(Ty::Struct { name, args, .. }) = t.as_ref().map(|t| t.strip_self())
+                    {
+                        if tuple_arity(name) == Some(args.len()) {
+                            self.push_error(
+                                RavenError::ty(
+                                    TypeError::Custom("cannot assign to an item of a tuple".into()),
+                                    target.span.clone(),
+                                )
+                                .with_hint("build a new tuple, or use a list"),
+                            );
+                            return;
+                        }
+                    }
+                }
+                let class_receiver = match &target.kind {
+                    ExprKind::Index { receiver, .. } => self
+                        .types
+                        .lookup(&receiver.span)
+                        .map(|t| self.infer.resolve(t))
+                        .filter(|t| {
+                            matches!(t.strip_self(), Ty::Struct { .. } | Ty::Enum { .. })
+                                && self.type_has_method(t.strip_self(), "set_index")
+                        }),
+                    _ => None,
+                };
+                if class_receiver.is_some() {
+                    let call = crate::ast::set_index_call(target, *op, value, &stmt.span)
+                        .expect("index target");
+                    if let Err(e) = self.check_expr(&call) {
+                        self.push_error(e);
+                    }
+                    self.types.record_operator(&stmt.span);
+                    return;
+                }
+                // `v += w` on a class with `add` (and `s *= 3`, `xs += ys`)
+                // calls the operator method, like `v = v + w`.
+                // An item of a class receiver is only written through its
+                // `set_index` (handled above), never as list storage.
+                let list_or_place = match &target.kind {
+                    ExprKind::Index { receiver, .. } => self
+                        .types
+                        .lookup(&receiver.span)
+                        .map(|t| self.infer.resolve(t))
+                        .is_some_and(|t| matches!(t.strip_self(), Ty::List(_))),
+                    _ => true,
+                };
+                if *op != AssignOp::Assign && list_or_place {
+                    let bin = compound_binary_op(*op);
+                    let tr = self.infer.resolve(&target_ty);
+                    if let Some(name) = bin.method_name() {
+                        if operator_overloadable(tr.strip_self(), bin)
+                            && self.type_has_method(tr.strip_self(), name)
+                        {
+                            match self.check_method_call(
+                                target,
+                                name,
+                                &[],
+                                std::slice::from_ref(value),
+                                &stmt.span,
+                            ) {
+                                Ok(t) => {
+                                    self.unify_recover(&target_ty, &t, &stmt.span);
+                                    self.types.record_compound_method(&stmt.span, name);
+                                }
+                                Err(e) => self.push_error(e),
+                            }
+                            return;
+                        }
+                    }
+                }
                 let value_ty = self.check_expr_recover(value);
                 match op {
                     AssignOp::Assign => {
@@ -916,31 +1575,144 @@ impl<'a, 'b> Checker<'a, 'b> {
                         // target = target op value. Reuse the binary
                         // op checker to pin the rule down.
                         let bin = compound_binary_op(*op);
-                        if let Err(e) =
-                            super::expr::check_binary(&target_ty, &value_ty, bin, &stmt.span)
-                        {
-                            self.push_error(e);
+                        match self.binary(&target_ty, &value_ty, bin, &stmt.span) {
+                            Ok(Ty::Float) if self.infer.resolve(&target_ty) == Ty::Int => {
+                                let hint = if bin == BinaryOp::Div {
+                                    "`/` always gives a float; write `x = x div n` for integer division"
+                                } else {
+                                    "convert the `float` with `.to_int()`, or make the target a `float`"
+                                };
+                                self.push_error(
+                                    RavenError::ty(
+                                        TypeError::TypeMismatch {
+                                            expected: "int".into(),
+                                            actual: "float".into(),
+                                        },
+                                        stmt.span.clone(),
+                                    )
+                                    .with_hint(hint),
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(e) => self.push_error(e),
                         }
                     }
                 }
             }
             StmtKind::Expr(e) => {
+                self.discard_value = matches!(e.kind, ExprKind::If { .. } | ExprKind::Match { .. });
                 self.check_expr_recover(e);
+                self.discard_value = false;
             }
         }
     }
 
     fn check_expr(&mut self, expr: &Expr) -> Result<Ty, RavenError> {
-        let ty = self.check_expr_inner(expr)?;
+        self.cur_hint = self.expect.take();
+        let ty = crate::stack::guard(|| self.check_expr_inner(expr))?;
         self.record(&expr.span, ty.clone());
         Ok(ty)
     }
 
+    /// Check a condition: a `bool`, or a value tested for truthiness.
+    fn check_cond(&mut self, cond: &Expr) -> Result<(), RavenError> {
+        self.in_cond = true;
+        let t = self.check_expr(cond)?;
+        self.in_cond = false;
+        let r = self.infer.resolve(&t);
+        let truthy = match r.strip_self() {
+            Ty::List(_) | Ty::Str | Ty::Option(_) | Ty::Int | Ty::Float => true,
+            Ty::Struct { name, .. } if name == "Map" || name == "Set" => true,
+            Ty::Struct { id, .. } => self.env.impls_with_method("__bool__").iter().any(|&k| {
+                let i = &self.env.impls[k];
+                matches!(i.self_ty.strip_self(), Ty::Struct { id: j, .. } if j == id)
+                    && i.methods.get("__bool__").is_some_and(|m| {
+                        m.params.len() == 1 && m.generics.is_empty() && m.ret == Ty::Bool
+                    })
+            }),
+            _ => false,
+        };
+        if truthy {
+            self.types.record_truthy(&cond.span);
+            return Ok(());
+        }
+        self.unify(&Ty::Bool, &t, &cond.span)
+    }
+
     fn check_expr_inner(&mut self, expr: &Expr) -> Result<Ty, RavenError> {
+        let in_cond = std::mem::take(&mut self.in_cond);
         match &expr.kind {
-            // A macro call only appears in formatter-parsed source; the
-            // compile pipeline expands macros before type checking.
-            ExprKind::MacroCall(_) => Ok(Ty::Error),
+            ExprKind::Paren(inner) if in_cond => {
+                self.check_cond(inner)?;
+                return Ok(Ty::Bool);
+            }
+            ExprKind::Binary {
+                op: BinaryOp::And | BinaryOp::Or,
+                lhs,
+                rhs,
+            } if in_cond => {
+                self.check_cond(lhs)?;
+                let before_rhs = self.diverges;
+                self.check_cond(rhs)?;
+                self.diverges = before_rhs;
+                return Ok(Ty::Bool);
+            }
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                operand,
+            } => {
+                self.check_cond(operand)?;
+                return Ok(Ty::Bool);
+            }
+            ExprKind::Binary {
+                op: BinaryOp::Or,
+                lhs,
+                rhs,
+            } => {
+                let l = self.check_expr(lhs)?;
+                if let Ty::Option(inner) = self.infer.resolve(&l).strip_self().clone() {
+                    let before_rhs = self.diverges;
+                    let r = self.check_expr(rhs)?;
+                    self.diverges = before_rhs;
+                    let rr = self.infer.resolve(&r);
+                    if matches!(rr.strip_self(), Ty::Option(_)) {
+                        self.unify(&l, &r, &rhs.span)?;
+                        self.types.record_or_default(&expr.span, false);
+                        return Ok(l);
+                    }
+                    self.unify(&inner, &r, &rhs.span)?;
+                    self.types.record_or_default(&expr.span, true);
+                    return Ok(*inner);
+                }
+                let before_rhs = self.diverges;
+                let r = self.check_expr(rhs)?;
+                self.diverges = before_rhs;
+                return self.binary(&l, &r, BinaryOp::Or, &expr.span);
+            }
+            _ => {}
+        }
+        match &expr.kind {
+            ExprKind::IfLet { .. }
+            | ExprKind::WhileLet { .. }
+            | ExprKind::LoopElse { .. }
+            | ExprKind::Walrus { .. }
+            | ExprKind::CompareChain { .. }
+            | ExprKind::StepSlice { .. } => {
+                unreachable!("surface syntax is desugared after parsing")
+            }
+            // Macros are expanded before type checking, so a call left here
+            // names a macro this file neither defines nor imports.
+            ExprKind::MacroCall(m) => Err(RavenError::ty(
+                TypeError::Custom(format!(
+                    "`{}!` is not a macro defined in or imported into this file",
+                    m.name
+                )),
+                expr.span.clone(),
+            )
+            .with_hint(format!(
+                "define `macro {0}` in this file, or import it from a local module with `from \"./module\" import {0}`",
+                m.name
+            ))),
             ExprKind::Int(_) => Ok(Ty::Int),
             ExprKind::Float(_) => Ok(Ty::Float),
             ExprKind::Bool(_) => Ok(Ty::Bool),
@@ -961,7 +1733,14 @@ impl<'a, 'b> Checker<'a, 'b> {
                 .clone()
                 .map(|t| Ty::SelfTy(Box::new(t)))
                 .unwrap_or(Ty::Error)),
-            ExprKind::Paren(inner) => self.check_expr(inner),
+            ExprKind::Cast { .. } | ExprKind::Comprehension { .. } => {
+                unreachable!("surface syntax is desugared after parsing")
+            }
+            ExprKind::Paren(inner) => {
+                self.expect = self.cur_hint.take();
+                self.check_expr(inner)
+            }
+            ExprKind::NamedArg { value, .. } => self.check_expr(value),
             ExprKind::Ident { name, generics } => self.check_ident(name, generics, &expr.span),
             ExprKind::Array(items) => self.check_array(items, &expr.span),
             ExprKind::SetLit(items) => self.check_set_lit(items, &expr.span),
@@ -971,35 +1750,120 @@ impl<'a, 'b> Checker<'a, 'b> {
                 expr.span.clone(),
             )),
             ExprKind::Block(b) => self.check_block(b),
-            ExprKind::Unary { op, operand } => self.check_unary(*op, operand),
+            ExprKind::Unary { op, operand } => self.check_unary(*op, operand, &expr.span),
             ExprKind::Binary { op, lhs, rhs } => {
                 let l = self.check_expr(lhs)?;
+                if let Some(name) = op.method_name() {
+                    let lr = self.infer.resolve(&l);
+                    let ord_param = match lr.strip_self() {
+                        Ty::Param(p) => self
+                            .param_bounds
+                            .get(p)
+                            .is_some_and(|b| b.iter().any(|(t, _)| t == "Ord")),
+                        _ => false,
+                    };
+                    if operator_overloadable(lr.strip_self(), *op)
+                        && (ord_param || self.type_has_method(lr.strip_self(), name))
+                    {
+                        let t = self.check_method_call(
+                            lhs,
+                            name,
+                            &[],
+                            std::slice::from_ref(&**rhs),
+                            &expr.span,
+                        )?;
+                        self.types.record_operator(&expr.span);
+                        return Ok(t);
+                    }
+                }
+                let before_rhs = self.diverges;
                 let r = self.check_expr(rhs)?;
+                if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    self.diverges = before_rhs;
+                }
+                // `3 * m` calls `m.rmul(3)` when the left operand has no `mul`.
+                if let Some(name) = op.method_name().filter(|n| !matches!(*n, "lt" | "le" | "gt" | "ge")) {
+                    let rr = self.infer.resolve(&r);
+                    let reflected = format!("r{name}");
+                    if matches!(rr.strip_self(), Ty::Struct { .. } | Ty::Enum { .. })
+                        && self.type_has_method(rr.strip_self(), &reflected)
+                    {
+                        let t = self.check_method_call(
+                            rhs,
+                            &reflected,
+                            &[],
+                            std::slice::from_ref(&**lhs),
+                            &expr.span,
+                        )?;
+                        self.types.members.insert(
+                            UseKey::from_span(&expr.span),
+                            super::Member::Reflected(reflected),
+                        );
+                        return Ok(t);
+                    }
+                }
                 // Resolve both operands through the inference table so
                 // arithmetic on `?N` after a generic call sees the
                 // solved type when one is available.
-                let l = self.infer.resolve(&l);
-                let r = self.infer.resolve(&r);
-                check_binary(&l, &r, *op, &expr.span)
+                self.binary(&l, &r, *op, &expr.span)
             }
             ExprKind::Range { start, end, .. } => {
                 let s = self.check_expr(start)?;
                 let e = self.check_expr(end)?;
+                // A bound from a generic call (`d.get(k).unwrap_or(0)`) can
+                // still be an inference variable here; a range fixes it to int.
+                let mut bounds = Vec::new();
+                for (t, at) in [(&s, &start.span), (&e, &end.span)] {
+                    let r = self.infer.resolve(t);
+                    if let Ty::Var(_) = r {
+                        self.unify_recover(&Ty::Int, &r, at);
+                    }
+                    bounds.push(self.infer.resolve(&r));
+                }
+                let (s, e) = (bounds[0].clone(), bounds[1].clone());
                 if !assignable(&Ty::Int, &s) || !assignable(&Ty::Int, &e) {
                     return Err(RavenError::ty(
-                        TypeError::Custom("range bounds must be `Int`".into()),
+                        TypeError::Custom("range bounds must be `int`".into()),
                         expr.span.clone(),
                     ));
                 }
                 Ok(Ty::List(Box::new(Ty::Int)))
             }
             ExprKind::Call { callee, args } => self.check_call(callee, args, &expr.span),
+            ExprKind::MethodChoice {
+                receiver,
+                name,
+                generics,
+                args,
+                choices,
+                positional,
+            } => {
+                let t = self.check_method_choice(
+                    receiver,
+                    name,
+                    generics,
+                    args,
+                    choices,
+                    *positional,
+                    &expr.span,
+                )?;
+                if name == "to_string" && args.is_empty() {
+                    self.warn_int_div_as_text(receiver);
+                }
+                Ok(t)
+            }
             ExprKind::MethodCall {
                 receiver,
                 name,
                 generics,
                 args,
-            } => self.check_method_call(receiver, name, generics, args, &expr.span),
+            } => {
+                let t = self.check_method_call(receiver, name, generics, args, &expr.span)?;
+                if name == "to_string" && args.is_empty() {
+                    self.warn_int_div_as_text(receiver);
+                }
+                Ok(t)
+            }
             ExprKind::Field { receiver, name } => self.check_field(receiver, name, &expr.span),
             ExprKind::Index { receiver, index } => self.check_index(receiver, index, &expr.span),
             ExprKind::Try(inner) => {
@@ -1013,7 +1877,24 @@ impl<'a, 'b> Checker<'a, 'b> {
                             Ty::Result(_, ret_e) => {
                                 self.unify(&ret_e, &e, &expr.span)?;
                             }
+                            // A lambda whose return type is still being
+                            // inferred: `?` makes it return a Result.
+                            Ty::Var(_) => {
+                                let ok = Ty::Var(self.infer.fresh(expr.span.clone()));
+                                let want = Ty::Result(Box::new(ok), e.clone());
+                                self.unify(&self.return_ty.clone(), &want, &expr.span)?;
+                            }
                             Ty::Error => {}
+                            Ty::Unit
+                                if self.in_main
+                                    && (matches!(self.infer.resolve(&e), Ty::Str)
+                                        || self.type_has_method(
+                                            &self.infer.resolve(&e),
+                                            "to_string",
+                                        )) =>
+                            {
+                                self.types.record_try_panic(&expr.span);
+                            }
                             other => {
                                 return Err(RavenError::ty(
                                     TypeError::Custom(format!(
@@ -1032,6 +1913,14 @@ impl<'a, 'b> Checker<'a, 'b> {
                         // must return an Option.
                         match self.infer.resolve(&self.return_ty) {
                             Ty::Option(_) | Ty::Error => {}
+                            Ty::Var(_) => {
+                                let inner = Ty::Var(self.infer.fresh(expr.span.clone()));
+                                let want = Ty::Option(Box::new(inner));
+                                self.unify(&self.return_ty.clone(), &want, &expr.span)?;
+                            }
+                            Ty::Unit if self.in_main => {
+                                self.types.record_try_panic(&expr.span);
+                            }
                             other => {
                                 return Err(RavenError::ty(
                                     TypeError::Custom(format!(
@@ -1062,27 +1951,79 @@ impl<'a, 'b> Checker<'a, 'b> {
             } => self.check_if(cond, then_branch, else_branch.as_deref(), &expr.span),
             ExprKind::Match { scrutinee, arms } => self.check_match(scrutinee, arms, &expr.span),
             ExprKind::Loop(b) => {
+                let outer = self.diverges;
                 self.loop_kinds.push(true);
+                self.loop_breaks.push((false, None));
                 let r = self.check_block(b);
                 self.loop_kinds.pop();
+                let (broke, value) = self.loop_breaks.pop().unwrap_or((false, None));
                 r?;
-                Ok(Ty::Unit)
+                if broke {
+                    self.diverges = outer;
+                    Ok(value.unwrap_or(Ty::Unit))
+                } else {
+                    self.diverges = true;
+                    Ok(self.never_ty(&expr.span))
+                }
             }
             ExprKind::While { cond, body } => {
-                let c = self.check_expr(cond)?;
-                self.unify(&Ty::Bool, &c, &cond.span)?;
+                let outer = self.diverges;
+                self.check_cond(cond)?;
                 self.loop_kinds.push(false);
+                self.loop_breaks.push((false, None));
                 let r = self.check_block(body);
                 self.loop_kinds.pop();
+                let (broke, _) = self.loop_breaks.pop().unwrap_or((false, None));
                 r?;
-                Ok(Ty::Unit)
+                if !broke && matches!(cond.kind, ExprKind::Bool(true)) {
+                    self.diverges = true;
+                    Ok(self.never_ty(&expr.span))
+                } else {
+                    self.diverges = outer;
+                    Ok(Ty::Unit)
+                }
             }
             ExprKind::For {
                 pattern: pat,
                 iter,
                 body,
             } => {
-                let iter_ty = self.check_expr(iter)?;
+                let iter_ty = match &iter.kind {
+                    ExprKind::MethodCall {
+                        receiver,
+                        name,
+                        args,
+                        ..
+                    } if name == "__for_iter" && args.is_empty() => {
+                        let rt = self.check_expr(receiver)?;
+                        let r = self.infer.resolve(&rt);
+                        if matches!(r.strip_self(), Ty::Struct { name, .. } if name == "Map")
+                            && unpacks_pair(pat)
+                        {
+                            return Err(RavenError::ty(
+                                TypeError::Custom(
+                                    "iterating a dict yields its keys; write `for k, v in d.items()` for the pairs"
+                                        .into(),
+                                ),
+                                pat.span.clone(),
+                            ));
+                        }
+                        let direct =
+                            matches!(r.strip_self(), Ty::List(_) | Ty::Param(_) | Ty::Error)
+                                || self.iterator_elem_ty(r.strip_self(), &iter.span).is_some();
+                        let t = if direct {
+                            r
+                        } else {
+                            let t =
+                                self.check_method_call(receiver, "iter", &[], &[], &iter.span)?;
+                            self.types.record_for_iter(&iter.span);
+                            self.infer.resolve(&t)
+                        };
+                        self.record(&iter.span, t.clone());
+                        t
+                    }
+                    _ => self.check_expr(iter)?,
+                };
                 let resolved = self.infer.resolve(&iter_ty);
                 let elem = match resolved.strip_self() {
                     Ty::List(t) => *t.clone(),
@@ -1095,7 +2036,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                         None => {
                             return Err(RavenError::ty(
                                 TypeError::Custom(format!(
-                                    "cannot iterate over `{}`; add an `Iterator<T>` bound to it",
+                                    "cannot iterate over `{}`; add an `Iterator[T]` bound to it",
                                     p.name
                                 )),
                                 iter.span.clone(),
@@ -1112,7 +2053,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                             None => {
                                 return Err(RavenError::ty(
                                     TypeError::Custom(format!(
-                                        "cannot iterate over `{}`; expected a `List<T>` or a type implementing `Iterator<T>`",
+                                        "cannot iterate over `{}`; expected a `list[T]` or a type implementing `Iterator[T]`",
                                         other
                                     )),
                                     iter.span.clone(),
@@ -1127,9 +2068,13 @@ impl<'a, 'b> Checker<'a, 'b> {
                 // method resolution (used by the iterator-driven path).
                 self.record(&pat.span, elem.clone());
                 pattern::bind(pat, &elem, self.env, &mut self.locals)?;
+                let outer = self.diverges;
                 self.loop_kinds.push(false);
+                self.loop_breaks.push((false, None));
                 let r = self.check_block(body);
                 self.loop_kinds.pop();
+                self.loop_breaks.pop();
+                self.diverges = outer;
                 r?;
                 Ok(Ty::Unit)
             }
@@ -1142,8 +2087,8 @@ impl<'a, 'b> Checker<'a, 'b> {
             ExprKind::StructLit {
                 name,
                 fields,
-                generics: _,
-            } => self.check_struct_lit(name, fields, &expr.span),
+                generics,
+            } => self.check_struct_lit(name, generics, fields, &expr.span),
         }
     }
 
@@ -1166,7 +2111,28 @@ impl<'a, 'b> Checker<'a, 'b> {
             let v = self.infer.fresh(span.clone());
             return Ok(Ty::Option(Box::new(Ty::Var(v))));
         }
-        if let Some(binding) = self.resolved.map.lookup(span).cloned() {
+        let binding = self.resolved.map.lookup(span).cloned();
+        // `Some`, `Ok` and `Err` used as values (`xs.map(Some)`) are
+        // functions; HIR lowering wraps the constructor in a lambda.
+        if binding.is_none() && matches!(name, "Some" | "Ok" | "Err") {
+            let a = Ty::Var(self.infer.fresh(span.clone()));
+            let ret = match name {
+                "Some" => Ty::Option(Box::new(a.clone())),
+                "Ok" => {
+                    let e = Ty::Var(self.infer.fresh(span.clone()));
+                    Ty::Result(Box::new(a.clone()), Box::new(e))
+                }
+                _ => {
+                    let t = Ty::Var(self.infer.fresh(span.clone()));
+                    Ty::Result(Box::new(t), Box::new(a.clone()))
+                }
+            };
+            return Ok(Ty::Function {
+                params: vec![a],
+                ret: Box::new(ret),
+            });
+        }
+        if let Some(binding) = binding {
             // Resolve any explicit type arguments first. We pass them
             // through to the instantiation step below.
             let mut explicit_args = Vec::with_capacity(generics.len());
@@ -1309,14 +2275,15 @@ impl<'a, 'b> Checker<'a, 'b> {
                 // Fallback: build a ParamId from the binding.
                 Ok(Ty::Param(ParamId::new(owner, 0, name.clone())))
             }
-            Binding::Variant { .. } | Binding::ImportAlias(_) | Binding::ImportedItem { .. } => {
-                // These are not yet given a usable type by the type
-                // checker; surface a clear error so users see what is
-                // missing rather than a panic.
-                Err(ty_custom(
-                    "name does not yet have a type in this release",
-                    span,
-                ))
+            Binding::ImportedItem { .. } => Err(ty_custom(
+                "this name is imported from a package that is not installed",
+                span,
+            )
+            .with_hint(
+                "add the package with `rvpm add github.com/<user>/<repo>@<version>`, then build with `rvpm build` or `rvpm run`",
+            )),
+            Binding::Variant { .. } | Binding::ImportAlias(_) => {
+                Err(ty_custom("this name cannot be used as a value here", span))
             }
         }
     }
@@ -1370,23 +2337,59 @@ impl<'a, 'b> Checker<'a, 'b> {
     }
 
     fn check_array(&mut self, items: &[Expr], span: &Span) -> Result<Ty, RavenError> {
+        // The hint describes this literal only. Taking it here keeps it from
+        // reaching an empty `[]` nested inside an element, such as a class
+        // field's default inlined into `[Item(id: "a")]`.
+        let hint = self.array_hint.take();
+        let r = self.check_array_with(items, span, hint.clone());
+        self.array_hint = hint;
+        r
+    }
+
+    fn check_array_with(
+        &mut self,
+        items: &[Expr],
+        span: &Span,
+        hint: Option<Ty>,
+    ) -> Result<Ty, RavenError> {
         if items.is_empty() {
             // An empty `[]` has no element to infer from. Adopt the
             // element type hint from the enclosing `let` binding's
             // declared `List<T>` type when one is present.
-            if let Some(elem) = self.array_hint.clone() {
+            if let Some(elem) = hint {
                 return Ok(Ty::List(Box::new(elem)));
             }
-            return Err(RavenError::ty(
-                TypeError::Custom(
-                    "empty array literals require a context type; annotate the binding".into(),
-                ),
-                span.clone(),
-            ));
+            let v = self.infer.fresh(span.clone());
+            return Ok(Ty::List(Box::new(Ty::Var(v))));
         }
-        let first = self.check_expr(&items[0])?;
+        // Elements of a list of trait objects each convert on their own, so
+        // `[Circle(1.0), Rect(2.0, 3.0)]` fits `list[Shape]`.
+        if let Some(hint @ Ty::Dyn { .. }) = hint {
+            for it in items {
+                let t = self.check_expr(it)?;
+                self.unify(&hint, &t, &it.span)?;
+            }
+            return Ok(Ty::List(Box::new(hint)));
+        }
+        if let Some(hint @ Ty::Struct { .. }) = &hint {
+            if let Ty::Struct { id, .. } = hint {
+                if self.env.is_subclassed(*id) {
+                    for it in items {
+                        let t = self.check_expr(it)?;
+                        self.unify(hint, &t, &it.span)?;
+                    }
+                    return Ok(Ty::List(Box::new(hint.clone())));
+                }
+            }
+        }
+        let mut first = self.check_expr(&items[0])?;
         for it in &items[1..] {
             let t = self.check_expr(it)?;
+            // Classes with a common base make a list of that base.
+            if let Some(c) = self.class_join(&first, &t) {
+                first = c;
+                continue;
+            }
             self.unify(&first, &t, &it.span)?;
         }
         Ok(Ty::List(Box::new(first)))
@@ -1411,7 +2414,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         let Some((id, generics)) = found else {
             return Err(RavenError::ty(
                 TypeError::Custom(format!(
-                    "`{}` literal requires the collections module; add `import std/collections`",
+                    "`{}` literal requires the collections module; add `import std.collections`",
                     name
                 )),
                 span.clone(),
@@ -1438,18 +2441,27 @@ impl<'a, 'b> Checker<'a, 'b> {
         })
     }
 
-    /// Check a map literal `[k1: v1, ...]` (and the empty `[:]`). The
-    /// result is `Map<K, V>` where `K` unifies with every key type and `V`
+    /// Check a dict literal `{k1: v1, ...}` (and the empty `{}`). The
+    /// result is `dict[K, V]` where `K` unifies with every key type and `V`
     /// with every value type. The `Eq` bound on `Map`'s key parameter
     /// rides along on the fresh key argument variable.
     fn check_map_lit(&mut self, pairs: &[(Expr, Expr)], span: &Span) -> Result<Ty, RavenError> {
+        let hint = self.cur_hint.take();
         let (id, args) = self.instantiate_named_struct("Map", span)?;
+        if let Some(h) = hint {
+            let lit = Ty::Struct {
+                id,
+                name: "Map".to_string(),
+                args: args.clone(),
+            };
+            let _ = self.infer.unify(&h, &lit, span);
+        }
         let key_ty = args.first().cloned().unwrap_or(Ty::Error);
         let val_ty = args.get(1).cloned().unwrap_or(Ty::Error);
         for (k, v) in pairs {
-            let kt = self.check_expr(k)?;
+            let kt = self.check_arg(k, &key_ty)?;
             self.unify(&key_ty, &kt, &k.span)?;
-            let vt = self.check_expr(v)?;
+            let vt = self.check_arg(v, &val_ty)?;
             self.unify(&val_ty, &vt, &v.span)?;
         }
         Ok(Ty::Struct {
@@ -1459,8 +2471,22 @@ impl<'a, 'b> Checker<'a, 'b> {
         })
     }
 
-    fn check_unary(&mut self, op: UnaryOp, operand: &Expr) -> Result<Ty, RavenError> {
+    fn check_unary(&mut self, op: UnaryOp, operand: &Expr, span: &Span) -> Result<Ty, RavenError> {
         let t = self.check_expr(operand)?;
+        let t = self.infer.resolve(&t);
+        let method = if op == UnaryOp::BitNot {
+            "bitnot"
+        } else {
+            "neg"
+        };
+        if matches!(op, UnaryOp::Neg | UnaryOp::BitNot)
+            && matches!(t.strip_self(), Ty::Struct { .. } | Ty::Enum { .. })
+            && self.type_has_method(t.strip_self(), method)
+        {
+            let r = self.check_method_call(operand, method, &[], &[], span)?;
+            self.types.record_operator(span);
+            return Ok(r);
+        }
         match op {
             UnaryOp::Neg => match t.strip_self() {
                 Ty::Int => Ok(Ty::Int),
@@ -1468,7 +2494,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 Ty::Error => Ok(Ty::Error),
                 other => Err(RavenError::ty(
                     TypeError::TypeMismatch {
-                        expected: "Int or Float".into(),
+                        expected: "int or float".into(),
                         actual: format!("{}", other),
                     },
                     operand.span.clone(),
@@ -1478,6 +2504,17 @@ impl<'a, 'b> Checker<'a, 'b> {
                 self.unify(&Ty::Bool, &t, &operand.span)?;
                 Ok(Ty::Bool)
             }
+            UnaryOp::BitNot => match t.strip_self() {
+                Ty::Int => Ok(Ty::Int),
+                Ty::Error => Ok(Ty::Error),
+                other => Err(RavenError::ty(
+                    TypeError::TypeMismatch {
+                        expected: "int, or a class with `bitnot`".into(),
+                        actual: format!("{}", other),
+                    },
+                    operand.span.clone(),
+                )),
+            },
             // Raven has no reference or pointer type, so there is nothing for an
             // address-of to produce. Accepting it silently (returning the operand
             // unchanged) made `&x` a misleading no-op, so reject it instead.
@@ -1493,6 +2530,7 @@ impl<'a, 'b> Checker<'a, 'b> {
     }
 
     fn check_call(&mut self, callee: &Expr, args: &[Expr], span: &Span) -> Result<Ty, RavenError> {
+        let hint = self.cur_hint.take();
         // Special case: enum variant construction via a bare ident
         // resolved to an `Enum` binding plus a chained `.variant`
         // method shape would need path parsing. For our scope, the
@@ -1501,6 +2539,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         // without a resolver binding.
         if let ExprKind::Ident { name, generics } = &callee.kind {
             if self.resolved.map.lookup(&callee.span).is_none() {
+                self.cur_hint = hint;
                 return self.check_builtin_constructor_call(
                     name,
                     generics,
@@ -1512,6 +2551,17 @@ impl<'a, 'b> Checker<'a, 'b> {
         }
 
         let callee_ty = self.check_expr(callee)?;
+        let callee_ty = self.infer.resolve(&callee_ty);
+        // `obj(args)` on a class with a `call` method.
+        if matches!(callee_ty.strip_self(), Ty::Struct { .. })
+            && self.type_has_method(callee_ty.strip_self(), "call")
+        {
+            let t = self.check_method_call(callee, "call", &[], args, span)?;
+            self.types
+                .members
+                .insert(UseKey::from_span(span), super::Member::CallOp);
+            return Ok(t);
+        }
         let (params, ret) = match callee_ty.strip_self() {
             Ty::Function { params, ret } => (params.clone(), *ret.clone()),
             Ty::Error => (vec![], Ty::Error),
@@ -1522,6 +2572,14 @@ impl<'a, 'b> Checker<'a, 'b> {
                 ));
             }
         };
+        // A generic result such as a tuple `(dyn Shape, int)`: bind its
+        // type variables from the expected type first, so each argument
+        // converts to `dyn Trait` where the parameter calls for it.
+        if let Some(h) = hint {
+            if self.infer.resolve(&ret).has_var() {
+                let _ = self.infer.unify(&h, &ret, span);
+            }
+        }
         // A variadic `extern` C function accepts extra C-FFI arguments after
         // its fixed parameters; look the flag up from the callee's signature.
         let extern_variadic = match self.resolved.map.lookup(&callee.span) {
@@ -1560,7 +2618,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             if !is_variadic_ffi_arg(ra.strip_self()) {
                 return Err(ty_custom(
                     &format!(
-                        "a variadic C argument must be a C-FFI integer or pointer type (CInt, CLong, CSize, CStr, CPtr<T>) or a native Int; got `{ra}`. Float varargs are not supported (wrap the call in a C shim)"
+                        "a variadic C argument must be a C-FFI integer or pointer type (CInt, CLong, CSize, CStr, CPtr[T]) or a native int; got `{ra}`. float varargs are not supported (wrap the call in a C shim)"
                     ),
                     &arg.span,
                 ));
@@ -1572,8 +2630,21 @@ impl<'a, 'b> Checker<'a, 'b> {
             self.resolved.map.lookup(&callee.span),
             Some(Binding::Extern { .. })
         );
+        self.check_fixed_args(&params, args, callee_is_extern)?;
+        Ok(ret)
+    }
+
+    /// Check call arguments against fixed parameters. A call to a C function
+    /// accepts native ints and floats for C number types, functions for
+    /// `CFnPtr`, and only `@repr(C)` structs.
+    fn check_fixed_args(
+        &mut self,
+        params: &[Ty],
+        args: &[Expr],
+        callee_is_extern: bool,
+    ) -> Result<(), RavenError> {
         for (param_ty, arg) in params.iter().zip(args.iter()) {
-            let a = self.check_expr(arg)?;
+            let a = self.check_arg(arg, param_ty)?;
             // An integer C FFI parameter (`CInt`, `CLong`, `CSize`)
             // accepts a native `Int`, so an integer literal or expression
             // can be passed to a C function (for example `abs(-7)`). The
@@ -1605,7 +2676,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             // function is passed as its C-ABI address; the signature match
             // is the programmer's responsibility, like C. A captured local
             // (a closure value) or a function with a non-FFI signature is
-            // rejected. See `docs/v2/specs/std-ffi.md`.
+            // rejected. See `docs/specs/std-ffi.md`.
             if matches!(resolved_param.strip_self(), Ty::Ffi(FfiTy::CFnPtr)) {
                 self.check_callback_arg(arg, resolved_arg.strip_self())?;
                 continue;
@@ -1628,7 +2699,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 if callee_is_extern && !is_repr_c {
                     return Err(ty_custom(
                         &format!(
-                            "struct `{name}` is passed to a C function but is not `@repr(C)`; mark it `@repr(C)` to cross the FFI by value"
+                            "class `{name}` is passed to a C function but is not `@repr(C)`; mark it `@repr(C)` to cross the FFI by value"
                         ),
                         &arg.span,
                     ));
@@ -1636,7 +2707,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
             self.unify(param_ty, &a, &arg.span)?;
         }
-        Ok(ret)
+        Ok(())
     }
 
     /// Validate an argument passed where a `CFnPtr` is expected. The
@@ -1666,7 +2737,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             if !is_ffi_abi_ty(rp.strip_self()) {
                 return Err(ty_custom(
                     &format!(
-                        "a `CFnPtr` callback parameter must be a C-FFI type (CInt, CLong, CSize, CFloat, CDouble, CStr, CPtr<T>), got `{}`",
+                        "a `CFnPtr` callback parameter must be a C-FFI type (CInt, CLong, CSize, CFloat, CDouble, CStr, CPtr[T]), got `{}`",
                         rp
                     ),
                     &arg.span,
@@ -1688,7 +2759,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         // a captured closure) lowers to a generated trampoline whose last
         // argument is a `userdata` pointer C threads back to it; the closure
         // itself must be passed to the C function's `userdata` slot (a
-        // `CPtr<Unit>` parameter). See `docs/v2/specs/std-ffi.md`.
+        // `CPtr<Unit>` parameter). See `docs/specs/std-ffi.md`.
         let is_top_level_fn = matches!(&arg.kind, ExprKind::Ident { .. })
             && matches!(
                 self.resolved.map.lookup(&arg.span),
@@ -1710,6 +2781,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         args: &[Expr],
         span: &Span,
     ) -> Result<Ty, RavenError> {
+        let hint = self.cur_hint.take().map(|h| h.strip_self().clone());
         match name {
             "type_name"
             | "field_names"
@@ -1719,10 +2791,11 @@ impl<'a, 'b> Checker<'a, 'b> {
                 self.check_reflection_builtin(name, generics, callee_span, args, span)
             }
             "__ptr_alloc" | "__ptr_free" | "__ptr_load" | "__ptr_store" | "__ptr_offset"
-            | "__ptr_is_null" | "__ptr_null" => {
+            | "__ptr_is_null" | "__ptr_null" | "__ptr_keep" | "__ptr_release" => {
                 self.check_ptr_builtin(name, generics, callee_span, args, span)
             }
-            "to_any" | "cast" | "type_name_of" | "field_names_of" | "get_field" | "set_field" => {
+            "to_any" | "cast" | "type_name_of" | "field_names_of" | "get_field" | "set_field"
+            | "isinstance" | "__downcast" => {
                 self.check_runtime_reflection_builtin(name, generics, callee_span, args, span)
             }
             "Some" => {
@@ -1735,6 +2808,11 @@ impl<'a, 'b> Checker<'a, 'b> {
                         },
                         span.clone(),
                     ));
+                }
+                if let Some(Ty::Option(want)) = hint {
+                    let a = self.check_arg(&args[0], &want)?;
+                    self.unify(&want, &a, &args[0].span)?;
+                    return Ok(Ty::Option(want));
                 }
                 let inner = self.check_expr(&args[0])?;
                 Ok(Ty::Option(Box::new(inner)))
@@ -1750,8 +2828,14 @@ impl<'a, 'b> Checker<'a, 'b> {
                         span.clone(),
                     ));
                 }
+                if let Some(Ty::Result(want, e)) = hint {
+                    let a = self.check_arg(&args[0], &want)?;
+                    self.unify(&want, &a, &args[0].span)?;
+                    return Ok(Ty::Result(want, e));
+                }
                 let t = self.check_expr(&args[0])?;
-                Ok(Ty::Result(Box::new(t), Box::new(Ty::Error)))
+                let e = Ty::Var(self.infer.fresh(span.clone()));
+                Ok(Ty::Result(Box::new(t), Box::new(e)))
             }
             "Err" => {
                 if args.len() != 1 {
@@ -1764,8 +2848,14 @@ impl<'a, 'b> Checker<'a, 'b> {
                         span.clone(),
                     ));
                 }
+                if let Some(Ty::Result(t, want)) = hint {
+                    let a = self.check_arg(&args[0], &want)?;
+                    self.unify(&want, &a, &args[0].span)?;
+                    return Ok(Ty::Result(t, want));
+                }
                 let e = self.check_expr(&args[0])?;
-                Ok(Ty::Result(Box::new(Ty::Error), Box::new(e)))
+                let t = Ty::Var(self.infer.fresh(span.clone()));
+                Ok(Ty::Result(Box::new(t), Box::new(e)))
             }
             "print" => {
                 // The built-in `print` accepts any value whose type
@@ -1788,6 +2878,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
                 let arg_ty = self.check_expr(&args[0])?;
                 self.require_to_string(&arg_ty, &args[0].span)?;
+                self.warn_int_div_as_text(&args[0]);
                 Ok(Ty::Unit)
             }
             // Internal stdlib I/O intrinsics. The bundled `std/io` source
@@ -1810,16 +2901,12 @@ impl<'a, 'b> Checker<'a, 'b> {
                 self.unify(&Ty::Str, &arg_ty, &args[0].span)?;
                 Ok(Ty::Unit)
             }
-            "__panic" => {
-                // Internal `__panic(msg: String)` intrinsic. The bundled
-                // `std/test` source calls it to abort on a failed assertion;
-                // the back end lowers it to the runtime `raven_panic`. It
-                // never returns at runtime, but is typed as `Unit` so a call
-                // is a valid statement.
+            "__panic" | "panic" => {
                 self.check_intrinsic_arity(name, args, 1, span)?;
                 let arg_ty = self.check_expr(&args[0])?;
                 self.unify(&Ty::Str, &arg_ty, &args[0].span)?;
-                Ok(Ty::Unit)
+                self.diverges = true;
+                Ok(self.never_ty(span))
             }
             "__io_read_line" => {
                 if !args.is_empty() {
@@ -1890,7 +2977,7 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// arguments. The resolved type argument is recorded under the callee
     /// span so HIR lowering can carry it (a generic parameter `T` resolves
     /// to `Ty::Param`, grounded per monomorphization in MIR). See
-    /// `docs/v2/specs/reflection.md`.
+    /// `docs/guide/language-reference.md`.
     fn check_reflection_builtin(
         &mut self,
         name: &str,
@@ -1925,7 +3012,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         {
             return Err(RavenError::ty(
                 TypeError::Custom(format!(
-                    "`{}` requires a struct type, got `{}`",
+                    "`{}` requires a class type, got `{}`",
                     name, arg_ty
                 )),
                 span.clone(),
@@ -1960,7 +3047,7 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// Both carry the type argument `T` at the callee span so MIR grounds it
     /// per monomorphization (the box site knows the static tag, the cast site
     /// knows the tag to compare). The other three take an `Any` value and no
-    /// type argument. See `docs/v2/specs/runtime-reflection.md`.
+    /// type argument. See `docs/guide/language-reference.md`.
     fn check_runtime_reflection_builtin(
         &mut self,
         name: &str,
@@ -2014,9 +3101,88 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
                 let target = self.resolve_ast_ty(&generics[0])?;
                 let a = self.check_expr(&args[0])?;
-                self.unify(&Ty::Any, &a, &args[0].span)?;
+                // `cast[Circle](shape)` downcasts a trait object directly.
+                let a = self.infer.resolve(&a);
+                if let (Ty::Struct { id: from, .. }, Ty::Struct { id: to, .. }) =
+                    (a.strip_self(), target.strip_self())
+                {
+                    if !self.env.is_subclass(*to, *from) {
+                        return Err(RavenError::ty(
+                            TypeError::Custom(format!(
+                                "`{target}` does not extend `{a}`, so a `{a}` value is never a `{target}`"
+                            )),
+                            generics[0].span.clone(),
+                        ));
+                    }
+                } else if let Ty::Dyn { .. } = a.strip_self() {
+                    self.check_class_of(&target, a.strip_self(), &generics[0].span)?;
+                } else {
+                    self.unify(&Ty::Any, &a, &args[0].span)?;
+                }
                 self.record(callee_span, target.clone());
                 Ok(Ty::Option(Box::new(target)))
+            }
+            "__downcast" => {
+                if generics.len() != 1 {
+                    return Err(wrong_generics(generics.len(), 1));
+                }
+                if args.len() != 1 {
+                    return Err(wrong_arity(args.len(), 1));
+                }
+                let target = self.resolve_ast_ty(&generics[0])?;
+                self.check_expr(&args[0])?;
+                self.record(callee_span, target.clone());
+                Ok(target)
+            }
+            "isinstance" => {
+                if !generics.is_empty() {
+                    return Err(wrong_generics(generics.len(), 0));
+                }
+                if args.len() != 2 {
+                    return Err(wrong_arity(args.len(), 2));
+                }
+                let a = self.check_expr(&args[0])?;
+                let a = self.infer.resolve(&a);
+                let ExprKind::Ident { name: class, .. } = &args[1].kind else {
+                    return Err(RavenError::ty(
+                        TypeError::Custom(
+                            "the second argument of `isinstance` must name a class".into(),
+                        ),
+                        args[1].span.clone(),
+                    ));
+                };
+                // An imported alias (`Date as D`) names the class through its
+                // binding.
+                let bound = match self.resolved.map.lookup(&args[1].span) {
+                    Some(Binding::Struct(id)) => self
+                        .env
+                        .structs
+                        .get(id)
+                        .filter(|s| s.generics.is_empty())
+                        .map(|s| Ty::Struct {
+                            id: *id,
+                            name: s.name.clone(),
+                            args: Vec::new(),
+                        }),
+                    _ => None,
+                };
+                let target = match (bound, self.resolved.map.lookup(&args[1].span)) {
+                    (Some(t), _) => t,
+                    (None, None) => self.class_named(class, &args[1].span)?,
+                    (None, Some(_)) => {
+                        return Err(RavenError::ty(
+                            TypeError::Custom(format!(
+                                "`{class}` here is not a class without type parameters"
+                            )),
+                            args[1].span.clone(),
+                        ))
+                    }
+                };
+                if let Ty::Dyn { .. } = a.strip_self() {
+                    self.check_class_of(&target, a.strip_self(), &args[1].span)?;
+                }
+                self.record(callee_span, target);
+                Ok(Ty::Bool)
             }
             "type_name_of" => {
                 if !generics.is_empty() {
@@ -2099,10 +3265,11 @@ impl<'a, 'b> Checker<'a, 'b> {
             ));
         }
         let pointee = self.resolve_ast_ty(&generics[0])?;
-        if !is_ptr_pointee(pointee.strip_self()) {
+        let pins = matches!(name, "__ptr_keep" | "__ptr_release");
+        if !pins && !is_ptr_pointee(pointee.strip_self()) {
             return Err(ty_custom(
                 &format!(
-                    "`{}` pointee must be a C scalar (CInt, CLong, CSize, CFloat, CDouble, CStr) or Int/Float, got `{}`",
+                    "`{}` pointee must be a C scalar (CInt, CLong, CSize, CFloat, CDouble, CStr) or int/float, got `{}`",
                     name, pointee
                 ),
                 span,
@@ -2111,7 +3278,8 @@ impl<'a, 'b> Checker<'a, 'b> {
         let cptr = Ty::Ffi(FfiTy::CPtr(Box::new(pointee.clone())));
         let expected_args = match name {
             "__ptr_null" => 0,
-            "__ptr_alloc" | "__ptr_free" | "__ptr_load" | "__ptr_is_null" => 1,
+            "__ptr_alloc" | "__ptr_free" | "__ptr_load" | "__ptr_is_null" | "__ptr_keep"
+            | "__ptr_release" => 1,
             _ => 2, // __ptr_store, __ptr_offset
         };
         if args.len() != expected_args {
@@ -2128,6 +3296,13 @@ impl<'a, 'b> Checker<'a, 'b> {
         self.record(callee_span, pointee.clone());
         match name {
             "__ptr_null" => Ok(cptr),
+            // Pin or unpin any value as a GC root; a value that is not a heap
+            // object is left alone when the call is lowered.
+            "__ptr_keep" | "__ptr_release" => {
+                let v = self.check_expr(&args[0])?;
+                self.unify(&pointee, &v, &args[0].span)?;
+                Ok(Ty::Unit)
+            }
             "__ptr_alloc" => {
                 let n = self.check_expr(&args[0])?;
                 self.unify(&Ty::Int, &n, &args[0].span)?;
@@ -2225,10 +3400,75 @@ impl<'a, 'b> Checker<'a, 'b> {
                 ));
             }
             for (param_ty, arg) in params.iter().zip(args.iter()) {
-                let a = self.check_expr(arg)?;
+                let a = self.check_arg(arg, param_ty)?;
                 self.unify(param_ty, &a, &arg.span)?;
             }
             return Ok(ret);
+        }
+
+        // A `for` loop inside a generator steps through `x.__gen_iter()`: an
+        // iterator is its own, other values get one from `std.builtins`.
+        if name == "__gen_iter" && args.is_empty() {
+            let t = self.check_expr(receiver)?;
+            let r = self.infer.resolve(&t);
+            if self.iterator_elem_ty(r.strip_self(), span).is_some() {
+                self.types.record_for_iter(span);
+                return Ok(r);
+            }
+        }
+
+        // `"${x:8}"`: a prelude function, which picks the side by type.
+        if name == "__fmt_width" && args.len() == 2 {
+            let t = self.check_expr(receiver)?;
+            let r = self.infer.resolve(&t);
+            let known = r.strip_self();
+            if r.has_var() {
+                self.deferred_to_string.push((t, receiver.span.clone()));
+            } else if !self.type_has_method(known, "to_string") {
+                self.require_to_string(&t, &receiver.span)?;
+            }
+            // Only a generic type leaves the side to the prelude function.
+            let func =
+                match known {
+                    Ty::Var(_) | Ty::Param(_) => "__fmt_width",
+                    Ty::Int | Ty::Float => "__fmt_right",
+                    t if is_int_ffi(t) || is_float_ffi(t) => "__fmt_right",
+                    Ty::Struct { id, .. }
+                        if self.env.structs.get(id).is_some_and(|s| {
+                            s.span.file.as_os_str() == "<bundled>/std/bigint.rv"
+                        }) =>
+                    {
+                        "__fmt_right"
+                    }
+                    _ => "__fmt_left",
+                };
+            for (arg, want) in args.iter().zip([Ty::Int, Ty::Str]) {
+                let a = self.check_expr(arg)?;
+                self.unify(&want, &a, &arg.span)?;
+            }
+            self.types.members.insert(
+                UseKey::from_span(span),
+                super::Member::IterAdapter(crate::resolve::stdlib::mangle_stdlib_fn(
+                    "string", func,
+                )),
+            );
+            return Ok(Ty::Str);
+        }
+
+        // `a is b` desugars to `a.__id() == b.__id()`.
+        if name == "__id" && args.is_empty() {
+            let t = self.check_expr(receiver)?;
+            let t = self.infer.resolve(&t);
+            return match t.strip_self() {
+                Ty::Struct { .. } | Ty::List(_) | Ty::Error => Ok(Ty::Int),
+                other => Err(RavenError::ty(
+                    TypeError::Custom(format!(
+                        "`is` compares object identity, which `{other}` values do not have"
+                    )),
+                    receiver.span.clone(),
+                )
+                .with_hint("compare the values with `==`, or test an option with `x is None`")),
+            };
         }
 
         // `module.func(args)`: when the receiver is a stdlib import alias
@@ -2250,9 +3490,173 @@ impl<'a, 'b> Checker<'a, 'b> {
             return self.check_assoc_fn_call(&type_ref, name, args, span);
         }
 
+        let on_self = is_self(receiver);
         let recv_ty = self.check_expr(receiver)?;
+        self.check_method_on(recv_ty, on_self, name, generics, args, span)
+    }
+
+    /// `receiver.name(...)` where classes disagree on the parameters of
+    /// `name`: take the argument layout of the receiver's class, or of the
+    /// trait the call goes through.
+    #[allow(clippy::too_many_arguments)]
+    fn check_method_choice(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+        generics: &[crate::ast::Type],
+        args: &[Expr],
+        choices: &[(String, Vec<Expr>)],
+        positional: bool,
+        span: &Span,
+    ) -> Result<Ty, RavenError> {
+        // `Enum.Variant(x)`, `Type.f(x)`, `module.f(x)`: not a method of a
+        // value, so the arguments go as written.
+        let names_value = match &receiver.kind {
+            ExprKind::Ident { .. } => matches!(
+                self.resolved.map.lookup(&receiver.span),
+                Some(
+                    Binding::Local(_)
+                        | Binding::Param(_)
+                        | Binding::PatternBinding(_)
+                        | Binding::Static(_)
+                        | Binding::Const(_)
+                        | Binding::SelfValue
+                ) | None
+            ),
+            _ => true,
+        };
+        if !names_value && positional {
+            self.types.record_method_choice(span, usize::MAX);
+            return self.check_method_call(receiver, name, generics, args, span);
+        }
+        let on_self = is_self(receiver);
+        let recv_ty = self.check_expr(receiver)?;
+        let resolved = self.infer.resolve(&recv_ty);
+        let trait_has = |t: &str| {
+            self.env
+                .traits
+                .values()
+                .any(|s| s.name == t && s.methods.contains_key(name))
+        };
+        let mut owners: Vec<String> = match resolved.strip_self() {
+            Ty::Struct { name, .. } | Ty::Enum { name, .. } | Ty::Dyn { name, .. } => {
+                vec![name.clone()]
+            }
+            // The first bound that declares the method is the one the call
+            // dispatches through.
+            Ty::Param(p) => self
+                .param_bounds
+                .get(p)
+                .and_then(|b| b.iter().map(|(t, _)| t).find(|t| trait_has(t)))
+                .cloned()
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
+        // A class without its own method of this name for this receiver
+        // (one from a trait, maybe a default copied in later) dispatches to
+        // the trait's, so it takes that trait's layout.
+        if let Ty::Struct { .. } | Ty::Enum { .. } = resolved.strip_self() {
+            let impls = &self.env.impls;
+            let own = impls.iter().any(|i| {
+                i.trait_name.is_none()
+                    && i.methods.contains_key(name)
+                    && super::env::types_overlap(&i.self_ty, &resolved)
+            });
+            if !own {
+                owners.clear();
+                for imp in impls {
+                    if let Some(t) = &imp.trait_name {
+                        if imp.methods.contains_key(name)
+                            && trait_has(t)
+                            && super::env::types_overlap(&imp.self_ty, &resolved)
+                            && !owners.contains(t)
+                        {
+                            owners.push(t.clone());
+                        }
+                    }
+                }
+            }
+        }
+        // `self.m()` in a trait default copied into an impl calls the trait's
+        // method, so only the trait's layout applies.
+        if let (true, Some(t), Some(own)) = (on_self, &self.default_of, &self.self_ty) {
+            if super::env::tys_equal(own, &resolved) && trait_has(t) {
+                owners = vec![t.clone()];
+            }
+        }
+        let short = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
+        let pick = owners
+            .iter()
+            .find_map(|o| choices.iter().position(|(c, _)| c == o));
+        let filled;
+        let chosen = match pick {
+            Some(i) => {
+                self.types.record_method_choice(span, i);
+                filled = Expr::fill_choice(&choices[i].1, args);
+                &filled[..]
+            }
+            None if positional => {
+                self.types.record_method_choice(span, usize::MAX);
+                args
+            }
+            None => {
+                if matches!(resolved.strip_self(), Ty::Error) {
+                    return Ok(Ty::Error);
+                }
+                let mut classes: Vec<String> = choices.iter().map(|(c, _)| short(c)).collect();
+                classes.sort();
+                return Err(RavenError::ty(
+                    TypeError::Custom(format!(
+                        "named or default arguments on `.{name}()` need the receiver's class, but this receiver is `{}`",
+                        resolved.strip_self()
+                    )),
+                    span.clone(),
+                )
+                .with_hint(format!(
+                    "`{name}` takes named arguments on {}; pass the arguments by position here",
+                    classes.join(", ")
+                )));
+            }
+        };
+        self.check_method_on(recv_ty, on_self, name, generics, chosen, span)
+    }
+
+    fn check_method_on(
+        &mut self,
+        recv_ty: Ty,
+        on_self: bool,
+        name: &str,
+        generics: &[crate::ast::Type],
+        args: &[Expr],
+        span: &Span,
+    ) -> Result<Ty, RavenError> {
         let recv_resolved = self.infer.resolve(&recv_ty);
         let recv_stripped = recv_resolved.strip_self().clone();
+        // `x as int` and `x as float` on a C numeric value convert it.
+        if (is_int_ffi(&recv_stripped) || is_float_ffi(&recv_stripped))
+            && args.is_empty()
+            && (name == "as_int" || name == "as_float")
+        {
+            return Ok(if name == "as_int" { Ty::Int } else { Ty::Float });
+        }
+        // `**` desugars to `pow`; an int mixed with a float promotes to
+        // float, as for the other arithmetic operators. HIR lowering
+        // inserts the conversion.
+        if name == "pow"
+            && args.len() == 1
+            && matches!(recv_stripped, Ty::Int | Ty::Float)
+            && !matches!(args[0].kind, ExprKind::Lambda { .. })
+        {
+            let a = self.check_expr(&args[0])?;
+            let a = self.infer.resolve(&a);
+            if matches!(
+                (&recv_stripped, a.strip_self()),
+                (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int)
+            ) {
+                return Ok(Ty::Float);
+            }
+        }
         if matches!(recv_stripped, Ty::Error) {
             // Eat the cascade.
             for a in args {
@@ -2266,10 +3670,13 @@ impl<'a, 'b> Checker<'a, 'b> {
         // trait declaration with `Self` standing for the erased concrete
         // type. The return type is the trait method's return type.
         if let Ty::Dyn {
-            name: trait_name, ..
+            name: trait_name,
+            args: trait_args,
+            ..
         } = &recv_stripped
         {
-            return self.check_dyn_method_call(trait_name, name, args, span);
+            let recv = recv_stripped.clone();
+            return self.check_dyn_method_call(&recv, trait_name, trait_args, name, args, span);
         }
 
         // A receiver of generic-parameter type `T` dispatches through one
@@ -2300,10 +3707,36 @@ impl<'a, 'b> Checker<'a, 'b> {
         // unify the substituted self_ty against the receiver type. An
         // impl is a candidate when unification succeeds and the method
         // name exists in its method table.
-        let impls_snapshot = self.env.impls.clone();
+        let overload = if std::mem::take(&mut self.in_subscript) {
+            None
+        } else {
+            self.overload(&recv_stripped, name, args)?
+        };
+        let name = match &overload {
+            Some(alt) => {
+                self.types.record_method_rename(span, alt);
+                alt.as_str()
+            }
+            None => name,
+        };
+        if let Some(m) = (name.starts_with('_') && !name.starts_with("__"))
+            .then(|| self.method_sig(&recv_stripped, name))
+            .flatten()
+        {
+            self.check_private(name, &m.span, &format!("{recv_stripped}"), span)?;
+        }
+        let env = self.env;
+        let impls_snapshot = &env.impls;
         let mut inherent_matches: Vec<(usize, FnSig, HashMap<ParamId, Ty>)> = Vec::new();
         let mut trait_matches: Vec<(usize, FnSig, HashMap<ParamId, Ty>, String)> = Vec::new();
-        for (idx, imp) in impls_snapshot.iter().enumerate() {
+        let recv_head = type_head(&self.infer.resolve(&recv_stripped));
+        for &idx in env.impls_with_method(name) {
+            let imp = &impls_snapshot[idx];
+            if let (Some(want), Some(have)) = (recv_head, type_head(imp.self_ty.strip_self())) {
+                if want != have {
+                    continue;
+                }
+            }
             // Skip impls without this method before allocating inference
             // variables or unifying. A rejected impl whose self type still
             // unifies (for example `impl Eq for Map<K, V: Eq>`, which has no
@@ -2357,10 +3790,81 @@ impl<'a, 'b> Checker<'a, 'b> {
                     ));
                 }
                 for (pt, arg) in params.iter().zip(args.iter()) {
-                    let a = self.check_expr(arg)?;
+                    let a = self.check_arg(arg, pt)?;
                     self.unify(pt, &a, &arg.span)?;
                 }
                 return Ok(ret);
+            }
+            // `b.on_click(x)` calls a field that holds a function.
+            if let Some(Ty::Function { params, ret }) = self.field_ty(&recv_stripped, name) {
+                if params.len() != args.len() {
+                    return Err(RavenError::ty(
+                        TypeError::WrongArity {
+                            func: name.to_string(),
+                            expected: params.len(),
+                            actual: args.len(),
+                        },
+                        span.clone(),
+                    ));
+                }
+                for (pt, arg) in params.iter().zip(args.iter()) {
+                    let a = self.check_arg(arg, pt)?;
+                    self.unify(pt, &a, &arg.span)?;
+                }
+                self.types.members.insert(
+                    UseKey::from_span(span),
+                    super::Member::FieldCall(Ty::Function {
+                        params: params.clone(),
+                        ret: ret.clone(),
+                    }),
+                );
+                return Ok(*ret);
+            }
+            // `len(t)` on any tuple is its item count.
+            if let Ty::Struct {
+                name: tn,
+                args: targs,
+                ..
+            } = &recv_stripped
+            {
+                if name == "len" && args.is_empty() && tuple_arity(tn) == Some(targs.len()) {
+                    self.types.members.insert(
+                        UseKey::from_span(span),
+                        super::Member::TupleLen(targs.len() as i64),
+                    );
+                    return Ok(Ty::Int);
+                }
+            }
+            // The builtins over a string, set or dict work on its items.
+            if generics.is_empty() {
+                let items_only = matches!(name, "to_list" | "__items" | "iter");
+                let found =
+                    via_list(&recv_stripped, name).filter(|_| !items_only || args.is_empty());
+                if let Some((convert, elem)) = found {
+                    let list = Ty::List(Box::new(elem.clone()));
+                    let t = if items_only {
+                        list
+                    } else {
+                        self.check_method_on(list, false, name, generics, args, span)?
+                    };
+                    self.types.members.insert(
+                        UseKey::from_span(span),
+                        super::Member::ViaList {
+                            convert: convert.to_string(),
+                            elem,
+                        },
+                    );
+                    return Ok(t);
+                }
+            }
+            // The method forms take no explicit type arguments.
+            let adapter = if generics.is_empty() {
+                self.iter_adapter_call(&recv_stripped, name, args, span)?
+            } else {
+                None
+            };
+            if let Some(t) = adapter {
+                return Ok(t);
             }
             return Err(RavenError::ty(
                 TypeError::UndefinedMethod {
@@ -2382,14 +3886,67 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
             }
         }
+        if let (Some(t), Some(own)) = (&self.default_of, &self.self_ty) {
+            let supers = self
+                .env
+                .traits
+                .values()
+                .find(|s| &s.name == t)
+                .map(|s| s.supers.clone())
+                .unwrap_or_default();
+            let pick = trait_matches
+                .iter()
+                .position(|(_, _, _, n)| n == t)
+                .or_else(|| {
+                    trait_matches
+                        .iter()
+                        .position(|(_, _, _, n)| supers.contains(n))
+                });
+            if let Some(r) = pick.filter(|_| {
+                on_self
+                    && !inherent_matches.is_empty()
+                    && super::env::tys_equal(own, &recv_stripped)
+            }) {
+                let (idx, sig, subst, _) = trait_matches.swap_remove(r);
+                self.env.demand_impl(idx);
+                self.rename_shadowed(idx, name, span);
+                return self.apply_method_call(&sig, &subst, args, name, span, &explicit);
+            }
+        }
         // Prefer inherent over trait if both exist.
         if !inherent_matches.is_empty() && inherent_matches.len() == 1 {
-            let (_, sig, subst) = inherent_matches.into_iter().next().unwrap();
+            let (idx, sig, subst) = inherent_matches.into_iter().next().unwrap();
+            self.env.demand_impl(idx);
             return self.apply_method_call(&sig, &subst, args, name, span, &explicit);
         }
         if inherent_matches.is_empty() && trait_matches.len() == 1 {
-            let (_, sig, subst, _) = trait_matches.into_iter().next().unwrap();
+            let (idx, sig, subst, _) = trait_matches.into_iter().next().unwrap();
+            self.env.demand_impl(idx);
+            self.rename_shadowed(idx, name, span);
             return self.apply_method_call(&sig, &subst, args, name, span, &explicit);
+        }
+        // The impls of a trait and of its supertraits share the method;
+        // take the supertrait's.
+        if inherent_matches.is_empty() && trait_matches.len() > 1 {
+            let supers_of = |n: &str| {
+                self.env
+                    .traits
+                    .values()
+                    .find(|t| t.name == n)
+                    .map(|t| t.supers.clone())
+                    .unwrap_or_default()
+            };
+            let root = trait_matches.iter().position(|(_, _, _, t)| {
+                trait_matches
+                    .iter()
+                    .all(|(_, _, _, o)| o == t || supers_of(o).contains(t))
+            });
+            if let Some(r) = root {
+                let (idx, sig, subst, _) = trait_matches.swap_remove(r);
+                self.env.demand_impl(idx);
+                self.rename_shadowed(idx, name, span);
+                return self.apply_method_call(&sig, &subst, args, name, span, &explicit);
+            }
         }
         // Otherwise ambiguous.
         let mut names: Vec<String> = inherent_matches
@@ -2405,6 +3962,14 @@ impl<'a, 'b> Checker<'a, 'b> {
             },
             span.clone(),
         ))
+    }
+
+    /// A call that resolved to a trait method shadowed by an inherent one
+    /// names the trait method's own symbol.
+    fn rename_shadowed(&mut self, impl_idx: usize, name: &str, span: &Span) {
+        if let Some(alt) = self.env.impl_method_name(impl_idx, name) {
+            self.types.record_method_rename(span, &alt);
+        }
     }
 
     /// If `receiver` is a bare reference to a type name (a struct or enum
@@ -2456,19 +4021,33 @@ impl<'a, 'b> Checker<'a, 'b> {
             crate::resolve::stdlib::NAMESPACE_SEP,
             name
         );
-        let decl = self
-            .env
-            .functions
-            .iter()
-            .find(|(_, s)| s.name == mangled)
-            .map(|(d, _)| *d);
-        let Some(decl) = decl else {
-            return Err(ty_custom(
-                &format!("module `{}` has no function `{}`", alias, name),
-                span,
-            ));
+        let decl = self.env.function_named(&mangled);
+        // A C function the module declares in `extern "C"` keeps its own
+        // name: `import std.math` then `math.sqrt(x)`.
+        let extern_ty = match decl {
+            Some(_) => None,
+            None if import.externs.iter().any(|e| e == name) => self
+                .env
+                .externs
+                .values()
+                .find(|s| s.name == name && !s.variadic)
+                .map(|s| Ty::Function {
+                    params: s.params.clone(),
+                    ret: Box::new(s.ret.clone()),
+                }),
+            None => None,
         };
-        let fn_ty = self.type_of_binding(&Binding::Function(decl), span, &[])?;
+        let is_extern = extern_ty.is_some();
+        let fn_ty = match (decl, extern_ty) {
+            (Some(decl), _) => self.type_of_binding(&Binding::Function(decl), span, &[])?,
+            (None, Some(t)) => t,
+            (None, None) => {
+                return Err(ty_custom(
+                    &format!("module `{}` has no function `{}`", alias, name),
+                    span,
+                ))
+            }
+        };
         let Ty::Function { params, ret } = fn_ty else {
             return Ok(None);
         };
@@ -2482,10 +4061,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 span.clone(),
             ));
         }
-        for (param_ty, arg) in params.iter().zip(args.iter()) {
-            let a = self.check_expr(arg)?;
-            self.unify(param_ty, &a, &arg.span)?;
-        }
+        self.check_fixed_args(&params, args, is_extern)?;
         Ok(Some(*ret))
     }
 
@@ -2559,9 +4135,11 @@ impl<'a, 'b> Checker<'a, 'b> {
         args: &[Expr],
         span: &Span,
     ) -> Result<Ty, RavenError> {
-        let impls_snapshot = self.env.impls.clone();
+        let env = self.env;
+        let impls_snapshot = &env.impls;
         let mut matches: Vec<(FnSig, HashMap<ParamId, Ty>)> = Vec::new();
-        for imp in impls_snapshot.iter() {
+        for &idx in env.impls_with_method(name) {
+            let imp = &impls_snapshot[idx];
             // Skip impls that do not provide this associated function before
             // allocating inference variables or unifying. A rejected impl whose
             // self type still unifies (for example `impl Eq for Map<K, V: Eq>`,
@@ -2585,6 +4163,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             if self.infer.unify(&impl_self, type_ty, span).is_err() {
                 continue;
             }
+            env.demand_impl(idx);
             matches.push((msig.clone(), subst));
         }
         match matches.len() {
@@ -2654,7 +4233,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         let user_params: Vec<Ty> = sig
             .params
             .iter()
-            .filter(|t| !matches!(t, Ty::SelfTy(_)))
+            .skip(usize::from(sig.has_self))
             .map(|t| substitute(t, &full))
             .collect();
         if user_params.len() != args.len() {
@@ -2668,10 +4247,107 @@ impl<'a, 'b> Checker<'a, 'b> {
             ));
         }
         for (pt, arg) in user_params.iter().zip(args.iter()) {
-            let a = self.check_expr(arg)?;
+            let a = self.check_arg(arg, pt)?;
             self.unify(pt, &a, &arg.span)?;
         }
         Ok(substitute(&sig.ret, &full))
+    }
+
+    /// Whether some impl for `ty`'s declared type has a method `name`.
+    /// The overload a call of method `name` with `args` on `recv` resolves
+    /// to. A type declares `__{name}_{n}` for a call with `n` arguments that
+    /// `name` itself does not take (`s.split()`, `d.get(k, default)`), and
+    /// `__{name}_on_{kind}` for one whose first argument is a `str`, a list,
+    /// or a function where `name` takes something else (`s.index("x")`),
+    /// with `__{name}_on_item` for any other first argument (`xs.count(x)`
+    /// beside `xs.count(pred)`).
+    fn overload(
+        &mut self,
+        recv: &Ty,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<Option<String>, RavenError> {
+        if !self.env.has_overloads(name) {
+            return Ok(None);
+        }
+        let by_count = format!("__{}_{}", name, args.len());
+        if self.type_has_method(recv, &by_count) && !self.method_takes(recv, name, args.len()) {
+            return Ok(Some(by_count));
+        }
+        let Some(first) = args.first() else {
+            return Ok(None);
+        };
+        let by_kind = |k: &str| format!("__{name}_on_{k}");
+        if !["str", "list", "fun", "item"]
+            .iter()
+            .any(|k| self.type_has_method(recv, &by_kind(k)))
+        {
+            return Ok(None);
+        }
+        let kind = if matches!(first.kind, ExprKind::Lambda { .. }) {
+            Some("fun")
+        } else {
+            let t = self.check_expr(first)?;
+            match self.infer.resolve(&t).strip_self() {
+                Ty::Str => Some("str"),
+                Ty::List(_) => Some("list"),
+                Ty::Function { .. } => Some("fun"),
+                _ => None,
+            }
+        };
+        let alt = kind
+            .map(by_kind)
+            .filter(|alt| self.type_has_method(recv, alt));
+        if alt.is_some() || kind == Some("fun") {
+            return Ok(alt);
+        }
+        Ok(Some(by_kind("item")).filter(|alt| self.type_has_method(recv, alt)))
+    }
+
+    /// Whether some method `name` on `ty` takes `n` arguments.
+    fn method_takes(&self, ty: &Ty, name: &str, n: usize) -> bool {
+        if let Some((params, _)) = builtin::lookup_method(ty.strip_self(), name) {
+            if params.len() == n {
+                return true;
+            }
+        }
+        let head = type_head(ty.strip_self());
+        self.env.impls_with_method(name).iter().any(|&i| {
+            let imp = &self.env.impls[i];
+            let same = match (head, type_head(imp.self_ty.strip_self())) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            };
+            same && imp
+                .methods
+                .get(name)
+                .is_some_and(|m| m.params.len() - usize::from(m.has_self) == n)
+        })
+    }
+
+    fn type_has_method(&self, ty: &Ty, name: &str) -> bool {
+        if matches!(ty.strip_self(), Ty::Str | Ty::List(_)) {
+            let list = matches!(ty.strip_self(), Ty::List(_));
+            return self.env.impls_with_method(name).iter().any(|&i| {
+                match self.env.impls[i].self_ty.strip_self() {
+                    Ty::List(_) => list,
+                    Ty::Str => !list,
+                    _ => false,
+                }
+            });
+        }
+        let head = |t: &Ty| match t.strip_self() {
+            Ty::Struct { id, .. } => Some((0, *id)),
+            Ty::Enum { id, .. } => Some((1, *id)),
+            _ => None,
+        };
+        let Some(want) = head(ty) else {
+            return false;
+        };
+        self.env
+            .impls_with_method(name)
+            .iter()
+            .any(|&i| head(&self.env.impls[i].self_ty) == Some(want))
     }
 
     /// If `recv` has a `next(self) -> Option<T>` method (from any impl,
@@ -2681,8 +4357,15 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// adapter structs implement it. Returns `None` when no matching
     /// `next` method resolves to an `Option`.
     fn iterator_elem_ty(&mut self, recv: &Ty, span: &Span) -> Option<Ty> {
-        let impls_snapshot = self.env.impls.clone();
-        for imp in impls_snapshot.iter() {
+        if let Ty::Dyn { name, args, .. } = recv {
+            if name.rsplit('.').next() == Some("Iterator") && args.len() == 1 {
+                return Some(args[0].clone());
+            }
+        }
+        let env = self.env;
+        let impls_snapshot = &env.impls;
+        for &idx in env.impls_with_method("next") {
+            let imp = &impls_snapshot[idx];
             let Some(msig) = imp.methods.get("next") else {
                 continue;
             };
@@ -2705,6 +4388,69 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
         }
         None
+    }
+
+    /// `it.map(f)`, `it.to_list()`, ... on an iterator whose class has no
+    /// such method: a call of the `std.iter` function for it, with the
+    /// receiver first. `None` when that does not apply.
+    fn iter_adapter_call(
+        &mut self,
+        recv: &Ty,
+        name: &str,
+        args: &[Expr],
+        span: &Span,
+    ) -> Result<Option<Ty>, RavenError> {
+        let func = match name {
+            "map" | "filter" | "take" | "skip" | "enumerate" | "zip" | "chain" | "take_while"
+            | "flat_map" | "sorted" | "reversed" | "sorted_by_key" | "min_by_key"
+            | "max_by_key" => {
+                format!("__{name}")
+            }
+            "__enumerate_from" | "__sorted_by_key_desc" => name.to_string(),
+            "to_list" | "collect" => "collect".to_string(),
+            "count" | "fold" | "any" | "all" | "find" | "for_each" | "sum" | "product" | "min"
+            | "max" | "position" | "nth" | "last" => name.to_string(),
+            _ => return Ok(None),
+        };
+        let mangled = crate::resolve::stdlib::mangle_stdlib_fn("iter", &func);
+        let Some(decl) = self
+            .env
+            .functions
+            .iter()
+            .find(|(_, s)| s.name == mangled)
+            .map(|(d, _)| *d)
+        else {
+            return Ok(None);
+        };
+        let Some(elem) = self.iterator_elem_ty(recv, span) else {
+            return Ok(None);
+        };
+        let Ty::Function { params, ret } =
+            self.type_of_binding(&Binding::Function(decl), span, &[])?
+        else {
+            return Ok(None);
+        };
+        if params.len() != args.len() + 1 {
+            return Err(RavenError::ty(
+                TypeError::WrongArity {
+                    func: name.to_string(),
+                    expected: params.len() - 1,
+                    actual: args.len(),
+                },
+                span.clone(),
+            ));
+        }
+        self.unify(&params[0], recv, span)?;
+        // The adapter's element type comes from the receiver now, so a
+        // lambda argument and the result type see it.
+        let source = self.infer.resolve(recv);
+        self.infer
+            .solve_iterator_links(&|t: &Ty| (*t == source).then(|| elem.clone()))?;
+        self.check_fixed_args(&params[1..], args, false)?;
+        self.types
+            .members
+            .insert(UseKey::from_span(span), super::Member::IterAdapter(mangled));
+        Ok(Some(*ret))
     }
 
     /// Element type for a generic parameter bounded by `Iterator<T>`.
@@ -2730,18 +4476,56 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// the value stays usable.
     fn check_dyn_method_call(
         &mut self,
+        recv: &Ty,
         trait_name: &str,
+        trait_args: &[Ty],
         method: &str,
         args: &[Expr],
         span: &Span,
     ) -> Result<Ty, RavenError> {
+        // `dyn Source[int]`: the trait's own parameters take the object's
+        // type arguments in the method signature.
         let sig = self
             .env
             .traits
             .values()
             .find(|t| t.name == trait_name)
-            .and_then(|t| t.methods.get(method).cloned());
+            .and_then(|t| {
+                let subst: HashMap<ParamId, Ty> = t
+                    .generics
+                    .iter()
+                    .zip(trait_args.iter())
+                    .map(|(p, a)| (p.id.clone(), a.clone()))
+                    .collect();
+                t.methods.get(method).map(|m| FnSig {
+                    params: m.params.iter().map(|p| substitute(p, &subst)).collect(),
+                    ret: substitute(&m.ret, &subst),
+                    ..m.clone()
+                })
+            });
+        // Every trait object prints, compares, and hashes through its
+        // concrete type, whatever the trait declares.
+        let sig = sig.or_else(|| {
+            let (params, ret) = match method {
+                "to_string" | "repr" => (vec![recv.clone()], Ty::Str),
+                "equals" => (vec![recv.clone(), recv.clone()], Ty::Bool),
+                "hash" => (vec![recv.clone()], Ty::Int),
+                _ => return None,
+            };
+            Some(FnSig {
+                name: method.to_string(),
+                generics: Vec::new(),
+                params,
+                ret,
+                span: span.clone(),
+                has_self: true,
+                variadic: false,
+            })
+        });
         let Some(sig) = sig else {
+            if let Some(t) = self.iter_adapter_call(recv, method, args, span)? {
+                return Ok(t);
+            }
             return Err(RavenError::ty(
                 TypeError::UndefinedMethod {
                     receiver_ty: format!("dyn {}", trait_name),
@@ -2753,7 +4537,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         let user_params: Vec<Ty> = sig
             .params
             .iter()
-            .filter(|t| !matches!(t, Ty::SelfTy(_)))
+            .skip(usize::from(sig.has_self))
             .cloned()
             .collect();
         if user_params.len() != args.len() {
@@ -2767,7 +4551,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             ));
         }
         for (pt, arg) in user_params.iter().zip(args.iter()) {
-            let a = self.check_expr(arg)?;
+            let a = self.check_arg(arg, pt)?;
             self.unify(pt, &a, &arg.span)?;
         }
         Ok(sig.ret.clone())
@@ -2799,6 +4583,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         // abstract. Without this, the trait parameter leaks out as a fresh
         // `Param` that cannot unify with the concrete element type.
         let mut found: Option<FnSig> = None;
+        let mut via = String::new();
         let mut trait_subst: HashMap<ParamId, Ty> = HashMap::new();
         for (trait_name, bound_args) in &bounds {
             let trait_sig = self
@@ -2819,6 +4604,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
             }
             found = Some(msig);
+            via = trait_name.clone();
             break;
         }
         let Some(sig) = found else {
@@ -2875,8 +4661,12 @@ impl<'a, 'b> Checker<'a, 'b> {
             ));
         }
         for (pt, arg) in user_params.iter().zip(args.iter()) {
-            let a = self.check_expr(arg)?;
+            let a = self.check_arg(arg, pt)?;
             self.unify(pt, &a, &arg.span)?;
+        }
+        if self.env.trait_method_shadowed(&via, name) {
+            let alt = super::env::trait_method_name(name, &via);
+            self.types.record_method_rename(span, &alt);
         }
         Ok(substitute(
             &substitute_self(&sig.ret, &recv_ty),
@@ -2891,9 +4681,33 @@ impl<'a, 'b> Checker<'a, 'b> {
         if let Some(ty) = self.try_enum_variant_ctor(receiver, name, span)? {
             return Ok(ty);
         }
+        // `Type.method` as a value.
+        if let Some(type_ref) = self.type_ref_receiver(receiver)? {
+            if let Some(sig) = self.method_sig(&type_ref, name) {
+                self.record(&receiver.span, type_ref.clone());
+                let has_self = sig.has_self;
+                self.types.members.insert(
+                    UseKey::from_span(span),
+                    super::Member::MethodRef {
+                        method: name.to_string(),
+                        self_ty: type_ref.clone(),
+                        has_self,
+                    },
+                );
+                let mut params = sig.params.clone();
+                if has_self {
+                    params[0] = type_ref;
+                }
+                return Ok(Ty::Function {
+                    params,
+                    ret: Box::new(sig.ret),
+                });
+            }
+        }
         let recv = self.check_expr(receiver)?;
         let recv_resolved = self.infer.resolve(&recv);
         let stripped = recv_resolved.strip_self().clone();
+        let whole = stripped.clone();
         match stripped {
             Ty::Struct {
                 id,
@@ -2911,15 +4725,35 @@ impl<'a, 'b> Checker<'a, 'b> {
                 for (p, a) in sig.generics.iter().zip(args.iter()) {
                     subst.insert(p.id.clone(), a.clone());
                 }
+                self.check_private(name, &sig.span, &sname, span)?;
                 match sig.field(name) {
                     Some((_, ty)) => Ok(substitute(ty, &subst)),
-                    None => Err(RavenError::ty(
-                        TypeError::UndefinedField {
-                            struct_name: sname,
-                            field: name.to_string(),
-                        },
-                        span.clone(),
-                    )),
+                    None => {
+                        let getter = format!("__getter_{name}");
+                        if let Some(g) = self.method_sig(&whole, &getter) {
+                            self.types
+                                .members
+                                .insert(UseKey::from_span(span), super::Member::Get(getter));
+                            return Ok(g.ret);
+                        }
+                        if let Some(m) = self.method_sig(&whole, name).filter(|m| m.has_self) {
+                            self.types.members.insert(
+                                UseKey::from_span(span),
+                                super::Member::Bound(name.to_string()),
+                            );
+                            return Ok(Ty::Function {
+                                params: m.params[1..].to_vec(),
+                                ret: Box::new(m.ret),
+                            });
+                        }
+                        Err(RavenError::ty(
+                            TypeError::UndefinedField {
+                                struct_name: sname,
+                                field: name.to_string(),
+                            },
+                            span.clone(),
+                        ))
+                    }
                 }
             }
             Ty::Enum { name: ename, .. } => Err(RavenError::ty(
@@ -2930,11 +4764,174 @@ impl<'a, 'b> Checker<'a, 'b> {
                 span.clone(),
             )),
             Ty::Error => Ok(Ty::Error),
+            Ty::List(elem) => {
+                let arity = match &receiver.kind {
+                    ExprKind::Ident { name: tmp, .. } => destructure_arity(tmp),
+                    _ => None,
+                };
+                let index = name.strip_prefix('_').and_then(|i| i.parse::<i64>().ok());
+                match (arity, index) {
+                    (Some(n), Some(index)) => {
+                        self.types.members.insert(
+                            UseKey::from_span(span),
+                            super::Member::ListItem {
+                                index,
+                                check: (index == 0).then_some(n as i64),
+                            },
+                        );
+                        Ok(*elem)
+                    }
+                    _ => Err(RavenError::ty(
+                        TypeError::Custom(format!(
+                            "type `{}` has no field `{}`",
+                            Ty::List(elem),
+                            name
+                        )),
+                        span.clone(),
+                    )),
+                }
+            }
             other => Err(RavenError::ty(
-                TypeError::Custom(format!("type `{}` has no field `{}`", other, name)),
+                TypeError::UndefinedField {
+                    struct_name: other.to_string(),
+                    field: name.to_string(),
+                },
                 span.clone(),
             )),
         }
+    }
+
+    /// The setter method for `receiver.name = v`, when the receiver's class
+    /// has no field `name` but a `set name` accessor.
+    fn property_setter(&mut self, receiver: &Expr, name: &str) -> Option<String> {
+        let t = self.check_expr(receiver).ok()?;
+        let t = self.infer.resolve(&t);
+        if !matches!(t.strip_self(), Ty::Struct { .. }) || self.field_ty(&t, name).is_some() {
+            return None;
+        }
+        let setter = format!("__setter_{name}");
+        self.method_sig(&t, &setter).map(|_| setter)
+    }
+
+    /// The type of field `name` on the class value type `recv`.
+    fn field_ty(&self, recv: &Ty, name: &str) -> Option<Ty> {
+        let Ty::Struct { id, args, .. } = recv.strip_self() else {
+            return None;
+        };
+        let sig = self.env.structs.get(id)?;
+        let subst: HashMap<ParamId, Ty> = sig
+            .generics
+            .iter()
+            .zip(args.iter())
+            .map(|(p, a)| (p.id.clone(), a.clone()))
+            .collect();
+        sig.field(name).map(|(_, t)| substitute(t, &subst))
+    }
+
+    /// The signature of method `name` on type `recv` (impl type parameters
+    /// bound from `recv`), when one impl has it.
+    pub(crate) fn method_sig(&self, recv: &Ty, name: &str) -> Option<FnSig> {
+        let recv = recv.strip_self();
+        let mut found: Option<FnSig> = None;
+        for &idx in self.env.impls_with_method(name) {
+            let imp = &self.env.impls[idx];
+            let params: Vec<&ParamId> = imp.generics.iter().map(|g| &g.id).collect();
+            let mut subst: HashMap<ParamId, Ty> = HashMap::new();
+            if !match_impl_ty(imp.self_ty.strip_self(), recv, &params, &mut subst) {
+                continue;
+            }
+            let m = &imp.methods[name];
+            if !m.generics.is_empty() {
+                return None;
+            }
+            self.env.demand_impl(idx);
+            let sig = FnSig {
+                params: m.params.iter().map(|p| substitute(p, &subst)).collect(),
+                ret: substitute(&m.ret, &subst),
+                ..m.clone()
+            };
+            if found.is_none() {
+                found = Some(sig);
+            }
+        }
+        found
+    }
+
+    /// A field or method whose name starts with one `_` is private to the
+    /// module that declares the class.
+    fn check_private(
+        &self,
+        name: &str,
+        decl: &Span,
+        class: &str,
+        span: &Span,
+    ) -> Result<(), RavenError> {
+        if !name.starts_with('_') || name.starts_with("__") {
+            return Ok(());
+        }
+        let file = |s: &Span| match s.interpolation_origin() {
+            Some((f, _)) => f,
+            None => (*s.file).clone(),
+        };
+        let (here, there) = (file(span), file(decl));
+        let generated = |f: &std::path::PathBuf| f.to_string_lossy().starts_with('<');
+        // Code the compiler writes into a user's file may reach into the
+        // standard library; the user's own code may not.
+        let tuple = class
+            .strip_prefix("Tuple")
+            .is_some_and(|n| n.parse::<u8>().is_ok());
+        let lowered =
+            there.to_string_lossy().starts_with("<bundled>") && (tuple || span.copy_id() != 0);
+        let derived = generated(&there) && !there.to_string_lossy().starts_with("<bundled>");
+        if generated(&here) || lowered || derived || here == there {
+            return Ok(());
+        }
+        let shown = match class.rsplit('.').next().unwrap_or(class) {
+            "Map" => "dict",
+            "Set" => "set",
+            c => c,
+        };
+        Err(RavenError::ty(
+            TypeError::Custom(format!(
+                "`{name}` is private to the module that declares `{shown}`"
+            )),
+            span.clone(),
+        )
+        .with_hint("a name that starts with `_` is only visible in its own module"))
+    }
+
+    /// A private field given a value by a constructor call written in
+    /// another module, including a standard library class's.
+    fn check_private_init(
+        &self,
+        field: &str,
+        value: &Span,
+        decl: &Span,
+        class: &str,
+    ) -> Result<(), RavenError> {
+        // Tuple items are the fields `_0`, `_1`, ...
+        let tuple_item = class
+            .strip_prefix("Tuple")
+            .is_some_and(|n| n.parse::<u8>().is_ok());
+        if !field.starts_with('_') || field.starts_with("__") || tuple_item {
+            return Ok(());
+        }
+        let file = |s: &Span| match s.interpolation_origin() {
+            Some((f, _)) => f,
+            None => (*s.file).clone(),
+        };
+        let (here, there) = (file(value), file(decl));
+        if here.to_string_lossy().starts_with('<') || here == there {
+            return Ok(());
+        }
+        Err(RavenError::ty(
+            TypeError::Custom(format!(
+                "`{field}` is private to the module that declares `{}`",
+                class.rsplit('.').next().unwrap_or(class)
+            )),
+            value.clone(),
+        )
+        .with_hint("a field that starts with `_` can only be set in its own module; build the value with a function from that module, or leave the field out if it has a default"))
     }
 
     /// If `receiver` is a bare enum name and `name` is one of its
@@ -2996,7 +4993,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
             VariantPayloadSig::Struct(_) => Err(RavenError::ty(
                 TypeError::Custom(format!(
-                    "variant `{}` has named fields; struct-variant construction is not yet supported",
+                    "variant `{}` has named fields; construct it with positional arguments in field order",
                     name
                 )),
                 span.clone(),
@@ -3011,12 +5008,88 @@ impl<'a, 'b> Checker<'a, 'b> {
         span: &Span,
     ) -> Result<Ty, RavenError> {
         let recv = self.check_expr(receiver)?;
+        let rt = self.infer.resolve(&recv);
+        // `t[0]` and `t[-1]` on a tuple read the item at that position.
+        if let Ty::Struct { name, args, .. } = rt.strip_self() {
+            let arity = name
+                .strip_prefix("Tuple")
+                .and_then(|n| n.parse::<usize>().ok());
+            let literal = match &index.kind {
+                ExprKind::Int(i) => Some(*i),
+                ExprKind::Unary {
+                    op: crate::ast::UnaryOp::Neg,
+                    operand,
+                } => match operand.kind {
+                    ExprKind::Int(i) => Some(-i),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let (Some(n), Some(i)) = (arity.filter(|&n| n == args.len()), literal) {
+                let at = if i < 0 { i + n as i64 } else { i };
+                if at < 0 || at >= n as i64 {
+                    return Err(RavenError::ty(
+                        TypeError::Custom(format!(
+                            "index {i} is out of range for a tuple of {n} items"
+                        )),
+                        index.span.clone(),
+                    ));
+                }
+                self.record(&index.span, Ty::Int);
+                self.types.members.insert(
+                    UseKey::from_span(span),
+                    super::Member::TupleItem(format!("_{at}")),
+                );
+                return Ok(args[at as usize].clone());
+            }
+            let same = args
+                .iter()
+                .all(|a| self.infer.resolve(a) == self.infer.resolve(&args[0]));
+            if arity.is_some() && same {
+                let idx = self.check_expr(index)?;
+                self.unify(&Ty::Int, &idx, &index.span)?;
+                self.types.members.insert(
+                    UseKey::from_span(span),
+                    super::Member::ViaList {
+                        convert: "__fields".into(),
+                        elem: args[0].clone(),
+                    },
+                );
+                return Ok(args[0].clone());
+            }
+            if arity.is_some() && !same {
+                return Err(RavenError::ty(
+                    TypeError::Custom(format!("cannot index into `{}` with a computed position", rt)),
+                    index.span.clone(),
+                )
+                .with_hint("a tuple's items can have different types, so the position must be a number written out, like `t[0]`"));
+            }
+        }
+        // `s[i]` on a `str` is the `index` method from std.string, which
+        // counts characters.
+        if matches!(
+            rt.strip_self(),
+            Ty::Struct { .. } | Ty::Enum { .. } | Ty::Str
+        ) && self.type_has_method(rt.strip_self(), "index")
+        {
+            self.in_subscript = true;
+            let t =
+                self.check_method_call(receiver, "index", &[], std::slice::from_ref(index), span);
+            self.in_subscript = false;
+            let t = t?;
+            self.types.record_operator(span);
+            return Ok(t);
+        }
         let idx = self.check_expr(index)?;
         self.unify(&Ty::Int, &idx, &index.span)?;
         let recv_resolved = self.infer.resolve(&recv);
         match recv_resolved.strip_self() {
             Ty::List(t) => Ok(*t.clone()),
-            Ty::Str => Ok(Ty::Char),
+            Ty::Str => Err(RavenError::ty(
+                TypeError::Custom("cannot index into a `str`".to_string()),
+                span.clone(),
+            )
+            .with_hint("`s[i]` needs std.string, which provides `str.index`")),
             Ty::Error => Ok(Ty::Error),
             Ty::Var(_) => {
                 // Unify the receiver with a list of fresh element type.
@@ -3039,19 +5112,79 @@ impl<'a, 'b> Checker<'a, 'b> {
         else_branch: Option<&ElseBranch>,
         span: &Span,
     ) -> Result<Ty, RavenError> {
-        let c = self.check_expr(cond)?;
-        self.unify(&Ty::Bool, &c, &cond.span)?;
+        let discard = std::mem::take(&mut self.discard_value);
+        self.check_cond(cond)?;
+        let outer = std::mem::take(&mut self.diverges);
         let t = self.check_block(then_branch)?;
+        let then_div = std::mem::take(&mut self.diverges);
         let e = match else_branch {
             // An `if` without `else` cannot produce a value on every path, so
             // it is a unit expression. The then branch is still checked and
             // evaluated for side effects, but its trailing value is discarded.
-            None => return Ok(Ty::Unit),
-            Some(ElseBranch::If(expr)) => self.check_expr(expr)?,
+            None => {
+                self.diverges = outer;
+                return Ok(Ty::Unit);
+            }
+            Some(ElseBranch::If(expr)) => {
+                // An `else if` chain is a statement all the way down.
+                self.discard_value = discard;
+                self.check_expr(expr)?
+            }
             Some(ElseBranch::Block(b)) => self.check_block(b)?,
         };
+        let else_div = self.diverges;
+        self.diverges = outer || (then_div && else_div);
+        // A branch with no value (an `else if` chain without a final `else`,
+        // or an empty block) makes the whole `if` a unit expression.
+        let unit_branch = matches!(self.infer.resolve(&t), Ty::Unit)
+            || matches!(self.infer.resolve(&e), Ty::Unit);
+        if discard || unit_branch {
+            self.link_branches(&[t, e], span);
+            return Ok(Ty::Unit);
+        }
+        if let Some(c) = self.class_join(&t, &e) {
+            return Ok(c);
+        }
         self.unify(&t, &e, span)?;
         Ok(self.infer.resolve(&t))
+    }
+
+    /// The nearest common base class of two different class types.
+    fn class_join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        let (Ty::Struct { id: x, .. }, Ty::Struct { id: y, .. }) = (
+            self.infer.resolve(a).strip_self().clone(),
+            self.infer.resolve(b).strip_self().clone(),
+        ) else {
+            return None;
+        };
+        if x == y {
+            return None;
+        }
+        let c = self.env.common_base(x, y)?;
+        Some(Ty::Struct {
+            id: c,
+            name: self.env.structs[&c].name.clone(),
+            args: Vec::new(),
+        })
+    }
+
+    /// Connect the types of branches whose value is not used where they are
+    /// compatible, so `Some(1)` in one branch still types a `None` in another,
+    /// while incompatible branches are allowed. Unit branches are skipped.
+    fn link_branches(&mut self, tys: &[Ty], span: &Span) {
+        let mut first: Option<Ty> = None;
+        for t in tys {
+            if matches!(self.infer.resolve(t), Ty::Unit) {
+                continue;
+            }
+            match &first {
+                None => first = Some(t.clone()),
+                Some(f) => {
+                    let f = f.clone();
+                    let _ = self.unify(&f, t, span);
+                }
+            }
+        }
     }
 
     fn check_match(
@@ -3060,6 +5193,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         arms: &[crate::ast::MatchArm],
         span: &Span,
     ) -> Result<Ty, RavenError> {
+        let discard = std::mem::take(&mut self.discard_value);
         let scrut_ty = self.check_expr(scrutinee)?;
         // Resolve the scrutinee type up front. A nested match binds its
         // scrutinee to an inference variable that is already solved by the time
@@ -3071,22 +5205,11 @@ impl<'a, 'b> Checker<'a, 'b> {
         // arm as a catch-all that shadows the rest.
         let scrut_stripped = self.infer.resolve(scrut_ty.strip_self());
 
-        let mut result_ty: Option<Ty> = None;
-        let mut pattern_names: Vec<super::match_check::PatternHead> = Vec::new();
+        let mut arm_tys: Vec<(Ty, Span)> = Vec::new();
+        let outer = std::mem::take(&mut self.diverges);
+        let mut all_div = !arms.is_empty();
 
         for arm in arms {
-            // A constructor pattern whose element is itself a constructor,
-            // literal, or range (`Some(Ok(x))`, `Some(0)`) is not supported:
-            // the lowering binds only one level and would miscompile. Reject it
-            // rather than silently mis-binding.
-            if let Some(nested) = unsupported_nesting_span(&arm.pattern) {
-                return Err(RavenError::ty(
-                    TypeError::Custom(
-                        "a nested pattern inside a constructor is not supported yet; bind the inner value and match it separately".into(),
-                    ),
-                    nested,
-                ));
-            }
             // Each arm gets its own pattern bindings.
             let mut arm_locals = self.locals.clone();
             pattern::bind(&arm.pattern, &scrut_stripped, self.env, &mut arm_locals)?;
@@ -3097,29 +5220,53 @@ impl<'a, 'b> Checker<'a, 'b> {
                 self.unify(&Ty::Bool, &gt, &g.span)?;
             }
 
+            self.diverges = false;
             let body_ty = self.check_expr(&arm.body)?;
+            all_div &= self.diverges;
             self.locals = saved_locals;
 
-            result_ty = Some(match result_ty.take() {
-                None => body_ty,
-                Some(prev) => {
-                    self.unify(&prev, &body_ty, &arm.span)?;
-                    self.infer.resolve(&prev)
-                }
-            });
-            // A guarded arm only matches when its guard holds, so it neither
-            // covers its pattern for exhaustiveness nor shadows a later arm with
-            // the same pattern. Treat it as a non-covering specific head.
-            let head = if arm.guard.is_some() {
-                super::match_check::PatternHead::Other
-            } else {
-                super::match_check::pattern_head(&arm.pattern)
-            };
-            pattern_names.push(head);
+            arm_tys.push((body_ty, arm.span.clone()));
         }
 
-        super::match_check::check(&scrut_stripped, &pattern_names, span, self.env)?;
-        Ok(result_ty.unwrap_or(Ty::Unit))
+        self.diverges = outer || all_div;
+        // A guarded arm only matches when its guard holds, so it does not
+        // cover its pattern; it can still be unreachable.
+        let checked: Vec<super::match_check::Arm> = arms
+            .iter()
+            .map(|a| super::match_check::Arm {
+                pattern: &a.pattern,
+                guarded: a.guard.is_some(),
+            })
+            .collect();
+        let scrut = self.infer.resolve(&scrut_stripped);
+        super::match_check::check(&scrut, &checked, span, self.env)?;
+        // A statement match discards its value, and an arm with no value makes
+        // the whole match unit wherever that arm sits; either way the other
+        // arms are still linked where compatible. Otherwise every arm must
+        // agree.
+        let any_unit = arm_tys
+            .iter()
+            .any(|(t, _)| matches!(self.infer.resolve(t), Ty::Unit));
+        if discard || any_unit {
+            let tys: Vec<Ty> = arm_tys.iter().map(|(t, _)| t.clone()).collect();
+            self.link_branches(&tys, span);
+            return Ok(Ty::Unit);
+        }
+        let mut result: Option<Ty> = None;
+        for (t, at) in &arm_tys {
+            result = Some(match result.take() {
+                None => t.clone(),
+                Some(prev) => {
+                    if let Some(c) = self.class_join(&prev, t) {
+                        c
+                    } else {
+                        self.unify(&prev, t, at)?;
+                        self.infer.resolve(&prev)
+                    }
+                }
+            });
+        }
+        Ok(result.unwrap_or(Ty::Unit))
     }
 
     fn check_lambda(
@@ -3130,31 +5277,16 @@ impl<'a, 'b> Checker<'a, 'b> {
         params_inferred: bool,
         _span: &Span,
     ) -> Result<Ty, RavenError> {
-        // Lambdas require parameter type annotations in this release;
-        // shorthand `{ x, y -> body }` syntax is parsed but not typed.
-        if params_inferred {
-            return Err(RavenError::ty(
-                TypeError::Custom(
-                    "shorthand lambdas without parameter annotations require a context type; \
-                     full inference lands with issue #59"
-                        .into(),
-                ),
-                _span.clone(),
-            ));
-        }
+        let _ = params_inferred;
+        let hint = self.lambda_hint.take().filter(|h| h.len() == params.len());
         let mut param_tys = Vec::with_capacity(params.len());
-        for p in params {
+        for (i, p) in params.iter().enumerate() {
             let t = match &p.ty {
                 Some(t) => self.resolve_ast_ty(t)?,
-                None => {
-                    return Err(RavenError::ty(
-                        TypeError::Custom(format!(
-                            "lambda parameter `{}` needs a type annotation",
-                            p.name
-                        )),
-                        p.span.clone(),
-                    ));
-                }
+                None => match hint.as_ref().map(|h| self.infer.resolve(&h[i])) {
+                    Some(h) => h,
+                    None => Ty::Var(self.infer.fresh(p.span.clone())),
+                },
             };
             self.locals.insert(BindingKey::param(&p.span), t.clone());
             param_tys.push(t);
@@ -3167,30 +5299,47 @@ impl<'a, 'b> Checker<'a, 'b> {
         // it, so `break`/`continue` in the body are outside any loop. Check the
         // body with a fresh loop stack, then restore the caller's.
         let saved_loops = std::mem::take(&mut self.loop_kinds);
+        let saved_breaks = std::mem::take(&mut self.loop_breaks);
+        let saved_div = std::mem::take(&mut self.diverges);
+        let ret_ty = match &declared_ret {
+            Some(d) => d.clone(),
+            None => Ty::Var(self.infer.fresh(_span.clone())),
+        };
+        let saved_ret = std::mem::replace(&mut self.return_ty, ret_ty.clone());
         let body_ty = match body {
             LambdaBody::Block(b) => self.check_block(b),
             LambdaBody::Expr(e) => self.check_expr(e),
         };
         self.loop_kinds = saved_loops;
+        self.loop_breaks = saved_breaks;
+        self.return_ty = saved_ret;
+        let body_div = std::mem::replace(&mut self.diverges, saved_div);
         let body_ty = body_ty?;
-        let final_ret = match declared_ret {
-            Some(d) => {
-                let discards_block_tail =
-                    matches!(body, LambdaBody::Block(_)) && matches!(d.strip_self(), Ty::Unit);
-                if !discards_block_tail {
-                    self.unify(
-                        &d,
-                        &body_ty,
-                        match body {
-                            LambdaBody::Block(b) => &b.span,
-                            LambdaBody::Expr(e) => &e.span,
-                        },
-                    )?;
-                }
-                d
-            }
-            None => body_ty,
+        let body_span = match body {
+            LambdaBody::Block(b) => &b.span,
+            LambdaBody::Expr(e) => &e.span,
         };
+        let block_without_tail = matches!(body, LambdaBody::Block(b) if b.trailing.is_none());
+        let unit_block = matches!(body, LambdaBody::Block(_))
+            && matches!(
+                declared_ret.as_ref().map(|d| d.strip_self()),
+                Some(Ty::Unit)
+            );
+        if !unit_block {
+            let unit_tail = matches!(body, LambdaBody::Block(_))
+                && matches!(self.infer.resolve(&body_ty), Ty::Unit);
+            if (block_without_tail || unit_tail) && !body_div {
+                let resolved = self.infer.resolve(&ret_ty);
+                if !matches!(resolved, Ty::Unit | Ty::Var(_) | Ty::Error) {
+                    self.errors.push(missing_return(&resolved, body_span));
+                } else {
+                    self.unify(&ret_ty, &Ty::Unit, body_span)?;
+                }
+            } else {
+                self.unify(&ret_ty, &body_ty, body_span)?;
+            }
+        }
+        let final_ret = self.infer.resolve(&ret_ty);
         Ok(Ty::Function {
             params: param_tys,
             ret: Box::new(final_ret),
@@ -3200,15 +5349,17 @@ impl<'a, 'b> Checker<'a, 'b> {
     fn check_struct_lit(
         &mut self,
         name: &str,
+        generics: &[crate::ast::Type],
         fields: &[FieldInit],
         span: &Span,
     ) -> Result<Ty, RavenError> {
+        let hint = self.cur_hint.take();
         // Look up the struct binding the resolver recorded under the
         // literal's span (resolver binds the literal's whole span to
         // the struct decl).
         let binding = self.resolved.map.lookup(span).ok_or_else(|| {
             RavenError::ty(
-                TypeError::Custom(format!("struct `{}` is not in scope", name)),
+                TypeError::Custom(format!("class `{}` is not in scope", name)),
                 span.clone(),
             )
         })?;
@@ -3216,7 +5367,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             Binding::Struct(id) => *id,
             _ => {
                 return Err(RavenError::ty(
-                    TypeError::Custom(format!("`{}` is not a struct type", name)),
+                    TypeError::Custom(format!("`{}` is not a class", name)),
                     span.clone(),
                 ));
             }
@@ -3227,6 +5378,22 @@ impl<'a, 'b> Checker<'a, 'b> {
             .get(&id)
             .cloned()
             .ok_or_else(|| ty_custom("struct signature missing", span))?;
+        if !sig.abstract_methods.is_empty() {
+            let list: Vec<String> = sig
+                .abstract_methods
+                .iter()
+                .map(|m| format!("`{m}`"))
+                .collect();
+            return Err(RavenError::ty(
+                TypeError::Custom(format!(
+                    "`{}` is abstract (no body for {}), so it cannot be built",
+                    sig.name.rsplit('.').next().unwrap_or(&sig.name),
+                    list.join(", ")
+                )),
+                span.clone(),
+            )
+            .with_hint("build a subclass that implements every abstract method"));
+        }
 
         // Instantiate the struct's generic parameters with fresh
         // inference variables, so each field type can be substituted.
@@ -3238,9 +5405,40 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
             subst.insert(p.id.clone(), Ty::Var(v));
         }
+        if !generics.is_empty() {
+            if generics.len() != sig.generics.len() {
+                return Err(ty_custom(
+                    &format!(
+                        "`{}` takes {} type argument(s), found {}",
+                        sig.name.rsplit('.').next().unwrap_or(&sig.name),
+                        sig.generics.len(),
+                        generics.len()
+                    ),
+                    span,
+                ));
+            }
+            for (p, g) in sig.generics.iter().zip(generics) {
+                let t = self.resolve_ast_ty(g)?;
+                if let Some(v) = subst.get(&p.id).cloned() {
+                    self.infer.unify(&t, &v, span)?;
+                }
+            }
+        }
+        // An expected `(dyn Shape, int)` fixes the type arguments up front,
+        // so a field value converts to the trait object.
+        if let Some(Ty::Struct { id: hid, args, .. }) = hint.as_ref().map(|h| h.strip_self()) {
+            if *hid == id && args.len() == sig.generics.len() {
+                for (p, a) in sig.generics.iter().zip(args) {
+                    if let Some(v) = subst.get(&p.id) {
+                        let _ = self.infer.unify(a, v, span);
+                    }
+                }
+            }
+        }
 
         let mut seen = std::collections::HashSet::new();
         for fi in fields {
+            self.check_private_init(&fi.name, &fi.value.span, &sig.span, &sig.name)?;
             let (_, field_ty) = sig.field(&fi.name).ok_or_else(|| {
                 RavenError::ty(
                     TypeError::UndefinedField {
@@ -3251,7 +5449,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 )
             })?;
             let field_ty_inst = substitute(field_ty, &subst);
-            let value_ty = self.check_expr(&fi.value)?;
+            let value_ty = self.check_arg(&fi.value, &field_ty_inst)?;
             // An integer-class C FFI field (`CInt`, `CLong`, `CSize`)
             // accepts a native `Int` literal, the same coercion a C call
             // applies, so a `@repr(C)` struct can be built with plain
@@ -3291,7 +5489,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         if !missing.is_empty() {
             return Err(RavenError::ty(
                 TypeError::Custom(format!(
-                    "struct `{}` is missing field(s): {}",
+                    "class `{}` is missing field(s): {}",
                     sig.name,
                     missing.join(", ")
                 )),
@@ -3309,6 +5507,40 @@ impl<'a, 'b> Checker<'a, 'b> {
             name: sig.name.clone(),
             args,
         })
+    }
+
+    /// Warn when `e` is `int / int` used only as text: since 3.9 `/` gives a
+    /// float there, so code written for the old integer result prints
+    /// `2.5` or `3.0` without any type error.
+    fn warn_int_div_as_text(&mut self, e: &Expr) {
+        let mut e = e;
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
+        }
+        let ExprKind::Binary {
+            op: BinaryOp::Div,
+            lhs,
+            rhs,
+        } = &e.kind
+        else {
+            return;
+        };
+        if e.span.file.starts_with("<bundled>") {
+            return;
+        }
+        let is_int = |s: &Self, x: &Expr| {
+            s.types
+                .types
+                .get(&UseKey::from_span(&x.span))
+                .is_some_and(|t| matches!(s.infer.resolve(t).strip_self(), Ty::Int))
+        };
+        if is_int(self, lhs) && is_int(self, rhs) {
+            crate::error::warn(crate::error::Warning::new(
+                "`/` on two ints gives a float, so this shows a decimal point",
+                e.span.clone(),
+                "use `a div b` for integer division, or `a.as_float() / b` to keep the float",
+            ));
+        }
     }
 
     fn record(&mut self, span: &Span, ty: Ty) {
@@ -3338,6 +5570,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 continue;
             };
             let ty = self.check_expr(e)?;
+            self.warn_int_div_as_text(e);
             let resolved = self.infer.resolve(&ty);
             let stripped = resolved.strip_self();
             if matches!(stripped, Ty::Error) {
@@ -3366,6 +5599,10 @@ impl<'a, 'b> Checker<'a, 'b> {
                 }
             } else if self.implements_trait(stripped, "ToString") {
                 continue;
+            } else if stripped.has_var() {
+                self.deferred_to_string
+                    .push((resolved.clone(), e.span.clone()));
+                continue;
             }
             return Err(RavenError::ty(
                 TypeError::Custom(format!(
@@ -3375,7 +5612,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 e.span.clone(),
             )
             .with_hint(format!(
-                "implement `ToString` for `{}` to interpolate it, or convert it to a `String` first",
+                "implement `ToString` for `{}` to interpolate it, or convert it to a `str` first",
                 resolved
             )));
         }
@@ -3386,6 +5623,15 @@ impl<'a, 'b> Checker<'a, 'b> {
 /// True when a value of type `ty` can be interpolated into a string via
 /// a known per-type conversion. The set is kept in sync with the runtime
 /// `raven_*_to_string` conversions wired up in codegen.
+/// `self`, maybe in parentheses.
+fn is_self(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::SelfLower => true,
+        ExprKind::Paren(inner) => is_self(inner),
+        _ => false,
+    }
+}
+
 fn is_interpolatable(ty: &Ty) -> bool {
     matches!(ty, Ty::Str | Ty::Int | Ty::Bool | Ty::Float | Ty::Char)
 }
@@ -3432,24 +5678,51 @@ pub fn check_binary(l: &Ty, r: &Ty, op: BinaryOp, span: &Span) -> Result<Ty, Rav
     let ls = l.strip_self();
     let rs = r.strip_self();
     match op {
-        Add | Sub | Mul | Div | Mod => match (ls, rs) {
+        In | NotIn | Is | IsNot | Pow => {
+            unreachable!("membership, `is`, and `**` are desugared after parsing")
+        }
+        // `/` is true division: it gives a float even for two ints. An int
+        // mixed with a float is promoted to float, as in Python.
+        Div => match (ls, rs) {
+            (Ty::Int | Ty::Float, Ty::Int | Ty::Float) => Ok(Ty::Float),
+            (a, b) if is_int_ffi(a) && (a == b || *b == Ty::Int) => Ok(Ty::Float),
+            (Ty::Int, b) if is_int_ffi(b) => Ok(Ty::Float),
+            (a, Ty::Float) | (Ty::Float, a) if is_float_ffi(a) => Ok(Ty::Float),
+            _ => Err(binary_op_error(
+                op,
+                ls,
+                rs,
+                "int, float, and two matching C integer types",
+                span,
+            )),
+        },
+        Add | Sub | Mul | FloorDiv | Mod => match (ls, rs) {
             (Ty::Int, Ty::Int) => Ok(Ty::Int),
-            (Ty::Float, Ty::Float) => Ok(Ty::Float),
+            (Ty::Str, Ty::Str) if op == Add => Ok(Ty::Str),
+            (Ty::Float, Ty::Float) | (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => Ok(Ty::Float),
             // Arithmetic on two equal integer C FFI types stays in that
             // type (the back end emits the op at the type's machine
             // width). This lets an FFI callback such as a `qsort`
             // comparator compute `load<CInt>(a) - load<CInt>(b)` directly.
             (a, b) if is_int_ffi(a) && a == b => Ok(a.clone()),
-            _ => Err(RavenError::ty(
-                TypeError::TypeMismatch {
-                    expected: format!("{} and {}", ls, ls),
-                    actual: format!("{} and {}", ls, rs),
-                },
-                span.clone(),
+            // A C number mixed with a native one widens to the native type.
+            (a, Ty::Int) | (Ty::Int, a) if is_int_ffi(a) => Ok(Ty::Int),
+            (a, Ty::Float) | (Ty::Float, a) if is_float_ffi(a) => Ok(Ty::Float),
+            _ => Err(binary_op_error(
+                op,
+                ls,
+                rs,
+                "int, float, and two matching C integer types",
+                span,
             )),
         },
         Eq | Ne => {
-            if assignable(ls, rs) || assignable(rs, ls) {
+            let mixed_c = |a: &Ty, b: &Ty| {
+                (is_int_ffi(a) && *b == Ty::Int)
+                    || (is_float_ffi(a) && *b == Ty::Float)
+                    || (*a == Ty::Int && *b == Ty::Float)
+            };
+            if assignable(ls, rs) || assignable(rs, ls) || mixed_c(ls, rs) || mixed_c(rs, ls) {
                 Ok(Ty::Bool)
             } else {
                 Err(RavenError::ty(
@@ -3462,38 +5735,137 @@ pub fn check_binary(l: &Ty, r: &Ty, op: BinaryOp, span: &Span) -> Result<Ty, Rav
             }
         }
         Lt | Le | Gt | Ge => match (ls, rs) {
-            (Ty::Int, Ty::Int)
-            | (Ty::Float, Ty::Float)
+            (Ty::Int | Ty::Float, Ty::Int | Ty::Float)
             | (Ty::Char, Ty::Char)
             | (Ty::Str, Ty::Str) => Ok(Ty::Bool),
-            _ => Err(RavenError::ty(
-                TypeError::TypeMismatch {
-                    expected: "orderable types".into(),
-                    actual: format!("{} and {}", ls, rs),
-                },
-                span.clone(),
+            (a, b) if is_int_ffi(a) && (a == b || *b == Ty::Int) => Ok(Ty::Bool),
+            (Ty::Int, b) if is_int_ffi(b) => Ok(Ty::Bool),
+            (a, b) if is_float_ffi(a) && (a == b || *b == Ty::Float) => Ok(Ty::Bool),
+            (Ty::Float, b) if is_float_ffi(b) => Ok(Ty::Bool),
+            _ => Err(binary_op_error(
+                op,
+                ls,
+                rs,
+                "int, float, char, and str",
+                span,
             )),
         },
         And | Or => match (ls, rs) {
             (Ty::Bool, Ty::Bool) => Ok(Ty::Bool),
-            _ => Err(RavenError::ty(
-                TypeError::TypeMismatch {
-                    expected: "Bool and Bool".into(),
-                    actual: format!("{} and {}", ls, rs),
-                },
-                span.clone(),
-            )),
+            _ => Err(binary_op_error(op, ls, rs, "bool", span)),
         },
         BitAnd | BitOr | BitXor | Shl | Shr => match (ls, rs) {
             (Ty::Int, Ty::Int) => Ok(Ty::Int),
-            _ => Err(RavenError::ty(
-                TypeError::TypeMismatch {
-                    expected: "Int and Int".into(),
-                    actual: format!("{} and {}", ls, rs),
-                },
-                span.clone(),
-            )),
+            _ => Err(binary_op_error(op, ls, rs, "int", span)),
         },
+    }
+}
+
+/// Build the diagnostic for a binary operator applied to operand types it
+/// does not accept. `accepts` describes the operator's domain, for the
+/// `note:` line.
+///
+/// This is deliberately not a [`TypeError::TypeMismatch`]: that variant
+/// renders "this should be X, but it's Y" plus a note about implicit
+/// conversions, which is the wrong advice when the operator does not exist
+/// for the type at all. Building `expected` from the left operand twice also
+/// made the two halves identical whenever both operands shared a type, so
+/// `V + V` reported "this should be `V and V`, but it's `V and V`".
+fn binary_op_error(op: BinaryOp, ls: &Ty, rs: &Ty, accepts: &str, span: &Span) -> RavenError {
+    use BinaryOp::*;
+    let err = RavenError::ty(
+        TypeError::BinaryOpUnsupported {
+            op: op.symbol().to_string(),
+            left: format!("{}", ls),
+            right: format!("{}", rs),
+            accepts: accepts.to_string(),
+        },
+        span.clone(),
+    );
+    match (ls, rs) {
+        // Arithmetic promotes an int mixed with a float, so only the bitwise
+        // family can reject the pair. The logical operators want `Bool`, so no
+        // numeric conversion helps there.
+        (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => match op {
+            BitAnd | BitOr | BitXor | Shl | Shr => {
+                err.with_hint("convert the `float` with `.to_int()` so both sides are `int`")
+            }
+            _ => err,
+        },
+        // Two values of the same user-declared type. There is no operator to
+        // overload, so the way through is a named method.
+        (a, b) if a == b && matches!(a, Ty::Struct { .. } | Ty::Enum { .. }) => {
+            err.with_hint(user_type_operator_hint(op, a))
+        }
+        (Ty::Param(p), Ty::Param(q)) if p == q && matches!(op, Lt | Le | Gt | Ge) => {
+            err.with_hint(format!(
+                "add a bound so `{}` can be compared: `[{}: Ord]`",
+                p.name, p.name
+            ))
+        }
+        _ => err,
+    }
+}
+
+/// Advice for an operator applied to two values of a user-declared type
+/// that does not overload it: the method that would.
+fn user_type_operator_hint(op: BinaryOp, ty: &Ty) -> String {
+    use BinaryOp::*;
+    match op {
+        // `Ord` already models comparison and is derivable, so point at it
+        // rather than asking for a hand-written method.
+        Lt | Le | Gt | Ge => format!(
+            "implement `Ord` for `{}` (its `compare` method, or `@derive(Ord)`) to use `{}`",
+            ty,
+            op.symbol()
+        ),
+        Add | Sub | Mul | Div | FloorDiv | Mod => {
+            let method = op.method_name().unwrap_or("mod");
+            format!(
+                "define `fun {}(self, other: {}) -> {}` on `{}` to use `{}`",
+                method,
+                ty,
+                ty,
+                ty,
+                op.symbol()
+            )
+        }
+        _ => format!("`{}` does not support `{}`", ty, op.symbol()),
+    }
+}
+
+/// Whether `op` on a value of type `t` may call an operator method.
+/// A `for` pattern that unpacks each item, as `for k, v in d` would.
+fn unpacks_pair(p: &crate::ast::Pattern) -> bool {
+    use crate::ast::PatternKind;
+    match &p.kind {
+        PatternKind::Ident(n) => n.starts_with("__item$"),
+        PatternKind::Tuple { name: None, .. } => true,
+        PatternKind::Struct { name, .. } => name.starts_with("Tuple"),
+        PatternKind::As { pattern, .. } => unpacks_pair(pattern),
+        _ => false,
+    }
+}
+
+fn operator_overloadable(t: &Ty, op: BinaryOp) -> bool {
+    match t {
+        Ty::Struct { .. } | Ty::Enum { .. } => true,
+        // A `T: Ord` compares through the bound's `lt`, `le`, `gt` and `ge`.
+        Ty::Param(_) => matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        ),
+        Ty::Str => op == BinaryOp::Mul,
+        Ty::List(_) => matches!(
+            op,
+            BinaryOp::Add
+                | BinaryOp::Mul
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+        ),
+        _ => false,
     }
 }
 
@@ -3509,29 +5881,8 @@ fn compound_binary_op(op: AssignOp) -> BinaryOp {
         AssignOp::BitXor => BinaryOp::BitXor,
         AssignOp::Shl => BinaryOp::Shl,
         AssignOp::Shr => BinaryOp::Shr,
+        AssignOp::Pow => BinaryOp::Pow,
         AssignOp::Assign => BinaryOp::Add, // unreachable in callers
-    }
-}
-
-/// The span of the first constructor-pattern element that is itself a
-/// constructor, literal, or range (an unsupported nested pattern), or `None`
-/// when the pattern nests only wildcards and bindings. A bare identifier is
-/// allowed because it lowers to a simple binding.
-fn unsupported_nesting_span(pat: &crate::ast::Pattern) -> Option<Span> {
-    use crate::ast::PatternKind;
-    let trivial =
-        |p: &crate::ast::Pattern| matches!(p.kind, PatternKind::Wildcard | PatternKind::Ident(_));
-    match &pat.kind {
-        PatternKind::Tuple { elements, .. } => elements
-            .iter()
-            .find(|e| !trivial(e))
-            .map(|e| e.span.clone()),
-        PatternKind::Struct { fields, .. } => fields
-            .iter()
-            .filter_map(|f| f.pattern.as_ref())
-            .find(|p| !trivial(p))
-            .map(|p| p.span.clone()),
-        _ => None,
     }
 }
 
@@ -3541,7 +5892,9 @@ fn ty_mentions_param(ty: &Ty) -> bool {
         Ty::Param(_) => true,
         Ty::Option(t) | Ty::List(t) | Ty::SelfTy(t) => ty_mentions_param(t),
         Ty::Result(a, b) => ty_mentions_param(a) || ty_mentions_param(b),
-        Ty::Struct { args, .. } | Ty::Enum { args, .. } => args.iter().any(ty_mentions_param),
+        Ty::Struct { args, .. } | Ty::Enum { args, .. } | Ty::Dyn { args, .. } => {
+            args.iter().any(ty_mentions_param)
+        }
         Ty::Function { params, ret } => {
             params.iter().any(ty_mentions_param) || ty_mentions_param(ret)
         }
@@ -3637,6 +5990,11 @@ pub(crate) fn ty_custom(msg: &str, span: &Span) -> RavenError {
 /// applied to `next`'s `Option<T>` return. Pure: it allocates no
 /// inference variables, so it is safe to call from `finalize`.
 fn iterator_elem_concrete(impls: &[super::env::ImplSig], ty: &Ty) -> Option<Ty> {
+    if let Ty::Dyn { name, args, .. } = ty.strip_self() {
+        if name.rsplit('.').next() == Some("Iterator") && args.len() == 1 && !args[0].has_var() {
+            return Some(args[0].clone());
+        }
+    }
     for imp in impls {
         let Some(msig) = imp.methods.get("next") else {
             continue;
@@ -3712,4 +6070,194 @@ fn structural_match(decl: &Ty, concrete: &Ty, out: &mut HashMap<ParamId, Ty>) ->
         }
         (a, b) => a == b,
     }
+}
+
+/// For a builtin's method on a string, set or dict that only lists have:
+/// the method that lists the items, and their type.
+fn via_list(recv: &Ty, method: &str) -> Option<(&'static str, Ty)> {
+    let builtin = matches!(
+        method,
+        "sorted"
+            | "min"
+            | "max"
+            | "sum"
+            | "reversed"
+            | "enumerate"
+            | "__enumerate_from"
+            | "zip"
+            | "sorted_by_key"
+            | "__sorted_by_key_desc"
+            | "min_by_key"
+            | "max_by_key"
+            | "fold"
+            | "map"
+            | "filter"
+            | "to_list"
+            | "__items"
+    );
+    match recv {
+        Ty::Str if builtin => Some(("to_list", Ty::Str)),
+        Ty::Struct { name, args, .. } if name == "Set" && args.len() == 1 && builtin => {
+            Some(("to_list", args[0].clone()))
+        }
+        Ty::Struct { name, args, .. } if name == "Map" && args.len() == 2 && builtin => {
+            Some(("keys", args[0].clone()))
+        }
+        // A tuple whose items share one type is also a sequence.
+        Ty::Struct { name, args, .. }
+            if tuple_arity(name) == Some(args.len())
+                && args.iter().all(|a| a == &args[0])
+                && (builtin || matches!(method, "iter" | "contains")) =>
+        {
+            Some(("__fields", args[0].clone()))
+        }
+        _ => None,
+    }
+}
+
+/// The item count of a tuple class name (`Tuple3` is 3).
+fn tuple_arity(name: &str) -> Option<usize> {
+    name.strip_prefix("Tuple")?.parse().ok()
+}
+
+/// The element count of a tuple-destructuring temporary (`__tuple$<id>$<n>`,
+/// minted by the desugarer), or `None` for any other name.
+fn destructure_arity(name: &str) -> Option<usize> {
+    let rest = name.strip_prefix("__tuple$")?;
+    rest.rsplit_once('$')?.1.parse().ok()
+}
+
+fn missing_return(ret: &Ty, span: &Span) -> RavenError {
+    RavenError::ty(
+        TypeError::Custom(format!(
+            "this function must return `{ret}`, but control can reach the end without a `return`"
+        )),
+        span.clone(),
+    )
+    .with_hint("add a `return` on every path, or end the body with a value")
+}
+
+/// Whether some impl of `trait_name` covers `concrete`, binding the impl's
+/// type parameters and checking their bounds in turn.
+pub(crate) fn implements_trait_in(
+    env: &TypeEnv,
+    concrete: &Ty,
+    trait_name: &str,
+    depth: u32,
+) -> bool {
+    let concrete = concrete.strip_self();
+    if concrete.is_error() || depth > 16 {
+        return true;
+    }
+    if super::ty::dyn_satisfies(concrete, trait_name) {
+        return true;
+    }
+    let found = env.impls_of_trait(trait_name).iter().copied().find(|&idx| {
+        let imp = &env.impls[idx];
+        let params: Vec<&ParamId> = imp.generics.iter().map(|g| &g.id).collect();
+        let mut subst: HashMap<ParamId, Ty> = HashMap::new();
+        if !match_impl_ty(imp.self_ty.strip_self(), concrete, &params, &mut subst) {
+            return false;
+        }
+        imp.generics.iter().all(|g| match subst.get(&g.id) {
+            Some(t) => g
+                .bounds
+                .iter()
+                .all(|b| implements_trait_in(env, t, b, depth + 1)),
+            None => true,
+        })
+    });
+    if let Some(idx) = found {
+        env.demand_impl(idx);
+    }
+    found.is_some()
+}
+
+fn match_impl_ty(pat: &Ty, ty: &Ty, params: &[&ParamId], subst: &mut HashMap<ParamId, Ty>) -> bool {
+    match (pat, ty) {
+        (Ty::Param(p), _) if params.contains(&p) => match subst.get(p) {
+            Some(bound) => super::env::tys_equal(bound, ty),
+            None => {
+                subst.insert(p.clone(), ty.clone());
+                true
+            }
+        },
+        (Ty::SelfTy(a), b) => match_impl_ty(a, b, params, subst),
+        (a, Ty::SelfTy(b)) => match_impl_ty(a, b, params, subst),
+        (Ty::Option(a), Ty::Option(b)) | (Ty::List(a), Ty::List(b)) => {
+            match_impl_ty(a, b, params, subst)
+        }
+        (Ty::Result(a1, b1), Ty::Result(a2, b2)) => {
+            match_impl_ty(a1, a2, params, subst) && match_impl_ty(b1, b2, params, subst)
+        }
+        (
+            Ty::Struct {
+                id: i1, args: a1, ..
+            },
+            Ty::Struct {
+                id: i2, args: a2, ..
+            },
+        )
+        | (
+            Ty::Enum {
+                id: i1, args: a1, ..
+            },
+            Ty::Enum {
+                id: i2, args: a2, ..
+            },
+        ) => {
+            i1 == i2
+                && a1.len() == a2.len()
+                && a1
+                    .iter()
+                    .zip(a2)
+                    .all(|(x, y)| match_impl_ty(x, y, params, subst))
+        }
+        _ => super::env::tys_equal(pat, ty),
+    }
+}
+
+/// The outermost type constructor of a concrete type, used to skip impls
+/// that cannot match a receiver without unifying. `None` for a type that
+/// could match anything (a parameter or an unsolved variable).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Head {
+    Prim(u8),
+    Decl(crate::resolve::DeclId),
+}
+
+fn type_head(t: &Ty) -> Option<Head> {
+    Some(match t {
+        Ty::Unit => Head::Prim(0),
+        Ty::Bool => Head::Prim(1),
+        Ty::Int => Head::Prim(2),
+        Ty::Float => Head::Prim(3),
+        Ty::Char => Head::Prim(4),
+        Ty::Str => Head::Prim(5),
+        Ty::Option(_) => Head::Prim(6),
+        Ty::Result(..) => Head::Prim(7),
+        Ty::List(_) => Head::Prim(8),
+        Ty::Function { .. } => Head::Prim(9),
+        Ty::Any => Head::Prim(10),
+        Ty::Struct { id, .. } | Ty::Enum { id, .. } => Head::Decl(*id),
+        Ty::SelfTy(inner) => return type_head(inner),
+        _ => return None,
+    })
+}
+
+/// Whether a function's signature names `Self`.
+fn mentions_self(f: &crate::ast::Function) -> bool {
+    fn ty(t: &crate::ast::Type) -> bool {
+        use crate::ast::TypeKind;
+        match &t.kind {
+            TypeKind::Path(p) | TypeKind::Dyn(p) => p
+                .segments
+                .iter()
+                .any(|s| s.name == "Self" || s.generics.iter().any(ty)),
+            TypeKind::Optional(i) => ty(i),
+            TypeKind::Function { params, ret } => params.iter().any(ty) || ty(ret),
+            TypeKind::Unit => false,
+        }
+    }
+    f.params.iter().any(|p| ty(&p.ty)) || f.ret.as_ref().is_some_and(ty)
 }

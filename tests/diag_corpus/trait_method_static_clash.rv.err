@@ -1,0 +1,7 @@
+error: `C` has its own `make` and one from `Maker`; `Type.make()` could not tell which one to call, since one of them has no `self`
+   ┌─ trait_method_static_clash.rv:14:5
+   │
+14 │     fun make() -> int = 5
+   │     ^^^^^^^^^^^^^^^^^^^^^
+   │
+   help: rename the type's own method

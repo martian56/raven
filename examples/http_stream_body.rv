@@ -1,0 +1,129 @@
+// Streaming request bodies: a handler reads an upload a piece at a time with
+// req.body_reader() instead of getting it buffered, with a size limit per
+// route, chunked uploads, Expect: 100-continue, and keep-alive after a body
+// the handler did not finish reading.
+from std.http import Server, Request, Response, Method, BodyReader
+from std.net import connect, TcpStream
+from std.fmt import to_hex
+
+// Read the body in 1000-byte pieces; report the count and total size.
+fun count(req: Request) -> Response {
+    let r = req.body_reader()
+    var pieces = 0
+    var total = 0
+    while true {
+        match r.read(1000) {
+            case Ok(chunk) {
+                if chunk.byte_len() == 0 {
+                    break
+                }
+                pieces += 1
+                total += chunk.byte_len()
+            }
+            case Err(e) {
+                return Response.with_body(413, "error ${e.message}")
+            }
+        }
+    }
+    return Response.text("got bytes=${total} in pieces=${pieces > 1} body_field=${req.body.byte_len()}")
+}
+
+// Read only the first 10 bytes and answer at once.
+fun peek(req: Request) -> Response {
+    let first = req.body_reader().read(10).unwrap()
+    return Response.text("got first=${first}")
+}
+
+fun raw(port: int, request: str) -> str {
+    let s = connect("127.0.0.1:${port}").unwrap()
+    s.set_read_timeout_ms(5000)
+    let _ = s.write(request)
+    let out = s.read_all().unwrap_or("")
+    s.close()
+    return out
+}
+
+fun summary(raw: str) -> str {
+    var out: list[str] = []
+    for part in raw.replace("HTTP/1.1 ", "\r\nHTTP/1.1 ").split("\r\n") {
+        let line = part.trim()
+        if line.starts_with("HTTP/") or line.starts_with("got") or line.starts_with("error") {
+            out.push(line)
+        }
+    }
+    return " | ".join(out)
+}
+
+fun chunked(parts: list[str]) -> str {
+    var out = ""
+    for p in parts {
+        out = out + "${to_hex(p.byte_len())}\r\n${p}\r\n"
+    }
+    return out + "0\r\n\r\n"
+}
+
+fun main() {
+    let app = Server.new().with_logging(false).with_max_body(1000)
+    app.post_stream("/upload", count)
+    app.route_stream(Method.Post, "/small", 2000, count)
+    app.post_stream("/peek", peek)
+    app.post("/buffered", (req: Request) -> Response => Response.text("got ${req.body_reader().read_all().unwrap()}"))
+    app.post_stream("/ignore", (req: Request) -> Response => Response.text("got ignored"))
+    app.post_stream("/rewrite", count)
+    app.route_stream(Method.Get, "/limited", 100, count)
+    // Middleware sends /rewrite to the buffered route; the streamed body is
+    // read into req.body for it.
+    app.use(
+        (req: Request, next: fun(Request) -> Response) -> Response => {
+            if req.path == "/rewrite" {
+                req.path = "/buffered"
+            }
+            return next(req)
+        },
+    )
+    spawn {
+        let _ = app.listen(0)
+    }
+    let port = app.wait_listening().unwrap().port
+
+    // 100 KB, far over the 1000-byte buffered limit, streams through.
+    let big = "x".repeat(100000)
+    print(summary(raw(port, "POST /upload HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n" + big)))
+
+    // A chunked upload.
+    let body = chunked(["hello ", "streaming ", "world"])
+    print(summary(raw(port, "POST /upload HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" + body)))
+
+    // Over the route's 2000-byte limit: a Content-Length says so up front,
+    // a chunked body fails once the reader passes the limit.
+    print(summary(raw(port, "POST /small HTTP/1.1\r\nHost: a\r\nContent-Length: 5000\r\nConnection: close\r\n\r\n")))
+    let long = chunked(["y".repeat(1500), "y".repeat(1500)])
+    print(summary(raw(port, "POST /small HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" + long)))
+
+    // The handler reads 10 bytes; the rest is discarded and the next
+    // request on the same connection is served.
+    let first = "POST /peek HTTP/1.1\r\nHost: a\r\nContent-Length: 30\r\n\r\n0123456789abcdefghijklmnopqrst"
+    let second = "POST /buffered HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone"
+    print(summary(raw(port, first + second)))
+
+    // Expect: 100-continue is answered when the handler first reads.
+    let s = connect("127.0.0.1:${port}").unwrap()
+    s.set_read_timeout_ms(5000)
+    let _ = s.write("POST /upload HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")
+    let interim = s.read(4096).unwrap()
+    print("interim:", interim.trim())
+    let _ = s.write("abcde")
+    print(summary(s.read_all().unwrap_or("")))
+    s.close()
+
+    print(summary(raw(port, "POST /rewrite HTTP/1.1\r\nHost: a\r\nContent-Length: 9\r\nConnection: close\r\n\r\nrewritten")))
+
+    // HEAD falls back to the streaming GET route and its limit.
+    print(summary(raw(port, "HEAD /limited HTTP/1.1\r\nHost: a\r\nContent-Length: 101\r\nConnection: close\r\n\r\n")))
+
+    // A handler that never reads: no 100 Continue after the final response.
+    let held = raw(port, "POST /ignore HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n")
+    print("ignored:", held.starts_with("HTTP/1.1 200"), held.contains("100 Continue"))
+
+    app.shutdown()
+}

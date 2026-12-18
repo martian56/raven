@@ -1,0 +1,104 @@
+// Eq, Hash, Ord, ToString and Debug across stdlib and built-in types.
+from std.time import Duration, DateTime, Date, seconds, milliseconds
+from std.error import error, error_kind
+from std.url import parse as parse_url
+from std.path import Path
+from std.json import JsonValue, parse as parse_json
+from std.collections import Deque, PriorityQueue
+from std.fmt import Debug
+
+class Job {
+    name: str
+    timeout: Duration
+    failure: Option[Error]
+}
+
+class Config {
+    limits: dict[str, int]
+    origin: (int, int)
+    tags: set[str]
+}
+
+@derive(Ord)
+class Version {
+    parts: list[int]
+    pre: Option[str]
+}
+
+@derive(Debug)
+class Labels {
+    names: list[str]
+    owner: Option[str]
+}
+
+fun main() {
+    print(
+        seconds(2) == milliseconds(2000),
+        error("x") == error("x"),
+        error_kind("io", "x") == error("x"),
+    )
+    print(Date(year: 2024, month: 1, day: 2) == Date(year: 2024, month: 1, day: 2))
+    print(parse_url("http://a.com/x").unwrap() == parse_url("http://a.com/x").unwrap())
+
+    let a = Job(name: "a", timeout: seconds(1), failure: None)
+    let b = Job(name: "a", timeout: seconds(1), failure: None)
+    print(a == b, a.hash() == b.hash())
+    print(a)
+
+    let c1 = Config(limits: {"x": 1}, origin: (0, 1), tags: {"t",})
+    let c2 = Config(limits: {"x": 1}, origin: (0, 1), tags: {"t",})
+    print(c1 == c2)
+    print(c1)
+
+    let seen: set[DateTime] = set()
+    seen.add(DateTime.of(2024, 1, 1, 0, 0, 0))
+    seen.add(DateTime.of(2024, 1, 1, 0, 0, 0).with_offset(120))
+    print(seen.len())
+    let by_path: dict[Path, int] = {}
+    by_path[Path.new("a/./b")] = 1
+    print(by_path.get(Path.new("a/b")))
+
+    let counts: dict[Option[int], int] = {}
+    counts[Some(1)] = 1
+    counts[None] = 2
+    print(counts.get(None), counts.get(Some(1)))
+    let lists: set[list[int]] = set()
+    lists.add([1, 2])
+    lists.add([1, 2])
+    print(lists.len())
+
+    let nested = [[2, 1], [1, 5], [1, 2, 0]]
+    nested.sort()
+    print(nested)
+    print([1, 2] < [1, 3], [1, 2] < [1], Some(1).compare(None), [None, Some(3), Some(1)].sorted())
+    let ok: Result[int, str] = Ok(5)
+    let bad: Result[int, str] = Err("e")
+    print(ok.compare(bad), bad.hash() == bad.hash())
+
+    let v1 = Version(parts: [1, 2], pre: None)
+    let v2 = Version(parts: [1, 2], pre: Some("rc1"))
+    print(v1.compare(v2), [Path.new("b"), Path.new("a")].sorted())
+
+    print([1, 2].debug(), ["a", "b"].debug(), Some("x").debug(), (1, "y").debug())
+    print({"k": [1]}.debug())
+    print(Labels(names: ["x"], owner: Some("me")).debug())
+
+    let j = parse_json("{\"a\": [1, true, null], \"b\": \"s\"}").unwrap()
+    print(j)
+    print(j == parse_json("{\"a\": [1, true, null], \"b\": \"s\"}").unwrap())
+    print([JsonValue.Null, JsonValue.Bool(true)].contains(JsonValue.Bool(true)))
+
+    let d: Deque[int] = Deque.new()
+    d.push_back(2)
+    d.push_front(1)
+    print(d)
+    let q: PriorityQueue[int] = PriorityQueue.new()
+    q.push(3)
+    q.push(1)
+    q.push(2)
+    let r: PriorityQueue[int] = PriorityQueue.new()
+    r.push(1)
+    r.push(2)
+    r.push(3)
+    print(q, q == r)
+}

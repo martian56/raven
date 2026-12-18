@@ -187,6 +187,31 @@ pub extern "C" fn raven_ffi_sum_cb(
     total
 }
 
+type StoredCb = (extern "C" fn(i64, *mut core::ffi::c_void) -> i64, usize);
+
+static STORED_CB: std::sync::Mutex<Option<StoredCb>> = std::sync::Mutex::new(None);
+
+/// Keeps a callback and its userdata for a later `raven_ffi_call_stored`, the
+/// way an event loop or GUI toolkit holds a handler.
+#[no_mangle]
+pub extern "C" fn raven_ffi_store_cb(
+    cb: extern "C" fn(i64, *mut core::ffi::c_void) -> i64,
+    userdata: *mut core::ffi::c_void,
+) {
+    *STORED_CB.lock().unwrap() = Some((cb, userdata as usize));
+}
+
+/// Calls the callback stored by `raven_ffi_store_cb` with `x`, or returns -1
+/// when none is stored.
+#[no_mangle]
+pub extern "C" fn raven_ffi_call_stored(x: i64) -> i64 {
+    let stored = *STORED_CB.lock().unwrap();
+    match stored {
+        Some((cb, ud)) => cb(x, ud as *mut core::ffi::c_void),
+        None => -1,
+    }
+}
+
 /// A 24-byte struct (three i64), larger than two registers. System V passes
 /// it in memory on the stack (the MEMORY class); Windows x64 and AArch64 pass
 /// it by reference. Returned through a hidden `sret` pointer on every target.

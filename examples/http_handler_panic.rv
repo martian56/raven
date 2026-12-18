@@ -1,0 +1,40 @@
+// A handler that panics answers 500 and the server keeps serving: the panic
+// ends only the goroutine running that request.
+from std.http import Server, Request, Response
+from std.net import connect
+import std.string
+
+fun raw(port: int, path: str) -> str {
+    match connect("127.0.0.1:${port}") {
+        case Ok(s) {
+            s.set_read_timeout_ms(5000)
+            let _ = s.write("GET ${path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+            let out = s.read_all().unwrap_or("")
+            s.close()
+            let end = out.index_of("\r\n")
+            return out if end < 0 else out.substring(0, end)
+        }
+        case Err(e) { return "connect failed: ${e.message}" }
+    }
+}
+
+fun boom(req: Request) -> Response {
+    let items = [1, 2, 3]
+    return Response.text("${items[10]}")
+}
+
+fun main() {
+    let app = Server.new().with_logging(false)
+    app.get("/boom", boom)
+    app.get("/ok", (req: Request) -> Response => Response.text("fine"))
+    spawn {
+        let _ = app.listen(0)
+    }
+    let port = app.wait_listening().unwrap().port
+    print("boom: ${raw(port, "/boom")}")
+    print("ok: ${raw(port, "/ok")}")
+    print("boom again: ${raw(port, "/boom")}")
+    print("ok again: ${raw(port, "/ok")}")
+    app.shutdown()
+    print("server survived")
+}

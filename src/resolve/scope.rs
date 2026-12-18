@@ -32,6 +32,8 @@ pub enum ScopeKind {
 pub struct Scope {
     pub kind: ScopeKind,
     pub names: HashMap<String, ScopeEntry>,
+    /// The body of a lambda, which captures outer locals by value.
+    pub lambda: bool,
 }
 
 /// One entry in a [`Scope`].
@@ -49,6 +51,7 @@ impl Scope {
         Scope {
             kind,
             names: HashMap::new(),
+            lambda: false,
         }
     }
 }
@@ -62,6 +65,13 @@ pub struct ScopeStack {
     /// scope, not the call-site locals, so a caller cannot capture them.
     /// Populated by the macro expander and carried through to resolution.
     def_sites: crate::macros::DefSites,
+    /// Unresolved names found so far. They do not stop the walk, so one
+    /// compile reports every unknown name in the file.
+    pub(crate) errors: Vec<RavenError>,
+    /// Field names of each class in the file, for `self.` hints.
+    pub(crate) class_fields: HashMap<String, Vec<String>>,
+    /// Fields and methods of the type whose `impl` is being walked.
+    pub(crate) self_members: Option<(Vec<String>, Vec<String>)>,
 }
 
 impl ScopeStack {
@@ -70,6 +80,9 @@ impl ScopeStack {
         ScopeStack {
             frames: vec![Scope::new(ScopeKind::Module)],
             def_sites: crate::macros::DefSites::new(),
+            errors: Vec::new(),
+            class_fields: HashMap::new(),
+            self_members: None,
         }
     }
 
@@ -81,7 +94,13 @@ impl ScopeStack {
     /// True when the identifier at `span` was introduced free by a macro
     /// template, so it resolves at the macro's definition (module) scope.
     pub fn is_def_site(&self, span: &Span) -> bool {
+        // A copied node (a trait default method in an impl) keeps the
+        // definition site of the node it copies.
         self.def_sites.contains(&(span.file.clone(), span.start))
+            || (span.copy_id() != 0
+                && self
+                    .def_sites
+                    .contains(&(span.file.clone(), span.source_start())))
     }
 
     /// Look up `name` in the module scope only (the outermost frame, which
@@ -94,6 +113,26 @@ impl ScopeStack {
     /// Push a fresh frame of the given kind.
     pub fn push(&mut self, kind: ScopeKind) {
         self.frames.push(Scope::new(kind));
+    }
+
+    /// Push the frame for a lambda body.
+    pub fn push_lambda(&mut self) {
+        let mut frame = Scope::new(ScopeKind::Function);
+        frame.lambda = true;
+        self.frames.push(frame);
+    }
+
+    /// True when `name` is a local bound outside the innermost lambda, so the
+    /// lambda holds a copy of it. Module-level names are shared, not copied.
+    pub fn is_captured_local(&self, name: &str) -> bool {
+        let mut inside_lambda = false;
+        for (i, frame) in self.frames.iter().enumerate().rev() {
+            if frame.names.contains_key(name) {
+                return inside_lambda && i > 0;
+            }
+            inside_lambda |= frame.lambda;
+        }
+        false
     }
 
     /// Pop the innermost frame. Panics if only the root remains; this is
@@ -163,6 +202,14 @@ impl ScopeStack {
     /// True if any enclosing frame is an `Impl` scope.
     pub fn in_impl(&self) -> bool {
         self.frames.iter().any(|f| f.kind == ScopeKind::Impl)
+    }
+
+    /// Every name visible from the innermost frame.
+    pub fn visible_names(&self) -> impl Iterator<Item = &str> {
+        self.frames
+            .iter()
+            .flat_map(|f| f.names.keys())
+            .map(String::as_str)
     }
 
     /// Borrow the module (root) frame's name map.

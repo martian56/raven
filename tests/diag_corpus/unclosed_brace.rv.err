@@ -1,0 +1,7 @@
+error: this `{` is never closed
+  ┌─ unclosed_brace.rv:2:13
+  │
+2 │     if true {
+  │             ^
+  │
+  help: the indentation leaves this block at line 4; add the `}` before it

@@ -1,0 +1,33 @@
+// shutdown closes idle keep-alive connections at once, so `listen` returns
+// without waiting out the read timeout.
+from std.http import Server, Request, Response
+from std.net import connect
+from std.sync import channel, Channel
+from std.time import now_millis
+
+fun main() {
+    let app = Server.new().with_logging(false)
+    app.get("/health", (req: Request) -> Response => Response.text("ok"))
+    let done: Channel[int] = channel()
+    spawn {
+        let _ = app.listen(0)
+        done.send(1)
+    }
+    let port = app.wait_listening().unwrap().port
+
+    // A kept-alive connection, left idle after one request.
+    let s = connect("127.0.0.1:${port}").unwrap()
+    s.set_read_timeout_ms(5000)
+    let _ = s.write("GET /health HTTP/1.1\r\nHost: t\r\n\r\n")
+    let first = s.read(4096).unwrap_or("")
+    print(first.starts_with("HTTP/1.1 200"))
+
+    let t0 = now_millis()
+    app.shutdown()
+    let _ = done.recv()
+    print("stopped within 5s: ${now_millis() - t0 < 5000}")
+
+    // The server closed the idle connection.
+    print(s.read(4096).unwrap_or("") == "")
+    s.close()
+}

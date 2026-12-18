@@ -1,0 +1,7 @@
+error: this match does not cover every case
+  ┌─ ty_non_exhaustive.rv:8:5
+  │
+8 │     match e {
+  │     ^^^^^^^^^ missing: B
+  │
+  note: add the missing arms, or `case _ { ... }` to catch the rest

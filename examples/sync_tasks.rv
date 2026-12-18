@@ -1,0 +1,112 @@
+// Task results and panics through `join`, a worker pool, scoped locks, and
+// events.
+from std.sync import Pool, Mutex, Event, RwLock, Semaphore, join_all, sleep_millis
+
+fun square(x: int) -> int = x * x
+
+fun fail(n: int) -> int {
+    let xs: list[int] = []
+    return xs[n]
+}
+
+class Counter {
+    n: int
+}
+
+fun main() {
+    // A task returns its body's value through join.
+    let t = spawn square(12)
+    print("square: ${t.join()}")
+
+    let label = spawn {
+        sleep_millis(5)
+        return "block result"
+    }
+    print(label.join())
+
+    // Arguments are evaluated where the spawn runs.
+    var i = 3
+    let early = spawn square(i)
+    i = 100
+    print("early args: ${early.join()}")
+
+    // A panic ends only the task's goroutine and comes back through join.
+    let bad = spawn fail(5)
+    match bad.try_join() {
+        case Ok(v) { print("unexpected ${v}") }
+        case Err(p) { print("caught: ${p.message}") }
+    }
+    print("main still alive, done=${bad.is_done()}")
+
+    // Unit tasks join too.
+    let c = Counter(n: 0)
+    let unit = spawn {
+        c.n = 41
+    }
+    unit.join()
+    print("counter: ${c.n}")
+
+    // A pool runs at most `workers` functions at a time.
+    let pool = Pool.new(3)
+    let fut = pool.submit(() => square(9))
+    print("future: ${fut.join()}")
+    print("map: ${pool.map([1, 2, 3, 4, 5], square)}")
+    let tasks = [pool.submit(() => "a"), pool.submit(() => "b")]
+    print("join_all: ${join_all(tasks)}")
+    pool.wait()
+
+    // A panic inside with_lock still releases the lock.
+    let mu = Mutex.new()
+    let total = Counter(n: 0)
+    let workers: list[Task[Unit]] = []
+    for w in range(8) {
+        workers.push(
+            spawn {
+                for k in range(100) {
+                    mu.with_lock(
+                        () => {
+                            total.n += 1
+                        },
+                    )
+                }
+            },
+        )
+    }
+    for w in workers {
+        w.join()
+    }
+    print("total: ${total.n}")
+    let crash = spawn {
+        mu.with_lock(() => fail(1))
+    }
+    print("crash caught: ${crash.try_join().is_err()} lock free: ${mu.try_lock()}")
+    mu.unlock()
+    let doubled = mu.with_lock(() => total.n * 2)
+    print("with_lock value: ${doubled}")
+
+    let rw = RwLock.new()
+    print("read: ${rw.with_read(() => total.n)}")
+    rw.with_write(
+        () => {
+            total.n = 0
+        },
+    )
+    print("after write: ${total.n}")
+    let sem = Semaphore.new(1)
+    print("permit: ${sem.with_permit(() => 5)}")
+
+    // An event wakes every waiter once set.
+    let ready = Event.new()
+    let waiters: list[Task[str]] = []
+    for w in range(3) {
+        waiters.push(
+            spawn {
+                ready.wait()
+                return "woke"
+            },
+        )
+    }
+    print("set before: ${ready.is_set()} wait_timeout: ${ready.wait_timeout(10)}")
+    ready.set()
+    print("waiters: ${join_all(waiters)} set: ${ready.is_set()}")
+}

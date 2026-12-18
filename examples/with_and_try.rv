@@ -1,0 +1,207 @@
+// `with` blocks and `try`/`except`/`finally`, all lowered to plain control
+// flow over `Result`.
+from std.sync import mutex
+
+class Tx: Resource {
+    name: str
+    log: list[str]
+
+    fun enter(self) {
+        self.log.append("begin " + self.name)
+    }
+
+    fun exit(self, failed: bool) {
+        let word = "rollback" if failed else "commit"
+        self.log.append(word + " " + self.name)
+    }
+}
+
+class Note: Resource {
+    log: list[str]
+
+    fun exit(self, failed: bool) {
+        self.log.append("note done")
+    }
+}
+
+fun parse(s: str) -> Result[int, Error] {
+    match s.parse_int() {
+        case Some(n) {
+            return Ok(n)
+        }
+        case None {
+            return Err(error_kind("parse", "bad number: " + s))
+        }
+    }
+}
+
+fun step(log: list[str], s: str) -> Result[int, Error] {
+    with Tx("a", log) as tx, Note(log) {
+        let n = parse(s)?
+        if n > 100 {
+            return Ok(100)
+        }
+        log.append("got ${n}")
+    }
+    return Ok(0)
+}
+
+fun loop_with(log: list[str]) {
+    for i in range(5) {
+        with Tx("t${i}", log) {
+            if i == 1 {
+                continue
+            }
+            if i == 3 {
+                break
+            }
+            log.append("body ${i}")
+        }
+    }
+}
+
+fun safe_div(a: int, b: int) -> Result[int, Error] {
+    if b == 0 {
+        raise error_kind("math", "divide by zero")
+    }
+    return Ok(a div b)
+}
+
+fun compute(text: str, d: int) -> str {
+    var out = ""
+    try {
+        let n = parse(text)?
+        let q = safe_div(n, d)?
+        out = "ok ${q}"
+    } except "parse" as e {
+        out = "parse failed: " + e.message
+    } except e if e.kind == "math" {
+        out = "math: " + e.message
+    } except e {
+        out = "other: " + e.message
+    } finally {
+        out += " (done)"
+    }
+    return out
+}
+
+fun first_bad(xs: list[str]) -> str {
+    var result = "none"
+    try {
+        for x in xs {
+            let n = parse(x)?
+            if n < 0 {
+                raise error("negative")
+            }
+        }
+    } except e {
+        result = e.to_string()
+    }
+    return result
+}
+
+fun rethrow(s: str) -> Result[int, Error] {
+    try {
+        let n = parse(s)?
+        return Ok(n * 2)
+    } except "math" {
+        return Ok(-1)
+    }
+    return Ok(0)
+}
+
+fun early(log: list[str]) -> int {
+    try {
+        log.append("body")
+        return 1
+    } finally {
+        log.append("cleanup")
+    }
+    return 2
+}
+
+fun scan(items: list[str]) -> list[int] {
+    var out: list[int] = []
+    for s in items {
+        try {
+            if s == "stop" {
+                break
+            }
+            if s == "skip" {
+                continue
+            }
+            out.append(parse(s)?)
+        } except e {
+            out.append(-1)
+        } finally {
+            out.append(0)
+        }
+    }
+    return out
+}
+
+fun nested(a: str, b: str) -> str {
+    try {
+        let x = parse(a)?
+        try {
+            let y = parse(b)?
+            return "${x + y}"
+        } except e {
+            return "inner " + e.message
+        }
+    } except e {
+        return "outer " + e.message
+    }
+    return "?"
+}
+
+fun opt(xs: list[int]) -> str {
+    try {
+        let first = xs.first()?
+        return "first ${first}"
+    } except e {
+        return "empty: " + e.kind
+    }
+    return ""
+}
+
+fun only_finally(s: str) -> Result[int, Error] {
+    var log = ""
+    try {
+        let n = parse(s)?
+        return Ok(n)
+    } finally {
+        log = "x"
+        print("finally ran")
+    }
+    return Ok(0)
+}
+
+fun main() {
+    var log: list[str] = []
+    print(step(log, "5"), step(log, "x"), step(log, "500"))
+    print(log)
+    log = []
+    loop_with(log)
+    print(log)
+    print(compute("10", 2))
+    print(compute("zz", 2))
+    print(compute("10", 0))
+    print(first_bad(["1", "2", "q"]))
+    print(first_bad(["1", "-2"]))
+    print(first_bad(["1"]))
+    print(rethrow("4"), rethrow("bad"))
+    let m = mutex()
+    var total = 0
+    with m {
+        total += 1
+    }
+    print(total)
+
+    log = []
+    print(early(log), log)
+    print(scan(["1", "skip", "x", "2", "stop", "3"]))
+    print(nested("1", "2"), nested("1", "b"), nested("a", "2"))
+    print(opt([7]), opt([]))
+    print(only_finally("5"), only_finally("q"))
+}

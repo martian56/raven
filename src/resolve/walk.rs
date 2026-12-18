@@ -40,6 +40,12 @@ pub fn walk_file(
     scope: &mut ScopeStack,
     map: &mut ResolutionMap,
 ) -> Result<(), RavenError> {
+    for decl in &file.items {
+        if let DeclKind::Struct(s) = &decl.kind {
+            let fields = s.fields.iter().map(|f| f.name.clone()).collect();
+            scope.class_fields.insert(s.name.clone(), fields);
+        }
+    }
     for (idx, decl) in file.items.iter().enumerate() {
         walk_decl(decl, DeclId(idx), scope, map)?;
     }
@@ -97,7 +103,7 @@ fn walk_decl(
         DeclKind::Import(_) => {
             // Already resolved by the imports pass.
         }
-        DeclKind::Macro(_) => {
+        DeclKind::Macro(_) | DeclKind::MacroCall(_) | DeclKind::Stmt(_) => {
             // Macros are expanded before the compiler parses; only the
             // formatter produces this node, so resolution has nothing to do.
         }
@@ -132,6 +138,13 @@ fn walk_trait(
     scope.push(ScopeKind::Impl);
     let _ = scope.insert("Self", Binding::SelfType, t.span.clone());
     push_generics(scope, &t.generics, &t.span, map)?;
+    for sup in &t.supertraits {
+        for seg in &sup.segments {
+            for arg in &seg.generics {
+                walk_type(arg, scope, map)?;
+            }
+        }
+    }
     for member in &t.members {
         scope.push(ScopeKind::Impl);
         push_generics(scope, &member.generics, &member.span, map)?;
@@ -187,6 +200,14 @@ fn walk_impl(
     // `for_type` if present (trait impl), else `trait_or_type` (inherent
     // impl).
     let _ = scope.insert("Self", Binding::SelfType, i.span.clone());
+    let target = i.for_type.as_ref().unwrap_or(&i.trait_or_type);
+    let fields = target
+        .segments
+        .last()
+        .and_then(|s| scope.class_fields.get(&s.name).cloned())
+        .unwrap_or_default();
+    let methods = i.items.iter().map(|f| f.name.clone()).collect();
+    let outer_members = scope.self_members.replace((fields, methods));
     // Resolve the type path(s) in the head.
     walk_type_path(&i.trait_or_type, scope, map)?;
     if let Some(for_ty) = &i.for_type {
@@ -209,6 +230,7 @@ fn walk_impl(
         walk_function_body(&item.body, scope, map)?;
         scope.pop();
     }
+    scope.self_members = outer_members;
     scope.pop();
     Ok(())
 }
@@ -271,6 +293,31 @@ fn walk_stmt(
     map: &mut ResolutionMap,
 ) -> Result<(), RavenError> {
     match &stmt.kind {
+        StmtKind::LetElse { .. }
+        | StmtKind::LetTuple { .. }
+        | StmtKind::Assert { .. }
+        | StmtKind::ChainAssign { .. }
+        | StmtKind::With { .. }
+        | StmtKind::Try { .. }
+        | StmtKind::Raise(_)
+        | StmtKind::Pass => {
+            unreachable!("surface syntax is desugared after parsing")
+        }
+        StmtKind::Fun(f) => {
+            return Err(RavenError::resolve(
+                ResolveError::Other(format!("`fun {}` cannot be declared here", f.name)),
+                stmt.span.clone(),
+            )
+            .with_hint("declare it inside a function body, or at the top level"))
+        }
+        StmtKind::Yield(_) => {
+            return Err(RavenError::resolve(
+                ResolveError::Other(
+                    "`yield` only works in a `fun` that returns `Iterator[T]`".into(),
+                ),
+                stmt.span.clone(),
+            ))
+        }
         StmtKind::Let {
             name,
             ty,
@@ -298,6 +345,17 @@ fn walk_stmt(
         StmtKind::Continue => {}
         StmtKind::Defer(e) | StmtKind::Spawn(e) => walk_expr(e, scope, map)?,
         StmtKind::Assign { target, value, .. } => {
+            if let ExprKind::Ident { name, .. } = &target.kind {
+                if scope.is_captured_local(name) {
+                    return Err(RavenError::resolve(
+                        ResolveError::AssignToCapture(name.clone()),
+                        target.span.clone(),
+                    )
+                    .with_hint(format!(
+                        "declare `{name}` with `var` so a lambda and this function share it; a `spawn` gets its own copy, so send results back over a channel"
+                    )));
+                }
+            }
             walk_expr(target, scope, map)?;
             walk_expr(value, scope, map)?;
         }
@@ -311,7 +369,16 @@ fn walk_expr(
     scope: &mut ScopeStack,
     map: &mut ResolutionMap,
 ) -> Result<(), RavenError> {
+    crate::stack::guard(|| walk_expr_inner(expr, scope, map))
+}
+
+fn walk_expr_inner(
+    expr: &Expr,
+    scope: &mut ScopeStack,
+    map: &mut ResolutionMap,
+) -> Result<(), RavenError> {
     match &expr.kind {
+        ExprKind::IfLet { .. } | ExprKind::WhileLet { .. } => unreachable!("surface syntax is desugared after parsing"),
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
@@ -364,11 +431,26 @@ fn walk_expr(
             // A free identifier a macro template introduced resolves at the
             // macro's definition site (the module scope), not the call site,
             // so a caller's local of the same name cannot capture it.
-            let resolved = if scope.is_def_site(&expr.span) {
+            // The `__` prelude helpers are what desugared code calls
+            // (`print(.., sep: ..)`, `spawn { }`); a user local of the same
+            // name must not capture them, so they skip scope lookup.
+            let prelude = || {
+                PRELUDE_FUNCTIONS
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .and_then(|(n, module)| {
+                        scope.lookup_module(&super::stdlib::mangle_stdlib_fn(module, n))
+                    })
+            };
+            let internal = name.starts_with("__") && PRELUDE_FUNCTIONS.iter().any(|(n, _)| n == name);
+            let resolved = if internal {
+                prelude()
+            } else if scope.is_def_site(&expr.span) {
                 scope.lookup_module(name)
             } else {
                 scope.lookup(name)
             };
+            let resolved = resolved.or_else(prelude);
             if let Some(entry) = resolved {
                 let binding = entry.binding.clone();
                 map.bind_use(&expr.span, binding);
@@ -385,10 +467,8 @@ fn walk_expr(
                     walk_type(g, scope, map)?;
                 }
             } else {
-                return Err(RavenError::resolve(
-                    ResolveError::UnresolvedName(name.clone()),
-                    expr.span.clone(),
-                ));
+                let err = unresolved(name, &expr.span, false, scope);
+                scope.errors.push(err);
             }
         }
         ExprKind::StructLit {
@@ -439,7 +519,18 @@ fn walk_expr(
                 walk_expr(v, scope, map)?;
             }
         }
+        ExprKind::Cast { .. } | ExprKind::Comprehension { .. } => {
+                unreachable!("surface syntax is desugared after parsing")
+            }
         ExprKind::Paren(e) => walk_expr(e, scope, map)?,
+        ExprKind::NamedArg { .. } => {
+            return Err(RavenError::resolve(
+                crate::error::ResolveError::Other(
+                    "named arguments only work on functions and class constructors".into(),
+                ),
+                expr.span.clone(),
+            ))
+        }
         ExprKind::Block(b) => walk_block(b, scope, map)?,
         ExprKind::Unary { operand, .. } => walk_expr(operand, scope, map)?,
         ExprKind::Binary { lhs, rhs, .. } => {
@@ -468,6 +559,45 @@ fn walk_expr(
             }
             for a in args {
                 walk_expr(a, scope, map)?;
+            }
+        }
+        ExprKind::MethodChoice {
+            receiver,
+            generics,
+            args,
+            choices,
+            ..
+        } => {
+            walk_expr(receiver, scope, map)?;
+            for g in generics {
+                walk_type(g, scope, map)?;
+            }
+            for a in args {
+                match &a.kind {
+                    ExprKind::NamedArg { value, .. } => walk_expr(value, scope, map)?,
+                    _ => walk_expr(a, scope, map)?,
+                }
+            }
+            // A layout holds stand-ins for the arguments, alone or as the
+            // items of a `*` list or `**` dict, and the defaults it fills.
+            for e in choices.iter().flat_map(|(_, a)| a) {
+                match &e.kind {
+                    _ if e.as_choice_arg().is_some() => {}
+                    ExprKind::Array(xs) => {
+                        for x in xs.iter().filter(|x| x.as_choice_arg().is_none()) {
+                            walk_expr(x, scope, map)?;
+                        }
+                    }
+                    ExprKind::MapLit(pairs) => {
+                        for (k, v) in pairs {
+                            walk_expr(k, scope, map)?;
+                            if v.as_choice_arg().is_none() {
+                                walk_expr(v, scope, map)?;
+                            }
+                        }
+                    }
+                    _ => walk_expr(e, scope, map)?,
+                }
             }
             // The method name itself is resolved by the type checker
             // once the receiver type is known. We deliberately do not
@@ -510,6 +640,9 @@ fn walk_expr(
             walk_expr(cond, scope, map)?;
             walk_block(body, scope, map)?;
         }
+        ExprKind::LoopElse { .. } | ExprKind::Walrus { .. } => {}
+        ExprKind::CompareChain { .. } => {}
+        ExprKind::StepSlice { .. } => {}
         ExprKind::For {
             pattern,
             iter,
@@ -524,7 +657,7 @@ fn walk_expr(
         ExprKind::Lambda {
             params, ret, body, ..
         } => {
-            scope.push(ScopeKind::Function);
+            scope.push_lambda();
             for p in params {
                 insert_param(scope, &p.name, p.span.clone())?;
                 if let Some(t) = &p.ty {
@@ -561,8 +694,29 @@ fn bind_pattern(pattern: &Pattern, scope: &mut ScopeStack) -> Result<(), RavenEr
                 pattern.span.clone(),
             );
         }
-        PatternKind::Tuple { elements, .. } => {
+        PatternKind::Tuple { elements, .. } | PatternKind::Or(elements) => {
             for e in elements {
+                bind_pattern(e, scope)?;
+            }
+        }
+        PatternKind::As {
+            pattern,
+            name,
+            name_span,
+        } => {
+            bind_pattern(pattern, scope)?;
+            scope.insert_shadowing(
+                name,
+                Binding::PatternBinding(name_span.clone()),
+                name_span.clone(),
+            );
+        }
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            for e in prefix.iter().chain(rest.as_deref()).chain(suffix.iter()) {
                 bind_pattern(e, scope)?;
             }
         }
@@ -648,12 +802,11 @@ fn walk_type_path(
         return Ok(());
     }
 
-    let entry = scope.lookup(&head.name).ok_or_else(|| {
-        RavenError::resolve(
-            ResolveError::UnresolvedName(head.name.clone()),
-            head.span.clone(),
-        )
-    })?;
+    let Some(entry) = scope.lookup(&head.name) else {
+        let err = unresolved(&head.name, &head.span, true, scope);
+        scope.errors.push(err);
+        return Ok(());
+    };
     let binding = entry.binding.clone();
     // A module-qualified type name (`net.TcpStream`) is not supported: a module
     // alias names no type. Report it here with a pointer to the selector import,
@@ -662,8 +815,8 @@ fn walk_type_path(
         let member = &path.segments[1].name;
         return Err(RavenError::resolve(
             ResolveError::Other(format!(
-                "module-qualified type names like `{}.{member}` are not supported; \
-                 import the type with a selector, for example `import std/<module> {{ {member} }}`",
+                "module-qualified type names like `{0}.{member}` are not supported; \
+                 import the type with a selector, for example `from std.{0} import {member}`",
                 head.name
             )),
             head.span.clone(),
@@ -683,6 +836,84 @@ fn walk_type_path(
 
 /// Builtin type names known to the resolver. These bypass scope
 /// lookup; the type checker assigns them their concrete meaning.
+/// `cannot find name`, with a hint: the Raven spelling of a Python name,
+/// a `self.` member, or the closest name in scope.
+fn unresolved(
+    name: &str,
+    span: &crate::span::Span,
+    in_type: bool,
+    scope: &ScopeStack,
+) -> RavenError {
+    let err = RavenError::resolve(ResolveError::UnresolvedName(name.to_string()), span.clone());
+    if let Some(h) = foreign_hint(name, in_type) {
+        return err.with_hint(h);
+    }
+    let has_self = matches!(
+        scope.lookup("self").map(|e| &e.binding),
+        Some(Binding::SelfValue)
+    );
+    if let (false, true, Some((fields, methods))) = (in_type, has_self, &scope.self_members) {
+        if fields.iter().any(|f| f == name) {
+            return err.with_hint(format!("`{name}` is a field; write `self.{name}`"));
+        }
+        if methods.iter().any(|m| m == name) {
+            return err.with_hint(format!("`{name}` is a method; write `self.{name}()`"));
+        }
+    }
+    if in_type {
+        let alias = match name {
+            "integer" | "Integer" | "i64" | "i32" | "long" => Some("int"),
+            "string" | "String" | "Str" => Some("str"),
+            "boolean" | "Boolean" | "Bool" => Some("bool"),
+            "double" | "f64" | "Float" => Some("float"),
+            "List" => Some("list"),
+            "Dict" => Some("dict"),
+            "Set" => Some("set"),
+            _ => None,
+        };
+        if let Some(a) = alias {
+            return err.with_hint(format!("did you mean `{a}`?"));
+        }
+    }
+    let builtins: &[&str] = if in_type {
+        &[
+            "int", "float", "bool", "str", "char", "list", "dict", "set", "Option", "Result",
+        ]
+    } else {
+        &["print", "len", "range", "None", "Some", "Ok", "Err"]
+    };
+    let candidates = scope
+        .visible_names()
+        .filter(|n| !n.starts_with("__") && !n.contains('.'))
+        .filter(|n| {
+            // Types are capitalized or builtin; values are not.
+            let upper = n.starts_with(|c: char| c.is_ascii_uppercase());
+            !in_type || upper
+        })
+        .chain(builtins.iter().copied());
+    match crate::error::closest_match(name, candidates) {
+        Some(c) => err.with_hint(format!("did you mean `{c}`?")),
+        None => err,
+    }
+}
+
+/// Canned hints for names Python programmers reach for.
+fn foreign_hint(name: &str, in_type: bool) -> Option<&'static str> {
+    Some(match name {
+        "None" if in_type => "leave out `-> None`: a function without `->` returns nothing",
+        "nil" | "null" | "NULL" => "Raven writes the empty option as `None`",
+        "pass" => "an empty block is just `{}`; `pass` is not needed",
+        "global" | "nonlocal" => {
+            "not needed in Raven: a function can assign a module-level `var` directly, and a lambda can assign the `var`s it uses"
+        }
+        "del" => "Raven has no `del`; remove an item with the collection's `remove` method",
+        "except" | "finally" => "`except` and `finally` follow a `try { ... }` block",
+        "raise" => "`raise` needs an error value: `raise error(\"bad input\")`",
+        "await" => "Raven has no `async`; run work concurrently with `spawn` and channels",
+        _ => return None,
+    })
+}
+
 fn is_builtin_type_name(name: &str) -> bool {
     matches!(
         name,
@@ -723,6 +954,30 @@ fn is_builtin_type_name(name: &str) -> bool {
 /// users do not write them directly (they use the modules' exported
 /// functions). They bypass scope lookup the same way the print builtins
 /// do.
+/// Free functions of prelude modules usable without an import, as
+/// `(name, module)`.
+const PRELUDE_FUNCTIONS: &[(&str, &str)] = &[
+    ("error", "error"),
+    ("error_kind", "error"),
+    ("__min2", "core"),
+    ("__range_step", "core"),
+    ("__print_with", "core"),
+    ("__repr_enter", "core"),
+    ("__repr_leave", "core"),
+    ("__max2", "core"),
+    ("__fmt_float", "string"),
+    ("__fmt_pad", "string"),
+    ("__spawn_task", "core"),
+    ("__any", "builtins"),
+    ("__all", "builtins"),
+    ("__divmod", "builtins"),
+    ("__pow_mod", "builtins"),
+    ("__ord", "builtins"),
+    ("__chr", "builtins"),
+    ("__zip3", "builtins"),
+    ("__input", "builtins"),
+];
+
 fn is_builtin_ctor_name(name: &str) -> bool {
     matches!(
         name,
@@ -742,6 +997,8 @@ fn is_builtin_ctor_name(name: &str) -> bool {
             | "field_names_of"
             | "get_field"
             | "set_field"
+            | "isinstance"
+            | "__downcast"
             | "__ptr_alloc"
             | "__ptr_free"
             | "__ptr_load"
@@ -749,10 +1006,13 @@ fn is_builtin_ctor_name(name: &str) -> bool {
             | "__ptr_offset"
             | "__ptr_is_null"
             | "__ptr_null"
+            | "__ptr_keep"
+            | "__ptr_release"
             | "__io_print_str"
             | "__io_println_str"
             | "__io_read_line"
             | "__panic"
+            | "panic"
             | "__str_len"
             | "__str_byte_at"
             | "__str_substring"

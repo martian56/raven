@@ -11,7 +11,7 @@
 //! bounds attached to a variable are verified eagerly when the variable
 //! resolves to a concrete type.
 //!
-//! See `docs/v2/specs/generics.md` for the design.
+//! See `docs/guide/tutorials/generics-and-traits.md` for the design.
 
 use std::collections::HashMap;
 
@@ -43,7 +43,7 @@ pub struct InferCtx {
     /// pairs, so a pending bound can be verified the moment its variable
     /// resolves to a simple concrete type (for example a `Map` key inferred to
     /// a struct that has no `Hash` impl).
-    trait_impls: Vec<(String, Ty)>,
+    trait_impls: std::rc::Rc<Vec<(String, Ty)>>,
 }
 
 /// A deferred link from an iterator-typed variable to its element
@@ -92,8 +92,20 @@ impl InferCtx {
 
     /// Record the trait impls in scope so a pending bound can be checked
     /// against a concrete type as soon as its variable resolves.
-    pub fn set_trait_impls(&mut self, impls: Vec<(String, Ty)>) {
+    pub fn set_trait_impls(&mut self, impls: std::rc::Rc<Vec<(String, Ty)>>) {
         self.trait_impls = impls;
+    }
+
+    /// Each pending bound with the type its variable resolved to.
+    pub fn bound_types(&self) -> Vec<(String, Ty)> {
+        let mut out = Vec::new();
+        for (v, bs) in &self.bounds {
+            let ty = self.resolve(&Ty::Var(*v));
+            for b in bs {
+                out.push((b.trait_name.clone(), ty.clone()));
+            }
+        }
+        out
     }
 
     /// Attach a trait bound to a variable.
@@ -211,6 +223,15 @@ impl InferCtx {
             Ty::Ffi(super::ty::FfiTy::CPtr(inner)) => {
                 Ty::Ffi(super::ty::FfiTy::CPtr(Box::new(self.resolve(inner))))
             }
+            Ty::Dyn {
+                name,
+                methods,
+                args,
+            } => Ty::Dyn {
+                name: name.clone(),
+                methods: methods.clone(),
+                args: args.iter().map(|t| self.resolve(t)).collect(),
+            },
             _ => ty.clone(),
         }
     }
@@ -314,6 +335,19 @@ fn unify_inner(cx: &mut InferCtx, a: &Ty, b: &Ty, span: &Span) -> Result<(), Rav
             Ok(())
         }
         (Ty::Option(x), Ty::Option(y)) => unify_inner(cx, x, y, span),
+        (
+            Ty::Dyn {
+                name: na, args: aa, ..
+            },
+            Ty::Dyn {
+                name: nb, args: ab, ..
+            },
+        ) if na == nb && aa.len() == ab.len() => {
+            for (x, y) in aa.iter().zip(ab.iter()) {
+                unify_inner(cx, x, y, span)?;
+            }
+            Ok(())
+        }
         (Ty::List(x), Ty::List(y)) => unify_inner(cx, x, y, span),
         (Ty::Result(t1, e1), Ty::Result(t2, e2)) => {
             unify_inner(cx, t1, t2, span)?;
@@ -437,7 +471,7 @@ fn first_unresolved_var(ty: &Ty) -> Option<(Span, InferVarId)> {
         }
         Ty::Option(t) | Ty::List(t) | Ty::SelfTy(t) => first_unresolved_var(t),
         Ty::Result(a, b) => first_unresolved_var(a).or_else(|| first_unresolved_var(b)),
-        Ty::Struct { args, .. } | Ty::Enum { args, .. } => {
+        Ty::Struct { args, .. } | Ty::Enum { args, .. } | Ty::Dyn { args, .. } => {
             args.iter().find_map(first_unresolved_var)
         }
         Ty::Function { params, ret } => params
@@ -454,7 +488,9 @@ fn occurs(v: InferVarId, ty: &Ty) -> bool {
         Ty::Var(other) => *other == v,
         Ty::Option(t) | Ty::List(t) | Ty::SelfTy(t) => occurs(v, t),
         Ty::Result(a, b) => occurs(v, a) || occurs(v, b),
-        Ty::Struct { args, .. } | Ty::Enum { args, .. } => args.iter().any(|t| occurs(v, t)),
+        Ty::Struct { args, .. } | Ty::Enum { args, .. } | Ty::Dyn { args, .. } => {
+            args.iter().any(|t| occurs(v, t))
+        }
         Ty::Function { params, ret } => params.iter().any(|t| occurs(v, t)) || occurs(v, ret),
         Ty::Ffi(super::ty::FfiTy::CPtr(inner)) => occurs(v, inner),
         _ => false,
@@ -505,6 +541,9 @@ fn check_bound_eager(
         Ty::List(_) | Ty::Option(_) | Ty::Result(_, _) | Ty::Function { .. } | Ty::SelfTy(_) => {
             false
         }
+        // A trait object prints, compares, and hashes through its class; any
+        // other bound needs an impl like every other type.
+        Ty::Dyn { .. } if super::ty::dyn_satisfies(ty, &bound.trait_name) => return Ok(()),
         _ => true,
     };
     if !simple {
@@ -524,11 +563,7 @@ fn check_bound_eager(
         },
         bound.span.clone(),
     )
-    .with_hint(format!(
-        "`{ty}` must implement `{tr}`; add `@derive({tr})` to its definition, or write an `impl {tr} for {ty}`",
-        ty = ty_name,
-        tr = bound.trait_name
-    )))
+    .with_hint(super::wf::missing_impl_hint(ty, &bound.trait_name)))
 }
 
 /// Substitute `subst` into `ty`. Walks recursively. `subst` maps each
@@ -561,6 +596,15 @@ pub fn substitute(ty: &Ty, subst: &HashMap<ParamId, Ty>) -> Ty {
         Ty::Ffi(super::ty::FfiTy::CPtr(inner)) => {
             Ty::Ffi(super::ty::FfiTy::CPtr(Box::new(substitute(inner, subst))))
         }
+        Ty::Dyn {
+            name,
+            methods,
+            args,
+        } => Ty::Dyn {
+            name: name.clone(),
+            methods: methods.clone(),
+            args: args.iter().map(|t| substitute(t, subst)).collect(),
+        },
         _ => ty.clone(),
     }
 }

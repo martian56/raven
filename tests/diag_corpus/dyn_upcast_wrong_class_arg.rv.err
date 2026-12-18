@@ -1,0 +1,5 @@
+error: this should be `dyn Source[B]`, but it's `dyn Derived`
+   ┌─ dyn_upcast_wrong_class_arg.rv:21:30
+   │
+21 │     let bad: dyn Source[B] = d
+   │                              ^ this is `dyn Derived`

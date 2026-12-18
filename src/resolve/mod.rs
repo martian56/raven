@@ -1,18 +1,21 @@
-//! Name resolution for the v2 compiler.
+//! Name resolution for the Raven compiler.
 //!
 //! The resolver walks an [`crate::ast::File`], binds every identifier
 //! use to the declaration it refers to, and resolves every import to
 //! its target. The output is a [`ResolvedFile`] that pairs the
 //! original AST with a [`ResolutionMap`] and the resolved import list.
-//!
-//! See `docs/v2/specs/resolver.md` for the full design.
 
 pub mod bindings;
+pub(crate) mod classbody;
 pub mod derive;
+mod derive_ast;
 pub mod imports;
+pub(crate) mod inherit;
 pub mod items;
 pub mod scope;
 pub mod stdlib;
+pub(crate) mod sugar;
+pub(crate) mod supertraits;
 pub mod walk;
 
 #[cfg(test)]
@@ -26,11 +29,14 @@ use crate::error::RavenError;
 pub use bindings::{
     Binding, DeclId, ImportId, ImportTarget, ResolutionMap, ResolvedImport, UseKey,
 };
-pub use imports::{FsLoader, GithubPath, LoadedSource, SourceLoader, STDLIB_MODULES};
+pub use imports::{
+    reject_package_imports, unresolvable_package_import, FsLoader, GithubPath, LoadedSource,
+    SourceLoader, STDLIB_MODULES,
+};
 pub use scope::{Scope, ScopeKind, ScopeStack};
 pub use stdlib::{
-    expand_with_stdlib, expand_with_stdlib_ctx, external_module_key, local_module_key,
-    mangle_external_fn, mangle_local_fn, mangle_stdlib_fn, PackageContext,
+    expand_file_macros, expand_with_stdlib, expand_with_stdlib_ctx, external_module_key,
+    local_module_key, mangle_external_fn, mangle_local_fn, mangle_stdlib_fn, PackageContext,
 };
 
 /// The resolver output for a single file.
@@ -67,6 +73,34 @@ pub fn resolve_file_ctx<'a>(
     ctx: Option<&PackageContext>,
     macro_def_sites: crate::macros::DefSites,
 ) -> Result<ResolvedFile<'a>, RavenError> {
+    resolve_file_ctx_all(file, loader, ctx, macro_def_sites).map_err(|mut es| es.remove(0))
+}
+
+/// Resolve `file` like [`resolve_file_ctx`], reporting every unresolved
+/// name in the file instead of only the first.
+pub fn resolve_file_ctx_all<'a>(
+    file: &'a File,
+    loader: &mut dyn SourceLoader,
+    ctx: Option<&PackageContext>,
+    macro_def_sites: crate::macros::DefSites,
+) -> Result<ResolvedFile<'a>, Vec<RavenError>> {
+    let (resolved, errors) = resolve_file_partial(file, loader, ctx, macro_def_sites)?;
+    if errors.is_empty() {
+        Ok(resolved)
+    } else {
+        Err(errors)
+    }
+}
+
+/// Resolve `file` and return the resolution alongside the unresolved-name
+/// errors the body walk recovered from. Fails outright only when collecting
+/// items or resolving imports fails.
+pub fn resolve_file_partial<'a>(
+    file: &'a File,
+    loader: &mut dyn SourceLoader,
+    ctx: Option<&PackageContext>,
+    macro_def_sites: crate::macros::DefSites,
+) -> Result<(ResolvedFile<'a>, Vec<RavenError>), Vec<RavenError>> {
     let mut scope = ScopeStack::new();
     scope.set_def_sites(macro_def_sites);
     let mut map = ResolutionMap::new();
@@ -75,26 +109,35 @@ pub fn resolve_file_ctx<'a>(
     in_progress.insert((*file.span.file).clone());
 
     // Pass 1a: collect every top level item into the module scope.
-    items::collect_items(file, &mut scope)?;
+    items::collect_items(file, &mut scope).map_err(|e| vec![e])?;
 
     // Pass 1b: resolve imports and merge their bindings into the same
     // module scope.
+    let mut loader = imports::CachingLoader::new(loader);
     imports::resolve_imports_ctx(
         file,
         &mut scope,
-        loader,
+        &mut loader,
         &mut imports_out,
         &mut in_progress,
         ctx,
-    )?;
+    )
+    .map_err(|e| vec![e])?;
     map.imports = imports_out;
 
     // Pass 2: walk every body, binding identifier uses.
-    walk::walk_file(file, &mut scope, &mut map)?;
-
-    Ok(ResolvedFile {
-        file,
-        map,
-        module_scope: scope,
-    })
+    let walked = walk::walk_file(file, &mut scope, &mut map);
+    let mut errors = std::mem::take(&mut scope.errors);
+    if let Err(e) = walked {
+        errors.push(e);
+    }
+    errors.sort_by_key(|e| e.span().start);
+    Ok((
+        ResolvedFile {
+            file,
+            map,
+            module_scope: scope,
+        },
+        errors,
+    ))
 }

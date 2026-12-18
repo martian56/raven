@@ -33,10 +33,16 @@ use super::CodegenError;
 ///
 /// Captured from
 /// `cargo rustc -p raven-runtime --crate-type staticlib -- --print native-static-libs`
-/// against rustc 1.85.0 (x86_64-pc-windows-msvc). Refresh the same way
-/// if the runtime crate gains native dependencies. The trailing
-/// `/defaultlib:msvcrt` selects the C runtime and is passed verbatim.
+/// against the release toolchain (x86_64-pc-windows-msvc). Refresh the
+/// same way if the runtime crate gains native dependencies; newer Rust
+/// standard libraries need `synchronization.lib` for `WaitOnAddress`. The
+/// trailing `/defaultlib:msvcrt` selects the C runtime and is passed
+/// verbatim.
 const MSVC_NATIVE_STATIC_LIBS: &[&str] = &[
+    "synchronization.lib",
+    "psapi.lib",
+    "shell32.lib",
+    "user32.lib",
     "bcrypt.lib",
     "kernel32.lib",
     "advapi32.lib",
@@ -85,14 +91,18 @@ pub fn cc_available() -> bool {
 }
 
 fn which_cc() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    let candidates = if cfg!(windows) {
-        vec!["cc.exe", "gcc.exe", "clang.exe"]
+    if cfg!(windows) {
+        which_tool(&["cc.exe", "gcc.exe", "clang.exe"])
     } else {
-        vec!["cc", "gcc", "clang"]
-    };
+        which_tool(&["cc", "gcc", "clang"])
+    }
+}
+
+/// The first of `candidates` found in a `PATH` directory.
+fn which_tool(candidates: &[&str]) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
-        for name in &candidates {
+        for name in candidates {
             let p = dir.join(name);
             if p.is_file() {
                 return Some(p);
@@ -132,6 +142,8 @@ pub struct NativeLink {
     pub libs: Vec<String>,
     /// Raw linker arguments passed through verbatim.
     pub link_args: Vec<String>,
+    /// Link a fully static Linux binary against musl (`raven build --static`).
+    pub static_link: bool,
 }
 
 /// The actionable error shown on a windows-msvc host when no MSVC C compiler
@@ -384,64 +396,6 @@ fn object_hash_sidecar(object: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    #[test]
-    fn missing_compiler_errors_are_actionable() {
-        // The Windows message must name the toolchain and the command that
-        // installs it, so a user who hits the no-compiler path knows exactly
-        // what to do rather than seeing a raw "program not found".
-        assert!(NO_MSVC_C_COMPILER.contains("Build Tools"));
-        assert!(NO_MSVC_C_COMPILER.contains("winget"));
-        assert!(NO_MSVC_C_COMPILER.contains("cl.exe"));
-        // The non-Windows message must point at the fix (PATH or CC).
-        assert!(NO_C_COMPILER.contains("PATH"));
-        assert!(NO_C_COMPILER.contains("CC"));
-    }
-
-    #[test]
-    fn compile_reuses_an_unchanged_object() {
-        // Needs a C compiler; skip cleanly where none is available.
-        if !cc_available() {
-            return;
-        }
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "raven-ffi-cache-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let out = dir.join("out");
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let source = dir.join("t.c");
-        std::fs::write(
-            &source,
-            "#include <stdint.h>\nint64_t t(int64_t x){return x;}\n",
-        )
-        .expect("write source");
-
-        let first = compile_c_sources(&[source.clone()], &out).expect("first compile");
-        assert_eq!(first.len(), 1);
-        let object = first[0].clone();
-        let mtime = std::fs::metadata(&object).unwrap().modified().unwrap();
-
-        // A second compile with the source unchanged reuses the object: the
-        // file is not rewritten, so its mtime is identical.
-        let second = compile_c_sources(&[source.clone()], &out).expect("second compile");
-        assert_eq!(second[0], object);
-        assert_eq!(
-            std::fs::metadata(&object).unwrap().modified().unwrap(),
-            mtime,
-            "an unchanged source should reuse the cached object"
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-}
-
 /// Link `object_path` with `runtime` and any `native` FFI inputs into `output`.
 ///
 /// Selects the linker by host target triple. See the module docs for
@@ -453,6 +407,11 @@ pub fn link(
     output: &Path,
 ) -> Result<LinkOutput, CodegenError> {
     let triple = Triple::host();
+    if native.static_link && !cfg!(target_os = "linux") {
+        return Err(CodegenError::Target(
+            "static linking (--static) is only supported on Linux".to_string(),
+        ));
+    }
     if is_windows_msvc(&triple) {
         link_msvc(object_path, runtime, native, output)
     } else if is_windows_gnu(&triple) {
@@ -475,7 +434,29 @@ fn link_msvc(
     output: &Path,
 ) -> Result<LinkOutput, CodegenError> {
     let triple = host_triple_string();
-    if let Some(mut cmd) = msvc_link_tool(&triple) {
+    let t0 = std::time::Instant::now();
+    let tool = cc::windows_registry::find_tool(&triple, "link.exe");
+    if std::env::var_os("RAVEN_TIMINGS").is_some() {
+        eprintln!(
+            "  (find link tool {:.1} ms)",
+            t0.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    let prefer_lld = std::env::var("RAVEN_LINKER").map_or(true, |v| v != "link");
+    if let (Some(tool), Some(lld), true) = (&tool, locate_rust_lld(), prefer_lld) {
+        // lld links several times faster than link.exe; it reads the same
+        // command line and takes the SDK and CRT library paths from the
+        // environment the registry lookup found.
+        let mut cmd = Command::new(&lld);
+        cmd.arg("-flavor").arg("link");
+        for (key, value) in tool.get_envs() {
+            cmd.env(key, value);
+        }
+        push_msvc_args(&mut cmd, object_path, runtime, native, output);
+        return run_linker(cmd, "rust-lld", output);
+    }
+    if let Some(tool) = tool {
+        let mut cmd = tool.to_command();
         push_msvc_args(&mut cmd, object_path, runtime, native, output);
         run_linker(cmd, "link.exe", output)
     } else if let Some(lld) = locate_rust_lld() {
@@ -626,13 +607,25 @@ fn link_unix(
     native: &NativeLink,
     output: &Path,
 ) -> Result<LinkOutput, CodegenError> {
-    let cc =
-        which_cc().ok_or_else(|| CodegenError::Target("no `cc` driver on PATH".to_string()))?;
+    let cc = if native.static_link {
+        which_tool(&["musl-gcc"]).ok_or_else(|| {
+            CodegenError::Target(
+                "static linking needs `musl-gcc` on PATH (Debian and Ubuntu: apt install musl-tools)"
+                    .to_string(),
+            )
+        })?
+    } else {
+        which_cc().ok_or_else(|| CodegenError::Target("no `cc` driver on PATH".to_string()))?
+    };
     let mut cmd = Command::new(&cc);
     cmd.arg(object_path).arg(&runtime.path);
     push_native_unix(&mut cmd, native);
     cmd.arg("-o").arg(output);
-    if cfg!(target_os = "linux") {
+    if native.static_link {
+        // musl ships pthread, dl, rt and util inside libc.a; libgcc is linked
+        // statically by `-static`, so there is no `-lgcc_s`.
+        cmd.args(["-static", "-lm"]);
+    } else if cfg!(target_os = "linux") {
         cmd.args(["-lpthread", "-ldl", "-lm", "-lrt", "-lgcc_s", "-lutil"]);
     } else if cfg!(target_os = "macos") {
         // Apple's new linker (ld-prime) asserts on some relocation
@@ -698,4 +691,63 @@ fn run_linker(mut cmd: Command, name: &str, output: &Path) -> Result<LinkOutput,
     Ok(LinkOutput {
         binary: output.to_path_buf(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn missing_compiler_errors_are_actionable() {
+        // The Windows message must name the toolchain and the command that
+        // installs it, so a user who hits the no-compiler path knows exactly
+        // what to do rather than seeing a raw "program not found".
+        assert!(NO_MSVC_C_COMPILER.contains("Build Tools"));
+        assert!(NO_MSVC_C_COMPILER.contains("winget"));
+        assert!(NO_MSVC_C_COMPILER.contains("cl.exe"));
+        // The non-Windows message must point at the fix (PATH or CC).
+        assert!(NO_C_COMPILER.contains("PATH"));
+        assert!(NO_C_COMPILER.contains("CC"));
+    }
+
+    #[test]
+    fn compile_reuses_an_unchanged_object() {
+        // Needs a C compiler; skip cleanly where none is available.
+        if !cc_available() {
+            return;
+        }
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "raven-ffi-cache-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let out = dir.join("out");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let source = dir.join("t.c");
+        std::fs::write(
+            &source,
+            "#include <stdint.h>\nint64_t t(int64_t x){return x;}\n",
+        )
+        .expect("write source");
+
+        let first = compile_c_sources(std::slice::from_ref(&source), &out).expect("first compile");
+        assert_eq!(first.len(), 1);
+        let object = first[0].clone();
+        let mtime = std::fs::metadata(&object).unwrap().modified().unwrap();
+
+        // A second compile with the source unchanged reuses the object: the
+        // file is not rewritten, so its mtime is identical.
+        let second =
+            compile_c_sources(std::slice::from_ref(&source), &out).expect("second compile");
+        assert_eq!(second[0], object);
+        assert_eq!(
+            std::fs::metadata(&object).unwrap().modified().unwrap(),
+            mtime,
+            "an unchanged source should reuse the cached object"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

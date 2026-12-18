@@ -9,7 +9,7 @@
 //! dependencies, resolving version constraints, and wiring `[ffi]` into
 //! the link step are handled by later rvpm work.
 //!
-//! See `docs/v2/specs/rv-toml.md` for the full field reference.
+//! See `docs/guide/rvpm.md` for the full field reference.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -23,10 +23,13 @@ pub mod init;
 
 /// The default edition stamped into a freshly initialized manifest and
 /// assumed when `[package].edition` is absent.
-pub const DEFAULT_EDITION: &str = "v2";
+pub const DEFAULT_EDITION: &str = "v3";
 
 /// The accepted `[package].edition` values.
-pub const ACCEPTED_EDITIONS: &[&str] = &["v2", "2026"];
+pub const ACCEPTED_EDITIONS: &[&str] = &["v3"];
+
+/// Editions written in the Raven 2 syntax, which Raven 3 no longer reads.
+const RAVEN2_EDITIONS: &[&str] = &["v2", "2026"];
 
 /// Whether `name` is a valid package name: a non-empty run of ASCII letters,
 /// digits, `-`, and `_` that does not start with `-`. The name is interpolated
@@ -39,6 +42,34 @@ pub fn is_valid_package_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Whether `v` is `MAJOR.MINOR.PATCH` with an optional `-prerelease` and
+/// `+build` made of `[0-9A-Za-z.-]`.
+pub fn is_semver(v: &str) -> bool {
+    let (rest, build) = match v.split_once('+') {
+        Some((r, b)) => (r, Some(b)),
+        None => (v, None),
+    };
+    let (core, pre) = match rest.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (rest, None),
+    };
+    let ident_ok = |s: &str| {
+        !s.is_empty()
+            && s.split('.').all(|part| {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && (p.len() == 1 || !p.starts_with('0'))
+        })
+        && pre.is_none_or(ident_ok)
+        && build.is_none_or(ident_ok)
 }
 
 fn is_windows_reserved_package_name(name: &str) -> bool {
@@ -74,6 +105,7 @@ pub struct Manifest {
     pub dependencies: Vec<Dependency>,
     pub ffi: Ffi,
     pub fmt: Fmt,
+    pub build: Build,
     /// `Some` when the manifest has a `[dist]` section, with absent fields
     /// already filled from `[package]`. `None` means the section is absent;
     /// `rvpm dist` then acts as if it were `Dist::with_defaults`.
@@ -148,8 +180,14 @@ pub struct Ffi {
     pub link_args: Vec<String>,
 }
 
-/// The optional `[fmt]` section, carried from v1. Absent fields take the
-/// documented defaults.
+/// The optional `[build]` section.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Build {
+    /// `static = true`: link a fully static Linux binary against musl.
+    pub static_link: bool,
+}
+
+/// The optional `[fmt]` section. Absent fields take the documented defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fmt {
     pub indent_width: u32,
@@ -174,7 +212,7 @@ pub const DEFAULT_DIST_OUT_DIR: &str = "target/dist";
 /// The optional `[dist]` section: how `rvpm dist` packages the built
 /// application. Every field has a default derived from `[package]`, so the
 /// section can be omitted entirely and `rvpm dist` still produces the host's
-/// native archive. See `docs/v2/specs/rvpm-dist.md`.
+/// native archive. See `docs/specs/rvpm-dist.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dist {
     /// Artifact formats to produce when `--target` is not given. Empty means
@@ -526,6 +564,7 @@ struct RawManifest {
     dependencies: std::collections::BTreeMap<String, String>,
     ffi: Option<RawFfi>,
     fmt: Option<RawFmt>,
+    build: Option<RawBuild>,
     dist: Option<RawDist>,
     workspace: Option<RawWorkspace>,
     #[serde(default)]
@@ -568,6 +607,13 @@ struct RawFfi {
     libs: Vec<String>,
     #[serde(default)]
     link_args: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBuild {
+    #[serde(rename = "static", default)]
+    static_link: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -700,8 +746,7 @@ fn validate_commands(
 impl Manifest {
     /// Parse and validate a manifest from a TOML string.
     pub fn from_toml_str(s: &str) -> Result<Manifest, ManifestError> {
-        let raw: RawManifest =
-            toml::from_str(s).map_err(|e| ManifestError::Toml(e.message().to_string()))?;
+        let raw: RawManifest = toml::from_str(s).map_err(|e| ManifestError::Toml(e.to_string()))?;
 
         let raw_pkg = raw.package.ok_or_else(|| ManifestError::MissingField {
             section: "package".to_string(),
@@ -730,6 +775,16 @@ impl Manifest {
                 ),
             });
         }
+        if !is_semver(version.strip_prefix('v').unwrap_or(&version)) {
+            return Err(ManifestError::InvalidValue {
+                section: "package".to_string(),
+                field: "version".to_string(),
+                message: format!(
+                    "'{}' is not a semantic version such as \"0.1.0\" (MAJOR.MINOR.PATCH, optionally prefixed with v)",
+                    version
+                ),
+            });
+        }
         if name.trim().is_empty() {
             return Err(ManifestError::InvalidValue {
                 section: "package".to_string(),
@@ -746,6 +801,16 @@ impl Manifest {
         }
         let edition = match raw_pkg.edition {
             Some(e) => {
+                if RAVEN2_EDITIONS.contains(&e.as_str()) {
+                    return Err(ManifestError::InvalidValue {
+                        section: "package".to_string(),
+                        field: "edition".to_string(),
+                        message: format!(
+                            "'{}' is Raven 2 syntax, which Raven 3 does not compile; convert the code to the Raven 3 syntax and set edition = \"v3\"",
+                            e
+                        ),
+                    });
+                }
                 if !ACCEPTED_EDITIONS.contains(&e.as_str()) {
                     return Err(ManifestError::InvalidValue {
                         section: "package".to_string(),
@@ -762,8 +827,23 @@ impl Manifest {
             None => DEFAULT_EDITION.to_string(),
         };
 
-        let mut dependencies = Vec::with_capacity(raw.dependencies.len());
+        let mut dependencies: Vec<Dependency> = Vec::with_capacity(raw.dependencies.len());
         for (key, constraint) in raw.dependencies {
+            // GitHub paths ignore case, so two spellings would fetch one
+            // repository twice under different identities.
+            if let Some(other) = dependencies
+                .iter()
+                .find(|d| d.path.eq_ignore_ascii_case(&key))
+            {
+                return Err(ManifestError::InvalidValue {
+                    section: "dependencies".to_string(),
+                    field: key.clone(),
+                    message: format!(
+                        "duplicates '{}' (GitHub paths ignore case); keep one spelling",
+                        other.path
+                    ),
+                });
+            }
             let github = GithubPath::parse(&key)
                 .ok_or_else(|| ManifestError::InvalidDependencyKey { key: key.clone() })?;
             // A dependency identifies a whole repository, so its key must be a
@@ -844,11 +924,16 @@ impl Manifest {
             });
         }
 
+        let build = Build {
+            static_link: raw.build.is_some_and(|b| b.static_link),
+        };
+
         Ok(Manifest {
             package,
             dependencies,
             ffi,
             fmt,
+            build,
             dist,
             workspace,
             commands,
@@ -870,8 +955,7 @@ impl WorkspaceManifest {
     /// Parse a workspace root manifest. A root may also be a normal package,
     /// or it may be virtual and contain only `[workspace]` and `[commands]`.
     pub fn from_toml_str(s: &str) -> Result<WorkspaceManifest, ManifestError> {
-        let raw: RawManifest =
-            toml::from_str(s).map_err(|e| ManifestError::Toml(e.message().to_string()))?;
+        let raw: RawManifest = toml::from_str(s).map_err(|e| ManifestError::Toml(e.to_string()))?;
         if raw.workspace.is_none() {
             return Err(ManifestError::MissingField {
                 section: "workspace".to_string(),
@@ -889,7 +973,7 @@ impl WorkspaceManifest {
         }
 
         let root: toml::Value =
-            toml::from_str(s).map_err(|e| ManifestError::Toml(e.message().to_string()))?;
+            toml::from_str(s).map_err(|e| ManifestError::Toml(e.to_string()))?;
         if let Some(unexpected) = root.as_table().and_then(|table| {
             table
                 .keys()
@@ -966,7 +1050,7 @@ mod tests {
 name = "demo"
 version = "0.1.0"
 authors = ["Ada", "Grace"]
-edition = "v2"
+edition = "v3"
 
 [dependencies]
 "github.com/martian56/raven-http" = "1.0"
@@ -984,7 +1068,7 @@ wrap_width = 80
         assert_eq!(m.package.name, "demo");
         assert_eq!(m.package.version, "0.1.0");
         assert_eq!(m.package.authors, vec!["Ada", "Grace"]);
-        assert_eq!(m.package.edition, "v2");
+        assert_eq!(m.package.edition, "v3");
         assert_eq!(m.dependencies.len(), 2);
         let http = m
             .dependencies
@@ -1031,6 +1115,51 @@ version = "0.0.1"
         let m = Manifest::from_toml_str(in_bounds).expect("in-bounds widths parse");
         assert_eq!(m.fmt.indent_width, 16);
         assert_eq!(m.fmt.wrap_width, 200);
+    }
+
+    #[test]
+    fn package_version_must_be_semver() {
+        for ok in ["0.1.0", "1.2.3-rc.1", "1.0.0+build.5", "10.20.30-alpha-1"] {
+            assert!(is_semver(ok), "should accept {ok}");
+        }
+        for bad in [
+            "banana",
+            "1.0",
+            "1.0.0.0",
+            "01.0.0",
+            "1.0.0-",
+            "1.0.0+",
+            "v1.0.0",
+            "1.0.0-a..b",
+        ] {
+            assert!(!is_semver(bad), "should reject {bad}");
+        }
+        let err = Manifest::from_toml_str("[package]\nname = \"app\"\nversion = \"banana\"\n")
+            .unwrap_err();
+        assert!(err.to_string().contains("semantic version"), "{err}");
+    }
+
+    #[test]
+    fn toml_errors_report_the_line() {
+        let err =
+            Manifest::from_toml_str("[package]\nname = \"app\"\nversion = 0.1.0\n").unwrap_err();
+        assert!(err.to_string().contains("line 3"), "{err}");
+    }
+
+    #[test]
+    fn case_variant_dependency_keys_are_rejected() {
+        let src = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"github.com/martian56/perch\" = \"v0.5.0\"\n\"github.com/Martian56/Perch\" = \"v0.5.0\"\n";
+        let err = Manifest::from_toml_str(src).unwrap_err();
+        assert!(err.to_string().contains("ignore case"), "{err}");
+    }
+
+    #[test]
+    fn dependency_key_with_unsafe_characters_is_rejected() {
+        let src = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"github.com/martian56/wingspan@v0.2.0\" = \"v0.2.0\"\n";
+        assert!(matches!(
+            Manifest::from_toml_str(src),
+            Err(ManifestError::InvalidDependencyKey { .. })
+        ));
     }
 
     #[test]
@@ -1133,6 +1262,17 @@ version = "0.1.0"
     }
 
     #[test]
+    fn raven2_edition_is_rejected_with_a_clear_message() {
+        let src = "[package]
+name = \"x\"
+version = \"0.1.0\"
+edition = \"v2\"
+";
+        let err = Manifest::from_toml_str(src).unwrap_err();
+        assert!(err.to_string().contains("Raven 2 syntax"), "got: {}", err);
+    }
+
+    #[test]
     fn unknown_edition_is_rejected() {
         let src = r#"
 [package]
@@ -1160,6 +1300,16 @@ libs = ["ssl", "crypto"]
         let m = Manifest::from_toml_str(src).expect("parses");
         assert_eq!(m.ffi.libs, vec!["ssl", "crypto"]);
         assert!(m.ffi.link_args.is_empty());
+    }
+
+    #[test]
+    fn build_static_is_read() {
+        let base = "[package]\nname = \"x\"\nversion = \"0.1.0\"\n";
+        let m = Manifest::from_toml_str(base).expect("parses");
+        assert!(!m.build.static_link);
+        let m =
+            Manifest::from_toml_str(&format!("{base}\n[build]\nstatic = true\n")).expect("parses");
+        assert!(m.build.static_link);
     }
 
     #[test]

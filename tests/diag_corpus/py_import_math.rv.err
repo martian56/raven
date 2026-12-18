@@ -1,0 +1,5 @@
+error: standard library modules live under `std`: write `std.math`
+  ┌─ py_import_math.rv:1:8
+  │
+1 │ import math
+  │        ^^^^

@@ -1,0 +1,216 @@
+// Regressions for review findings on inheritance and supertraits.
+
+import "./inherit_review_fixes_lib" as dep
+from "./inherit_review_fixes_lib" import Animal, Dog, Kid
+
+// A local trait that shares a name with the imported base class.
+trait Base {}
+
+class Child: dep.Base {
+    y: int
+}
+
+class Box[T] {
+    value: T
+}
+
+trait Root {
+    fun f(self) -> int {
+        return 10
+    }
+}
+
+trait Refined: Root {}
+
+class Plus: Refined {
+    fun f(self) -> int {
+        return super().f() + 1
+    }
+}
+
+trait Shape {
+    fun area(self) -> int
+}
+
+trait Named: Shape {
+    fun name(self) -> str
+}
+
+class Square: Named {
+    side: int = 2
+
+    fun area(self) -> int {
+        return self.side * self.side
+    }
+
+    fun name(self) -> str {
+        return "square"
+    }
+}
+
+class Big: Square {
+    fun area(self) -> int {
+        return 100
+    }
+}
+
+class Echo {
+    fun pass_on[T](self, x: T) -> T {
+        return x
+    }
+}
+
+class LoudEcho: Echo {
+    fun pass_on[U](self, x: U) -> U {
+        print("echo")
+        return x
+    }
+}
+
+trait Holder[T] {
+    fun id[T](self, x: T) -> T
+}
+
+trait IntHolder: Holder[int] {}
+
+class Keep: IntHolder {
+    fun id[T](self, x: T) -> T {
+        return x
+    }
+}
+
+trait Mid: Root {}
+
+trait Leaf: Mid {
+    fun g(self) -> int
+}
+
+class Node {
+    n: int
+}
+
+impl Root for Node {
+    fun f(self) -> int {
+        return self.n
+    }
+}
+
+impl Leaf for Node {
+    fun g(self) -> int {
+        return 2
+    }
+}
+
+trait Getter[T] {
+    fun get(self, x: T) -> T
+}
+
+trait Counter[T]: Getter[T] {
+    fun count(self) -> int
+}
+
+class Cell[T] {
+    v: T
+}
+
+impl[U] Getter[U] for Cell[U] {
+    fun get(self, x: U) -> U {
+        return x
+    }
+}
+
+impl[T] Counter[T] for Cell[T] {
+    fun count(self) -> int {
+        return 1
+    }
+}
+
+trait Source[T] {
+    fun read(self) -> T
+}
+
+trait Derived: Source[int] {}
+
+class Num: Derived {
+    fun read(self) -> int {
+        return 42
+    }
+}
+
+class Toy: Kid {
+    fun p(self) -> int = 1
+
+    fun c(self) -> int = 2
+}
+
+trait Base2 {
+    fun f(self) -> int {
+        return 1
+    }
+}
+
+class Root2: Base2 {
+    fun f(self) -> int {
+        return super().f() + 1
+    }
+}
+
+class Leaf2: Root2 {}
+
+class Point {
+    x: int
+}
+
+trait PointSource: Source[Point] {}
+
+class Origin: PointSource {
+    fun read(self) -> Point = Point(0)
+}
+
+fun pass_on[T](s: dyn Source[T], value: T) -> T = value
+
+fun total(s: dyn Shape) -> int = s.area()
+
+fun main() {
+    let c = Child(1, 2)
+    print(c.x + c.y)
+
+    let b = cast[Box[int]](Box(value: 42))
+    print(b.unwrap().value)
+
+    print(Plus().f())
+
+    let sq: Square = Big()
+    print(sq.area())
+    let named: dyn Named = Big()
+    print(named.area(), named.name())
+    print(total(named))
+    print(total(Square()))
+
+    let e: Echo = LoudEcho()
+    print(e.pass_on("hi"))
+
+    print(Keep().id("kept"))
+
+    let m: dyn Mid = Node(5)
+    print(m.f())
+
+    let cell = Cell(v: 1)
+    print(cell.get(4) + cell.count())
+
+    let d: dyn Derived = Num()
+    let s: dyn Source[int] = d
+    print(s.read())
+    print(pass_on(d, 9))
+    let ps: dyn PointSource = Origin()
+    let pt: dyn Source[Point] = ps
+    print(pt.read().x)
+    print(Toy().p() + Toy().c())
+    print(Leaf2().f())
+
+    let a: Animal = Dog("rex", 3)
+    match a {
+        case Dog { age } { print(age) }
+        case _ { print(0) }
+    }
+}

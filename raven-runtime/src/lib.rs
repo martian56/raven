@@ -1,8 +1,8 @@
-//! Runtime support crate for compiled Raven v2 programs.
+//! Runtime support crate for compiled Raven programs.
 //!
-//! Compiled v2 binaries link against this crate as a `staticlib`. The
+//! Compiled binaries link against this crate as a `staticlib`. The
 //! exported `extern "C"` symbols below form the entire ABI surface the
-//! back-end is allowed to call. See `docs/v2/specs/runtime.md` for the
+//! back-end is allowed to call. See `docs/specs/runtime.md` for the
 //! full contract and what is intentionally deferred.
 
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -14,14 +14,28 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 #![allow(clippy::missing_safety_doc)]
 
+pub mod bignum;
+pub mod chan;
+pub mod crypto;
+pub mod debug;
 pub mod ffi_test;
+pub mod fmtspec;
+pub mod fs_ext;
 pub mod gc;
+pub(crate) mod json;
+mod net_ext;
+pub mod netpoll;
 pub mod object;
 pub mod reflect;
 pub mod roots;
 pub mod sched;
 pub mod stw;
+pub mod sys;
+pub mod text;
 pub mod tls;
+pub mod tz;
+pub mod unicode;
+pub mod ws;
 
 pub use gc::{
     raven_defer_enter_frame, raven_defer_push, raven_defer_run_frame, raven_gc_alloc,
@@ -49,14 +63,17 @@ pub use sched::{
     raven_go_spawn, raven_go_yield,
 };
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::alloc::{self, Layout};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::process;
 use std::slice;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -94,6 +111,18 @@ fn fs_clear_error() {
 
 /// Record the result of a fallible fs op: clear the last error on success,
 /// store the OS message on failure.
+/// Refuse data too large for a Raven String, so a huge read is an `Err`
+/// instead of a panic in the String constructor.
+fn fits_string(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+    if bytes.len() > object::string::MAX_STRING_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "data is too large for a string (limit is 1 GiB)",
+        ));
+    }
+    Ok(bytes)
+}
+
 fn fs_record<T>(r: io::Result<T>) -> Option<T> {
     match r {
         Ok(v) => {
@@ -129,10 +158,14 @@ thread_local! {
     static NET_LAST_ERROR: RefCell<std::string::String> = const { RefCell::new(std::string::String::new()) };
 }
 
+// Net calls can park and resume on another worker, and an inlined TLS access
+// may reuse the address computed on the first thread, so these stay out of line.
+#[inline(never)]
 fn net_set_error(msg: std::string::String) {
     NET_LAST_ERROR.with(|e| *e.borrow_mut() = msg);
 }
 
+#[inline(never)]
 fn net_clear_error() {
     NET_LAST_ERROR.with(|e| e.borrow_mut().clear());
 }
@@ -194,6 +227,7 @@ struct ProcResult {
     // and a Raven String is a byte buffer, so the output is captured verbatim.
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    timed_out: bool,
 }
 
 /// The process-wide child-result registry keyed by an incrementing id. Ids
@@ -218,8 +252,10 @@ fn process_next_id() -> i64 {
 struct SpawnEntry {
     child: process::Child,
     stdin: Arc<Mutex<Option<process::ChildStdin>>>,
-    stdout: Arc<Mutex<Vec<u8>>>,
-    stderr: Arc<Mutex<Vec<u8>>>,
+    stdout: Arc<PipeBuf>,
+    stderr: Arc<PipeBuf>,
+    /// Set by each reader thread once its pipe reaches end of file.
+    pumps: Vec<Arc<AtomicBool>>,
     code: Option<i64>,
 }
 
@@ -231,10 +267,51 @@ fn spawn_registry() -> &'static Mutex<HashMap<i64, SpawnEntry>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// One child output stream as the reader thread has pumped it so far:
+/// the bytes not yet read, and whether the pipe reached end of file.
+/// `ready` wakes a blocked reader when either changes. A ring buffer, so
+/// taking a line off the front does not move the rest.
+#[derive(Default)]
+struct PipeBuf {
+    state: Mutex<(VecDeque<u8>, bool)>,
+    ready: std::sync::Condvar,
+}
+
 /// Drain a spawned child's accumulated output buffer into a fresh Vec.
-fn spawn_drain(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
-    let mut guard = buf.lock().unwrap();
-    std::mem::take(&mut *guard)
+fn spawn_drain(buf: &PipeBuf) -> Vec<u8> {
+    let mut guard = buf.state.lock().unwrap();
+    guard.0.drain(..).collect()
+}
+
+fn find_newline(data: &VecDeque<u8>) -> Option<usize> {
+    let (a, b) = data.as_slices();
+    memchr::memchr(b'\n', a).or_else(|| memchr::memchr(b'\n', b).map(|i| a.len() + i))
+}
+
+/// Block until `buf` holds a full line (returned with its `\n`), or the
+/// pipe ends (the rest is returned, empty at end of file).
+fn spawn_read_line(buf: &PipeBuf) -> Vec<u8> {
+    let mut guard = buf.state.lock().unwrap();
+    loop {
+        if let Some(at) = find_newline(&guard.0) {
+            return guard.0.drain(..=at).collect();
+        }
+        if guard.1 {
+            return guard.0.drain(..).collect();
+        }
+        guard = buf.ready.wait(guard).unwrap();
+    }
+}
+
+/// Block until `buf` holds at least one byte or the pipe ends, then take up
+/// to `n` bytes (none at end of file).
+fn spawn_read_some(buf: &PipeBuf, n: usize) -> Vec<u8> {
+    let mut guard = buf.state.lock().unwrap();
+    while guard.0.is_empty() && !guard.1 {
+        guard = buf.ready.wait(guard).unwrap();
+    }
+    let take = n.min(guard.0.len());
+    guard.0.drain(..take).collect()
 }
 
 /// Cap on each spawned child's accumulated output buffer. A child that
@@ -244,19 +321,22 @@ const SPAWN_BUFFER_MAX: usize = 8 * 1024 * 1024;
 
 /// Append pumped bytes to a spawned child's buffer, dropping the oldest
 /// bytes past `SPAWN_BUFFER_MAX`.
-fn spawn_append(buf: &Arc<Mutex<Vec<u8>>>, bytes: &[u8]) {
-    let mut guard = buf.lock().unwrap();
-    guard.extend_from_slice(bytes);
-    if guard.len() > SPAWN_BUFFER_MAX {
-        let excess = guard.len() - SPAWN_BUFFER_MAX;
-        guard.drain(..excess);
+fn spawn_append(buf: &PipeBuf, bytes: &[u8]) {
+    let mut guard = buf.state.lock().unwrap();
+    guard.0.extend(bytes);
+    if guard.0.len() > SPAWN_BUFFER_MAX {
+        let excess = guard.0.len() - SPAWN_BUFFER_MAX;
+        guard.0.drain(..excess);
     }
+    buf.ready.notify_all();
 }
 
 /// Pump one child pipe into a shared buffer until end of stream. Runs on a
 /// plain OS thread outside the collector: it only touches the Arc'd buffer,
 /// never a GC object.
-fn spawn_pump<R: Read + Send + 'static>(mut pipe: R, buf: Arc<Mutex<Vec<u8>>>) {
+fn spawn_pump<R: Read + Send + 'static>(mut pipe: R, buf: Arc<PipeBuf>) -> Arc<AtomicBool> {
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&done);
     std::thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         loop {
@@ -265,7 +345,11 @@ fn spawn_pump<R: Read + Send + 'static>(mut pipe: R, buf: Arc<Mutex<Vec<u8>>>) {
                 Ok(n) => spawn_append(&buf, &chunk[..n]),
             }
         }
+        buf.state.lock().unwrap().1 = true;
+        buf.ready.notify_all();
+        flag.store(true, Ordering::Release);
     });
+    done
 }
 
 /// The process-wide compiled-regex registry keyed by an incrementing id.
@@ -332,10 +416,151 @@ fn http_stream_registry() -> &'static Mutex<HashMap<i64, HttpStreamEntry>> {
 }
 
 /// An entry in the socket registry. A listener or a stream is kept
-/// runtime-side so only an opaque integer id crosses the FFI.
+/// runtime-side so only an opaque integer id crosses the FFI. Both are
+/// non-blocking and registered with the netpoller; an operation clones the
+/// `Arc` under the registry lock and runs without it.
+#[derive(Clone)]
 enum Socket {
-    Listener(TcpListener),
-    Stream(TcpStream),
+    Listener(Arc<NetListener>),
+    Stream(Arc<NetStream>),
+    Udp(Arc<net_ext::NetUdp>),
+    #[cfg(unix)]
+    UnixListener(Arc<net_ext::NetUnixListener>),
+}
+
+struct NetListener {
+    io: mio::net::TcpListener,
+    entry: Arc<netpoll::IoEntry>,
+}
+
+/// The socket behind a stream id: TCP, or a Unix domain socket on Unix.
+enum StreamIo {
+    Tcp(mio::net::TcpStream),
+    #[cfg(unix)]
+    Unix(mio::net::UnixStream),
+}
+
+impl StreamIo {
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            StreamIo::Tcp(s) => (&*s).read(buf),
+            #[cfg(unix)]
+            StreamIo::Unix(s) => (&*s).read(buf),
+        }
+    }
+
+    fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            StreamIo::Tcp(s) => (&*s).write(buf),
+            #[cfg(unix)]
+            StreamIo::Unix(s) => (&*s).write(buf),
+        }
+    }
+
+    fn shutdown(&self, how: std::net::Shutdown) -> io::Result<()> {
+        match self {
+            StreamIo::Tcp(s) => s.shutdown(how),
+            #[cfg(unix)]
+            StreamIo::Unix(s) => s.shutdown(how),
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<std::string::String> {
+        match self {
+            StreamIo::Tcp(s) => s.local_addr().map(|a| a.to_string()),
+            #[cfg(unix)]
+            StreamIo::Unix(s) => s.local_addr().map(|a| net_ext::unix_addr_string(&a)),
+        }
+    }
+
+    fn peer_addr(&self) -> io::Result<std::string::String> {
+        match self {
+            StreamIo::Tcp(s) => s.peer_addr().map(|a| a.to_string()),
+            #[cfg(unix)]
+            StreamIo::Unix(s) => s.peer_addr().map(|a| net_ext::unix_addr_string(&a)),
+        }
+    }
+
+    /// Peek without taking bytes: true when the peer has closed.
+    fn peer_gone(&self) -> bool {
+        let mut probe = [0u8; 1];
+        let peeked = match self {
+            StreamIo::Tcp(s) => s.peek(&mut probe),
+            #[cfg(unix)]
+            StreamIo::Unix(_) => return false,
+        };
+        matches!(peeked, Ok(0))
+    }
+
+    fn is_tcp(&self) -> bool {
+        matches!(self, StreamIo::Tcp(_))
+    }
+}
+
+struct NetStream {
+    io: StreamIo,
+    entry: Arc<netpoll::IoEntry>,
+    read_ms: AtomicI64,
+    write_ms: AtomicI64,
+}
+
+impl NetStream {
+    fn new(io: mio::net::TcpStream) -> io::Result<Self> {
+        Self::with_io(StreamIo::Tcp(io))
+    }
+
+    fn with_io(mut io: StreamIo) -> io::Result<Self> {
+        let entry = match &mut io {
+            StreamIo::Tcp(s) => netpoll::register(s)?,
+            #[cfg(unix)]
+            StreamIo::Unix(s) => netpoll::register(s)?,
+        };
+        Ok(NetStream {
+            io,
+            entry,
+            read_ms: AtomicI64::new(0),
+            write_ms: AtomicI64::new(0),
+        })
+    }
+
+    fn deadline(ms: &AtomicI64) -> Option<std::time::Instant> {
+        let ms = ms.load(Ordering::Relaxed);
+        (ms > 0).then(|| std::time::Instant::now() + Duration::from_millis(ms as u64))
+    }
+}
+
+impl NetListener {
+    fn new(listener: TcpListener) -> io::Result<Self> {
+        listener.set_nonblocking(true)?;
+        let mut io = mio::net::TcpListener::from_std(listener);
+        let entry = netpoll::register(&mut io)?;
+        Ok(NetListener { io, entry })
+    }
+}
+
+/// A blocking std stream (from a connect) as a registered non-blocking one.
+fn net_stream_from_std(stream: TcpStream) -> io::Result<Socket> {
+    stream.set_nonblocking(true)?;
+    Ok(Socket::Stream(Arc::new(NetStream::new(
+        mio::net::TcpStream::from_std(stream),
+    )?)))
+}
+
+fn net_get(id: i64) -> io::Result<Socket> {
+    match net_registry().lock().unwrap().get(&id) {
+        Some(sock) => Ok(sock.clone()),
+        None => Err(io::Error::new(io::ErrorKind::NotFound, "unknown socket id")),
+    }
+}
+
+fn net_get_stream(id: i64) -> io::Result<Arc<NetStream>> {
+    match net_get(id)? {
+        Socket::Stream(s) => Ok(s),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "id is not a stream",
+        )),
+    }
 }
 
 /// The process-wide socket registry keyed by an incrementing id. Ids start
@@ -360,18 +585,75 @@ fn net_insert(sock: Socket) -> i64 {
     id
 }
 
+/// A TCP stream taken out of the net registry, still non-blocking and
+/// registered with the poller.
+pub(crate) struct TakenStream {
+    pub io: mio::net::TcpStream,
+    pub entry: Arc<netpoll::IoEntry>,
+    pub read_ms: i64,
+    pub write_ms: i64,
+}
+
 /// Remove a connected TCP stream from the registry and return ownership of the
-/// socket, so another subsystem can take it over (std/tls upgrade for STARTTLS).
-/// Returns None if the id is unknown or names a listener, leaving the registry
-/// unchanged in that case.
-pub(crate) fn net_take_stream(id: i64) -> Option<TcpStream> {
-    let mut reg = net_registry().lock().unwrap();
-    if matches!(reg.get(&id), Some(Socket::Stream(_))) {
-        if let Some(Socket::Stream(stream)) = reg.remove(&id) {
-            return Some(stream);
+/// socket, so another subsystem can take it over (std/tls). Fails, leaving the
+/// registry unchanged, when the id is unknown or names a listener, or when
+/// another operation (a parked read) still holds the stream; that last case
+/// can succeed once the operation ends.
+pub(crate) fn net_take_stream(id: i64) -> Result<TakenStream, &'static str> {
+    // Other holders clone the Arc under this lock and only drop it outside, so
+    // a count of one seen here stays one.
+    let arc = {
+        let mut reg = net_registry().lock().unwrap();
+        match reg.get(&id) {
+            Some(Socket::Stream(s)) if !s.io.is_tcp() => return Err("not a TCP stream id"),
+            Some(Socket::Stream(s)) if Arc::strong_count(s) == 1 => match reg.remove(&id) {
+                Some(Socket::Stream(s)) => s,
+                _ => return Err("not a connected net stream id"),
+            },
+            Some(Socket::Stream(_)) => return Err("the stream is busy with another operation"),
+            _ => return Err("not a connected net stream id"),
         }
-    }
-    None
+    };
+    let Ok(NetStream {
+        io: StreamIo::Tcp(io),
+        entry,
+        read_ms,
+        write_ms,
+    }) = Arc::try_unwrap(arc)
+    else {
+        return Err("the stream is busy with another operation");
+    };
+    Ok(TakenStream {
+        io,
+        entry,
+        read_ms: read_ms.into_inner(),
+        write_ms: write_ms.into_inner(),
+    })
+}
+
+/// Register a connected blocking std stream with the poller, for std/tls.
+pub(crate) fn register_std_stream(
+    stream: TcpStream,
+) -> io::Result<(mio::net::TcpStream, Arc<netpoll::IoEntry>)> {
+    stream.set_nonblocking(true)?;
+    let _ = stream.set_nodelay(true);
+    let mut io = mio::net::TcpStream::from_std(stream);
+    let entry = netpoll::register(&mut io)?;
+    Ok((io, entry))
+}
+
+thread_local! {
+    static READ_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+#[inline(never)]
+fn read_buf_take() -> Vec<u8> {
+    READ_BUF.with(|b| std::mem::take(&mut *b.borrow_mut()))
+}
+
+#[inline(never)]
+fn read_buf_put(buf: Vec<u8>) {
+    READ_BUF.with(|b| *b.borrow_mut() = buf);
 }
 
 /// Allocate `size` bytes aligned to `align`.
@@ -384,6 +666,81 @@ pub(crate) fn net_take_stream(id: i64) -> Option<TcpStream> {
 ///
 /// The caller must pair every non-null return with exactly one
 /// `raven_dealloc` using the same `size` and `align`.
+/// `x ** y` on floats.
+#[no_mangle]
+pub extern "C" fn raven_float_pow(x: f64, y: f64) -> f64 {
+    x.powf(y)
+}
+
+/// `x ** n` on ints. Panics when the result does not fit an int.
+#[no_mangle]
+pub extern "C" fn raven_int_pow(x: i64, n: i64) -> i64 {
+    if n < 0 {
+        let msg = "int ** needs a non-negative exponent; use a float";
+        raven_panic(msg.as_ptr(), msg.len());
+    }
+    match int_pow(x, n) {
+        Some(v) => v,
+        None => {
+            let msg = "integer overflow in **";
+            raven_panic(msg.as_ptr(), msg.len());
+        }
+    }
+}
+
+/// `x ** n` for `n >= 0`, or `i64::MIN` when it overflows. `int.pow` checks
+/// `raven_int_pow_overflows` on that value and panics from Raven code, so
+/// the panic reports the caller's line.
+#[no_mangle]
+pub extern "C" fn raven_int_pow_or_min(x: i64, n: i64) -> i64 {
+    int_pow(x, n).unwrap_or(i64::MIN)
+}
+
+#[no_mangle]
+pub extern "C" fn raven_int_pow_overflows(x: i64, n: i64) -> bool {
+    int_pow(x, n).is_none()
+}
+
+thread_local! {
+    static REPR_ACTIVE: std::cell::RefCell<Vec<i64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Mark object `id` as being printed on this thread. False when it already
+/// is, so a derived `to_string` on a cyclic object prints `...` instead of
+/// recursing forever.
+#[no_mangle]
+pub extern "C" fn raven_repr_enter(id: i64) -> bool {
+    REPR_ACTIVE.with(|a| {
+        let mut a = a.borrow_mut();
+        if a.contains(&id) {
+            false
+        } else {
+            a.push(id);
+            true
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn raven_repr_leave(id: i64) {
+    REPR_ACTIVE.with(|a| {
+        let mut a = a.borrow_mut();
+        if let Some(i) = a.iter().rposition(|x| *x == id) {
+            a.remove(i);
+        }
+    })
+}
+
+fn int_pow(x: i64, n: i64) -> Option<i64> {
+    match u32::try_from(n).ok().and_then(|n| x.checked_pow(n)) {
+        Some(v) => Some(v),
+        // 0, 1 and -1 never overflow, whatever the exponent.
+        None if x == 0 || x == 1 => Some(x),
+        None if x == -1 => Some(1 - 2 * (n & 1)),
+        None => None,
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn raven_alloc(size: usize, align: usize) -> *mut u8 {
     let Ok(layout) = Layout::from_size_align(size, align) else {
@@ -394,6 +751,7 @@ pub extern "C" fn raven_alloc(size: usize, align: usize) -> *mut u8 {
         // dangling pointer. `std::alloc::alloc` is UB at size zero.
         return align as *mut u8;
     }
+    gc::note_buffer_alloc(layout.size());
     // SAFETY: layout has a non-zero size, validated above.
     unsafe { alloc::alloc(layout) }
 }
@@ -426,7 +784,8 @@ pub extern "C" fn raven_dealloc(ptr: *mut u8, size: usize, align: usize) {
 ///
 /// Writes `raven panic: <msg>\n` to standard error and exits with
 /// status 101 (the same code Rust uses for unwinding panics that hit
-/// `abort`). Does not unwind.
+/// `abort`). Does not unwind. A goroutine running under a panic guard
+/// (`std.sync.catch_panic`) ends alone instead; see `sched::isolate_panic`.
 ///
 /// # Safety
 ///
@@ -434,6 +793,44 @@ pub extern "C" fn raven_dealloc(ptr: *mut u8, size: usize, align: usize) {
 /// `msg_len` may be zero, in which case `msg_ptr` is not dereferenced.
 #[no_mangle]
 pub extern "C" fn raven_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
+    panic_with_frame(msg_ptr, msg_len, u32::MAX, std::ptr::null())
+}
+
+/// `raven_panic` from compiled code that knows where it is: `loc` is the
+/// source location id of the panic site. The caller's frame pointer is still
+/// in `rbp` on entry; it is passed on as a fourth argument so the report can
+/// walk the Raven call stack.
+///
+/// # Safety
+///
+/// As `raven_panic`. Only compiled Raven code may call this, since `rbp` must
+/// hold the caller's frame pointer.
+#[cfg(all(target_arch = "x86_64", windows))]
+#[unsafe(naked)]
+#[no_mangle]
+pub extern "C" fn raven_panic_at(_msg_ptr: *const u8, _msg_len: usize, _loc: u32) -> ! {
+    std::arch::naked_asm!("mov r9, rbp", "jmp {}", sym panic_with_frame)
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[unsafe(naked)]
+#[no_mangle]
+pub extern "C" fn raven_panic_at(_msg_ptr: *const u8, _msg_len: usize, _loc: u32) -> ! {
+    std::arch::naked_asm!("mov rcx, rbp", "jmp {}", sym panic_with_frame)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+#[no_mangle]
+pub extern "C" fn raven_panic_at(msg_ptr: *const u8, msg_len: usize, loc: u32) -> ! {
+    panic_with_frame(msg_ptr, msg_len, loc, std::ptr::null())
+}
+
+extern "C" fn panic_with_frame(
+    msg_ptr: *const u8,
+    msg_len: usize,
+    loc: u32,
+    fp: *const usize,
+) -> ! {
     let msg = if msg_len == 0 || msg_ptr.is_null() {
         ""
     } else {
@@ -441,13 +838,59 @@ pub extern "C" fn raven_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
         let bytes = unsafe { slice::from_raw_parts(msg_ptr, msg_len) };
         std::str::from_utf8(bytes).unwrap_or("<invalid utf-8>")
     };
+    sched::isolate_panic(msg);
+    let report = debug::panic_report(loc, fp);
     let stderr = io::stderr();
     let mut handle = stderr.lock();
     // Best-effort write; we are about to exit either way.
     let _ = writeln!(handle, "raven panic: {msg}");
+    let _ = handle.write_all(report.as_bytes());
     let _ = handle.flush();
     process::exit(101);
 }
+
+/// Raise a Raven panic from inside the runtime.
+#[cold]
+pub(crate) fn fatal(msg: &str) -> ! {
+    raven_panic(msg.as_ptr(), msg.len())
+}
+
+/// Run `body` in a child copy of the test binary and assert it raised a Raven
+/// panic whose message contains `msg`. A Raven panic exits the process, so it
+/// cannot be caught in place. `test` is the calling test's full path.
+#[cfg(test)]
+pub(crate) fn expect_raven_panic(test: &str, msg: &str, body: impl FnOnce()) {
+    const CHILD: &str = "RAVEN_PANIC_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        body();
+        process::exit(0);
+    }
+    let test = test.split_once("::").map_or(test, |(_, rest)| rest);
+    let out = process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stderr = std::string::String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(101), "stderr: {stderr}");
+    assert!(stderr.contains(msg), "stderr: {stderr}");
+}
+
+#[cfg(test)]
+macro_rules! raven_panic_test {
+    ($name:ident, $msg:expr, $body:block) => {
+        #[test]
+        fn $name() {
+            $crate::expect_raven_panic(
+                concat!(module_path!(), "::", stringify!($name)),
+                $msg,
+                || $body,
+            );
+        }
+    };
+}
+#[cfg(test)]
+pub(crate) use raven_panic_test;
 
 /// Write a byte slice to standard output without a trailing newline.
 ///
@@ -503,6 +946,10 @@ pub extern "C" fn raven_read_line() -> *mut object::String {
     // with a non-UTF-8 byte must be preserved rather than discarded. `read_line`
     // requires valid UTF-8 and drops the line on a bad byte; `read_until` reads
     // the bytes up to the newline regardless.
+    // Stdout is line-buffered, so a prompt printed without a newline
+    // (`input("Name: ")`) would stay hidden until after the read. Flush it
+    // first, as Python's input() does.
+    let _ = io::stdout().flush();
     let mut line: Vec<u8> = Vec::new();
     let stdin = io::stdin();
     // A read error or clean EOF both leave `line` as the bytes gathered
@@ -538,6 +985,104 @@ pub extern "C" fn raven_env_get(name: *const object::String) -> *mut object::Str
         .and_then(|v| v.into_string().ok())
         .unwrap_or_default();
     object::raven_string_from_bytes(value.as_ptr(), value.len())
+}
+
+/// Set an environment variable for this process and the children it starts.
+/// Returns false for an empty name or one containing `=` or NUL.
+///
+/// # Safety
+///
+/// `name` and `value` must be valid `raven_string_from_bytes`-built `String`s.
+#[no_mangle]
+pub extern "C" fn raven_env_set(name: *const object::String, value: *const object::String) -> bool {
+    let (Some(n), Some(v)) = (env_name(name), env_name(value)) else {
+        return false;
+    };
+    if n.is_empty() || n.contains('=') || n.contains('\0') || v.contains('\0') {
+        return false;
+    }
+    // SAFETY: not fully guaranteed. Rust's own environment reads take the same
+    // lock, but C code on another worker thread (getaddrinfo in std.net and
+    // std.http, time zone lookups) reads `environ` without it, so on Linux a
+    // set racing such a read is undefined behaviour. The std.env docs ask
+    // programs to set variables before starting goroutines that do network
+    // or time work.
+    unsafe { std::env::set_var(n, v) };
+    true
+}
+
+/// Remove an environment variable. Returns false for an invalid name.
+///
+/// # Safety
+///
+/// `name` must be a valid `raven_string_from_bytes`-built `String`.
+#[no_mangle]
+pub extern "C" fn raven_env_unset(name: *const object::String) -> bool {
+    let Some(n) = env_name(name) else {
+        return false;
+    };
+    if n.is_empty() || n.contains('=') || n.contains('\0') {
+        return false;
+    }
+    // SAFETY: as for raven_env_set.
+    unsafe { std::env::remove_var(n) };
+    true
+}
+
+/// The current working directory with forward slashes, or "" when unknown.
+#[no_mangle]
+pub extern "C" fn raven_env_current_dir() -> *mut object::String {
+    let dir = std::env::current_dir()
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .map(|p| p.replace('\\', "/"))
+        .unwrap_or_default();
+    object::raven_string_from_bytes(dir.as_ptr(), dir.len())
+}
+
+/// Write a string to standard error, unbuffered.
+///
+/// # Safety
+///
+/// `s` must be a valid `raven_string_from_bytes`-built `String`.
+#[no_mangle]
+pub extern "C" fn raven_io_eprint(s: *const object::String) {
+    use std::io::Write as _;
+    let ptr = object::raven_string_bytes(s);
+    let len = object::raven_string_len(s) as usize;
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+    // SAFETY: a Raven String holds `len` initialized bytes.
+    let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+    // A full stderr pipe blocks the write; keep this thread out of the
+    // collector's running set meanwhile. Nothing here allocates a GC object.
+    crate::gc::blocking(|| {
+        let mut err = io::stderr().lock();
+        let _ = err.write_all(bytes);
+        let _ = err.flush();
+    });
+}
+
+/// A file's last modification time in milliseconds since the Unix epoch, or
+/// -1 when it cannot be read.
+///
+/// # Safety
+///
+/// `path` must be a valid `raven_string_from_bytes`-built `String`.
+#[no_mangle]
+pub extern "C" fn raven_fs_modified(path: *const object::String) -> i64 {
+    let Some(p) = env_name(path) else {
+        return -1;
+    };
+    crate::gc::blocking(|| {
+        std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(-1)
+    })
 }
 
 /// Report whether an environment variable is set, regardless of value.
@@ -651,8 +1196,7 @@ fn string_bytes<'a>(s: *const object::String) -> &'a [u8] {
 
 /// Reinterpret a signed 64-bit integer as an `f64` by value conversion.
 ///
-/// The v2 surface language has no Int-to-Float cast, so `std/random`
-/// binds this symbol through `extern "C"` to build a `Float` in
+/// `std/random` binds this symbol through `extern "C"` to build a `Float` in
 /// `[0.0, 1.0)` from generated bits.
 #[no_mangle]
 pub extern "C" fn raven_int_to_float(value: i64) -> f64 {
@@ -661,8 +1205,7 @@ pub extern "C" fn raven_int_to_float(value: i64) -> f64 {
 
 /// Truncate an `f64` toward zero to a signed 64-bit integer.
 ///
-/// The v2 surface language has no Float-to-Int cast, so `std/json` binds
-/// this symbol through `extern "C"` to recover an `Int` field from a JSON
+/// `std/json` binds this symbol through `extern "C"` to recover an `Int` field from a JSON
 /// number (which always parses to `Float`). A value outside the `i64`
 /// range saturates to `i64::MIN`/`i64::MAX`, and `NaN` maps to `0`, the
 /// usual `as` cast behavior.
@@ -795,7 +1338,7 @@ pub extern "C" fn raven_ffi_free(p: usize) {
 /// Test helper: write `val` into the first `n` 32-bit slots at `p`.
 ///
 /// Proves a pointer Raven hands to a C function refers to the same memory
-/// the C side writes through. Used by `examples/v2/ffi_pointers.rv`.
+/// the C side writes through. Used by `examples/ffi_pointers.rv`.
 ///
 /// # Safety
 ///
@@ -818,7 +1361,7 @@ pub extern "C" fn raven_ffi_fill_i32(p: *mut i32, n: i32, val: i32) {
 ///
 /// Proves a non-capturing top-level Raven function passed as a `CFnPtr`
 /// is invoked correctly by C: the C `qsort` calls back into the Raven
-/// comparator for each pair. Used by `examples/v2/ffi_callback.rv`.
+/// comparator for each pair. Used by `examples/ffi_callback.rv`.
 ///
 /// # Safety
 ///
@@ -857,7 +1400,7 @@ pub extern "C" fn raven_ffi_qsort_i32(
 ///
 /// Two `int` fields, eight bytes, the by-value struct shape Raven's
 /// `@repr(C)` slice supports. `repr(C)` here matches the C ABI both sides
-/// agree on. Used by `examples/v2/ffi_struct.rv`.
+/// agree on. Used by `examples/ffi_struct.rv`.
 #[repr(C)]
 pub struct RavenFfiPoint {
     pub x: i32,
@@ -905,6 +1448,37 @@ pub extern "C" fn raven_random_entropy() -> i64 {
     z as i64
 }
 
+/// Natural logarithm, for `std.math.log` and `ln`.
+#[no_mangle]
+pub extern "C" fn raven_float_ln(x: f64) -> f64 {
+    x.ln()
+}
+
+static SHARED_RNG: AtomicI64 = AtomicI64::new(0);
+static SHARED_RNG_INIT: std::sync::Once = std::sync::Once::new();
+
+/// Seed the process-wide generator behind `std.random`'s module functions.
+#[no_mangle]
+pub extern "C" fn raven_random_shared_seed(seed: i64) {
+    SHARED_RNG_INIT.call_once(|| {});
+    SHARED_RNG.store(seed, Ordering::Relaxed);
+}
+
+/// The next splitmix64 draw of the process-wide generator, seeded from
+/// entropy on first use. Advancing the state is one atomic add, so
+/// goroutines drawing at once each get a distinct value.
+#[no_mangle]
+pub extern "C" fn raven_random_shared_next() -> i64 {
+    SHARED_RNG_INIT.call_once(|| SHARED_RNG.store(raven_random_entropy(), Ordering::Relaxed));
+    const GAMMA: i64 = 0x9E3779B97F4A7C15_u64 as i64;
+    let mut z = SHARED_RNG
+        .fetch_add(GAMMA, Ordering::Relaxed)
+        .wrapping_add(GAMMA) as u64;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+    (z ^ (z >> 31)) as i64
+}
+
 /// The message of the most recent fallible fs op, empty when it
 /// succeeded. The Raven wrapper reads this to build an `Err` only when it
 /// is non-empty.
@@ -932,6 +1506,7 @@ pub extern "C" fn raven_fs_read(path: *const object::String) -> *mut object::Str
         env_name(path)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path is not valid UTF-8"))
             .and_then(std::fs::read)
+            .and_then(fits_string)
     });
     let value = fs_record(contents).unwrap_or_default();
     object::raven_string_from_bytes(value.as_ptr(), value.len())
@@ -1110,6 +1685,19 @@ pub extern "C" fn raven_fs_size(path: *const object::String) -> i64 {
     fs_record(result).unwrap_or(0)
 }
 
+/// Whether stream `fd` (0 stdin, 1 stdout, 2 stderr) is attached to a
+/// terminal rather than a pipe or file.
+#[no_mangle]
+pub extern "C" fn raven_io_is_terminal(fd: i64) -> bool {
+    use std::io::IsTerminal;
+    match fd {
+        0 => io::stdin().is_terminal(),
+        1 => io::stdout().is_terminal(),
+        2 => io::stderr().is_terminal(),
+        _ => false,
+    }
+}
+
 /// Whether anything exists at `path`. Not fallible: a missing path is a
 /// normal `false`.
 ///
@@ -1266,7 +1854,7 @@ pub extern "C" fn raven_time_format(
     object::raven_string_from_bytes(value.as_ptr(), value.len())
 }
 
-/// Parse `text` as a UTC datetime by the chrono strftime `pattern`,
+/// Parse `text` by the chrono strftime `pattern` (honoring a `%z` offset),
 /// returning the Unix timestamp in seconds. On failure stores the parse
 /// error in the last-error slot and returns 0.
 ///
@@ -1279,9 +1867,7 @@ pub extern "C" fn raven_time_parse(
     pattern: *const object::String,
 ) -> i64 {
     let parsed = match (env_name(text), env_name(pattern)) {
-        (Some(t), Some(p)) => chrono::NaiveDateTime::parse_from_str(t, p)
-            .map_err(|e| e.to_string())
-            .map(|dt| dt.and_utc().timestamp()),
+        (Some(t), Some(p)) => time_parse_any(t, p),
         _ => Err("text or pattern is not valid UTF-8".to_string()),
     };
     match parsed {
@@ -1296,15 +1882,72 @@ pub extern "C" fn raven_time_parse(
     }
 }
 
+// A pattern with `%z` keeps its offset, one without is UTC, and a date-only
+// pattern means midnight.
+fn time_parse_any(t: &str, p: &str) -> Result<i64, String> {
+    if let Ok(dt) = chrono::DateTime::parse_from_str(t, p) {
+        return Ok(dt.timestamp());
+    }
+    match chrono::NaiveDateTime::parse_from_str(t, p) {
+        Ok(dt) => Ok(dt.and_utc().timestamp()),
+        Err(e) => match chrono::NaiveDate::parse_from_str(t, p) {
+            Ok(d) => Ok(d.and_time(chrono::NaiveTime::MIN).and_utc().timestamp()),
+            Err(_) => Err(e.to_string()),
+        },
+    }
+}
+
+/// The first character of `s` as a Raven `char`, or `'\0'` when `s` is empty.
+#[no_mangle]
+pub extern "C" fn raven_str_first_char(s: *const object::String) -> u32 {
+    env_name(s)
+        .and_then(|t| t.chars().next())
+        .map_or(0, |c| c as u32)
+}
+
+/// `s` in upper case by the Unicode case rules.
+#[no_mangle]
+pub extern "C" fn raven_str_to_upper(s: *const object::String) -> *mut object::String {
+    let out = env_name(s).map(str::to_uppercase).unwrap_or_default();
+    object::raven_string_from_bytes(out.as_ptr(), out.len())
+}
+
+/// `s` in lower case by the Unicode case rules.
+#[no_mangle]
+pub extern "C" fn raven_str_to_lower(s: *const object::String) -> *mut object::String {
+    let out = env_name(s).map(str::to_lowercase).unwrap_or_default();
+    object::raven_string_from_bytes(out.as_ptr(), out.len())
+}
+
+/// The IEEE 754 bits of `x` as a 64-bit double.
+#[no_mangle]
+pub extern "C" fn raven_f64_to_bits(x: f64) -> i64 {
+    x.to_bits() as i64
+}
+
+#[no_mangle]
+pub extern "C" fn raven_f64_from_bits(bits: i64) -> f64 {
+    f64::from_bits(bits as u64)
+}
+
+/// The IEEE 754 bits of `x` rounded to a 32-bit float.
+#[no_mangle]
+pub extern "C" fn raven_f32_to_bits(x: f64) -> i64 {
+    (x as f32).to_bits() as i64
+}
+
+#[no_mangle]
+pub extern "C" fn raven_f32_from_bits(bits: i64) -> f64 {
+    f32::from_bits(bits as u32) as f64
+}
+
 /// Sleep the current thread for `ms` milliseconds. A negative value is
 /// treated as zero.
 #[no_mangle]
 pub extern "C" fn raven_time_sleep_millis(ms: i64) {
-    let ms = ms.max(0) as u64;
-    // Sleeping blocks the thread for the whole duration; leave the collector's
-    // running set so a collection on another thread is not stalled until it
-    // wakes.
-    crate::gc::blocking(|| std::thread::sleep(std::time::Duration::from_millis(ms)));
+    // Same as std.sync.sleep_millis: a goroutine parks on a timer and frees
+    // its worker.
+    sched::raven_sleep_millis(ms);
 }
 
 /// The message of the most recent fallible net op, empty when it
@@ -1333,8 +1976,8 @@ pub extern "C" fn raven_net_connect(addr: *const object::String) -> i64 {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "addr is not valid UTF-8"))
             .and_then(TcpStream::connect)
     });
-    match result {
-        Ok(stream) => net_insert(Socket::Stream(stream)),
+    match result.and_then(net_stream_from_std) {
+        Ok(sock) => net_insert(sock),
         Err(e) => {
             net_set_error(e.to_string());
             0
@@ -1352,9 +1995,10 @@ pub extern "C" fn raven_net_connect(addr: *const object::String) -> i64 {
 pub extern "C" fn raven_net_listen(addr: *const object::String) -> i64 {
     let result = env_name(addr)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "addr is not valid UTF-8"))
-        .and_then(TcpListener::bind);
+        .and_then(TcpListener::bind)
+        .and_then(NetListener::new);
     match result {
-        Ok(listener) => net_insert(Socket::Listener(listener)),
+        Ok(listener) => net_insert(Socket::Listener(Arc::new(listener))),
         Err(e) => {
             net_set_error(e.to_string());
             0
@@ -1373,23 +2017,27 @@ pub extern "C" fn raven_net_accept(listener_id: i64) -> i64 {
     // not serialize every other goroutine's net operation on the shared
     // registry. Run outside the running set so a slow accept never freezes a
     // collection.
-    let listener = {
-        let registry = net_registry().lock().unwrap();
-        match registry.get(&listener_id) {
-            Some(Socket::Listener(l)) => l.try_clone(),
-            Some(Socket::Stream(_)) => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "id is not a listener",
-            )),
-            None => Err(io::Error::new(io::ErrorKind::NotFound, "unknown socket id")),
-        }
-    };
-    let accepted = match listener {
-        Ok(l) => crate::gc::blocking(|| l.accept().map(|(stream, _)| stream)),
+    let accepted = match net_get(listener_id) {
+        Ok(Socket::Listener(l)) => netpoll::retry(&l.entry, netpoll::Dir::Read, None, || {
+            l.io.accept().map(|(s, _)| s)
+        })
+        .and_then(|s| {
+            let _ = s.set_nodelay(true);
+            NetStream::new(s)
+        }),
+        #[cfg(unix)]
+        Ok(Socket::UnixListener(l)) => netpoll::retry(&l.entry, netpoll::Dir::Read, None, || {
+            l.io.accept().map(|(s, _)| s)
+        })
+        .and_then(|s| NetStream::with_io(StreamIo::Unix(s))),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "id is not a listener",
+        )),
         Err(e) => Err(e),
     };
     match accepted {
-        Ok(stream) => net_insert(Socket::Stream(stream)),
+        Ok(stream) => net_insert(Socket::Stream(Arc::new(stream))),
         Err(e) => {
             net_set_error(e.to_string());
             0
@@ -1403,6 +2051,22 @@ pub extern "C" fn raven_net_accept(listener_id: i64) -> i64 {
 /// On error sets the last error and returns an empty `String`.
 #[no_mangle]
 pub extern "C" fn raven_net_read(stream_id: i64, max: i64) -> *mut object::String {
+    net_read(stream_id, max, None)
+}
+
+/// Like `raven_net_read`, but give up with the error "cancelled" once the
+/// channel `chan` (a context's done channel) closes.
+#[no_mangle]
+pub extern "C" fn raven_net_read_ctx(
+    stream_id: i64,
+    max: i64,
+    chan: *const object::resource::Resource,
+) -> *mut object::String {
+    let cancel = chan::core_arc(chan);
+    net_read(stream_id, max, Some(&*cancel))
+}
+
+fn net_read(stream_id: i64, max: i64, cancel: Option<&chan::ChanCore>) -> *mut object::String {
     // A negative limit is a caller error, not a zero-length read: returning
     // Ok("") would be indistinguishable from a clean EOF.
     if max < 0 {
@@ -1415,40 +2079,48 @@ pub extern "C" fn raven_net_read(stream_id: i64, max: i64) -> *mut object::Strin
     // on the shared registry. Block outside the collector's running set so a slow
     // read never freezes a concurrent collection waiting for this worker to reach
     // a safepoint.
-    let stream = {
-        let registry = net_registry().lock().unwrap();
-        match registry.get(&stream_id) {
-            Some(Socket::Stream(s)) => s.try_clone(),
-            Some(Socket::Listener(_)) => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "id is not a stream",
-            )),
-            None => Err(io::Error::new(io::ErrorKind::NotFound, "unknown socket id")),
+    let stream = match net_get_stream(stream_id) {
+        Ok(s) => s,
+        Err(e) => {
+            net_set_error(e.to_string());
+            return object::raven_string_from_bytes(std::ptr::null(), 0);
         }
     };
-    let result = match stream {
-        Ok(mut s) => crate::gc::blocking(|| {
-            // A very large `max` must fail gracefully: a plain `vec![0; cap]`
-            // aborts the process when the allocation fails. Reserve fallibly so
-            // an oversized request becomes an error instead.
-            let mut buf: Vec<u8> = Vec::new();
-            buf.try_reserve_exact(cap).map_err(|_| {
-                io::Error::new(
+    let deadline = NetStream::deadline(&stream.read_ms);
+    // The buffer is taken out of the thread's slot rather than borrowed (the
+    // string allocation can switch goroutines on this thread) and kept across
+    // readiness retries, so a large read limit is allocated once per call.
+    let mut owned: Option<Vec<u8>> = None;
+    let op = || {
+        let buf = owned.get_or_insert_with(read_buf_take);
+        if buf.len() < cap {
+            // A very large `max` must fail gracefully rather than abort on a
+            // failed allocation.
+            let extra = cap - buf.len();
+            if buf.try_reserve_exact(extra).is_err() {
+                return Err(io::Error::new(
                     io::ErrorKind::OutOfMemory,
                     "read size too large to allocate",
-                )
-            })?;
+                ));
+            }
             buf.resize(cap, 0);
-            let n = s.read(&mut buf)?;
-            buf.truncate(n);
-            Ok(buf)
-        }),
-        Err(e) => Err(e),
+        }
+        let read = stream.io.read(&mut buf[..cap]);
+        read.map(|n| object::raven_string_from_bytes(buf.as_ptr(), n))
     };
+    let result = match cancel {
+        Some(c) => netpoll::retry_cancel(&stream.entry, netpoll::Dir::Read, deadline, c, op),
+        None => netpoll::retry(&stream.entry, netpoll::Dir::Read, deadline, op),
+    };
+    if let Some(buf) = owned {
+        if buf.len() <= 1 << 20 {
+            read_buf_put(buf);
+        }
+    }
     match result {
-        Ok(bytes) => {
+        Ok(out) => {
             net_clear_error();
-            object::raven_string_from_bytes(bytes.as_ptr(), bytes.len())
+            out
         }
         Err(e) => {
             net_set_error(e.to_string());
@@ -1479,21 +2151,26 @@ pub extern "C" fn raven_net_write(stream_id: i64, data: *const object::String) -
     // Clone the stream handle under the registry lock, then write without
     // holding it, so a blocked write does not serialize other goroutines' net
     // operations on the shared registry.
-    let stream = {
-        let registry = net_registry().lock().unwrap();
-        match registry.get(&stream_id) {
-            Some(Socket::Stream(s)) => s.try_clone(),
-            Some(Socket::Listener(_)) => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "id is not a stream",
-            )),
-            None => Err(io::Error::new(io::ErrorKind::NotFound, "unknown socket id")),
+    let result = net_get_stream(stream_id).and_then(|s| {
+        // The write timeout bounds each wait for progress, not the whole
+        // transfer, so a slow client that keeps draining still gets a large
+        // response, as with a blocking socket's send timeout.
+        let mut done = 0;
+        while done < bytes.len() {
+            let deadline = NetStream::deadline(&s.write_ms);
+            let n = netpoll::retry(&s.entry, netpoll::Dir::Write, deadline, || {
+                s.io.write(&bytes[done..])
+            })?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ));
+            }
+            done += n;
         }
-    };
-    let result = match stream {
-        Ok(mut s) => crate::gc::blocking(|| s.write_all(bytes).map(|()| bytes.len() as i64)),
-        Err(e) => Err(e),
-    };
+        Ok(bytes.len() as i64)
+    });
     match result {
         Ok(n) => {
             net_clear_error();
@@ -1516,8 +2193,46 @@ pub extern "C" fn raven_net_close(stream_id: i64) {
     // reader hung. Shut a stream down so that read returns at once. (A listener
     // has no portable shutdown; dropping its registry copy is the best we can
     // do here.)
-    if let Some(Socket::Stream(stream)) = sock {
-        let _ = stream.shutdown(std::net::Shutdown::Both);
+    match sock {
+        Some(Socket::Stream(stream)) => {
+            let _ = stream.io.shutdown(std::net::Shutdown::Both);
+            netpoll::close(&stream.entry);
+        }
+        Some(Socket::Listener(listener)) => netpoll::close(&listener.entry),
+        Some(Socket::Udp(sock)) => netpoll::close(&sock.entry),
+        #[cfg(unix)]
+        Some(Socket::UnixListener(listener)) => {
+            netpoll::close(&listener.entry);
+            if let Some(path) = &listener.path {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        None => {}
+    }
+}
+
+/// Close the channel `chan` with reason "cancelled" when the peer of stream
+/// `stream_id` hangs up or the stream is closed. An unknown id fires at once.
+#[no_mangle]
+pub extern "C" fn raven_net_watch_hangup(stream_id: i64, chan: *const object::resource::Resource) {
+    let core = chan::core_arc(chan);
+    match net_get_stream(stream_id) {
+        Ok(s) => {
+            let weak = Arc::downgrade(&s);
+            let probe: netpoll::Probe =
+                Arc::new(move || weak.upgrade().is_none_or(|s| s.io.peer_gone()));
+            netpoll::watch_hangup(&s.entry, core, probe);
+        }
+        Err(_) => {
+            chan::close_core(&core, chan::REASON_CANCELLED);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn raven_net_unwatch_hangup(stream_id: i64) {
+    if let Ok(s) = net_get_stream(stream_id) {
+        netpoll::unwatch_hangup(&s.entry);
     }
 }
 
@@ -1526,18 +2241,12 @@ pub extern "C" fn raven_net_close(stream_id: i64) {
 /// last-error slot.
 #[no_mangle]
 pub extern "C" fn raven_net_set_read_timeout_ms(stream_id: i64, ms: i64) {
-    let timeout = if ms <= 0 {
-        None
-    } else {
-        Some(Duration::from_millis(ms as u64))
-    };
-    let registry = net_registry().lock().unwrap();
-    match registry.get(&stream_id) {
-        Some(Socket::Stream(s)) => match s.set_read_timeout(timeout) {
-            Ok(()) => net_clear_error(),
-            Err(e) => net_set_error(e.to_string()),
-        },
-        _ => net_set_error("unknown socket id".to_string()),
+    match net_get_stream(stream_id) {
+        Ok(s) => {
+            s.read_ms.store(ms.max(0), Ordering::Relaxed);
+            net_clear_error();
+        }
+        Err(_) => net_set_error("unknown socket id".to_string()),
     }
 }
 
@@ -1546,19 +2255,46 @@ pub extern "C" fn raven_net_set_read_timeout_ms(stream_id: i64, ms: i64) {
 /// last-error slot.
 #[no_mangle]
 pub extern "C" fn raven_net_set_write_timeout_ms(stream_id: i64, ms: i64) {
-    let timeout = if ms <= 0 {
-        None
-    } else {
-        Some(Duration::from_millis(ms as u64))
-    };
-    let registry = net_registry().lock().unwrap();
-    match registry.get(&stream_id) {
-        Some(Socket::Stream(s)) => match s.set_write_timeout(timeout) {
-            Ok(()) => net_clear_error(),
-            Err(e) => net_set_error(e.to_string()),
-        },
-        _ => net_set_error("unknown socket id".to_string()),
+    match net_get_stream(stream_id) {
+        Ok(s) => {
+            s.write_ms.store(ms.max(0), Ordering::Relaxed);
+            net_clear_error();
+        }
+        Err(_) => net_set_error("unknown socket id".to_string()),
     }
+}
+
+fn net_addr_string(result: io::Result<std::string::String>) -> *mut object::String {
+    match result {
+        Ok(text) => {
+            net_clear_error();
+            object::raven_string_from_bytes(text.as_ptr(), text.len())
+        }
+        Err(e) => {
+            net_set_error(e.to_string());
+            object::raven_string_from_bytes(std::ptr::null(), 0)
+        }
+    }
+}
+
+/// The local address of the listener or stream `id` as "host:port" (an IPv6
+/// host is bracketed). On failure sets the last error and returns "".
+#[no_mangle]
+pub extern "C" fn raven_net_local_addr(id: i64) -> *mut object::String {
+    net_addr_string(net_get(id).and_then(|sock| match sock {
+        Socket::Listener(l) => l.io.local_addr().map(|a| a.to_string()),
+        Socket::Stream(s) => s.io.local_addr(),
+        Socket::Udp(u) => u.io.local_addr().map(|a| a.to_string()),
+        #[cfg(unix)]
+        Socket::UnixListener(l) => l.io.local_addr().map(|a| net_ext::unix_addr_string(&a)),
+    }))
+}
+
+/// The remote address of the stream `id` as "host:port". On failure sets the
+/// last error and returns "".
+#[no_mangle]
+pub extern "C" fn raven_net_peer_addr(id: i64) -> *mut object::String {
+    net_addr_string(net_get_stream(id).and_then(|s| s.io.peer_addr()))
 }
 
 /// Resolve `host` to its IP addresses, newline-joined. On failure stores
@@ -1787,6 +2523,25 @@ pub extern "C" fn raven_http_request_timeout(
     http_request_impl(method, url, body, headers, timeout_ms)
 }
 
+/// Overall bound on a request made without an explicit timeout.
+const HTTP_DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// One agent for every request, so its connection pool keeps connections to
+/// a host alive across calls and goroutines instead of opening one per
+/// request.
+fn http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(Duration::from_secs(10))
+            .timeout_write(Duration::from_secs(10))
+            .max_idle_connections(256)
+            .max_idle_connections_per_host(32)
+            .build()
+    })
+}
+
 fn http_request_impl(
     method: *const object::String,
     url: *const object::String,
@@ -1805,24 +2560,16 @@ fn http_request_impl(
     // The method, URL, and header lines are still text.
     let body = string_bytes(body).to_vec();
 
-    // A positive timeout is an overall deadline: ureq's `timeout` covers the
-    // connect, the send, and every body read together, which is the right
-    // bound for "this request may take up to N ms". Without one, the
-    // defaults stand: 5s connect, 10s per read and write.
-    let agent = if timeout_ms > 0 {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(5))
-            .timeout(Duration::from_millis(timeout_ms as u64))
-            .build()
+    // A positive timeout is an overall deadline covering the connect, the
+    // send, and every body read together. Without one the request still ends
+    // after HTTP_DEFAULT_TIMEOUT, so a server trickling bytes cannot hold it
+    // forever.
+    let overall = if timeout_ms > 0 {
+        Duration::from_millis(timeout_ms as u64)
     } else {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(5))
-            .timeout_read(Duration::from_secs(10))
-            .timeout_write(Duration::from_secs(10))
-            .build()
+        HTTP_DEFAULT_TIMEOUT
     };
-
-    let req = http_apply_headers(agent.request(method, url), headers);
+    let req = http_apply_headers(http_agent().request(method, url), headers).timeout(overall);
 
     // The request round-trip and reading the response body block, so run them
     // outside the collector's running set. `http_capture`/`http_store` work
@@ -2267,6 +3014,67 @@ fn encode_bytes_list<'a>(elems: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
     out
 }
 
+/// The byte span of the first match at or after byte `from`, packed as
+/// `start << 32 | end`, or -1 when there is none.
+#[no_mangle]
+pub extern "C" fn raven_regex_find_span(id: i64, text: *const object::String, from: i64) -> i64 {
+    let text = string_bytes(text);
+    let from = (from.max(0) as usize).min(text.len());
+    let registry = regex_registry().lock().unwrap();
+    registry
+        .get(&id)
+        .and_then(|re| re.find_at(text, from))
+        .map_or(-1, |m| ((m.start() as i64) << 32) | m.end() as i64)
+}
+
+/// The group byte offsets of the first match at or after byte `from`, as
+/// `start,end,` pairs, with `-1,-1` for a group that did not take part.
+/// Empty when nothing matches.
+#[no_mangle]
+pub extern "C" fn raven_regex_captures_at(
+    id: i64,
+    text: *const object::String,
+    from: i64,
+) -> *mut object::String {
+    use std::fmt::Write as _;
+    let text = string_bytes(text);
+    let from = (from.max(0) as usize).min(text.len());
+    let value = {
+        let registry = regex_registry().lock().unwrap();
+        registry
+            .get(&id)
+            .and_then(|re| re.captures_at(text, from))
+            .map(|caps| {
+                let mut out = std::string::String::new();
+                for g in caps.iter() {
+                    match g {
+                        Some(m) => {
+                            let _ = write!(out, "{},{},", m.start(), m.end());
+                        }
+                        None => out.push_str("-1,-1,"),
+                    }
+                }
+                out
+            })
+            .unwrap_or_default()
+    };
+    object::raven_string_from_bytes(value.as_ptr(), value.len())
+}
+
+/// The names of the pattern's capture groups in group order, encoded like
+/// `raven_regex_captures`. An unnamed group has the empty name.
+#[no_mangle]
+pub extern "C" fn raven_regex_capture_names(id: i64) -> *mut object::String {
+    let value: Vec<u8> = {
+        let registry = regex_registry().lock().unwrap();
+        registry
+            .get(&id)
+            .map(|re| encode_bytes_list(re.capture_names().map(|n| n.unwrap_or("").as_bytes())))
+            .unwrap_or_default()
+    };
+    object::raven_string_from_bytes(value.as_ptr(), value.len())
+}
+
 /// The capture groups of the first match of the compiled pattern `id` in
 /// `text`, joined by `\n`: group 0 (the whole match) first, then groups
 /// 1, 2, and so on. An unmatched optional group becomes an empty line. An
@@ -2378,6 +3186,34 @@ pub extern "C" fn raven_process_run(
     args_nul_joined: *const object::String,
     stdin_data: *const object::String,
 ) -> i64 {
+    process_run_impl(None, program, args_nul_joined, stdin_data)
+}
+
+/// `raven_process_run` with the child started in `dir`.
+///
+/// # Safety
+///
+/// Every argument must be a valid `raven_string_from_bytes`-built `String`.
+#[no_mangle]
+pub extern "C" fn raven_process_run_in(
+    dir: *const object::String,
+    program: *const object::String,
+    args_nul_joined: *const object::String,
+    stdin_data: *const object::String,
+) -> i64 {
+    let Some(d) = env_name(dir) else {
+        process_set_error("directory is not valid UTF-8".to_string());
+        return 0;
+    };
+    process_run_impl(Some(d), program, args_nul_joined, stdin_data)
+}
+
+fn process_run_impl(
+    dir: Option<&str>,
+    program: *const object::String,
+    args_nul_joined: *const object::String,
+    stdin_data: *const object::String,
+) -> i64 {
     // A child that exits before reading all of its stdin closes the pipe, so
     // writing the rest would raise SIGPIPE and kill this program. Ignore it so
     // the write returns a (handled) error instead.
@@ -2412,6 +3248,9 @@ pub extern "C" fn raven_process_run(
     };
 
     let mut command = process::Command::new(program);
+    if let Some(d) = dir.filter(|d| !d.is_empty()) {
+        command.current_dir(d);
+    }
     command.args(&args);
     command.stdin(process::Stdio::piped());
     command.stdout(process::Stdio::piped());
@@ -2456,6 +3295,7 @@ pub extern "C" fn raven_process_run(
         code,
         stdout: output.stdout,
         stderr: output.stderr,
+        timed_out: false,
     };
     let id = process_next_id();
     process_registry().lock().unwrap().insert(id, result);
@@ -2528,6 +3368,32 @@ pub extern "C" fn raven_process_spawn(
     program: *const object::String,
     args_nul_joined: *const object::String,
 ) -> i64 {
+    process_spawn_impl(None, program, args_nul_joined)
+}
+
+/// `raven_process_spawn` with the child started in `dir`.
+///
+/// # Safety
+///
+/// Every argument must be a valid `raven_string_from_bytes`-built `String`.
+#[no_mangle]
+pub extern "C" fn raven_process_spawn_in(
+    dir: *const object::String,
+    program: *const object::String,
+    args_nul_joined: *const object::String,
+) -> i64 {
+    let Some(d) = env_name(dir) else {
+        process_set_error("directory is not valid UTF-8".to_string());
+        return 0;
+    };
+    process_spawn_impl(Some(d), program, args_nul_joined)
+}
+
+fn process_spawn_impl(
+    dir: Option<&str>,
+    program: *const object::String,
+    args_nul_joined: *const object::String,
+) -> i64 {
     ignore_sigpipe();
     let (Some(program), Some(args_joined)) = (env_name(program), env_name(args_nul_joined)) else {
         process_set_error("program or args is not valid UTF-8".to_string());
@@ -2540,7 +3406,15 @@ pub extern "C" fn raven_process_spawn(
     };
 
     let mut command = process::Command::new(program);
+    if let Some(d) = dir.filter(|d| !d.is_empty()) {
+        command.current_dir(d);
+    }
     command.args(&args);
+    spawn_command(command)
+}
+
+/// Start `command` with piped stdio and register it as a streaming child.
+fn spawn_command(mut command: process::Command) -> i64 {
     // stdin is piped and kept open so the caller can stream to a long-lived
     // child (write_stdin / close_stdin); this is what a persistent protocol
     // such as MCP over stdio needs.
@@ -2557,13 +3431,14 @@ pub extern "C" fn raven_process_spawn(
     };
 
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
-    let stdout = Arc::new(Mutex::new(Vec::new()));
-    let stderr = Arc::new(Mutex::new(Vec::new()));
+    let stdout = Arc::new(PipeBuf::default());
+    let stderr = Arc::new(PipeBuf::default());
+    let mut pumps = Vec::new();
     if let Some(pipe) = child.stdout.take() {
-        spawn_pump(pipe, Arc::clone(&stdout));
+        pumps.push(spawn_pump(pipe, Arc::clone(&stdout)));
     }
     if let Some(pipe) = child.stderr.take() {
-        spawn_pump(pipe, Arc::clone(&stderr));
+        pumps.push(spawn_pump(pipe, Arc::clone(&stderr)));
     }
 
     let id = process_next_id();
@@ -2574,6 +3449,7 @@ pub extern "C" fn raven_process_spawn(
             stdin,
             stdout,
             stderr,
+            pumps,
             code: None,
         },
     );
@@ -2606,14 +3482,18 @@ pub extern "C" fn raven_process_write_stdin(id: i64, data: *const object::String
             None => return -1,
         }
     };
-    let mut guard = handle.lock().unwrap();
-    match guard.as_mut() {
-        Some(pipe) => match pipe.write_all(&bytes).and_then(|_| pipe.flush()) {
-            Ok(()) => bytes.len() as i64,
-            Err(_) => -1,
-        },
-        None => -1,
-    }
+    // A child that stops reading fills the pipe and the write blocks; keep
+    // the waiting thread out of the collector's running set meanwhile.
+    crate::gc::blocking(|| {
+        let mut guard = handle.lock().unwrap();
+        match guard.as_mut() {
+            Some(pipe) => match pipe.write_all(&bytes).and_then(|_| pipe.flush()) {
+                Ok(()) => bytes.len() as i64,
+                Err(_) => -1,
+            },
+            None => -1,
+        }
+    })
 }
 
 /// Close the spawned child `id`'s stdin, sending EOF. Returns 1 when the
@@ -2628,8 +3508,9 @@ pub extern "C" fn raven_process_close_stdin(id: i64) -> i64 {
             None => return 0,
         }
     };
-    // Dropping the ChildStdin closes the pipe.
-    *handle.lock().unwrap() = None;
+    // Dropping the ChildStdin closes the pipe. A writer blocked on a full
+    // pipe holds the lock, so wait for it outside the collector's running set.
+    crate::gc::blocking(|| *handle.lock().unwrap_or_else(|e| e.into_inner()) = None);
     1
 }
 
@@ -2663,28 +3544,89 @@ pub extern "C" fn raven_process_read_stderr(id: i64) -> *mut object::String {
     object::raven_string_from_bytes(err.as_ptr(), err.len())
 }
 
+/// The stdout (`which` 0) or stderr (1) buffer of the spawned child `id`.
+fn spawn_pipe(id: i64, which: i64) -> Option<Arc<PipeBuf>> {
+    let registry = spawn_registry().lock().unwrap();
+    registry
+        .get(&id)
+        .map(|e| Arc::clone(if which == 1 { &e.stderr } else { &e.stdout }))
+}
+
+/// The next line the spawned child `id` writes to stdout (`which` 0) or
+/// stderr (1), with its `\n`, waiting for it. A last line without a newline
+/// comes back as it is; an empty result means end of file (or an unknown id).
+#[no_mangle]
+pub extern "C" fn raven_process_read_line(id: i64, which: i64) -> *mut object::String {
+    let out = match spawn_pipe(id, which) {
+        Some(buf) => gc::blocking(|| spawn_read_line(&buf)),
+        None => Vec::new(),
+    };
+    object::raven_string_from_bytes(out.as_ptr(), out.len())
+}
+
+/// Up to `n` bytes of the spawned child's stdout (`which` 0) or stderr (1),
+/// waiting until at least one arrives. Empty means end of file.
+#[no_mangle]
+pub extern "C" fn raven_process_read_some(id: i64, which: i64, n: i64) -> *mut object::String {
+    let out = match spawn_pipe(id, which) {
+        Some(_) if n <= 0 => Vec::new(),
+        Some(buf) => gc::blocking(|| spawn_read_some(&buf, n as usize)),
+        None => Vec::new(),
+    };
+    object::raven_string_from_bytes(out.as_ptr(), out.len())
+}
+
+/// True once the stream has ended and every byte of it was read.
+#[no_mangle]
+pub extern "C" fn raven_process_at_eof(id: i64, which: i64) -> bool {
+    match spawn_pipe(id, which) {
+        Some(buf) => {
+            let guard = buf.state.lock().unwrap();
+            guard.1 && guard.0.is_empty()
+        }
+        None => true,
+    }
+}
+
 /// Poll the spawned child `id` without blocking: -2 while it is still
 /// running, its exit code once it has exited (a child terminated by a
 /// signal with no code maps to -1), and -1 for an unknown id. The observed
 /// code is cached so polling after exit stays cheap.
 #[no_mangle]
 pub extern "C" fn raven_process_poll(id: i64) -> i64 {
-    let mut registry = spawn_registry().lock().unwrap();
-    let Some(entry) = registry.get_mut(&id) else {
-        return -1;
-    };
-    if let Some(code) = entry.code {
-        return code;
-    }
-    match entry.child.try_wait() {
-        Ok(Some(status)) => {
-            let code = status.code().map(|c| c as i64).unwrap_or(-1);
-            entry.code = Some(code);
-            code
+    let (code, pumps) = {
+        let mut registry = spawn_registry().lock().unwrap();
+        let Some(entry) = registry.get_mut(&id) else {
+            return -1;
+        };
+        if let Some(code) = entry.code {
+            return code;
         }
-        Ok(None) => -2,
-        Err(_) => -1,
+        match entry.child.try_wait() {
+            Ok(Some(status)) => {
+                let code = status.code().map(|c| c as i64).unwrap_or(-1);
+                entry.code = Some(code);
+                (code, entry.pumps.clone())
+            }
+            Ok(None) => return -2,
+            Err(_) => return -1,
+        }
+    };
+    // The child has exited, but its last output may still sit in the pipe.
+    // Give the reader threads a moment to reach end of file so a read after
+    // the exit sees everything; a grandchild holding the pipe open only
+    // costs the bounded wait.
+    if !pumps.iter().all(|p| p.load(Ordering::Acquire)) {
+        let was = gc::block_begin();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while !pumps.iter().all(|p| p.load(Ordering::Acquire))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        gc::block_end(was);
     }
+    code
 }
 
 /// Kill the spawned child `id`. Returns 1 when the signal was delivered (or
@@ -2729,6 +3671,436 @@ pub extern "C" fn raven_process_spawn_free(id: i64) {
     }
 }
 
+// ----- compression -----
+
+thread_local! {
+    static COMPRESS_LAST_ERROR: RefCell<std::string::String> =
+        const { RefCell::new(std::string::String::new()) };
+}
+
+fn compress_record(r: Result<Vec<u8>, std::string::String>) -> *mut object::String {
+    let out = match r {
+        Ok(v) => {
+            COMPRESS_LAST_ERROR.with(|e| e.borrow_mut().clear());
+            v
+        }
+        Err(msg) => {
+            COMPRESS_LAST_ERROR.with(|e| *e.borrow_mut() = msg);
+            Vec::new()
+        }
+    };
+    object::raven_string_from_bytes(out.as_ptr(), out.len())
+}
+
+fn raw_bytes(s: *const object::String) -> Vec<u8> {
+    if s.is_null() {
+        return Vec::new();
+    }
+    let ptr = object::raven_string_bytes(s);
+    let len = object::raven_string_len(s) as usize;
+    if ptr.is_null() || len == 0 {
+        return Vec::new();
+    }
+    // SAFETY: a Raven String holds `len` initialized bytes.
+    unsafe { slice::from_raw_parts(ptr, len) }.to_vec()
+}
+
+/// The message of the most recent failed compress or decompress, or empty.
+#[no_mangle]
+pub extern "C" fn raven_compress_last_error() -> *mut object::String {
+    COMPRESS_LAST_ERROR.with(|e| {
+        let msg = e.borrow();
+        object::raven_string_from_bytes(msg.as_ptr(), msg.len())
+    })
+}
+
+/// Compress `data` as `kind` ("gzip", "zlib", or "deflate" for raw DEFLATE)
+/// at `level` 0 (store) to 9 (smallest).
+#[no_mangle]
+pub extern "C" fn raven_compress(
+    kind: *const object::String,
+    data: *const object::String,
+    level: i64,
+) -> *mut object::String {
+    use std::io::Write as _;
+    let kind = raw_bytes(kind);
+    let data = raw_bytes(data);
+    let level = flate2::Compression::new(level.clamp(0, 9) as u32);
+    let result = crate::gc::blocking(|| -> Result<Vec<u8>, std::string::String> {
+        let out = match kind.as_slice() {
+            b"gzip" => {
+                let mut e = flate2::write::GzEncoder::new(Vec::new(), level);
+                e.write_all(&data).and_then(|_| e.finish())
+            }
+            b"zlib" => {
+                let mut e = flate2::write::ZlibEncoder::new(Vec::new(), level);
+                e.write_all(&data).and_then(|_| e.finish())
+            }
+            b"deflate" => {
+                let mut e = flate2::write::DeflateEncoder::new(Vec::new(), level);
+                e.write_all(&data).and_then(|_| e.finish())
+            }
+            _ => return Err("unknown compression kind".to_string()),
+        };
+        out.map_err(|e| e.to_string())
+    });
+    compress_record(result)
+}
+
+/// Decompress `data` of `kind`, refusing output larger than `limit` bytes so
+/// a small hostile input cannot expand to fill memory. A non-positive limit
+/// means 256 MiB.
+#[no_mangle]
+pub extern "C" fn raven_decompress(
+    kind: *const object::String,
+    data: *const object::String,
+    limit: i64,
+) -> *mut object::String {
+    use std::io::Read as _;
+    let kind = raw_bytes(kind);
+    let data = raw_bytes(data);
+    let limit = if limit > 0 { limit as u64 } else { 256 << 20 };
+    let result = crate::gc::blocking(|| -> Result<Vec<u8>, std::string::String> {
+        let reader: Box<dyn io::Read + '_> = match kind.as_slice() {
+            b"gzip" => Box::new(flate2::read::MultiGzDecoder::new(data.as_slice())),
+            b"zlib" => Box::new(flate2::read::ZlibDecoder::new(data.as_slice())),
+            b"deflate" => Box::new(flate2::read::DeflateDecoder::new(data.as_slice())),
+            _ => return Err("unknown compression kind".to_string()),
+        };
+        let mut out = Vec::new();
+        reader.take(limit + 1).read_to_end(&mut out).map_err(|e| {
+            format!(
+                "invalid {} data: {e}",
+                std::string::String::from_utf8_lossy(&kind)
+            )
+        })?;
+        if out.len() as u64 > limit {
+            return Err(format!("decompressed data exceeds the {limit}-byte limit"));
+        }
+        Ok(out)
+    });
+    compress_record(result)
+}
+
+// ----- RFC 3339 and UTC offsets -----
+
+/// Format Unix milliseconds as RFC 3339 at a UTC offset of `offset_minutes`,
+/// for example `2026-11-23T09:30:00Z` or `2026-11-23T13:30:00.250+04:00`.
+/// Milliseconds appear only when nonzero.
+#[no_mangle]
+pub extern "C" fn raven_time_format_rfc3339(ms: i64, offset_minutes: i64) -> *mut object::String {
+    let text = chrono::FixedOffset::east_opt((offset_minutes * 60) as i32)
+        .and_then(|tz| chrono::DateTime::from_timestamp_millis(ms).map(|dt| dt.with_timezone(&tz)))
+        .map(|dt| {
+            let base = if ms.rem_euclid(1000) == 0 {
+                dt.format("%Y-%m-%dT%H:%M:%S").to_string()
+            } else {
+                dt.format("%Y-%m-%dT%H:%M:%S%.3f").to_string()
+            };
+            if offset_minutes == 0 {
+                format!("{base}Z")
+            } else {
+                format!("{base}{}", dt.format("%:z"))
+            }
+        })
+        .unwrap_or_default();
+    object::raven_string_from_bytes(text.as_ptr(), text.len())
+}
+
+/// Parse an RFC 3339 timestamp (`2026-11-23T09:30:00Z`,
+/// `2026-11-23T13:30:00.25+04:00`, a space in place of `T`) to Unix
+/// milliseconds. On failure sets the time error and returns 0.
+#[no_mangle]
+pub extern "C" fn raven_time_parse_rfc3339(text: *const object::String) -> i64 {
+    let parsed = match env_name(text) {
+        Some(t) => {
+            let t = t.trim();
+            chrono::DateTime::parse_from_rfc3339(t)
+                .or_else(|_| chrono::DateTime::parse_from_rfc3339(&t.replacen(' ', "T", 1)))
+                .map(|dt| dt.timestamp_millis())
+                .map_err(|e| format!("`{t}` is not an RFC 3339 timestamp: {e}"))
+        }
+        None => Err("text is not valid UTF-8".to_string()),
+    };
+    match parsed {
+        Ok(ms) => {
+            time_clear_error();
+            ms
+        }
+        Err(msg) => {
+            time_set_error(msg);
+            0
+        }
+    }
+}
+
+/// The local time zone's offset from UTC, in seconds, at Unix time `ts`.
+#[no_mangle]
+pub extern "C" fn raven_time_local_offset(ts: i64) -> i64 {
+    use chrono::{Offset, TimeZone};
+    match chrono::Local.timestamp_opt(ts, 0) {
+        chrono::LocalResult::Single(dt) | chrono::LocalResult::Ambiguous(dt, _) => {
+            i64::from(dt.offset().fix().local_minus_utc())
+        }
+        chrono::LocalResult::None => 0,
+    }
+}
+
+// ----- more file system operations -----
+
+fn fs_path(p: *const object::String) -> io::Result<std::string::String> {
+    env_name(p)
+        .map(str::to_string)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path is not valid UTF-8"))
+}
+
+/// Rename or move `from` to `to`, replacing `to` if it is a file.
+#[no_mangle]
+pub extern "C" fn raven_fs_rename(from: *const object::String, to: *const object::String) -> bool {
+    let (from, to) = (fs_path(from), fs_path(to));
+    let result = crate::gc::blocking(|| std::fs::rename(from?, to?));
+    fs_record(result).is_some()
+}
+
+/// The system's directory for temporary files.
+#[no_mangle]
+pub extern "C" fn raven_fs_temp_dir() -> *mut object::String {
+    let dir = std::env::temp_dir().to_string_lossy().into_owned();
+    object::raven_string_from_bytes(dir.as_ptr(), dir.len())
+}
+
+/// Create a new, uniquely named directory under the temp directory whose name
+/// starts with `prefix`, and return its path.
+#[no_mangle]
+pub extern "C" fn raven_fs_make_temp_dir(prefix: *const object::String) -> *mut object::String {
+    let prefix = fs_path(prefix);
+    let result = crate::gc::blocking(|| -> io::Result<std::string::String> {
+        let prefix = prefix?;
+        fs_ext::check_name_part(&prefix)?;
+        let base = std::env::temp_dir();
+        for _ in 0..32 {
+            let tag = raven_random_entropy() as u64;
+            let path = base.join(format!("{prefix}{tag:016x}"));
+            #[cfg_attr(not(unix), allow(unused_mut))]
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            match builder.create(&path) {
+                Ok(()) => return Ok(path.to_string_lossy().into_owned()),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no unused temp directory name",
+        ))
+    });
+    let path = fs_record(result).unwrap_or_default();
+    object::raven_string_from_bytes(path.as_ptr(), path.len())
+}
+
+enum FileHandle {
+    Read(io::BufReader<std::fs::File>),
+    Write(io::BufWriter<std::fs::File>),
+    GzRead(io::BufReader<flate2::read::MultiGzDecoder<std::fs::File>>),
+    GzWrite(flate2::write::GzEncoder<io::BufWriter<std::fs::File>>),
+    /// Left behind by `close`, for an operation that took the handle before
+    /// the close removed it.
+    Closed,
+}
+
+fn file_closed() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "file is closed")
+}
+
+impl FileHandle {
+    fn reader(&mut self) -> io::Result<&mut dyn BufRead> {
+        match self {
+            FileHandle::Read(r) => Ok(r),
+            FileHandle::GzRead(r) => Ok(r),
+            FileHandle::Write(_) | FileHandle::GzWrite(_) => Err(not_readable()),
+            FileHandle::Closed => Err(file_closed()),
+        }
+    }
+
+    fn writer(&mut self) -> io::Result<&mut dyn Write> {
+        match self {
+            FileHandle::Write(w) => Ok(w),
+            FileHandle::GzWrite(w) => Ok(w),
+            FileHandle::Read(_) | FileHandle::GzRead(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "file was opened for reading",
+            )),
+            FileHandle::Closed => Err(file_closed()),
+        }
+    }
+}
+
+type SharedFile = std::sync::Arc<Mutex<FileHandle>>;
+
+fn file_registry() -> &'static Mutex<HashMap<i64, SharedFile>> {
+    static FILES: std::sync::OnceLock<Mutex<HashMap<i64, SharedFile>>> = std::sync::OnceLock::new();
+    FILES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_FILE: AtomicI64 = AtomicI64::new(1);
+
+fn file_handle(id: i64) -> io::Result<SharedFile> {
+    file_registry()
+        .lock()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file is closed"))
+}
+
+/// Open `path` with `mode` "r" (read), "w" (create or truncate), "a"
+/// (create or append), "gz" (read gzip, decompressed as it is read; several
+/// members are joined) or "gzw" (create a gzip file, compressed as it is
+/// written). Returns a handle id, or 0 on failure.
+#[no_mangle]
+pub extern "C" fn raven_file_open(path: *const object::String, mode: *const object::String) -> i64 {
+    let path = fs_path(path);
+    let mode = raw_bytes(mode);
+    let result = crate::gc::blocking(|| -> io::Result<FileHandle> {
+        let path = path?;
+        let mut opts = std::fs::OpenOptions::new();
+        match mode.as_slice() {
+            b"r" => Ok(FileHandle::Read(io::BufReader::new(
+                opts.read(true).open(path)?,
+            ))),
+            b"w" => Ok(FileHandle::Write(io::BufWriter::new(
+                opts.write(true).create(true).truncate(true).open(path)?,
+            ))),
+            b"a" => Ok(FileHandle::Write(io::BufWriter::new(
+                opts.append(true).create(true).open(path)?,
+            ))),
+            b"gz" => Ok(FileHandle::GzRead(io::BufReader::new(
+                flate2::read::MultiGzDecoder::new(opts.read(true).open(path)?),
+            ))),
+            b"gzw" => Ok(FileHandle::GzWrite(flate2::write::GzEncoder::new(
+                io::BufWriter::new(opts.write(true).create(true).truncate(true).open(path)?),
+                flate2::Compression::default(),
+            ))),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "mode must be r, w, a, gz, or gzw",
+            )),
+        }
+    });
+    match fs_record(result) {
+        Some(handle) => {
+            let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+            file_registry()
+                .lock()
+                .unwrap()
+                .insert(id, std::sync::Arc::new(Mutex::new(handle)));
+            id
+        }
+        None => 0,
+    }
+}
+
+fn with_file<T>(id: i64, f: impl FnOnce(&mut FileHandle) -> io::Result<T>) -> Option<T> {
+    let result = crate::gc::blocking(|| {
+        let handle = file_handle(id)?;
+        let mut guard = handle.lock().unwrap();
+        f(&mut guard)
+    });
+    fs_record(result)
+}
+
+fn not_readable() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "file was opened for writing")
+}
+
+/// Read up to `n` bytes; empty at end of file.
+#[no_mangle]
+pub extern "C" fn raven_file_read(id: i64, n: i64) -> *mut object::String {
+    let n = n.clamp(0, 64 << 20) as usize;
+    let out = with_file(id, |h| {
+        let r = h.reader()?;
+        let mut buf = vec![0u8; n];
+        let got = r.read(&mut buf)?;
+        buf.truncate(got);
+        Ok(buf)
+    })
+    .unwrap_or_default();
+    object::raven_string_from_bytes(out.as_ptr(), out.len())
+}
+
+/// Read through the next newline (kept); empty at end of file.
+#[no_mangle]
+pub extern "C" fn raven_file_read_line(id: i64) -> *mut object::String {
+    let out = with_file(id, |h| {
+        // Stop one byte past the string limit, so a line with no end (a
+        // small gzip file can decode to gigabytes of it) is refused without
+        // being held whole.
+        let limit = object::string::MAX_STRING_LEN as u64 + 1;
+        let mut buf = Vec::new();
+        h.reader()?.take(limit).read_until(b'\n', &mut buf)?;
+        fits_string(buf)
+    })
+    .unwrap_or_default();
+    object::raven_string_from_bytes(out.as_ptr(), out.len())
+}
+
+#[no_mangle]
+pub extern "C" fn raven_file_write(id: i64, data: *const object::String) -> bool {
+    let data = raw_bytes(data);
+    with_file(id, |h| h.writer()?.write_all(&data)).is_some()
+}
+
+#[no_mangle]
+pub extern "C" fn raven_file_flush(id: i64) -> bool {
+    use std::io::Write as _;
+    with_file(id, |h| match h {
+        FileHandle::Write(w) => w.flush(),
+        FileHandle::GzWrite(w) => w.flush(),
+        FileHandle::Read(_) | FileHandle::GzRead(_) => Ok(()),
+        FileHandle::Closed => Err(file_closed()),
+    })
+    .is_some()
+}
+
+/// Move to byte offset `pos` from the start.
+#[no_mangle]
+pub extern "C" fn raven_file_seek(id: i64, pos: i64) -> bool {
+    use std::io::Seek as _;
+    let to = io::SeekFrom::Start(pos.max(0) as u64);
+    with_file(id, |h| match h {
+        FileHandle::Read(r) => r.seek(to).map(|_| ()),
+        FileHandle::Write(w) => w.seek(to).map(|_| ()),
+        FileHandle::GzRead(_) | FileHandle::GzWrite(_) => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "cannot seek in a gzip stream",
+        )),
+        FileHandle::Closed => Err(file_closed()),
+    })
+    .is_some()
+}
+
+/// Flush and close. Closing twice reports an error.
+#[no_mangle]
+pub extern "C" fn raven_file_close(id: i64) -> bool {
+    use std::io::Write as _;
+    let handle = file_registry().lock().unwrap().remove(&id);
+    let result = crate::gc::blocking(|| match handle {
+        Some(h) => {
+            let mut guard = h.lock().unwrap();
+            match std::mem::replace(&mut *guard, FileHandle::Closed) {
+                FileHandle::Write(mut w) => w.flush(),
+                FileHandle::GzWrite(w) => w.finish().and_then(|mut f| f.flush()),
+                FileHandle::Read(_) | FileHandle::GzRead(_) => Ok(()),
+                FileHandle::Closed => Err(file_closed()),
+            }
+        }
+        None => Err(file_closed()),
+    });
+    fs_record(result).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2745,13 +4117,32 @@ mod tests {
         // A child that outruns its reader must not grow memory without
         // bound: the buffer holds at most SPAWN_BUFFER_MAX bytes and the
         // oldest are dropped, so the newest output survives.
-        let buf = Arc::new(Mutex::new(Vec::new()));
+        let buf = PipeBuf::default();
         spawn_append(&buf, &vec![1u8; SPAWN_BUFFER_MAX]);
         spawn_append(&buf, &[2u8; 100]);
         let drained = spawn_drain(&buf);
         assert_eq!(drained.len(), SPAWN_BUFFER_MAX);
         assert!(drained[drained.len() - 100..].iter().all(|&b| b == 2));
         assert_eq!(drained[0], 1);
+    }
+
+    #[test]
+    fn spawn_reads_wait_for_lines_and_end_of_file() {
+        let buf = Arc::new(PipeBuf::default());
+        let writer = Arc::clone(&buf);
+        let t = std::thread::spawn(move || {
+            spawn_append(&writer, b"one\ntw");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            spawn_append(&writer, b"o\nlast");
+            writer.state.lock().unwrap().1 = true;
+            writer.ready.notify_all();
+        });
+        assert_eq!(spawn_read_line(&buf), b"one\n");
+        assert_eq!(spawn_read_line(&buf), b"two\n");
+        assert_eq!(spawn_read_line(&buf), b"last");
+        assert!(spawn_read_line(&buf).is_empty());
+        assert!(spawn_read_some(&buf, 10).is_empty());
+        t.join().unwrap();
     }
 
     #[test]
@@ -2868,6 +4259,75 @@ mod tests {
         object::raven_string_from_bytes(s.as_ptr(), s.len())
     }
 
+    fn listener_port(lid: i64) -> u16 {
+        match net_registry().lock().unwrap().get(&lid) {
+            Some(Socket::Listener(l)) => l.io.local_addr().unwrap().port(),
+            _ => panic!("listener not registered"),
+        }
+    }
+
+    fn rv_str(s: *mut object::String) -> std::string::String {
+        let ptr = object::raven_string_bytes(s);
+        let len = object::raven_string_len(s) as usize;
+        if len == 0 {
+            return std::string::String::new();
+        }
+        std::string::String::from_utf8_lossy(unsafe { slice::from_raw_parts(ptr, len) })
+            .into_owned()
+    }
+
+    #[test]
+    fn local_and_peer_addr_report_the_bound_ports() {
+        let lid = raven_net_listen(rv_string("127.0.0.1:0"));
+        assert!(lid > 0, "listen failed");
+        let port = listener_port(lid);
+        assert_eq!(
+            rv_str(raven_net_local_addr(lid)),
+            format!("127.0.0.1:{port}")
+        );
+        let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let sid = raven_net_accept(lid);
+        assert!(sid > 0);
+        assert_eq!(
+            rv_str(raven_net_peer_addr(sid)),
+            client.local_addr().unwrap().to_string()
+        );
+        assert_eq!(rv_str(raven_net_peer_addr(lid)), "");
+        raven_net_close(sid);
+        raven_net_close(lid);
+        assert_eq!(rv_str(raven_net_local_addr(lid)), "");
+    }
+
+    #[test]
+    fn two_parked_accepts_both_get_a_connection() {
+        let lid = raven_net_listen(rv_string("127.0.0.1:0"));
+        assert!(lid > 0, "listen failed");
+        let port = listener_port(lid);
+        let a = std::thread::spawn(move || raven_net_accept(lid));
+        let b = std::thread::spawn(move || raven_net_accept(lid));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let _c1 = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _c2 = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        assert!(a.join().unwrap() > 0);
+        assert!(b.join().unwrap() > 0);
+    }
+
+    #[test]
+    fn closing_a_listener_ends_a_parked_accept() {
+        let lid = raven_net_listen(rv_string("127.0.0.1:0"));
+        assert!(lid > 0, "listen failed");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(raven_net_accept(lid));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        raven_net_close(lid);
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("accept still parked after close");
+        assert_eq!(got, 0);
+    }
+
     #[test]
     fn parked_accept_does_not_hold_the_registry_lock() {
         // A connection that has not yet arrived must not serialize other
@@ -2880,7 +4340,7 @@ mod tests {
         let port = {
             let reg = net_registry().lock().unwrap();
             match reg.get(&lid) {
-                Some(Socket::Listener(l)) => l.local_addr().unwrap().port(),
+                Some(Socket::Listener(l)) => l.io.local_addr().unwrap().port(),
                 _ => panic!("listener not registered"),
             }
         };

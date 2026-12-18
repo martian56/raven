@@ -8,14 +8,15 @@
 //! advance, dispatching on the `tag` field only when it needs the
 //! payload shape.
 //!
-//! See `docs/v2/specs/runtime.md` for the contract and
-//! `docs/v2/specs/object-layout.md` for per-kind payload layouts.
+//! See `docs/specs/runtime.md` for the contract and
+//! `docs/specs/object-layout.md` for per-kind payload layouts.
 
 pub mod boxed;
 pub mod closure;
 pub mod hash;
 pub mod list;
 pub mod map;
+pub mod resource;
 pub mod set;
 pub mod string;
 pub mod structval;
@@ -74,7 +75,7 @@ pub const TAG_STRUCT: u32 = 0x07;
 /// Bit 0 of `ObjectHeader.gc_bits`: the mark bit the tracing collector
 /// sets during the mark phase and clears during sweep. The remaining
 /// `gc_bits` holds the mark epoch the collector stamps (see `gc.rs`). See
-/// `docs/v2/specs/gc.md`.
+/// `docs/specs/gc.md`.
 ///
 /// Canonical 16-byte object header.
 ///
@@ -127,7 +128,11 @@ pub(crate) unsafe fn object_body_layout(header: *const ObjectHeader) -> (usize, 
     // SAFETY: caller guarantees `header` is a live object header.
     let tag = unsafe { (*header).tag };
     match tag {
-        TAG_STRING => (string::size_of_string(), string::align_of_string()),
+        // SAFETY: the tag says this is a String.
+        TAG_STRING => (
+            unsafe { string::body_size(header as *const String) },
+            string::align_of_string(),
+        ),
         TAG_LIST => (list::size_of_list(), list::align_of_list()),
         TAG_MAP => (map::size_of_map(), map::align_of_map()),
         TAG_SET => (set::size_of_set(), set::align_of_set()),
@@ -148,6 +153,7 @@ pub(crate) unsafe fn object_body_layout(header: *const ObjectHeader) -> (usize, 
                 structval::struct_align(),
             )
         }
+        resource::TAG_RESOURCE => (resource::size_of_resource(), resource::align_of_resource()),
         // An unknown tag should never reach the collector. Treat it as a
         // bare header so freeing at least releases the body.
         _ => (
@@ -166,6 +172,31 @@ pub(crate) unsafe fn object_body_layout(header: *const ObjectHeader) -> (usize, 
 ///
 /// `header` must point to a live object produced by one of the
 /// constructors.
+/// The bytes of the out-of-line buffers a live object owns (string bytes, list
+/// elements, map and set buckets, closure captures), so a collection can count
+/// what survivors really hold. A buffer shared by several strings is split
+/// between them.
+///
+/// # Safety
+///
+/// `header` must be a live object header.
+pub(crate) unsafe fn object_buffer_bytes(header: *mut ObjectHeader) -> usize {
+    // SAFETY: caller guarantees `header` is a live object header.
+    let tag = unsafe { (*header).tag };
+    match tag {
+        // SAFETY: tag matches the layout cast in each arm.
+        TAG_STRING => unsafe { string::buffer_bytes(header as *mut String) },
+        TAG_LIST => unsafe { list::buffer_bytes(header as *mut List) },
+        TAG_MAP => unsafe { map::buffer_bytes(header as *mut Map) },
+        TAG_SET => unsafe { set::buffer_bytes(header as *mut Set) },
+        TAG_CLOSURE => unsafe { closure::buffer_bytes(header as *mut Closure) },
+        resource::TAG_RESOURCE => unsafe {
+            resource::buffer_bytes(header as *mut resource::Resource)
+        },
+        _ => 0,
+    }
+}
+
 pub(crate) unsafe fn free_object_buffers(header: *mut ObjectHeader) {
     // SAFETY: caller guarantees `header` is a live object header.
     let tag = unsafe { (*header).tag };
@@ -176,6 +207,7 @@ pub(crate) unsafe fn free_object_buffers(header: *mut ObjectHeader) {
         TAG_MAP => unsafe { map::free_buffers(header as *mut Map) },
         TAG_SET => unsafe { set::free_buffers(header as *mut Set) },
         TAG_CLOSURE => unsafe { closure::free_buffers(header as *mut Closure) },
+        resource::TAG_RESOURCE => unsafe { resource::finalize(header as *mut resource::Resource) },
         _ => {}
     }
 }

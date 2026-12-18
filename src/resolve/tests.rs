@@ -1,8 +1,7 @@
 //! Inline unit tests for the resolver public surface.
 //!
-//! These exercise the end to end pipeline (lex, parse, resolve) for
-//! the scenarios called out in `docs/v2/specs/resolver.md`'s test
-//! coverage section. Module local tests (scope mechanics, item
+//! These exercise the end to end pipeline (lex, parse, resolve).
+//! Module local tests (scope mechanics, item
 //! collection, import resolution) live next to their modules.
 
 use std::collections::HashMap;
@@ -61,7 +60,7 @@ impl SourceLoader for MapLoader {
 
 #[test]
 fn parameter_use_resolves_to_param_binding() {
-    let file = parse_src("fun id(x: Int) -> Int = x\n", "test.rv");
+    let file = parse_src("fun id(x: int) -> int = x\n", "test.rv");
     let r = resolve_file(&file, &mut NoLoader).expect("ok");
     let param_uses: Vec<_> = r
         .map
@@ -140,7 +139,7 @@ fn self_outside_impl_is_an_error() {
 #[test]
 fn self_inside_impl_is_ok() {
     let file = parse_src(
-        "struct Point { x: Int }\nimpl Point {\n    fun get(self) -> Int = self.x\n}\n",
+        "class Point { x: int }\nimpl Point {\n    fun get(self) -> int = self.x\n}\n",
         "test.rv",
     );
     let r = resolve_file(&file, &mut NoLoader).expect("ok");
@@ -154,7 +153,7 @@ fn self_without_self_param_is_an_error() {
     // rejected at resolve time, rather than surfacing as a confusing codegen
     // error (a field access on a Unit `self`).
     let file = parse_src(
-        "struct T { items: List<Int> }\nimpl T {\n    fun add(n: Int) { self.items.push(n) }\n}\n",
+        "class T { items: list[int] }\nimpl T {\n    fun add(n: int) { self.items.push(n) }\n}\n",
         "test.rv",
     );
     let err = resolve_file(&file, &mut NoLoader).unwrap_err();
@@ -167,7 +166,7 @@ fn self_without_self_param_is_an_error() {
 #[test]
 fn self_upper_inside_impl_resolves_to_self_type() {
     let file = parse_src(
-        "struct Pair { x: Int, y: Int }\nimpl Pair {\n    fun make() -> Self { Pair { x: 1, y: 2 } }\n}\n",
+        "class Pair { x: int, y: int }\nimpl Pair {\n    fun make() -> Self { Pair(x: 1, y: 2) }\n}\n",
         "test.rv",
     );
     let r = resolve_file(&file, &mut NoLoader).expect("ok");
@@ -177,7 +176,7 @@ fn self_upper_inside_impl_resolves_to_self_type() {
 
 #[test]
 fn function_parameter_in_scope_for_body() {
-    let file = parse_src("fun add(a: Int, b: Int) -> Int = a + b\n", "test.rv");
+    let file = parse_src("fun add(a: int, b: int) -> int = a + b\n", "test.rv");
     let r = resolve_file(&file, &mut NoLoader).expect("ok");
     let params: Vec<_> = r
         .map
@@ -190,7 +189,7 @@ fn function_parameter_in_scope_for_body() {
 
 #[test]
 fn generic_parameter_is_in_scope_in_signature() {
-    let file = parse_src("fun id<T>(x: T) -> T = x\n", "test.rv");
+    let file = parse_src("fun id[T](x: T) -> T = x\n", "test.rv");
     let r = resolve_file(&file, &mut NoLoader).expect("ok");
     // T appears in two signature positions; both should resolve to a
     // generic parameter binding.
@@ -206,7 +205,7 @@ fn generic_parameter_is_in_scope_in_signature() {
 #[test]
 fn pattern_binding_introduces_name() {
     let file = parse_src(
-        "fun classify(n: Int) -> Int {\n    match n {\n        x -> x + 1\n    }\n}\n",
+        "fun classify(n: int) -> int {\n    match n {\n        case x { x + 1\n }}\n}\n",
         "test.rv",
     );
     let r = resolve_file(&file, &mut NoLoader).expect("ok");
@@ -223,7 +222,7 @@ fn pattern_binding_introduces_name() {
 
 #[test]
 fn import_alias_is_bound_at_module_level() {
-    let file = parse_src("import std/io\nfun main() {}\n", "main.rv");
+    let file = parse_src("import std.io\nfun main() {}\n", "main.rv");
     let r = resolve_file(&file, &mut NoLoader).expect("ok");
     let alias = r
         .module_scope
@@ -235,7 +234,7 @@ fn import_alias_is_bound_at_module_level() {
 #[test]
 fn import_selector_binds_inner_name() {
     let file = parse_src(
-        "import std/io { println }\nfun main() { println(\"hi\") }\n",
+        "from std.io import println\nfun main() { println(\"hi\") }\n",
         "main.rv",
     );
     let r = resolve_file(&file, &mut NoLoader).expect("ok");
@@ -283,7 +282,7 @@ fn selective_bundled_type_import_does_not_double_declare() {
     // under their own names; the selector must bind to the merged type
     // rather than introduce a second declaration.
     let user = parse_src(
-        "import std/collections { Map, Set }\nfun main() { let m = Map.new() let s = Set.new() }\n",
+        "from std.collections import Map, Set\nfun main() { let m = Map.new() let s = Set.new() }\n",
         "main.rv",
     );
     let combined = super::expand_with_stdlib(&user).expect("expand");
@@ -292,7 +291,7 @@ fn selective_bundled_type_import_does_not_double_declare() {
 
 #[test]
 fn unknown_stdlib_module_is_unresolved() {
-    let file = parse_src("import std/nonsense\n", "main.rv");
+    let file = parse_src("import std.nonsense\n", "main.rv");
     let err = resolve_file(&file, &mut NoLoader).unwrap_err();
     match err {
         RavenError::Resolve(ResolveError::UnresolvedImport(p), _, _) => {
@@ -305,7 +304,7 @@ fn unknown_stdlib_module_is_unresolved() {
 #[test]
 fn struct_field_type_resolves_to_struct() {
     let file = parse_src(
-        "struct Inner { v: Int }\nstruct Outer { inner: Inner }\n",
+        "class Inner { v: int }\nclass Outer { inner: Inner }\n",
         "test.rv",
     );
     let r = resolve_file(&file, &mut NoLoader).expect("ok");
@@ -328,4 +327,24 @@ fn enum_use_resolves_to_enum_binding() {
         err,
         RavenError::Resolve(ResolveError::UnresolvedName(_), _, _)
     );
+}
+
+#[test]
+fn assigning_a_captured_let_in_a_lambda_is_an_error() {
+    for src in [
+        "fun main() {\n    let n = 0\n    let f = () => {\n        n = n + 1\n        return n\n    }\n    print(f())\n}\n",
+        "fun main() {\n    let n = 0\n    let f = (x: int) => {\n        n += x\n    }\n    f(1)\n}\n",
+    ] {
+        let err = resolve_file(&parse_src(src, "test.rv"), &mut NoLoader).unwrap_err();
+        assert!(
+            matches!(&err, RavenError::Resolve(ResolveError::AssignToCapture(n), _, _) if n == "n"),
+            "{err:?}"
+        );
+    }
+}
+
+#[test]
+fn lambda_may_assign_its_own_locals_and_shared_state() {
+    let src = "class Box { v: int }\nvar total = 0\nfun main() {\n    let b = Box(v: 0)\n    let xs = [0]\n    let f = (x: int) => {\n        var local = x\n        local = local + 1\n        b.v = local\n        xs[0] = local\n        total = total + local\n    }\n    f(1)\n}\n";
+    resolve_file(&parse_src(src, "test.rv"), &mut NoLoader).unwrap();
 }

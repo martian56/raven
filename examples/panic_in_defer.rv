@@ -1,0 +1,59 @@
+// A panic raised by a deferred call still ends catch_panic, and the defers
+// that had not run yet still run.
+from std.sync import catch_panic, channel, Channel
+
+fun boom() {
+    defer panic("panic in defer")
+    print("body ran")
+}
+
+fun twice() {
+    defer print("first defer still ran")
+    defer panic("b")
+    panic("a")
+}
+
+fun outer(id: int, ch: Channel[str]) {
+    defer ch.send("d ${id}")
+    inner(id, ch)
+}
+
+fun inner(id: int, ch: Channel[str]) {
+    defer ch.send("e ${id}")
+    if id == 3 {
+        panic("p${id}")
+    }
+}
+
+fun main() {
+    print(catch_panic(() => {
+        boom()
+    }))
+    print(catch_panic(() => {
+        twice()
+    }))
+
+    // Panicking goroutines whose defers block in several frames.
+    for round in range(20) {
+        let ch: Channel[str] = channel()
+        for i in range(4) {
+            let id = i
+            spawn {
+                let p = catch_panic(() => {
+                    outer(id, ch)
+                })
+                ch.send("caught" if p.is_some() else "ok")
+            }
+        }
+        var caught = 0
+        for k in range(12) {
+            if ch.recv() == "caught" {
+                caught += 1
+            }
+        }
+        if caught != 1 {
+            print("round ${round}: caught ${caught}")
+        }
+    }
+    print("after")
+}

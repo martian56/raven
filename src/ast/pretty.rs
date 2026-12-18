@@ -38,6 +38,10 @@ fn pretty_decl(buf: &mut String, decl: &Decl, depth: usize) {
         DeclKind::Macro(m) => {
             writeln!(buf, "(macro {})", quote(&m.name)).unwrap();
         }
+        DeclKind::MacroCall(m) => {
+            writeln!(buf, "(macro-call {})", quote(&m.name)).unwrap();
+        }
+        DeclKind::Stmt(_) => writeln!(buf, "(stmt)").unwrap(),
         DeclKind::Function(f) => {
             write!(buf, "(fn {}", quote(&f.name)).unwrap();
             if !f.generics.is_empty() {
@@ -274,6 +278,16 @@ fn pretty_block(buf: &mut String, block: &Block, depth: usize, label: &str) {
 fn pretty_stmt(buf: &mut String, stmt: &Stmt, depth: usize) {
     indent(buf, depth);
     match &stmt.kind {
+        StmtKind::LetElse { .. } => writeln!(buf, "(let-else)").unwrap(),
+        StmtKind::Assert { .. } => writeln!(buf, "(assert)").unwrap(),
+        StmtKind::ChainAssign { .. } => writeln!(buf, "(chain-assign)").unwrap(),
+        StmtKind::Pass => writeln!(buf, "(pass)").unwrap(),
+        StmtKind::Fun(f) => writeln!(buf, "(fun {})", f.name).unwrap(),
+        StmtKind::Yield(_) => writeln!(buf, "(yield)").unwrap(),
+        StmtKind::With { .. } => writeln!(buf, "(with)").unwrap(),
+        StmtKind::Try { .. } => writeln!(buf, "(try)").unwrap(),
+        StmtKind::Raise(_) => writeln!(buf, "(raise)").unwrap(),
+        StmtKind::LetTuple { .. } => writeln!(buf, "(let-tuple)").unwrap(),
         StmtKind::Let {
             name,
             ty,
@@ -342,7 +356,23 @@ fn pretty_stmt(buf: &mut String, stmt: &Stmt, depth: usize) {
 fn pretty_expr(buf: &mut String, expr: &Expr, depth: usize) {
     indent(buf, depth);
     match &expr.kind {
+        ExprKind::IfLet { .. }
+        | ExprKind::WhileLet { .. }
+        | ExprKind::LoopElse { .. }
+        | ExprKind::Walrus { .. }
+        | ExprKind::CompareChain { .. }
+        | ExprKind::StepSlice { .. }
+        | ExprKind::MethodChoice { .. } => writeln!(buf, "(sugar)").unwrap(),
         ExprKind::MacroCall(m) => writeln!(buf, "(macro-call {})", quote(&m.name)).unwrap(),
+        ExprKind::NamedArg { name, value } => {
+            writeln!(buf, "(named-arg {}", quote(name)).unwrap();
+            pretty_expr(buf, value, depth + 1);
+            indent(buf, depth);
+            buf.push_str(
+                ")
+",
+            );
+        }
         ExprKind::Int(n) => writeln!(buf, "(int {})", n).unwrap(),
         ExprKind::Float(v) => writeln!(buf, "(float {})", v).unwrap(),
         ExprKind::Bool(b) => writeln!(buf, "(bool {})", b).unwrap(),
@@ -444,6 +474,24 @@ fn pretty_expr(buf: &mut String, expr: &Expr, depth: usize) {
                 indent(buf, depth + 1);
                 buf.push_str(")\n");
             }
+            indent(buf, depth);
+            buf.push_str(")\n");
+        }
+        ExprKind::Comprehension { value, clauses, .. } => {
+            buf.push_str("(comprehension\n");
+            pretty_expr(buf, value, depth + 1);
+            for c in clauses {
+                match c {
+                    crate::ast::CompClause::For { iter, .. } => pretty_expr(buf, iter, depth + 1),
+                    crate::ast::CompClause::If(x) => pretty_expr(buf, x, depth + 1),
+                }
+            }
+            indent(buf, depth);
+            buf.push_str(")\n");
+        }
+        ExprKind::Cast { value, ty } => {
+            buf.push_str(&format!("(cast {}\n", pretty_type(ty)));
+            pretty_expr(buf, value, depth + 1);
             indent(buf, depth);
             buf.push_str(")\n");
         }
@@ -691,6 +739,47 @@ fn pretty_pattern(buf: &mut String, pat: &Pattern) {
             let sep = if *inclusive { "..=" } else { ".." };
             write!(buf, "{}{}{}", lo, sep, hi).unwrap();
         }
+        PatternKind::As { pattern, name, .. } => {
+            buf.push_str("(as ");
+            pretty_pattern(buf, pattern);
+            write!(buf, " {})", quote(name)).unwrap();
+        }
+        PatternKind::Or(alts) => {
+            buf.push_str("(or");
+            for a in alts {
+                buf.push(' ');
+                pretty_pattern(buf, a);
+            }
+            buf.push(')');
+        }
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            buf.push('[');
+            let mut first = true;
+            let mut sep = |buf: &mut String| {
+                if !first {
+                    buf.push(' ');
+                }
+                first = false;
+            };
+            for p in prefix {
+                sep(buf);
+                pretty_pattern(buf, p);
+            }
+            if let Some(r) = rest {
+                sep(buf);
+                buf.push('*');
+                pretty_pattern(buf, r);
+            }
+            for p in suffix {
+                sep(buf);
+                pretty_pattern(buf, p);
+            }
+            buf.push(']');
+        }
     }
 }
 
@@ -761,30 +850,12 @@ fn unary_op(op: UnaryOp) -> &'static str {
         UnaryOp::Neg => "neg",
         UnaryOp::Not => "not",
         UnaryOp::Ref => "ref",
+        UnaryOp::BitNot => "bitnot",
     }
 }
 
 fn binary_op(op: BinaryOp) -> &'static str {
-    match op {
-        BinaryOp::Add => "+",
-        BinaryOp::Sub => "-",
-        BinaryOp::Mul => "*",
-        BinaryOp::Div => "/",
-        BinaryOp::Mod => "%",
-        BinaryOp::Eq => "==",
-        BinaryOp::Ne => "!=",
-        BinaryOp::Lt => "<",
-        BinaryOp::Le => "<=",
-        BinaryOp::Gt => ">",
-        BinaryOp::Ge => ">=",
-        BinaryOp::And => "&&",
-        BinaryOp::Or => "||",
-        BinaryOp::BitAnd => "&",
-        BinaryOp::BitOr => "|",
-        BinaryOp::BitXor => "^",
-        BinaryOp::Shl => "<<",
-        BinaryOp::Shr => ">>",
-    }
+    op.symbol()
 }
 
 fn assign_op(op: AssignOp) -> &'static str {
@@ -800,5 +871,6 @@ fn assign_op(op: AssignOp) -> &'static str {
         AssignOp::BitXor => "^=",
         AssignOp::Shl => "<<=",
         AssignOp::Shr => ">>=",
+        AssignOp::Pow => "**=",
     }
 }

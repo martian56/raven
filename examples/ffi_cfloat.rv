@@ -1,0 +1,13 @@
+// C FFI with a single-precision foreign type. The CRT/libm `sqrtf`
+// takes and returns a C `float` (CFloat, 32-bit). A Raven `float` (f64)
+// argument is narrowed to f32 at the call boundary and the f32 result is
+// widened back to a `float` before it is printed. sqrtf(16.0) is 4.
+extern "C" {
+    fun sqrtf(x: CFloat) -> CFloat
+}
+
+fun main() {
+    let r = sqrtf(16.0)
+    print(r)
+    print(sqrtf(4.0) < sqrtf(9.0), sqrtf(4.0) == sqrtf(4.0), r + 0.5)
+}

@@ -1,0 +1,9 @@
+fun greet(a: str, greeting: str = "hi") {
+    print(greeting + a)
+}
+
+fun main() {
+    print("x", end="")
+    greet("a", greeting="yo")
+    print("after")
+}

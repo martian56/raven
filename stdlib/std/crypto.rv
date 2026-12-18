@@ -1,0 +1,192 @@
+// std.crypto: hashes, HMAC, PBKDF2, secure random bytes, constant-time
+// comparison, and password hashing, backed by the runtime. Byte results are
+// raw bytes in a str; the `_hex` forms return lowercase hex. See
+// docs/guide/stdlib/crypto.md.
+
+extern "C" {
+    fun raven_crypto_digest(alg: str, data: str) -> str
+    fun raven_crypto_hmac(alg: str, key: str, data: str) -> str
+    fun raven_crypto_pbkdf2_sha256(password: str, salt: str, iterations: int, length: int) -> str
+    fun raven_crypto_random_bytes(n: int) -> str
+    fun raven_crypto_equal(a: str, b: str) -> bool
+    fun raven_crypto_hash_password(password: str) -> str
+    fun raven_crypto_verify_password(password: str, stored: str) -> bool
+    fun raven_crypto_hex(data: str) -> str
+    fun raven_crypto_hasher_new(alg: str) -> int
+    fun raven_crypto_hmac_new(alg: str, key: str) -> int
+    fun raven_crypto_hasher_update(id: int, data: str) -> bool
+    fun raven_crypto_hasher_finish(id: int) -> str
+    fun raven_crypto_file_digest(path: str, alg: str) -> str
+    fun raven_fs_last_error() -> str
+}
+
+// MD5 and SHA-1 are broken for security; use them for checksums, ETags,
+// cache keys, and protocols that require them.
+fun md5(data: str) -> str {
+    return raven_crypto_digest("md5", data)
+}
+
+fun md5_hex(data: str) -> str {
+    return raven_crypto_hex(raven_crypto_digest("md5", data))
+}
+
+fun sha1(data: str) -> str {
+    return raven_crypto_digest("sha1", data)
+}
+
+fun sha1_hex(data: str) -> str {
+    return raven_crypto_hex(raven_crypto_digest("sha1", data))
+}
+
+fun sha384_hex(data: str) -> str {
+    return raven_crypto_hex(raven_crypto_digest("sha384", data))
+}
+
+fun hmac_sha1(key: str, data: str) -> str {
+    return raven_crypto_hmac("sha1", key, data)
+}
+
+// The names `Hasher.new` and `file_digest` accept.
+fun algorithms() -> list[str] = ["md5", "sha1", "sha256", "sha384", "sha512"]
+
+// The hex digest of the file at `path`, read a piece at a time, with
+// `algorithm` one of `algorithms()`.
+fun file_digest(path: str, algorithm: str = "sha256") -> Result[str, Error] {
+    let out = raven_crypto_file_digest(path, algorithm)
+    if raven_fs_last_error().length() > 0 {
+        return Err(Error(kind: "io", message: "file_digest ${path}: ${raven_fs_last_error()}"))
+    }
+    return Ok(out)
+}
+
+fun sha256(data: str) -> str {
+    return raven_crypto_digest("sha256", data)
+}
+
+fun sha256_hex(data: str) -> str {
+    return raven_crypto_hex(raven_crypto_digest("sha256", data))
+}
+
+fun sha384(data: str) -> str {
+    return raven_crypto_digest("sha384", data)
+}
+
+fun sha512(data: str) -> str {
+    return raven_crypto_digest("sha512", data)
+}
+
+fun sha512_hex(data: str) -> str {
+    return raven_crypto_hex(raven_crypto_digest("sha512", data))
+}
+
+fun hmac_sha256(key: str, data: str) -> str {
+    return raven_crypto_hmac("sha256", key, data)
+}
+
+fun hmac_sha256_hex(key: str, data: str) -> str {
+    return raven_crypto_hex(raven_crypto_hmac("sha256", key, data))
+}
+
+fun hmac_sha512(key: str, data: str) -> str {
+    return raven_crypto_hmac("sha512", key, data)
+}
+
+// PBKDF2-HMAC-SHA256, `length` bytes (1 to 1024). Empty when an argument is
+// out of range.
+fun pbkdf2_sha256(password: str, salt: str, iterations: int, length: int) -> str {
+    return raven_crypto_pbkdf2_sha256(password, salt, iterations, length)
+}
+
+// `n` bytes (0 to 65536) from the operating system's secure random source.
+fun random_bytes(n: int) -> str {
+    return raven_crypto_random_bytes(n)
+}
+
+// `n` secure random bytes as 2n hex characters, for tokens and ids.
+fun random_hex(n: int) -> str {
+    return raven_crypto_hex(raven_crypto_random_bytes(n))
+}
+
+fun to_hex(data: str) -> str {
+    return raven_crypto_hex(data)
+}
+
+// Byte equality whose timing depends only on the lengths, for comparing
+// secrets such as tokens and MACs.
+fun constant_time_eq(a: str, b: str) -> bool {
+    return raven_crypto_equal(a, b)
+}
+
+// A salted PBKDF2-SHA256 hash for storage, in the form
+// `pbkdf2-sha256$<iterations>$<salt hex>$<hash hex>`.
+fun hash_password(password: str) -> str {
+    return raven_crypto_hash_password(password)
+}
+
+// Whether `password` matches a stored `hash_password` result.
+fun verify_password(password: str, stored: str) -> bool {
+    return raven_crypto_verify_password(password, stored)
+}
+
+// An incremental hash: feed data with `update` as it arrives, then read the
+// result once with `digest` or `hex_digest`. Hashes a large file or stream
+// without holding it all in memory.
+class Hasher {
+    id: int
+}
+
+fun _hasher(id: int, what: str) -> Hasher {
+    if id == 0 {
+        panic("std.crypto: unknown algorithm ${what}")
+    }
+    return Hasher(id: id)
+}
+
+impl Hasher {
+    // A hasher for `algorithm`, one of `algorithms()`, picked at run time.
+    fun new(algorithm: str) -> Result[Hasher, Error] {
+        let id = raven_crypto_hasher_new(algorithm)
+        if id == 0 {
+            return Err(Error(kind: "value", message: "unknown hash algorithm: ${algorithm}"))
+        }
+        return Ok(Hasher(id: id))
+    }
+
+    fun md5() -> Hasher = _hasher(raven_crypto_hasher_new("md5"), "md5")
+
+    fun sha1() -> Hasher = _hasher(raven_crypto_hasher_new("sha1"), "sha1")
+
+    fun sha256() -> Hasher = _hasher(raven_crypto_hasher_new("sha256"), "sha256")
+
+    fun sha384() -> Hasher = _hasher(raven_crypto_hasher_new("sha384"), "sha384")
+
+    fun sha512() -> Hasher = _hasher(raven_crypto_hasher_new("sha512"), "sha512")
+
+    fun hmac_sha256(key: str) -> Hasher = _hasher(
+        raven_crypto_hmac_new("sha256", key),
+        "hmac-sha256",
+    )
+
+    fun hmac_sha512(key: str) -> Hasher = _hasher(
+        raven_crypto_hmac_new("sha512", key),
+        "hmac-sha512",
+    )
+
+    fun update(self, data: str) -> Hasher {
+        if not raven_crypto_hasher_update(self.id, data) {
+            panic("std.crypto: update after the hasher finished")
+        }
+        return self
+    }
+
+    // The raw result. A hasher finishes once; reading it again panics.
+    fun digest(self) -> str {
+        let out = raven_crypto_hasher_finish(self.id)
+        if out.length() == 0 {
+            panic("std.crypto: the hasher already finished")
+        }
+        return out
+    }
+
+    fun hex_digest(self) -> str = raven_crypto_hex(self.digest())
+}

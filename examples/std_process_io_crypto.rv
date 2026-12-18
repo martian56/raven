@@ -1,0 +1,135 @@
+// std.process Command, std.env system info, std.io buffers and traits,
+// std.crypto md5/sha1/Hasher.new/file_digest, and std.secrets.
+import std.env
+import std.fs
+import std.io
+import std.crypto
+import std.secrets
+import std.process
+from std.process import Command
+from std.io import StringBuilder, StringIO, BufReader, Reader, Writer
+from std.crypto import Hasher
+
+fun copy_all(r: Reader, w: Writer) -> int {
+    var total = 0
+    while true {
+        let chunk = r.read(4).unwrap()
+        if chunk == "" {
+            break
+        }
+        total += w.write(chunk).unwrap()
+    }
+    w.flush().unwrap()
+    return total
+}
+
+// Run as a child with stdin fed by the parent.
+fun child_mode(mode: str) {
+    if mode == "lines" {
+        let first = io.read_line_opt()
+        print("first:", first)
+        for line in io.stdin_lines() {
+            print("line:", "[" + line + "]")
+        }
+        print("eof:", io.read_line_opt())
+    } else if mode == "all" {
+        let pw = env.read_password("")
+        io.print("pw=" + pw + ";")
+        io.flush()
+        print("rest:", io.read_all().replace("\n", "|"))
+    }
+}
+
+fun main() {
+    let argv = env.args()
+    if argv.len() > 1 {
+        child_mode(argv[1])
+        return
+    }
+    let win = env.os_name() == "windows"
+    let out = Command.shell("echo hello").run().unwrap()
+    print("shell:", out.stdout.trim(), out.code, out.success())
+
+    let fail = process.shell("exit 3").unwrap()
+    print("exit code:", fail.code, "check is err:", fail.check().is_err())
+
+    let envd = (Command.shell("echo %RAVEN_DEMO%") if win else Command.shell("echo $RAVEN_DEMO"))
+        .env("RAVEN_DEMO", "from-env")
+        .run()
+        .unwrap()
+    print("env:", envd.stdout.trim())
+
+    let tmp = fs.make_temp_dir("raven-proc-").unwrap()
+    let here = (Command.shell("cd") if win else Command.shell("pwd")).cwd(tmp).run().unwrap()
+    print("cwd ends with dir:", here.stdout.trim().replace("\\", "/").ends_with(fs.basename(tmp)))
+
+    let slow = (Command.shell("ping -n 6 127.0.0.1 > NUL") if win else Command.shell("sleep 5"))
+        .timeout_ms(300)
+        .run()
+    match slow {
+        case Ok(_) { print("timeout: no") }
+        case Err(e) { print("timeout:", e.kind) }
+    }
+    print("missing program is err:", Command.new("no-such-program-raven").run().is_err())
+
+    let lines = Command.new(env.executable()).arg("lines").input("a\n\nb\r\nc").run().unwrap()
+    print(lines.stdout.trim())
+    let all = Command.new(env.executable()).arg("all").input("secret\nx\ny\n").run().unwrap()
+    print(all.stdout.trim())
+
+    let child = Command.shell("echo streamed").start().unwrap()
+    print("pid positive:", child.pid() > 0)
+    print("waited:", child.wait_timeout(5000))
+    print("streamed:", child.read_stdout().trim())
+    child.free()
+
+    print("vars has PATH:", env.vars().contains("PATH") or env.vars().contains("Path"))
+    print("pid:", env.pid() > 0, "cpus:", env.cpu_count() > 0, "exe:", env.executable().length() > 0)
+    let before = env.current_dir()
+    env.set_current_dir(tmp).unwrap()
+    print("chdir:", env.current_dir().ends_with(fs.basename(tmp)))
+    env.set_current_dir(before).unwrap()
+    print("chdir missing is err:", env.set_current_dir(fs.join(tmp, "nope")).is_err())
+
+    let sb = StringBuilder.new()
+    sb.write("a").write("b").write_line("c").write_line()
+    print("builder:", sb.to_string().replace("\n", "|"), sb.len())
+
+    let sio = StringIO.new("first\nsecond\nthird")
+    print("readline:", sio.readline().trim(), "tell:", sio.tell())
+    sio.write("\nfourth").unwrap()
+    print("rest:", sio.readlines())
+    sio.seek(0)
+    print("read 5:", sio.read(5).unwrap())
+
+    let sink = StringIO.new()
+    print("copied:", copy_all(StringIO.new("stream me"), sink), sink.getvalue())
+
+    let path = fs.join(tmp, "lines.txt")
+    fs.write(path, "one\r\ntwo\n\nfour").unwrap()
+    let br = BufReader.new(fs.open(path).unwrap())
+    print("bufreader:", br.lines().unwrap())
+    let f = fs.create(fs.join(tmp, "w.txt")).unwrap()
+    print("file writer:", copy_all(StringIO.new("abcdefghij"), f))
+    f.close().unwrap()
+    print("written:", fs.read(fs.join(tmp, "w.txt")).unwrap())
+
+    print("md5:", crypto.md5_hex("abc"))
+    print("sha1:", crypto.sha1_hex("abc"))
+    print("hasher:", Hasher.new("sha1").unwrap().update("a").update("bc").hex_digest())
+    print("unknown:", Hasher.new("whirlpool").is_err())
+    print("file md5:", crypto.file_digest(path, "md5").unwrap() == crypto.md5_hex("one\r\ntwo\n\nfour"))
+    print("file missing:", crypto.file_digest(fs.join(tmp, "none"), "sha256").is_err())
+
+    print("token_hex:", secrets.token_hex(16).length())
+    print("token_urlsafe:", secrets.token_urlsafe(32).length())
+    var ok = true
+    for _ in 0..200 {
+        let v = secrets.randbelow(10)
+        ok = ok and v >= 0 and v < 10
+    }
+    print("randbelow in range:", ok)
+    print("choice:", ["x", "y"].contains(secrets.choice(["x", "y"])))
+    print("compare_digest:", secrets.compare_digest("abc", "abc"), secrets.compare_digest("abc", "abd"))
+    fs.remove_tree(tmp).unwrap()
+}

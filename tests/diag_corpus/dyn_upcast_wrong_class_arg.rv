@@ -1,0 +1,22 @@
+class A {
+    n: int
+}
+
+class B {
+    m: int
+}
+
+trait Source[T] {
+    fun get(self) -> T
+}
+
+trait Derived: Source[A] {}
+
+class S: Derived {
+    fun get(self) -> A = A(1)
+}
+
+fun main() {
+    let d: dyn Derived = S()
+    let bad: dyn Source[B] = d
+}

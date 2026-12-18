@@ -1,0 +1,7 @@
+error: `str` has no method `format`
+  ┌─ str_format_method.rv:2:11
+  │
+2 │     print("{}{}{}{}{}{}{}".format(1, 2, 3, 4, 5, 6, 7))
+  │           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no such method
+  │
+  help: `str.format` takes one to six arguments; for more, interpolate: "${a} and ${b}"

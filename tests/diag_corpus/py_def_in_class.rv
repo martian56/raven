@@ -1,0 +1,8 @@
+class P {
+    x: int
+    def get(self) -> int {
+        return self.x
+    }
+}
+
+fun main() {}

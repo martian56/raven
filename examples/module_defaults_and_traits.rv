@@ -1,0 +1,33 @@
+from "./module_defaults_and_traits_lib" import tag, Fmt, Weighed
+import "./module_defaults_and_traits_lib" as l
+import std.math
+from std.math import sqrt as root, floor as fl
+
+let SEP = "+"
+
+fun base() -> int {
+    return 7
+}
+
+class Bag: Weighed {
+    g: int
+
+    fun grams(self) -> int = self.g
+}
+
+class Box {
+    g: int
+}
+
+impl Weighed for Box {
+    fun grams(self) -> int = self.g * 2
+}
+
+fun main() {
+    print(tag("a"))
+    print(Fmt().show(1))
+    print(l.tag("b"), l.tag("c", sep: "*"))
+    print(math.isclose(0.1 + 0.2, 0.3), math.isclose(1.0, 1.1, abs_tol: 0.2))
+    print(root(16.0), fl(2.5))
+    print(Bag(g: 2).label(), Box(g: 3).label())
+}

@@ -1,0 +1,75 @@
+// std.signal: notice when the process is asked to stop (Ctrl+C, SIGINT,
+// SIGTERM, or a console close on Windows), so a server can finish its work
+// and exit cleanly. See docs/guide/stdlib/signal.md.
+
+extern "C" {
+    fun raven_signal_install() -> bool
+    fun raven_signal_subscribe() -> str
+    fun raven_signal_unsubscribe(chan: str)
+    fun raven_signal_raise()
+    fun raven_chan_recv_begin(chan: str) -> int
+    fun raven_chan_recv_end(chan: str)
+    fun raven_chan_timer(ms: int, periodic: bool) -> str
+    fun raven_chan_timer_stop(chan: str) -> bool
+    fun raven_select_set_new() -> str
+    fun raven_select_set_add(set: str, chan: str, send: bool) -> int
+    fun raven_select_set_wait(set: str, block: bool) -> int
+    fun raven_select_set_closed(set: str) -> bool
+}
+
+// A subscription to stop requests. While one is open, a stop request no
+// longer ends the process; the program decides when to exit. Wait on it
+// alongside channels with `Select.signal`.
+class Interrupts {
+    core: str
+}
+
+// Start receiving stop requests.
+fun on_interrupt() -> Interrupts {
+    if not raven_signal_install() {
+        panic("std.signal: could not install the stop-request handler")
+    }
+    return Interrupts(core: raven_signal_subscribe())
+}
+
+// Act as if the process had been asked to stop: every subscription gets a
+// stop request, and with none open the process exits with code 130, as on
+// Ctrl+C.
+fun raise_interrupt() {
+    raven_signal_raise()
+}
+
+impl Interrupts {
+    // Wait for the next stop request.
+    fun wait(self) {
+        raven_chan_recv_begin(self.core)
+        raven_chan_recv_end(self.core)
+    }
+
+    // Wait up to `ms` milliseconds; true if a stop request arrived.
+    fun wait_timeout(self, ms: int) -> bool {
+        let timer = raven_chan_timer(ms, false)
+        let set = raven_select_set_new()
+        raven_select_set_add(set, self.core, false)
+        raven_select_set_add(set, timer, false)
+        let index = raven_select_set_wait(set, true)
+        if not raven_select_set_closed(set) {
+            raven_chan_recv_end(self.core if index == 0 else timer)
+        }
+        let _ = raven_chan_timer_stop(timer)
+        return index == 0
+    }
+
+    // End the subscription. With none left, a stop request ends the process
+    // again.
+    fun stop(self) {
+        raven_signal_unsubscribe(self.core)
+    }
+}
+
+// Block until the process is asked to stop.
+fun wait_for_interrupt() {
+    let s = on_interrupt()
+    s.wait()
+    s.stop()
+}

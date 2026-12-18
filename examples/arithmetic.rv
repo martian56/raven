@@ -1,0 +1,14 @@
+// Integer and float arithmetic. `/` gives a float; `div` floors.
+fun main() {
+    let x = 10
+    let y = 5
+    print(x + y)
+    print(x - y)
+    print(x * y)
+    print(x / y)
+    print(x div y)
+
+    let a = 3.14
+    let b = 2.0
+    print(a * b)
+}

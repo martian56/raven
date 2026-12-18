@@ -1,440 +1,1054 @@
-// std/collections: hash-backed Set and Map over keys that implement
-// `Eq + Hash`.
+// std.collections: hash-backed `set[T]` and `dict[K, V]` over keys that
+// implement `Eq + Hash`.
 //
-// Storage is an array of buckets (a `List` of `List`s). A key is placed
-// in `bucket_index(key) = ((key.hash() % n) + n) % n`, where `n` is the
-// bucket count; the double-modulo keeps the index non-negative even when
-// `hash()` returns a negative `Int` (the `Int` hash is the value itself,
-// and the `String` hash can overflow). Lookup, insert, and remove hash
-// the key, then linearly scan the one matching bucket with `Eq`, which is
-// O(1) average. The table starts with 8 buckets and doubles, rehashing
-// every entry, once the load factor (count / bucket count) passes 0.75.
+// Both keep their items in dense lists in insertion order (so iteration
+// follows insertion order) and find them through an open-addressed index
+// table of positions into those lists. Probing starts near the key's own
+// value, scans the next slots (one cache line), then jumps using the high
+// hash bits, so sequential int keys land side by side while clustered
+// hashes still spread out. The table holds -1 for an empty slot and -2 for
+// a removed one, and is rebuilt once it is three quarters used.
 //
-// `Hash` is implemented for Int, Bool, and String (see std/core); any user
-// type with `Eq + Hash` impls works as a key. Char and Float do not yet
-// implement `Hash`, so they cannot be keys. `List<T>` is built into the
-// language and needs no import.
+// Removing an item leaves a hole in the dense lists so the rest keep their
+// order: its hash becomes `_DEAD` and its table slot -2. A live item can
+// hash to `_DEAD` too, so `_live` settles that rare case through the table.
+// The lists are compacted once the holes outnumber the live items.
 
-struct Set<T: Eq + Hash> {
-    buckets: List<List<T>>,
-    count: Int,
+let _DEAD = -7046029254386353131
+
+// The first slot to probe. Small keys keep their own value, so
+// sequential ints land side by side; larger ones fold in their high bits.
+fun _start(h: int) -> int {
+    return h ^ (h >> 21) ^ (h >> 42)
 }
 
-// Superseded by the set literal `{a, b}` and `Set.new()`. Kept for
-// selective imports.
-fun empty_set<T: Eq + Hash>() -> Set<T> {
+// The probe step after slot `i`; `p` is the remaining hash bits.
+fun _next(i: int, p: int) -> int {
+    return 5 * i + 1 + p
+}
+
+// Drop the five hash bits the last step used (a logical shift).
+fun _shift(p: int) -> int {
+    return (p >> 5) & 576460752303423487
+}
+
+fun _empty_slots(n: int) -> list[int] {
+    let slots: list[int] = [-1]
+    slots.__repeat_last(n - 1)
+    return slots
+}
+
+// The smallest table size that keeps `count` items under half full.
+fun _table_size(count: int) -> int {
+    var n = 8
+    while count * 2 >= n {
+        n *= 2
+    }
+    return n
+}
+
+// A fresh index table over `hashes`, skipping holes.
+fun _index(hashes: list[int], n: int) -> list[int] {
+    let slots = _empty_slots(n)
+    let mask = n - 1
+    var idx = 0
+    while idx < hashes.len() {
+        let h = hashes[idx]
+        var i = _start(h) & mask
+        var p = h
+        var step = 0
+        while slots[i] != -1 {
+            step += 1
+            if step < 4 {
+                i = (i + 1) & mask
+            } else {
+                p = _shift(p)
+                i = _next(i, p) & mask
+            }
+        }
+        slots[i] = idx
+        idx += 1
+    }
+    return slots
+}
+
+class Set[T: Eq + Hash] {
+    _items: list[T]
+    _hashes: list[int]
+    _slots: list[int]
+    _used: int
+    _count: int
+}
+
+// Superseded by `set()` and set literals `{1, 2}`. Kept for selective imports.
+fun empty_set[T: Eq + Hash]() -> set[T] {
     return Set.new()
 }
 
-impl<T: Eq + Hash> Set<T> {
-    fun new() -> Set<T> {
-        let buckets: List<List<T>> = []
-        let i = 0
-        while i < 8 {
-            let b: List<T> = []
-            buckets.push(b)
-            i = i + 1
-        }
-        return Set { buckets: buckets, count: 0 }
+impl[T: Eq + Hash] set[T] {
+    fun new() -> set[T] {
+        let items: list[T] = []
+        let hashes: list[int] = []
+        return Set(
+            _items: items,
+            _hashes: hashes,
+            _slots: _empty_slots(8),
+            _used: 0,
+            _count: 0,
+        )
     }
 
-    fun len(self) -> Int {
-        return self.count
+    fun len(self) -> int {
+        return self._count
     }
 
-    fun is_empty(self) -> Bool {
-        return self.count == 0
+    fun is_empty(self) -> bool {
+        return self._count == 0
     }
 
-    // Every element of the set as a list, in no particular order. This is the
-    // way to enumerate a set's contents.
-    fun to_list(self) -> List<T> {
-        let out: List<T> = []
-        let i = 0
-        while i < self.buckets.len() {
-            let bucket = self.buckets[i]
-            let j = 0
-            while j < bucket.len() {
-                out.push(bucket[j])
-                j = j + 1
+    // The items in insertion order.
+    fun to_list(self) -> list[T] {
+        let out: list[T] = []
+        var i = 0
+        while i < self._items.len() {
+            if self._hashes[i] != _DEAD or self._live(i) {
+                out.push(self._items[i])
             }
-            i = i + 1
+            i += 1
         }
         return out
     }
 
-    // A new set with every element of either set.
-    fun union(self, other: Set<T>) -> Set<T> {
-        let out: Set<T> = Set.new()
-        let a = self.to_list()
-        let i = 0
-        while i < a.len() {
-            out.add(a[i])
-            i = i + 1
+    fun union(self, other: set[T]) -> set[T] {
+        let out: set[T] = Set.new()
+        for x in self.iter() {
+            out.add(x)
         }
-        let b = other.to_list()
-        let j = 0
-        while j < b.len() {
-            out.add(b[j])
-            j = j + 1
+        for x in other.iter() {
+            out.add(x)
         }
         return out
     }
 
-    // A new set with the elements present in both sets.
-    fun intersection(self, other: Set<T>) -> Set<T> {
-        let out: Set<T> = Set.new()
-        let a = self.to_list()
-        let i = 0
-        while i < a.len() {
-            if other.contains(a[i]) {
-                out.add(a[i])
+    fun intersection(self, other: set[T]) -> set[T] {
+        let out: set[T] = Set.new()
+        for x in self.iter() {
+            if other.contains(x) {
+                out.add(x)
             }
-            i = i + 1
         }
         return out
     }
 
-    // A new set with the elements in this set but not in `other`.
-    fun difference(self, other: Set<T>) -> Set<T> {
-        let out: Set<T> = Set.new()
-        let a = self.to_list()
-        let i = 0
-        while i < a.len() {
-            if other.contains(a[i]) == false {
-                out.add(a[i])
+    fun difference(self, other: set[T]) -> set[T] {
+        let out: set[T] = Set.new()
+        for x in self.iter() {
+            if not other.contains(x) {
+                out.add(x)
             }
-            i = i + 1
         }
         return out
     }
 
-    // True when every element of this set is also in `other`.
-    fun is_subset(self, other: Set<T>) -> Bool {
-        let a = self.to_list()
-        let i = 0
-        while i < a.len() {
-            if other.contains(a[i]) == false {
+    // True when every item of `other` is in this set.
+    fun is_superset(self, other: set[T]) -> bool = other.is_subset(self)
+
+    // True when the sets share no item.
+    fun is_disjoint(self, other: set[T]) -> bool {
+        for x in self.iter() {
+            if other.contains(x) {
                 return false
             }
-            i = i + 1
         }
         return true
     }
 
-    fun bucket_index(self, x: T) -> Int {
-        let n = self.buckets.len()
-        let h = x.hash() % n
-        return (h + n) % n
+    // The items in exactly one of the two sets.
+    fun symmetric_difference(self, other: set[T]) -> set[T] = self.difference(other).union(
+        other.difference(self),
+    )
+
+    // `a | b`, `a & b`, `a - b`, `a ^ b`, as in Python.
+    fun bitor(self, other: set[T]) -> set[T] = self.union(other)
+
+    fun bitand(self, other: set[T]) -> set[T] = self.intersection(other)
+
+    fun sub(self, other: set[T]) -> set[T] = self.difference(other)
+
+    fun bitxor(self, other: set[T]) -> set[T] = self.symmetric_difference(other)
+
+    fun is_subset(self, other: set[T]) -> bool {
+        for x in self.iter() {
+            if not other.contains(x) {
+                return false
+            }
+        }
+        return true
     }
 
-    fun contains(self, x: T) -> Bool {
-        let bucket = self.buckets[self.bucket_index(x)]
-        let i = 0
-        let n = bucket.len()
-        while i < n {
-            if bucket[i].equals(x) {
-                return true
+    // The table slot holding `x`, or -1.
+    fun _find(self, x: T, h: int) -> int {
+        let mask = self._slots.len() - 1
+        var i = _start(h) & mask
+        var p = h
+        var step = 0
+        loop {
+            let s = self._slots[i]
+            if s == -1 {
+                return -1
             }
-            i = i + 1
+            if s >= 0 and self._hashes[s] == h and self._items[s].equals(x) {
+                return i
+            }
+            step += 1
+            if step < 4 {
+                i = (i + 1) & mask
+            } else {
+                p = _shift(p)
+                i = _next(i, p) & mask
+            }
         }
-        return false
+    }
+
+    // Whether position `i`, whose hash reads `_DEAD`, still holds an item.
+    fun _live(self, i: int) -> bool {
+        let slot = self._find(self._items[i], _DEAD)
+        return slot >= 0 and self._slots[slot] == i
+    }
+
+    // The items in insertion order, for `for x in s`.
+    fun iter(self) -> list[T] {
+        if self._count == self._items.len() {
+            return self._items
+        }
+        return self.to_list()
+    }
+
+    fun contains(self, x: T) -> bool {
+        return self._find(x, x.hash()) >= 0
     }
 
     // Add `x` if it is not already present.
     fun add(self, x: T) {
-        let bucket = self.buckets[self.bucket_index(x)]
-        let i = 0
-        let n = bucket.len()
-        while i < n {
-            if bucket[i].equals(x) {
+        let h = x.hash()
+        let mask = self._slots.len() - 1
+        var i = _start(h) & mask
+        var p = h
+        var step = 0
+        var free = -1
+        loop {
+            let s = self._slots[i]
+            if s == -1 {
+                break
+            }
+            if s == -2 {
+                if free < 0 {
+                    free = i
+                }
+            } else if self._hashes[s] == h and self._items[s].equals(x) {
                 return
             }
-            i = i + 1
-        }
-        bucket.push(x)
-        self.count = self.count + 1
-        if self.count * 4 > self.buckets.len() * 3 {
-            self.grow()
-        }
-    }
-
-    // Remove `x` if present, returning whether it was. Order within a
-    // bucket is not preserved: the last entry fills the removed slot.
-    fun remove(self, x: T) -> Bool {
-        let bucket = self.buckets[self.bucket_index(x)]
-        let i = 0
-        let n = bucket.len()
-        while i < n {
-            if bucket[i].equals(x) {
-                let last = bucket.len() - 1
-                bucket[i] = bucket[last]
-                bucket.pop()
-                self.count = self.count - 1
-                return true
+            step += 1
+            if step < 4 {
+                i = (i + 1) & mask
+            } else {
+                p = _shift(p)
+                i = _next(i, p) & mask
             }
-            i = i + 1
         }
-        return false
+        if free >= 0 {
+            i = free
+        } else {
+            self._used += 1
+        }
+        self._slots[i] = self._items.len()
+        self._items.push(x)
+        self._hashes.push(h)
+        self._count += 1
+        if self._used * 4 >= self._slots.len() * 3 {
+            self._rebuild()
+        }
     }
 
-    fun grow(self) {
-        let new_count = self.buckets.len() * 2
-        let fresh: List<List<T>> = []
-        let i = 0
-        while i < new_count {
-            let b: List<T> = []
-            fresh.push(b)
-            i = i + 1
+    // Remove `x`; true when it was present.
+    fun remove(self, x: T) -> bool {
+        let slot = self._find(x, x.hash())
+        if slot < 0 {
+            return false
         }
-        let bi = 0
-        let nb = self.buckets.len()
-        while bi < nb {
-            let bucket = self.buckets[bi]
-            let j = 0
-            let m = bucket.len()
-            while j < m {
-                let x = bucket[j]
-                let h = x.hash() % new_count
-                let target = (h + new_count) % new_count
-                fresh[target].push(x)
-                j = j + 1
+        let idx = self._slots[slot]
+        self._slots[slot] = -2
+        self._count -= 1
+        if idx == self._items.len() - 1 {
+            self._items.pop()
+            self._hashes.pop()
+        } else {
+            self._hashes[idx] = _DEAD
+            if self._items.len() - self._count > self._count {
+                self._rebuild()
             }
-            bi = bi + 1
         }
-        self.buckets = fresh
+        return true
+    }
+
+    // Drop the holes and rebuild the index table.
+    fun _rebuild(self) {
+        if self._count < self._items.len() {
+            let items: list[T] = []
+            let hashes: list[int] = []
+            var i = 0
+            while i < self._items.len() {
+                let h = self._hashes[i]
+                if h != _DEAD or self._live(i) {
+                    items.push(self._items[i])
+                    hashes.push(h)
+                }
+                i += 1
+            }
+            self._items = items
+            self._hashes = hashes
+        }
+        self._slots = _index(self._hashes, _table_size(self._count))
+        self._used = self._count
     }
 }
 
-struct Entry<K, V> {
-    key: K,
-    value: V,
+class Entry[K, V] {
+    key: K
+    value: V
 }
 
-struct Map<K: Eq + Hash, V> {
-    buckets: List<List<Entry<K, V>>>,
-    count: Int,
+class Map[K: Eq + Hash, V] {
+    _keys: list[K]
+    _vals: list[V]
+    _hashes: list[int]
+    _slots: list[int]
+    _used: int
+    _count: int
 }
 
-// Superseded by the map literal `["a": 1]` (and `[:]`) and `Map.new()`.
-// Kept for selective imports.
-fun empty_map<K: Eq + Hash, V>() -> Map<K, V> {
+// Superseded by dict literals `{"a": 1}` and `{}`. Kept for selective imports.
+fun empty_map[K: Eq + Hash, V]() -> dict[K, V] {
     return Map.new()
 }
 
-impl<K: Eq + Hash, V> Map<K, V> {
-    fun new() -> Map<K, V> {
-        let buckets: List<List<Entry<K, V>>> = []
-        let i = 0
-        while i < 8 {
-            let b: List<Entry<K, V>> = []
-            buckets.push(b)
-            i = i + 1
-        }
-        return Map { buckets: buckets, count: 0 }
+impl[K: Eq + Hash, V] dict[K, V] {
+    fun new() -> dict[K, V] {
+        let keys_: list[K] = []
+        let vals: list[V] = []
+        let hashes: list[int] = []
+        return Map(
+            _keys: keys_,
+            _vals: vals,
+            _hashes: hashes,
+            _slots: _empty_slots(8),
+            _used: 0,
+            _count: 0,
+        )
     }
 
-    fun len(self) -> Int {
-        return self.count
+    // An empty dict with room for `n` entries before it grows.
+    fun with_capacity(n: int) -> dict[K, V] {
+        let keys_: list[K] = []
+        let vals: list[V] = []
+        let hashes: list[int] = []
+        keys_.reserve(n)
+        vals.reserve(n)
+        hashes.reserve(n)
+        return Map(
+            _keys: keys_,
+            _vals: vals,
+            _hashes: hashes,
+            _slots: _empty_slots(_table_size(n)),
+            _used: 0,
+            _count: 0,
+        )
     }
 
-    fun is_empty(self) -> Bool {
-        return self.count == 0
+    fun len(self) -> int {
+        return self._count
     }
 
-    // The value for `k`, or `default` when the key is absent.
+    fun is_empty(self) -> bool {
+        return self._count == 0
+    }
+
     fun get_or(self, k: K, default: V) -> V {
-        return match self.get(k) {
-            Some(v) -> v,
-            None -> default,
+        let slot = self._find(k, k.hash())
+        if slot < 0 {
+            return default
         }
+        return self._vals[self._slots[slot]]
     }
 
-    // Every key/value pair as a list of `Entry`, in no particular order.
-    fun entries(self) -> List<Entry<K, V>> {
-        let out: List<Entry<K, V>> = []
-        let i = 0
-        while i < self.buckets.len() {
-            let bucket = self.buckets[i]
-            let j = 0
-            while j < bucket.len() {
-                out.push(bucket[j])
-                j = j + 1
+    // The entries in insertion order.
+    fun entries(self) -> list[Entry[K, V]] {
+        let out: list[Entry[K, V]] = []
+        var i = 0
+        while i < self._keys.len() {
+            if self._hashes[i] != _DEAD or self._live(i) {
+                out.push(Entry(key: self._keys[i], value: self._vals[i]))
             }
-            i = i + 1
+            i += 1
         }
         return out
     }
 
-    // Remove every entry, leaving an empty map.
     fun clear(self) {
-        let buckets: List<List<Entry<K, V>>> = []
-        let i = 0
-        while i < 8 {
-            let b: List<Entry<K, V>> = []
-            buckets.push(b)
-            i = i + 1
-        }
-        self.buckets = buckets
-        self.count = 0
+        let keys_: list[K] = []
+        let vals: list[V] = []
+        let hashes: list[int] = []
+        self._keys = keys_
+        self._vals = vals
+        self._hashes = hashes
+        self._slots = _empty_slots(8)
+        self._used = 0
+        self._count = 0
     }
 
-    fun bucket_index(self, k: K) -> Int {
-        let n = self.buckets.len()
-        let h = k.hash() % n
-        return (h + n) % n
-    }
-
-    fun has(self, k: K) -> Bool {
-        let bucket = self.buckets[self.bucket_index(k)]
-        let i = 0
-        let n = bucket.len()
-        while i < n {
-            if bucket[i].key.equals(k) {
-                return true
+    // The table slot holding `k`, or -1.
+    fun _find(self, k: K, h: int) -> int {
+        let mask = self._slots.len() - 1
+        var i = _start(h) & mask
+        var p = h
+        var step = 0
+        loop {
+            let s = self._slots[i]
+            if s == -1 {
+                return -1
             }
-            i = i + 1
+            if s >= 0 and self._hashes[s] == h and self._keys[s].equals(k) {
+                return i
+            }
+            step += 1
+            if step < 4 {
+                i = (i + 1) & mask
+            } else {
+                p = _shift(p)
+                i = _next(i, p) & mask
+            }
         }
-        return false
     }
 
-    fun get(self, k: K) -> Option<V> {
-        let bucket = self.buckets[self.bucket_index(k)]
-        let i = 0
-        let n = bucket.len()
-        while i < n {
-            if bucket[i].key.equals(k) {
-                return Some(bucket[i].value)
+    // Whether position `i`, whose hash reads `_DEAD`, still holds an entry.
+    fun _live(self, i: int) -> bool {
+        let slot = self._find(self._keys[i], _DEAD)
+        return slot >= 0 and self._slots[slot] == i
+    }
+
+    // The keys in insertion order, for `for k in d`.
+    fun iter(self) -> list[K] = self.keys()
+
+    // `(key, value)` pairs in insertion order, for `for (k, v) in d.items()`.
+    fun items(self) -> list[(K, V)] {
+        let out: list[(K, V)] = []
+        var i = 0
+        while i < self._keys.len() {
+            if self._hashes[i] != _DEAD or self._live(i) {
+                out.push((self._keys[i], self._vals[i]))
             }
-            i = i + 1
+            i += 1
         }
-        return None
+        return out
+    }
+
+    // `d[k]`: the value for `k`. Panics when `k` is missing; use `get` for
+    // an `Option`.
+    fun index(self, k: K) -> V {
+        let slot = self._find(k, k.hash())
+        if slot < 0 {
+            panic("key not found in dict")
+        }
+        return self._vals[self._slots[slot]]
+    }
+
+    // `del d[k]`.
+    fun __delitem(self, k: K) {
+        if not self.remove(k) {
+            panic("key not found in dict")
+        }
+    }
+
+    // `d[k] = v`.
+    fun set_index(self, k: K, v: V) {
+        self.set(k, v)
+    }
+
+    // Whether `k` is a key, for `k in d`.
+    fun contains(self, k: K) -> bool = self.has(k)
+
+    fun has(self, k: K) -> bool {
+        return self._find(k, k.hash()) >= 0
+    }
+
+    fun get(self, k: K) -> Option[V] {
+        let slot = self._find(k, k.hash())
+        if slot < 0 {
+            return None
+        }
+        return Some(self._vals[self._slots[slot]])
     }
 
     // Insert `k` with `v`, or overwrite the value if `k` is present.
     fun set(self, k: K, v: V) {
-        let bucket = self.buckets[self.bucket_index(k)]
-        let i = 0
-        let n = bucket.len()
-        while i < n {
-            if bucket[i].key.equals(k) {
-                bucket[i].value = v
+        let h = k.hash()
+        let mask = self._slots.len() - 1
+        var i = _start(h) & mask
+        var p = h
+        var step = 0
+        var free = -1
+        loop {
+            let s = self._slots[i]
+            if s == -1 {
+                break
+            }
+            if s == -2 {
+                if free < 0 {
+                    free = i
+                }
+            } else if self._hashes[s] == h and self._keys[s].equals(k) {
+                self._vals[s] = v
                 return
             }
-            i = i + 1
+            step += 1
+            if step < 4 {
+                i = (i + 1) & mask
+            } else {
+                p = _shift(p)
+                i = _next(i, p) & mask
+            }
         }
-        bucket.push(Entry { key: k, value: v })
-        self.count = self.count + 1
-        if self.count * 4 > self.buckets.len() * 3 {
-            self.grow()
+        if free >= 0 {
+            i = free
+        } else {
+            self._used += 1
+        }
+        self._slots[i] = self._keys.len()
+        self._keys.push(k)
+        self._vals.push(v)
+        self._hashes.push(h)
+        self._count += 1
+        if self._used * 4 >= self._slots.len() * 3 {
+            self._rebuild()
         }
     }
 
-    // All keys across every bucket, in unspecified order.
-    fun keys(self) -> List<K> {
-        let out: List<K> = []
-        let bi = 0
-        let nb = self.buckets.len()
-        while bi < nb {
-            let bucket = self.buckets[bi]
-            let j = 0
-            let m = bucket.len()
-            while j < m {
-                out.push(bucket[j].key)
-                j = j + 1
+    // Remove `k` and return its value, or None when absent.
+    fun pop(self, k: K) -> Option[V] {
+        let v = self.get(k)
+        if v.is_some() {
+            let _ = self.remove(k)
+        }
+        return v
+    }
+
+    // The value at `k`, inserting `default` first when `k` is absent.
+    fun get_or_insert(self, k: K, default: V) -> V {
+        return match self.get(k) {
+            case Some(v) { v }
+            case None {
+                self.set(k, default)
+                default
             }
-            bi = bi + 1
+        }
+    }
+
+    // Python's name for `get_or_insert`.
+    fun setdefault(self, k: K, default: V) -> V = self.get_or_insert(k, default)
+
+    // `a | b`: a new dict with the entries of both, `b` winning on a shared key.
+    fun bitor(self, other: dict[K, V]) -> dict[K, V] {
+        let out: dict[K, V] = {}
+        out.update(self)
+        out.update(other)
+        return out
+    }
+
+    // Copy every entry of `other` into this dict, replacing existing keys.
+    fun update(self, other: dict[K, V]) {
+        for e in other.entries() {
+            self.set(e.key, e.value)
+        }
+    }
+
+    // The keys in insertion order.
+    fun keys(self) -> list[K] {
+        let out: list[K] = []
+        var i = 0
+        while i < self._keys.len() {
+            if self._hashes[i] != _DEAD or self._live(i) {
+                out.push(self._keys[i])
+            }
+            i += 1
         }
         return out
     }
 
-    // All values across every bucket, in the same order as `keys()`.
-    fun values(self) -> List<V> {
-        let out: List<V> = []
-        let bi = 0
-        let nb = self.buckets.len()
-        while bi < nb {
-            let bucket = self.buckets[bi]
-            let j = 0
-            let m = bucket.len()
-            while j < m {
-                out.push(bucket[j].value)
-                j = j + 1
+    // The values in insertion order.
+    fun values(self) -> list[V] {
+        let out: list[V] = []
+        var i = 0
+        while i < self._keys.len() {
+            if self._hashes[i] != _DEAD or self._live(i) {
+                out.push(self._vals[i])
             }
-            bi = bi + 1
+            i += 1
         }
         return out
     }
 
-    // Remove `k` if present, returning whether it was. Order within a
-    // bucket is not preserved.
-    fun remove(self, k: K) -> Bool {
-        let bucket = self.buckets[self.bucket_index(k)]
-        let i = 0
-        let n = bucket.len()
-        while i < n {
-            if bucket[i].key.equals(k) {
-                let last = bucket.len() - 1
-                bucket[i] = bucket[last]
-                bucket.pop()
-                self.count = self.count - 1
-                return true
-            }
-            i = i + 1
+    // Remove `k`; true when it was present.
+    fun remove(self, k: K) -> bool {
+        let slot = self._find(k, k.hash())
+        if slot < 0 {
+            return false
         }
-        return false
+        let idx = self._slots[slot]
+        self._slots[slot] = -2
+        self._count -= 1
+        if idx == self._keys.len() - 1 {
+            self._keys.pop()
+            self._vals.pop()
+            self._hashes.pop()
+        } else {
+            self._hashes[idx] = _DEAD
+            if self._keys.len() - self._count > self._count {
+                self._rebuild()
+            }
+        }
+        return true
     }
 
-    fun grow(self) {
-        let new_count = self.buckets.len() * 2
-        let fresh: List<List<Entry<K, V>>> = []
-        let i = 0
-        while i < new_count {
-            let b: List<Entry<K, V>> = []
-            fresh.push(b)
-            i = i + 1
-        }
-        let bi = 0
-        let nb = self.buckets.len()
-        while bi < nb {
-            let bucket = self.buckets[bi]
-            let j = 0
-            let m = bucket.len()
-            while j < m {
-                let e = bucket[j]
-                let h = e.key.hash() % new_count
-                let target = (h + new_count) % new_count
-                fresh[target].push(e)
-                j = j + 1
+    // Drop the holes and rebuild the index table.
+    fun _rebuild(self) {
+        if self._count < self._keys.len() {
+            let keys_: list[K] = []
+            let vals: list[V] = []
+            let hashes: list[int] = []
+            var i = 0
+            while i < self._keys.len() {
+                let h = self._hashes[i]
+                if h != _DEAD or self._live(i) {
+                    keys_.push(self._keys[i])
+                    vals.push(self._vals[i])
+                    hashes.push(h)
+                }
+                i += 1
             }
-            bi = bi + 1
+            self._keys = keys_
+            self._vals = vals
+            self._hashes = hashes
         }
-        self.buckets = fresh
+        self._slots = _index(self._hashes, _table_size(self._count))
+        self._used = self._count
+    }
+}
+
+// ----- list helpers that need hashing -----
+
+impl[T: Eq + Hash] list[T] {
+    // A copy with each item once, in first-seen order.
+    fun unique(self) -> list[T] {
+        let seen: set[T] = set()
+        let out: list[T] = []
+        for x in self {
+            if not seen.contains(x) {
+                seen.add(x)
+                out.push(x)
+            }
+        }
+        return out
     }
 }
 
 // ----- Eq: `==`/`!=` compare by value -----
 
-impl<T: Eq + Hash> Eq for Set<T> {
-    fun equals(self, other: Set<T>) -> Bool {
-        return self.len() == other.len() && self.is_subset(other)
+impl[T: Eq + Hash] Eq for set[T] {
+    fun equals(self, other: set[T]) -> bool {
+        return self.len() == other.len() and self.is_subset(other)
     }
 }
 
-impl<K: Eq + Hash, V: Eq> Eq for Map<K, V> {
-    fun equals(self, other: Map<K, V>) -> Bool {
+impl[K: Eq + Hash, V: Eq] Eq for dict[K, V] {
+    fun equals(self, other: dict[K, V]) -> bool {
         if self.len() != other.len() {
             return false
         }
         let ks = self.keys()
-        let i = 0
+        var i = 0
         while i < ks.len() {
             let k = ks.get(i)
-            if !self.get(k).equals(other.get(k)) {
+            if not self.get(k).equals(other.get(k)) {
                 return false
             }
             i = i + 1
         }
         return true
     }
+}
+
+// ----- ToString -----
+
+impl[K: Eq + Hash + ToString, V: ToString] ToString for dict[K, V] {
+    fun to_string(self) -> str {
+        var out = "{"
+        var first = true
+        for e in self.entries() {
+            if not first {
+                out = out + ", "
+            }
+            first = false
+            out = out + e.key.repr() + ": " + e.value.repr()
+        }
+        return out + "}"
+    }
+}
+
+impl[T: Eq + Hash + ToString] ToString for set[T] {
+    fun to_string(self) -> str {
+        var out = "{"
+        var first = true
+        for x in self.to_list() {
+            if not first {
+                out = out + ", "
+            }
+            first = false
+            out = out + x.repr()
+        }
+        return out + "}"
+    }
+}
+
+// A double-ended queue: push and pop at both ends in amortized constant time.
+// Two stacks hold the halves; when one runs dry, half of the other moves over.
+// With a `maxlen`, pushing onto a full deque drops an item from the other end.
+class Deque[T] {
+    front: list[T]
+    back: list[T]
+    maxlen: int = -1
+}
+
+impl[T] Deque[T] {
+    fun new() -> Deque[T] {
+        let front: list[T] = []
+        let back: list[T] = []
+        return Deque(front: front, back: back)
+    }
+
+    // A deque that holds at most `n` items, like `deque(maxlen=n)`.
+    fun with_maxlen(n: int) -> Deque[T] {
+        if n < 0 {
+            panic("Deque.with_maxlen needs a non-negative size")
+        }
+        let front: list[T] = []
+        let back: list[T] = []
+        return Deque(front: front, back: back, maxlen: n)
+    }
+
+    fun len(self) -> int = self.front.len() + self.back.len()
+
+    fun is_empty(self) -> bool = self.len() == 0
+
+    fun push_back(self, value: T) {
+        if self.maxlen == 0 {
+            return
+        }
+        if self.maxlen > 0 and self.len() >= self.maxlen {
+            self.pop_front()
+        }
+        self.back.push(value)
+    }
+
+    fun push_front(self, value: T) {
+        if self.maxlen == 0 {
+            return
+        }
+        if self.maxlen > 0 and self.len() >= self.maxlen {
+            self.pop_back()
+        }
+        self.front.push(value)
+    }
+
+    // Python's names for `push_back` and `push_front`.
+    fun append(self, value: T) {
+        self.push_back(value)
+    }
+
+    fun appendleft(self, value: T) {
+        self.push_front(value)
+    }
+
+    // Push every item of `xs` at the back.
+    fun extend(self, xs: list[T]) {
+        for x in xs {
+            self.push_back(x)
+        }
+    }
+
+    fun clear(self) {
+        self.front = []
+        self.back = []
+    }
+
+    // Rotate `n` steps to the right (the last `n` items move to the front);
+    // a negative `n` rotates left.
+    fun rotate(self, n: int = 1) {
+        let size = self.len()
+        if size < 2 {
+            return
+        }
+        var k = n % size
+        while k > 0 {
+            let item = self.pop_back().unwrap()
+            self.front.push(item)
+            k -= 1
+        }
+    }
+
+    // The item at position `i` from the front; negative counts from the back.
+    fun index(self, i: int) -> T {
+        let n = self.len()
+        let j = i + n if i < 0 else i
+        if j < 0 or j >= n {
+            panic("Deque index ${i} out of range for length ${n}")
+        }
+        let f = self.front.len()
+        if j < f {
+            return self.front[f - 1 - j]
+        }
+        return self.back[j - f]
+    }
+
+    fun set_index(self, i: int, value: T) {
+        let n = self.len()
+        let j = i + n if i < 0 else i
+        if j < 0 or j >= n {
+            panic("Deque index ${i} out of range for length ${n}")
+        }
+        let f = self.front.len()
+        if j < f {
+            self.front[f - 1 - j] = value
+        } else {
+            self.back[j - f] = value
+        }
+    }
+
+    fun iter(self) -> list[T] = self.to_list()
+
+    // Move half of `from` (its oldest end) onto the empty `to`, reversed.
+    fun _refill_front(self) {
+        let n = self.back.len()
+        let k = (n + 1) div 2
+        let moved = self.back.slice(0, k)
+        self.back = self.back.slice(k, n)
+        var i = k - 1
+        while i >= 0 {
+            self.front.push(moved[i])
+            i -= 1
+        }
+    }
+
+    fun _refill_back(self) {
+        let n = self.front.len()
+        let k = (n + 1) div 2
+        let moved = self.front.slice(0, k)
+        self.front = self.front.slice(k, n)
+        var i = k - 1
+        while i >= 0 {
+            self.back.push(moved[i])
+            i -= 1
+        }
+    }
+
+    fun pop_front(self) -> Option[T] {
+        if self.front.len() == 0 {
+            if self.back.len() == 0 {
+                return None
+            }
+            self._refill_front()
+        }
+        return Some(self.front.remove_at(self.front.len() - 1))
+    }
+
+    fun pop_back(self) -> Option[T] {
+        if self.back.len() == 0 {
+            if self.front.len() == 0 {
+                return None
+            }
+            self._refill_back()
+        }
+        return Some(self.back.remove_at(self.back.len() - 1))
+    }
+
+    fun peek_front(self) -> Option[T] {
+        if self.front.len() > 0 {
+            return Some(self.front[self.front.len() - 1])
+        }
+        if self.back.len() > 0 {
+            return Some(self.back[0])
+        }
+        return None
+    }
+
+    fun peek_back(self) -> Option[T] {
+        if self.back.len() > 0 {
+            return Some(self.back[self.back.len() - 1])
+        }
+        if self.front.len() > 0 {
+            return Some(self.front[0])
+        }
+        return None
+    }
+
+    // The items from front to back.
+    fun to_list(self) -> list[T] {
+        let out: list[T] = []
+        var i = self.front.len() - 1
+        while i >= 0 {
+            out.push(self.front[i])
+            i -= 1
+        }
+        for v in self.back {
+            out.push(v)
+        }
+        return out
+    }
+}
+
+// A binary heap that pops its smallest item first (by `Ord`). For largest
+// first, give the items an `Ord` that compares in reverse.
+class PriorityQueue[T: Ord] {
+    items: list[T]
+}
+
+impl[T: Ord] PriorityQueue[T] {
+    fun new() -> PriorityQueue[T] {
+        let items: list[T] = []
+        return PriorityQueue(items: items)
+    }
+
+    fun len(self) -> int = self.items.len()
+
+    fun is_empty(self) -> bool = self.items.len() == 0
+
+    fun push(self, value: T) {
+        self.items.push(value)
+        var i = self.items.len() - 1
+        while i > 0 {
+            let parent = (i - 1) div 2
+            if self.items[i].compare(self.items[parent]) >= 0 {
+                break
+            }
+            let t = self.items[i]
+            self.items[i] = self.items[parent]
+            self.items[parent] = t
+            i = parent
+        }
+    }
+
+    fun peek(self) -> Option[T] {
+        if self.items.len() == 0 {
+            return None
+        }
+        return Some(self.items[0])
+    }
+
+    fun pop(self) -> Option[T] {
+        let n = self.items.len()
+        if n == 0 {
+            return None
+        }
+        let top = self.items[0]
+        let last = self.items.remove_at(n - 1)
+        if n > 1 {
+            self.items[0] = last
+            let m = n - 1
+            var i = 0
+            while true {
+                let l = 2 * i + 1
+                let r = l + 1
+                var smallest = i
+                if l < m and self.items[l].compare(self.items[smallest]) < 0 {
+                    smallest = l
+                }
+                if r < m and self.items[r].compare(self.items[smallest]) < 0 {
+                    smallest = r
+                }
+                if smallest == i {
+                    break
+                }
+                let t = self.items[i]
+                self.items[i] = self.items[smallest]
+                self.items[smallest] = t
+                i = smallest
+            }
+        }
+        return Some(top)
+    }
+}
+
+// ----- Hash: order-independent, so equal sets and dicts hash the same -----
+
+impl[T: Eq + Hash] Hash for set[T] {
+    fun hash(self) -> int {
+        var h = 0
+        for x in self.to_list() {
+            h += x.hash()
+        }
+        return h
+    }
+}
+
+impl[K: Eq + Hash, V: Hash] Hash for dict[K, V] {
+    fun hash(self) -> int {
+        var h = 0
+        for e in self.entries() {
+            h += e.key.hash() * 31 + e.value.hash()
+        }
+        return h
+    }
+}
+
+impl[T: ToString] ToString for Deque[T] {
+    fun to_string(self) -> str = "Deque(" + self.to_list().to_string() + ")"
+}
+
+impl[T: Eq] Eq for Deque[T] {
+    fun equals(self, other: Deque[T]) -> bool = self.to_list().equals(other.to_list())
+}
+
+impl[T: Hash] Hash for Deque[T] {
+    fun hash(self) -> int = self.to_list().hash()
+}
+
+impl[T: Ord] PriorityQueue[T] {
+    // The items smallest first, without changing the queue.
+    fun to_list(self) -> list[T] = self.items.sorted()
+}
+
+impl[T: Ord + ToString] ToString for PriorityQueue[T] {
+    fun to_string(self) -> str = "PriorityQueue(" + self.to_list().to_string() + ")"
+}
+
+// Two queues are equal when they hold the same items, whatever the heap order.
+impl[T: Ord] Eq for PriorityQueue[T] {
+    fun equals(self, other: PriorityQueue[T]) -> bool {
+        if self.len() != other.len() {
+            return false
+        }
+        let a = self.to_list()
+        let b = other.to_list()
+        var i = 0
+        while i < a.len() {
+            if a[i].compare(b[i]) != 0 {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+}
+
+impl[T: Ord + Hash] Hash for PriorityQueue[T] {
+    fun hash(self) -> int = self.to_list().hash()
 }

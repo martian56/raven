@@ -1,0 +1,74 @@
+import std.toml
+from std.json import JsonValue, FromJson
+
+@derive(FromJson)
+class Server {
+    host: str
+    port: int
+}
+
+@derive(FromJson)
+class Config {
+    name: str
+    tags: list[str]
+    server: Server
+}
+
+fun main() {
+    let text = """# demo
+        name = "app"   # trailing comment
+        tags = ["web", 'api',
+          # a comment inside an array
+        ]
+        pi = 3.141_5
+        big = 1_000_000
+        masks = [0xff, 0o17, 0b101]
+        neg = -inf
+        exp = 6.02e23
+        when = 1979-05-27T07:32:00Z
+        day = 1979-05-27 07:32:00
+        local = 07:32:00
+        "quoted key" = true
+        a.b.c = 1
+
+        [server]
+        host = "localhost"
+        port = 8080
+        inline = { x = 1, y.z = "w" }
+
+        [[items]]
+        id = 1
+
+        [[items]]
+        id = 2
+        lit = 'C:\path\n'
+        esc = "tab\there \u00e9 \"q\" \U0001F600"
+        """
+    let doc = toml.parse(text).unwrap()
+    print(doc)
+    print(doc.get("server").unwrap().get("port"))
+    print(doc.get("items").unwrap().at(1).unwrap().get("esc"))
+    let cfg: Config = toml.decode(text).unwrap()
+    print(cfg.name, cfg.tags, cfg.server.host, cfg.server.port)
+    let out = toml.stringify(doc)
+    print(out)
+    print(toml.parse(out).unwrap() == doc)
+    print(toml.loads("a = 1\na = 2"))
+    print(toml.parse("[t]\n[t]"))
+    print(toml.parse("x = \"open"))
+    print(toml.parse("x = 012"))
+    print(toml.parse("x = 1_"))
+    print(toml.parse("x = 1 y = 2"))
+    print(toml.parse("x = [1, 2"))
+    print(toml.parse("x = 0x7fffffffffffffff"), toml.parse("x = 0x8000000000000000"))
+    print(toml.parse("x = \"\"\"a\\\n#b\n  c\"\"\""))
+    print(toml.parse("[[items]]\n[items.sub]\nx = 1\n[[items]]\n[items.sub]\nx = 2\n"))
+    print(toml.parse("[[items]]\n[items.sub]\n[items.sub]\n"))
+    print(
+        toml.dumps(
+            JsonValue.Object(
+                {"empty": JsonValue.Object({}), "skip": JsonValue.Null, "f": JsonValue.Number(2.0)},
+            ),
+        ),
+    )
+}

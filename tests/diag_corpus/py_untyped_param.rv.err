@@ -1,0 +1,5 @@
+error: parameter `x` needs a type: `x: int`
+  ┌─ py_untyped_param.rv:1:12
+  │
+1 │ fun double(x) -> int {
+  │            ^

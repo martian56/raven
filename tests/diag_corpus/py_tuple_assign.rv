@@ -1,0 +1,5 @@
+fun pair() -> (int, int) = (1, 2)
+
+fun main() {
+    a, b = pair()
+}

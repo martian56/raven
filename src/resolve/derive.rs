@@ -8,14 +8,15 @@
 //! like a hand written impl.
 //!
 //! The generated impls are produced as Raven source text and re-parsed,
-//! mirroring how the stdlib itself is merged. The generated bodies call the
+//! mirroring how the stdlib itself is merged. The implicit `Eq`, `Hash`, and
+//! `ToString` impls every type gets are built as AST instead (`derive_ast.rs`). The generated bodies call the
 //! field and payload types' own trait methods (`equals`, `hash`,
 //! `to_string`, `debug`), so a field type must itself implement the derived
 //! trait, which the type checker verifies. For a generic type the synthesized
 //! impl carries the per-parameter bound for the trait being derived, for
 //! example `impl<A: Eq, B: Eq> Eq for Pair<A, B>`.
 //!
-//! See `docs/v2/specs/derive.md` for the syntax, the generated-impl shapes,
+//! See `docs/specs/derive.md` for the syntax, the generated-impl shapes,
 //! and the formatting conventions.
 
 use crate::ast::{
@@ -25,6 +26,37 @@ use crate::ast::{
 use crate::error::{RavenError, ResolveError};
 use crate::lexer::Lexer;
 use crate::parser::parse;
+use crate::span::Span;
+
+thread_local! {
+    /// The `(type span, trait)` pairs that [`add_implicit_derives`] added, so
+    /// [`expand_derives`] can generate those impls under an implicit label.
+    static IMPLICIT_ADDED: std::cell::RefCell<std::collections::HashSet<(std::path::PathBuf, usize, String)>> =
+        Default::default();
+}
+
+/// The pseudo-file label prefix of implicitly derived impls. The type checker
+/// checks their bodies only once some checked code needs them.
+pub const IMPLICIT_LABEL: &str = "<implicit";
+
+/// Whether `span` lies in the generated source of an implicitly derived impl.
+pub fn is_implicit_span(span: &Span) -> bool {
+    span.file
+        .to_str()
+        .is_some_and(|f| f.starts_with(IMPLICIT_LABEL))
+}
+
+pub(crate) fn clear_implicit() {
+    IMPLICIT_ADDED.with(|s| s.borrow_mut().clear());
+}
+
+fn implicit_key(span: &Span, trait_name: &str) -> (std::path::PathBuf, usize, String) {
+    ((*span.file).clone(), span.start, trait_name.to_string())
+}
+
+fn is_implicit(span: &Span, trait_name: &str) -> bool {
+    IMPLICIT_ADDED.with(|s| s.borrow().contains(&implicit_key(span, trait_name)))
+}
 
 /// The traits this pass can derive.
 const SUPPORTED: &[&str] = &[
@@ -76,6 +108,17 @@ pub fn expand_derives(
     source_label: &str,
 ) -> Result<bool, RavenError> {
     let mut generated = String::new();
+    let mut implicit = String::new();
+    let implicit_label = format!(
+        "{IMPLICIT_LABEL}{}",
+        source_label.strip_prefix('<').unwrap_or(source_label)
+    );
+    // Implicit impls of plain (not nested) types are built as AST directly.
+    let mut builder = super::derive_ast::Builder::new(&implicit_label);
+    let mut built = Vec::new();
+    let direct = |name: &str, trait_name: &str, span: &Span| {
+        !name.contains('.') && IMPLICIT.contains(&trait_name) && is_implicit(span, trait_name)
+    };
     let mut needs_json_helpers = false;
     for decl in items {
         match &decl.kind {
@@ -85,8 +128,17 @@ pub fn expand_derives(
                     if trait_name == "ToJson" || trait_name == "FromJson" {
                         needs_json_helpers = true;
                     }
-                    generated.push_str(&struct_impl(s, trait_name));
-                    generated.push('\n');
+                    if direct(&s.name, trait_name, &decl.span) {
+                        built.push(builder.struct_impl(s, trait_name));
+                        continue;
+                    }
+                    let out = if is_implicit(&decl.span, trait_name) {
+                        &mut implicit
+                    } else {
+                        &mut generated
+                    };
+                    out.push_str(&struct_impl(s, trait_name));
+                    out.push('\n');
                 }
             }
             DeclKind::Enum(e) if !e.derives.is_empty() => {
@@ -95,22 +147,54 @@ pub fn expand_derives(
                     if trait_name == "ToJson" || trait_name == "FromJson" {
                         needs_json_helpers = true;
                     }
-                    generated.push_str(&enum_impl(e, trait_name, &decl.span)?);
-                    generated.push('\n');
+                    if direct(&e.name, trait_name, &decl.span) {
+                        built.push(builder.enum_impl(e, trait_name));
+                        continue;
+                    }
+                    let out = if is_implicit(&decl.span, trait_name) {
+                        &mut implicit
+                    } else {
+                        &mut generated
+                    };
+                    out.push_str(&enum_impl(e, trait_name, &decl.span)?);
+                    out.push('\n');
                 }
             }
             _ => {}
         }
     }
-    if generated.is_empty() {
-        return Ok(false);
+    // The source-built implicit impls share the label, so their spans start
+    // past the built ones.
+    if !implicit.is_empty() {
+        implicit.insert_str(0, &" ".repeat(builder.used()));
     }
-    let path = std::path::PathBuf::from(source_label);
-    let tokens = Lexer::new(generated.clone(), path.clone())
-        .tokenize()
-        .map_err(|e| derive_error(format!("lex: {e}")))?;
-    let parsed = parse(&tokens).map_err(|e| derive_error(format!("parse: {e}")))?;
-    combined.extend(parsed.items);
+    for (text, label) in [
+        (generated, source_label),
+        (implicit, implicit_label.as_str()),
+    ] {
+        if text.is_empty() {
+            continue;
+        }
+        let tokens = Lexer::new(text, std::path::PathBuf::from(label))
+            .tokenize()
+            .map_err(|e| derive_error(format!("lex: {e}")))?;
+        let mut parsed = parse(&tokens).map_err(|e| derive_error(format!("parse: {e}")))?;
+        let nested: std::collections::HashSet<String> = items
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DeclKind::Struct(s) => Some(&s.name),
+                DeclKind::Enum(e) => Some(&e.name),
+                _ => None,
+            })
+            .filter(|n| n.contains('.'))
+            .cloned()
+            .collect();
+        if !nested.is_empty() {
+            crate::parser::nested::qualify(&mut parsed.items, &nested);
+        }
+        combined.extend(parsed.items);
+    }
+    combined.extend(built);
     Ok(needs_json_helpers)
 }
 
@@ -188,18 +272,29 @@ fn impl_head(name: &str, generics: &[GenericParam], trait_name: &str) -> (String
     if generics.is_empty() {
         return (String::new(), name.to_string());
     }
+    // Keep the type's own bounds too: `Set[T: Eq + Hash]` derives as
+    // `impl[T: Eq + Hash + ToString]`.
     let bounds: Vec<String> = generics
         .iter()
-        .map(|g| format!("{}: {trait_name}", g.name))
+        .map(|g| {
+            let mut names: Vec<String> = g
+                .bounds
+                .iter()
+                .filter_map(|b| b.segments.last().map(|s| s.name.clone()))
+                .filter(|b| b != trait_name)
+                .collect();
+            names.push(trait_name.to_string());
+            format!("{}: {}", g.name, names.join(" + "))
+        })
         .collect();
     let args: Vec<String> = generics.iter().map(|g| g.name.clone()).collect();
     (
-        format!("<{}>", bounds.join(", ")),
-        format!("{name}<{}>", args.join(", ")),
+        format!("[{}]", bounds.join(", ")),
+        format!("{name}[{}]", args.join(", ")),
     )
 }
 
-fn struct_impl(s: &Struct, trait_name: &str) -> String {
+pub(super) fn struct_impl(s: &Struct, trait_name: &str) -> String {
     let (gen, self_ty) = impl_head(&s.name, &s.generics, trait_name);
     let body = match trait_name {
         "Eq" => struct_eq_body(s, &self_ty),
@@ -219,16 +314,18 @@ fn struct_eq_body(s: &Struct, self_ty: &str) -> String {
     // than `Self`: the type checker does not yet accept `Self` as a non
     // receiver parameter type in a method signature.
     if s.fields.is_empty() {
-        return format!("    fun equals(self, other: {self_ty}) -> Bool {{ return true }}\n");
+        return format!("    fun equals(self, other: {self_ty}) -> bool {{ return true }}\n");
     }
     let parts: Vec<String> = s
         .fields
         .iter()
         .map(|f| format!("self.{0}.equals(other.{0})", f.name))
         .collect();
+    // The identity check first makes `x == x` constant time and stops a
+    // cycle that leads back to the same object.
     format!(
-        "    fun equals(self, other: {self_ty}) -> Bool {{ return {} }}\n",
-        parts.join(" && ")
+        "    fun equals(self, other: {self_ty}) -> bool {{ return self.__id() == other.__id() or ({}) }}\n",
+        parts.join(" and ")
     )
 }
 
@@ -237,11 +334,11 @@ fn struct_eq_body(s: &Struct, self_ty: &str) -> String {
 /// must implement `Ord`.
 fn struct_ord_body(s: &Struct, self_ty: &str) -> String {
     if s.fields.is_empty() {
-        return format!("    fun compare(self, other: {self_ty}) -> Int {{ return 0 }}\n");
+        return format!("    fun compare(self, other: {self_ty}) -> int {{ return 0 }}\n");
     }
-    let mut body = format!("    fun compare(self, other: {self_ty}) -> Int {{\n");
+    let mut body = format!("    fun compare(self, other: {self_ty}) -> int {{\n");
     for (i, f) in s.fields.iter().enumerate() {
-        let decl = if i == 0 { "let c" } else { "c" };
+        let decl = if i == 0 { "var c" } else { "c" };
         body.push_str(&format!(
             "        {decl} = self.{0}.compare(other.{0})\n        if c != 0 {{ return c }}\n",
             f.name
@@ -251,9 +348,27 @@ fn struct_ord_body(s: &Struct, self_ty: &str) -> String {
     body
 }
 
+/// Whether a field type names the class `name` itself, so a value can hold
+/// itself through it.
+pub(super) fn type_mentions(ty: &Type, name: &str) -> bool {
+    match &ty.kind {
+        TypeKind::Path(p) | TypeKind::Dyn(p) => p
+            .segments
+            .iter()
+            .any(|s| s.name == name || s.generics.iter().any(|g| type_mentions(g, name))),
+        TypeKind::Optional(t) => type_mentions(t, name),
+        TypeKind::Function { params, ret } => {
+            params.iter().any(|p| type_mentions(p, name)) || type_mentions(ret, name)
+        }
+        TypeKind::Unit => false,
+    }
+}
+
 fn struct_hash_body(s: &Struct) -> String {
-    let mut body = String::from("    fun hash(self) -> Int {\n        let h = 17\n");
-    for f in &s.fields {
+    let mut body = String::from("    fun hash(self) -> int {\n        var h = 17\n");
+    // A field that can lead back to this class is left out, so hashing a
+    // cyclic object ends.
+    for f in s.fields.iter().filter(|f| !type_mentions(&f.ty, &s.name)) {
         body.push_str(&format!("        h = h * 31 + self.{}.hash()\n", f.name));
     }
     body.push_str("        return h\n    }\n");
@@ -271,22 +386,40 @@ fn struct_to_string_body(s: &Struct, method: &str) -> String {
     };
     if s.fields.is_empty() {
         return format!(
-            "    fun {fn_name}(self) -> String {{ return \"{}\" }}\n",
+            "    fun {fn_name}(self) -> str {{ return \"{}\" }}\n",
             s.name
         );
     }
     let mut parts = Vec::new();
     for f in &s.fields {
-        parts.push(format!("{0}: ${{self.{0}.{method}()}}", f.name));
+        let inner = if method == "to_string" {
+            "repr"
+        } else {
+            method
+        };
+        parts.push(format!("{0}: ${{self.{0}.{inner}()}}", f.name));
     }
+    if !s.fields.iter().any(|f| type_mentions(&f.ty, &s.name)) {
+        return format!(
+            "    fun {fn_name}(self) -> str {{ return \"{} {{ {} }}\" }}\n",
+            s.name,
+            parts.join(", ")
+        );
+    }
+    // A class that can hold itself prints `Name { ... }` when it meets
+    // itself again, as Python's dataclass repr does.
     format!(
-        "    fun {fn_name}(self) -> String {{ return \"{} {{ {} }}\" }}\n",
+        "    fun {fn_name}(self) -> str {{\n        if not __repr_enter(self.__id()) {{ return \"{0} {{ ... }}\" }}\n        let s = \"{0} {{ {1} }}\"\n        __repr_leave(self.__id())\n        return s\n    }}\n",
         s.name,
         parts.join(", ")
     )
 }
 
-fn enum_impl(e: &Enum, trait_name: &str, span: &crate::span::Span) -> Result<String, RavenError> {
+pub(super) fn enum_impl(
+    e: &Enum,
+    trait_name: &str,
+    span: &crate::span::Span,
+) -> Result<String, RavenError> {
     // A struct enum variant (named-field payload) is out of scope here:
     // a readable derive for it needs field-by-field projection that the
     // tuple path does not cover, so reject it with a clear message rather
@@ -295,7 +428,7 @@ fn enum_impl(e: &Enum, trait_name: &str, span: &crate::span::Span) -> Result<Str
         if let VariantPayload::Struct(_) = v.payload {
             return Err(RavenError::resolve(
                 ResolveError::Other(format!(
-                    "cannot derive `{trait_name}` for enum `{}`: struct-style variant `{}` is not supported yet",
+                    "cannot derive `{trait_name}` for enum `{}`: named-field variant `{}` is not supported yet",
                     e.name, v.name
                 )),
                 span.clone(),
@@ -319,7 +452,7 @@ fn enum_impl(e: &Enum, trait_name: &str, span: &crate::span::Span) -> Result<Str
 }
 
 /// Number of positional payload slots a variant carries.
-fn variant_arity(v: &EnumVariant) -> usize {
+pub(super) fn variant_arity(v: &EnumVariant) -> usize {
     match &v.payload {
         VariantPayload::Unit => 0,
         VariantPayload::Tuple(tys) => tys.len(),
@@ -329,13 +462,13 @@ fn variant_arity(v: &EnumVariant) -> usize {
 
 fn enum_eq_body(e: &Enum, self_ty: &str) -> String {
     let mut body = format!(
-        "    fun equals(self, other: {self_ty}) -> Bool {{\n        return match self {{\n"
+        "    fun equals(self, other: {self_ty}) -> bool {{\n        return match self {{\n"
     );
     for v in &e.variants {
         let n = variant_arity(v);
         if n == 0 {
             body.push_str(&format!(
-                "            {0} -> match other {{ {0} -> true, _ -> false }},\n",
+                "            case {0} {{ match other {{ case {0} {{ true }} case _ {{ false }} }} }}\n",
                 v.name
             ));
         } else {
@@ -343,11 +476,11 @@ fn enum_eq_body(e: &Enum, self_ty: &str) -> String {
             let b_binds: Vec<String> = (0..n).map(|i| format!("b{i}")).collect();
             let cmp: Vec<String> = (0..n).map(|i| format!("a{i}.equals(b{i})")).collect();
             body.push_str(&format!(
-                "            {0}({1}) -> match other {{ {0}({2}) -> {3}, _ -> false }},\n",
+                "            case {0}({1}) {{ match other {{ case {0}({2}) {{ {3} }} case _ {{ false }} }} }}\n",
                 v.name,
                 a_binds.join(", "),
                 b_binds.join(", "),
-                cmp.join(" && ")
+                cmp.join(" and ")
             ));
         }
     }
@@ -362,7 +495,7 @@ fn enum_eq_body(e: &Enum, self_ty: &str) -> String {
 /// stays exhaustive.
 fn enum_ord_body(e: &Enum, self_ty: &str) -> String {
     let mut body = format!(
-        "    fun compare(self, other: {self_ty}) -> Int {{\n        return match self {{\n"
+        "    fun compare(self, other: {self_ty}) -> int {{\n        return match self {{\n"
     );
     for (i, v) in e.variants.iter().enumerate() {
         let n = variant_arity(v);
@@ -372,7 +505,7 @@ fn enum_ord_body(e: &Enum, self_ty: &str) -> String {
             let binds: Vec<String> = (0..n).map(|k| format!("a{k}")).collect();
             format!("{}({})", v.name, binds.join(", "))
         };
-        body.push_str(&format!("            {self_pat} -> match other {{\n"));
+        body.push_str(&format!("            case {self_pat} {{ match other {{\n"));
         for (j, w) in e.variants.iter().enumerate() {
             let m = variant_arity(w);
             let other_pat = if m == 0 {
@@ -385,35 +518,39 @@ fn enum_ord_body(e: &Enum, self_ty: &str) -> String {
                 format!("{}({})", w.name, wilds.join(", "))
             };
             if j < i {
-                body.push_str(&format!("                {other_pat} -> 1,\n"));
+                body.push_str(&format!("                case {other_pat} {{ 1 }}\n"));
             } else if j > i {
-                body.push_str(&format!("                {other_pat} -> -1,\n"));
+                body.push_str(&format!("                case {other_pat} {{ -1 }}\n"));
             } else if n == 0 {
-                body.push_str(&format!("                {other_pat} -> 0,\n"));
+                body.push_str(&format!("                case {other_pat} {{ 0 }}\n"));
             } else {
                 let mut blk = String::from("{\n");
                 for k in 0..n {
-                    let decl = if k == 0 { "let c" } else { "c" };
+                    let decl = if k == 0 { "var c" } else { "c" };
                     blk.push_str(&format!(
                         "                    {decl} = a{k}.compare(b{k})\n                    if c != 0 {{ return c }}\n"
                     ));
                 }
                 blk.push_str("                    0\n                }");
-                body.push_str(&format!("                {other_pat} -> {blk},\n"));
+                body.push_str(&format!("                case {other_pat} {blk}\n"));
             }
         }
-        body.push_str("            },\n");
+        body.push_str("            } }\n");
     }
     body.push_str("        }\n    }\n");
     body
 }
 
 fn enum_hash_body(e: &Enum) -> String {
-    let mut body = String::from("    fun hash(self) -> Int {\n        return match self {\n");
+    let mut body = String::from("    fun hash(self) -> int {\n        return match self {\n");
     for (idx, v) in e.variants.iter().enumerate() {
         let n = variant_arity(v);
         if n == 0 {
-            body.push_str(&format!("            {} -> {},\n", v.name, idx * 17 + 1));
+            body.push_str(&format!(
+                "            case {} {{ {} }}\n",
+                v.name,
+                idx * 17 + 1
+            ));
         } else {
             let binds: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
             let mut acc = format!("{}", idx * 17 + 1);
@@ -421,7 +558,7 @@ fn enum_hash_body(e: &Enum) -> String {
                 acc = format!("({acc}) * 31 + a{i}.hash()");
             }
             body.push_str(&format!(
-                "            {}({}) -> {},\n",
+                "            case {}({}) {{ {} }}\n",
                 v.name,
                 binds.join(", "),
                 acc
@@ -441,16 +578,21 @@ fn enum_to_string_body(e: &Enum, method: &str) -> String {
     } else {
         "to_string"
     };
-    let mut body = format!("    fun {fn_name}(self) -> String {{\n        return match self {{\n");
+    let mut body = format!("    fun {fn_name}(self) -> str {{\n        return match self {{\n");
     for v in &e.variants {
         let n = variant_arity(v);
         if n == 0 {
-            body.push_str(&format!("            {0} -> \"{0}\",\n", v.name));
+            body.push_str(&format!("            case {0} {{ \"{0}\" }}\n", v.name));
         } else {
             let binds: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
-            let parts: Vec<String> = (0..n).map(|i| format!("${{a{i}.{method}()}}")).collect();
+            let inner = if method == "to_string" {
+                "repr"
+            } else {
+                method
+            };
+            let parts: Vec<String> = (0..n).map(|i| format!("${{a{i}.{inner}()}}")).collect();
             body.push_str(&format!(
-                "            {0}({1}) -> \"{0}({2})\",\n",
+                "            case {0}({1}) {{ \"{0}({2})\" }}\n",
                 v.name,
                 binds.join(", "),
                 parts.join(", ")
@@ -476,42 +618,55 @@ fn enum_to_string_body(e: &Enum, method: &str) -> String {
 /// and so unreachable by its bare name from generated source. The names are
 /// prefixed to avoid
 /// colliding with a user declaration.
-const JSON_HELPERS: &str = r#"fun raven_derive_json_decode<T: FromJson>(j: JsonValue) -> Result<T, Error> {
+const JSON_HELPERS: &str = r#"fun raven_derive_json_decode[T: FromJson](j: JsonValue) -> Result[T, Error] {
     return T.from_json(j)
 }
-fun raven_derive_json_field(j: JsonValue, key: String) -> Result<JsonValue, Error> {
+fun raven_derive_json_field(j: JsonValue, key: str) -> Result[JsonValue, Error] {
     return match j.get(key) {
-        Some(v) -> Ok(v),
-        None -> Err(Error { kind: "json", message: "missing field ".concat(key) }),
+        case Some(v) { Ok(v) }
+        case None { Err(Error(kind: "json", message: "missing field ".concat(key))) }
     }
 }
-fun raven_derive_json_index(j: JsonValue, i: Int) -> Result<JsonValue, Error> {
+fun raven_derive_json_optional(j: JsonValue, key: str) -> Result[JsonValue, Error] {
+    return match j {
+        case Object(_) {
+            match j.get(key) {
+                case Some(v) { Ok(v) }
+                case None { Ok(JsonValue.Null) }
+            }
+        }
+        case _ { Err(Error(kind: "json", message: "expected an object")) }
+    }
+}
+fun raven_derive_json_index(j: JsonValue, i: int) -> Result[JsonValue, Error] {
     return match j.at(i) {
-        Some(v) -> Ok(v),
-        None -> Err(Error { kind: "json", message: "missing payload element" }),
+        case Some(v) { Ok(v) }
+        case None { Err(Error(kind: "json", message: "missing payload element")) }
     }
 }
-fun raven_derive_json_arity(vals: JsonValue, n: Int) -> Result<Bool, Error> {
+fun raven_derive_json_arity(vals: JsonValue, n: int) -> Result[bool, Error] {
     return match vals {
-        Array(items) -> if items.len() == n { Ok(true) } else { Err(Error { kind: "json", message: "wrong number of payload values for variant" }) },
-        _ -> Err(Error { kind: "json", message: "enum payload values is not an array" }),
+        case Array(items) {
+            Ok(true) if items.len() == n else Err(Error(kind: "json", message: "wrong number of payload values for variant"))
+        }
+        case _ { Err(Error(kind: "json", message: "enum payload values is not an array")) }
     }
 }
-fun raven_derive_json_tag(j: JsonValue) -> Result<String, Error> {
+fun raven_derive_json_tag(j: JsonValue) -> Result[str, Error] {
     let t = raven_derive_json_field(j, "tag")?
     return match t {
-        Str(s) -> Ok(s),
-        _ -> Err(Error { kind: "json", message: "enum tag is not a string" }),
+        case Str(s) { Ok(s) }
+        case _ { Err(Error(kind: "json", message: "enum tag is not a string")) }
     }
 }
-fun raven_derive_tagged(tag: String, values: List<JsonValue>) -> JsonValue {
-    let m: Map<String, JsonValue> = Map.new()
+fun raven_derive_tagged(tag: str, values: list[JsonValue]) -> JsonValue {
+    let m: dict[str, JsonValue] = Map.new()
     m.set("tag", JsonValue.Str(tag))
     m.set("values", JsonValue.Array(values))
     return JsonValue.Object(m)
 }
-fun raven_derive_tagged_unit(tag: String) -> JsonValue {
-    let values: List<JsonValue> = []
+fun raven_derive_tagged_unit(tag: str) -> JsonValue {
+    let values: list[JsonValue] = []
     return raven_derive_tagged(tag, values)
 }
 "#;
@@ -525,7 +680,7 @@ fun raven_derive_tagged_unit(tag: String) -> JsonValue {
 fn render_type(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::Path(p) => render_type_path(p),
-        TypeKind::Optional(inner) => format!("Option<{}>", render_type(inner)),
+        TypeKind::Optional(inner) => format!("Option[{}]", render_type(inner)),
         TypeKind::Unit => "()".to_string(),
         TypeKind::Dyn(p) => format!("dyn {}", render_type_path(p)),
         TypeKind::Function { .. } => "_".to_string(),
@@ -537,11 +692,22 @@ fn render_type_path(p: &TypePath) -> String {
         .segments
         .iter()
         .map(|s| {
+            let name = match s.name.as_str() {
+                "Int" => "int",
+                "Float" => "float",
+                "Bool" => "bool",
+                "String" => "str",
+                "Char" => "char",
+                "List" => "list",
+                "Map" => "dict",
+                "Set" => "set",
+                other => other,
+            };
             if s.generics.is_empty() {
-                s.name.clone()
+                name.to_string()
             } else {
                 let args: Vec<String> = s.generics.iter().map(render_type).collect();
-                format!("{}<{}>", s.name, args.join(", "))
+                format!("{}[{}]", name, args.join(", "))
             }
         })
         .collect();
@@ -552,8 +718,9 @@ fn render_type_path(p: &TypePath) -> String {
 /// value the field's own `to_json()`. A field-less struct is the empty
 /// object.
 fn struct_to_json_body(s: &Struct) -> String {
-    let mut body = String::from(
-        "    fun to_json(self) -> JsonValue {\n        let m: Map<String, JsonValue> = Map.new()\n",
+    let mut body = format!(
+        "    fun to_json(self) -> JsonValue {{\n        let m: dict[str, JsonValue] = Map.with_capacity({})\n",
+        s.fields.len()
     );
     for f in &s.fields {
         body.push_str(&format!(
@@ -569,12 +736,19 @@ fn struct_to_json_body(s: &Struct) -> String {
 /// decode it to the field's declared type, propagating a missing or wrong
 /// typed field as an `Err`, then construct the struct.
 fn struct_from_json_body(s: &Struct, self_ty: &str) -> String {
-    let mut body = format!("    fun from_json(j: JsonValue) -> Result<{self_ty}, Error> {{\n");
+    let mut body = format!("    fun from_json(j: JsonValue) -> Result[{self_ty}, Error] {{\n");
     for f in &s.fields {
+        // A missing key decodes an `Option` field as `None`, so a client can
+        // leave optional fields out (a partial update).
+        let ty = render_type(&f.ty);
+        let getter = if ty.starts_with("Option[") {
+            "raven_derive_json_optional"
+        } else {
+            "raven_derive_json_field"
+        };
         body.push_str(&format!(
-            "        let f_{0}: {1} = raven_derive_json_decode(raven_derive_json_field(j, \"{0}\")?)?\n",
-            f.name,
-            render_type(&f.ty)
+            "        let f_{0}: {1} = raven_derive_json_decode({2}(j, \"{0}\")?)?\n",
+            f.name, ty, getter
         ));
     }
     let inits: Vec<String> = s
@@ -583,10 +757,10 @@ fn struct_from_json_body(s: &Struct, self_ty: &str) -> String {
         .map(|f| format!("{0}: f_{0}", f.name))
         .collect();
     if inits.is_empty() {
-        body.push_str(&format!("        return Ok({} {{}})\n    }}\n", s.name));
+        body.push_str(&format!("        return Ok({}())\n    }}\n", s.name));
     } else {
         body.push_str(&format!(
-            "        return Ok({} {{ {} }})\n    }}\n",
+            "        return Ok({}({}))\n    }}\n",
             s.name,
             inits.join(", ")
         ));
@@ -613,14 +787,14 @@ fn enum_to_json_body(e: &Enum) -> String {
         let n = variant_arity(v);
         if n == 0 {
             body.push_str(&format!(
-                "            {0} -> raven_derive_tagged_unit(\"{0}\"),\n",
+                "            case {0} {{ raven_derive_tagged_unit(\"{0}\") }}\n",
                 v.name
             ));
         } else {
             let binds: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
             let vals: Vec<String> = (0..n).map(|i| format!("a{i}.to_json()")).collect();
             body.push_str(&format!(
-                "            {0}({1}) -> raven_derive_tagged(\"{0}\", [{2}]),\n",
+                "            case {0}({1}) {{ raven_derive_tagged(\"{0}\", [{2}]) }}\n",
                 v.name,
                 binds.join(", "),
                 vals.join(", ")
@@ -635,7 +809,7 @@ fn enum_to_json_body(e: &Enum) -> String {
 /// decode each payload slot positionally, and error on an unknown tag.
 fn enum_from_json_body(e: &Enum, self_ty: &str) -> String {
     let mut body = format!(
-        "    fun from_json(j: JsonValue) -> Result<{self_ty}, Error> {{\n        let tag = raven_derive_json_tag(j)?\n        let vals = raven_derive_json_field(j, \"values\")?\n"
+        "    fun from_json(j: JsonValue) -> Result[{self_ty}, Error] {{\n        let tag = raven_derive_json_tag(j)?\n        let vals = raven_derive_json_field(j, \"values\")?\n"
     );
     for v in &e.variants {
         body.push_str(&format!("        if tag.equals(\"{}\") {{\n", v.name));
@@ -668,7 +842,7 @@ fn enum_from_json_body(e: &Enum, self_ty: &str) -> String {
         body.push_str("        }\n");
     }
     body.push_str(
-        "        return Err(Error { kind: \"json\", message: \"unknown tag \".concat(tag) })\n    }\n",
+        "        return Err(Error(kind: \"json\", message: \"unknown tag \".concat(tag)))\n    }\n",
     );
     body
 }
@@ -684,6 +858,212 @@ fn derive_error(detail: String) -> RavenError {
         ResolveError::Other(format!("derive expansion failed: {detail}")),
         span,
     )
+}
+
+/// For each implicitly derived trait, the type names that implement it.
+pub type TraitTable = std::collections::HashMap<String, std::collections::HashSet<String>>;
+
+pub const IMPLICIT: [&str; 3] = ["Eq", "Hash", "ToString"];
+
+/// Derive `Eq`, `Hash`, and `ToString` for every type whose fields support
+/// them. `known` lists types declared elsewhere (the stdlib, other modules)
+/// that already implement each trait.
+pub fn add_implicit_derives(items: &mut [Decl], known: &TraitTable) {
+    if std::env::var_os("RAVEN_EXPERIMENT_NO_IMPLICIT").is_some() {
+        return;
+    }
+    for trait_name in IMPLICIT {
+        add_implicit(items, trait_name, known);
+    }
+}
+
+/// Record which types in `items` implement each implicitly derived trait,
+/// through an impl or a derive request.
+pub fn extend_trait_table(table: &mut TraitTable, items: &[Decl]) {
+    for trait_name in IMPLICIT {
+        let set = table.entry(trait_name.to_string()).or_default();
+        for d in items {
+            match &d.kind {
+                DeclKind::Struct(s) if s.derives.iter().any(|t| t == trait_name) => {
+                    set.insert(s.name.clone());
+                }
+                DeclKind::Enum(e) if e.derives.iter().any(|t| t == trait_name) => {
+                    set.insert(e.name.clone());
+                }
+                DeclKind::Impl(i) => {
+                    let is_trait = i
+                        .trait_or_type
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.name == trait_name);
+                    if let (true, Some(target)) = (is_trait, &i.for_type) {
+                        if let Some(seg) = target.segments.last() {
+                            set.insert(seg.name.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+// The classes behind `dict`, `set`, and tuples. Their impls are written by
+// hand in the stdlib, and a generated impl could not name them anyway.
+fn is_builtin_spelled(name: &str) -> bool {
+    matches!(name, "Map" | "Set") || name.starts_with("Tuple")
+}
+
+fn add_implicit(items: &mut [Decl], trait_name: &str, known: &TraitTable) {
+    use std::collections::{HashMap, HashSet};
+    let mut has: HashSet<String> = HashSet::new();
+    if let Some(names) = known.get(trait_name) {
+        let local: HashSet<&str> = items
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DeclKind::Struct(s) => Some(s.name.as_str()),
+                DeclKind::Enum(e) => Some(e.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        has.extend(
+            names
+                .iter()
+                .filter(|n| !local.contains(n.as_str()))
+                .cloned(),
+        );
+    }
+    let method = match trait_name {
+        "Eq" => "equals",
+        "Hash" => "hash",
+        _ => "to_string",
+    };
+    for d in items.iter() {
+        // A type that defines the trait's method itself keeps its own.
+        if let DeclKind::Impl(i) = &d.kind {
+            if i.for_type.is_none() && i.items.iter().any(|f| f.name == method) {
+                if let Some(seg) = i.trait_or_type.segments.last() {
+                    has.insert(seg.name.clone());
+                }
+            }
+        }
+        if let DeclKind::Impl(i) = &d.kind {
+            let is_trait = i
+                .trait_or_type
+                .segments
+                .last()
+                .is_some_and(|s| s.name == trait_name);
+            if let (true, Some(target)) = (is_trait, &i.for_type) {
+                if let Some(seg) = target.segments.last() {
+                    has.insert(seg.name.clone());
+                }
+            }
+        }
+    }
+    let mut fields: HashMap<String, (Vec<String>, Vec<Type>)> = HashMap::new();
+    for d in items.iter() {
+        match &d.kind {
+            DeclKind::Struct(s) => {
+                if s.derives.iter().any(|t| t == trait_name) {
+                    has.insert(s.name.clone());
+                } else if !s.repr_c && !is_builtin_spelled(&s.name) {
+                    let gens = s.generics.iter().map(|g| g.name.clone()).collect();
+                    let tys = s.fields.iter().map(|f| f.ty.clone()).collect();
+                    fields.insert(s.name.clone(), (gens, tys));
+                }
+            }
+            DeclKind::Enum(e) => {
+                if e.derives.iter().any(|t| t == trait_name) {
+                    has.insert(e.name.clone());
+                    continue;
+                }
+                let mut tys = Vec::new();
+                let mut ok = true;
+                for v in &e.variants {
+                    match &v.payload {
+                        VariantPayload::Unit => {}
+                        VariantPayload::Tuple(ts) => tys.extend(ts.iter().cloned()),
+                        VariantPayload::Struct(_) => ok = false,
+                    }
+                }
+                if ok {
+                    let gens = e.generics.iter().map(|g| g.name.clone()).collect();
+                    fields.insert(e.name.clone(), (gens, tys));
+                }
+            }
+            _ => {}
+        }
+    }
+    for name in &has {
+        fields.remove(name);
+    }
+    let mut eligible: HashSet<String> = fields.keys().cloned().collect();
+    loop {
+        let before = eligible.len();
+        let snapshot = eligible.clone();
+        eligible.retain(|name| {
+            let (gens, tys) = &fields[name];
+            tys.iter()
+                .all(|t| type_supports(t, trait_name, gens, &snapshot, &has))
+        });
+        if eligible.len() == before {
+            break;
+        }
+    }
+    for d in items.iter_mut() {
+        let added = match &mut d.kind {
+            DeclKind::Struct(s) if eligible.contains(&s.name) => {
+                s.derives.push(trait_name.into());
+                true
+            }
+            DeclKind::Enum(e) if eligible.contains(&e.name) => {
+                e.derives.push(trait_name.into());
+                true
+            }
+            _ => false,
+        };
+        if added {
+            IMPLICIT_ADDED.with(|s| s.borrow_mut().insert(implicit_key(&d.span, trait_name)));
+        }
+    }
+}
+
+fn type_supports(
+    t: &Type,
+    trait_name: &str,
+    gens: &[String],
+    eligible: &std::collections::HashSet<String>,
+    has: &std::collections::HashSet<String>,
+) -> bool {
+    match &t.kind {
+        TypeKind::Optional(inner) => type_supports(inner, trait_name, gens, eligible, has),
+        TypeKind::Path(p) if p.segments.len() == 1 => {
+            let seg = &p.segments[0];
+            let args_ok = || {
+                seg.generics
+                    .iter()
+                    .all(|g| type_supports(g, trait_name, gens, eligible, has))
+            };
+            let builtin: &[&str] = match trait_name {
+                "Hash" => &["Int", "Bool", "Char", "String"],
+                _ => &["Int", "Float", "Bool", "Char", "String"],
+            };
+            let containers: &[&str] = &["List", "Option", "Result", "Map", "Set"];
+            let is_tuple = |n: &str| {
+                n.strip_prefix("Tuple")
+                    .and_then(|k| k.parse::<usize>().ok())
+                    .is_some_and(|k| (2..=6).contains(&k))
+            };
+            match seg.name.as_str() {
+                n if builtin.contains(&n) => true,
+                n if containers.contains(&n) || is_tuple(n) => args_ok(),
+                n if gens.iter().any(|g| g == n) => true,
+                n if eligible.contains(n) || has.contains(n) => args_ok(),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -716,7 +1096,7 @@ mod tests {
     #[test]
     fn struct_derive_generates_one_impl_per_trait() {
         let impls =
-            derived_impls("@derive(Eq, Hash, ToString, Debug)\nstruct Point { x: Int, y: Int }\n");
+            derived_impls("@derive(Eq, Hash, ToString, Debug)\nclass Point { x: int, y: int }\n");
         let traits: Vec<String> = impls
             .iter()
             .map(|i| i.trait_or_type.segments[0].name.clone())
@@ -731,7 +1111,7 @@ mod tests {
 
     #[test]
     fn generic_derive_carries_per_param_bound() {
-        let impls = derived_impls("@derive(Eq)\nstruct Pair<A, B> { first: A, second: B }\n");
+        let impls = derived_impls("@derive(Eq)\nclass Pair[A, B] { first: A, second: B }\n");
         let eq = &impls[0];
         // The impl is generic with the derived trait as each param's bound.
         let bounds: Vec<(String, String)> = eq
@@ -755,7 +1135,7 @@ mod tests {
     #[test]
     fn enum_payload_derive_generates_eq_and_to_string() {
         let impls = derived_impls(
-            "@derive(Eq, ToString)\nenum Shape { Dot, Circle(Int), Rect(Int, Int) }\n",
+            "@derive(Eq, ToString)\nenum Shape { Dot, Circle(int), Rect(int, int) }\n",
         );
         assert_eq!(impls.len(), 2);
         for i in &impls {
@@ -765,13 +1145,13 @@ mod tests {
 
     #[test]
     fn no_derive_generates_nothing() {
-        let impls = derived_impls("struct Point { x: Int }\n");
+        let impls = derived_impls("class Point { x: int }\n");
         assert!(impls.is_empty());
     }
 
     #[test]
     fn unsupported_trait_is_rejected() {
-        let file = parse_src("@derive(Clone)\nstruct Point { x: Int }\n");
+        let file = parse_src("@derive(Clone)\nclass Point { x: int }\n");
         let mut out = Vec::new();
         let err =
             expand_derives(&file.items, &mut out, "<derive>").expect_err("Clone is not derivable");
@@ -780,7 +1160,7 @@ mod tests {
 
     #[test]
     fn ord_is_derivable() {
-        let impls = derived_impls("@derive(Ord)\nstruct P { x: Int, y: Int }\n");
+        let impls = derived_impls("@derive(Ord)\nclass P { x: int, y: int }\n");
         let traits: Vec<String> = impls
             .iter()
             .map(|i| i.trait_or_type.segments[0].name.clone())
@@ -792,20 +1172,16 @@ mod tests {
     }
 
     #[test]
-    fn struct_variant_enum_is_rejected() {
-        let file = parse_src("@derive(Eq)\nenum E { V(a: Int) }\n");
+    fn named_variant_enum_derives() {
+        let file = parse_src("@derive(Eq)\nenum E { V(a: int) }\n");
         let mut out = Vec::new();
-        let err = expand_derives(&file.items, &mut out, "<derive>")
-            .expect_err("struct variant not supported");
-        assert!(
-            format!("{err}").contains("struct-style variant"),
-            "got: {err}"
-        );
+        expand_derives(&file.items, &mut out, "<derive>").expect("derive");
+        assert_eq!(out.len(), 1);
     }
 
     #[test]
     fn json_derive_generates_to_and_from_json_impls() {
-        let impls = derived_impls("@derive(ToJson, FromJson)\nstruct Point { x: Int, y: Int }\n");
+        let impls = derived_impls("@derive(ToJson, FromJson)\nclass Point { x: int, y: int }\n");
         let traits: Vec<String> = impls
             .iter()
             .map(|i| i.trait_or_type.segments[0].name.clone())
@@ -829,7 +1205,7 @@ mod tests {
         // caller emits them once for the whole program. Emitting them per
         // derive call declared them several times in a multi-module project.
         let file = parse_src(
-            "@derive(ToJson)\nstruct A { x: Int }\n@derive(FromJson)\nstruct B { y: Int }\n",
+            "@derive(ToJson)\nclass A { x: int }\n@derive(FromJson)\nclass B { y: int }\n",
         );
         let mut out = Vec::new();
         let needs = expand_derives(&file.items, &mut out, "<derive>").expect("expand");
@@ -861,7 +1237,7 @@ mod tests {
 
     #[test]
     fn non_json_derive_reports_no_helpers_needed() {
-        let file = parse_src("@derive(Eq)\nstruct Point { x: Int }\n");
+        let file = parse_src("@derive(Eq)\nclass Point { x: int }\n");
         let mut out = Vec::new();
         let needs = expand_derives(&file.items, &mut out, "<derive>").expect("expand");
         assert!(!needs, "no JSON helpers without a JSON derive");
@@ -873,7 +1249,7 @@ mod tests {
 
     #[test]
     fn json_derive_on_generic_carries_per_param_bound() {
-        let impls = derived_impls("@derive(ToJson)\nstruct Pair<A, B> { first: A, second: B }\n");
+        let impls = derived_impls("@derive(ToJson)\nclass Pair[A, B] { first: A, second: B }\n");
         let to_json = &impls[0];
         let bounds: Vec<(String, String)> = to_json
             .generics
@@ -890,14 +1266,10 @@ mod tests {
     }
 
     #[test]
-    fn json_derive_rejects_struct_variant_enum() {
-        let file = parse_src("@derive(ToJson)\nenum E { V(a: Int) }\n");
+    fn json_derive_accepts_named_variant_enum() {
+        let file = parse_src("@derive(ToJson)\nenum E { V(a: int) }\n");
         let mut out = Vec::new();
-        let err = expand_derives(&file.items, &mut out, "<derive>")
-            .expect_err("struct variant not supported");
-        assert!(
-            format!("{err}").contains("struct-style variant"),
-            "got: {err}"
-        );
+        expand_derives(&file.items, &mut out, "<derive>").expect("derive");
+        assert_eq!(out.len(), 1);
     }
 }

@@ -1,139 +1,190 @@
-// std/fs: filesystem operations over the raven-runtime C ABI. Fallible
-// ops return Result<T, Error> where the error is an std/error `Error`
+// std.fs: filesystem operations over the raven-runtime C ABI. Fallible
+// ops return Result[T, Error] where the error is an std.error `Error`
 // tagged with kind "io" (Raven has no type alias, so IoError is realized
-// as that, built through std/error's `error_kind("io", ...)`).
+// as that, built through std.error's `error_kind("io", ...)`).
 // The runtime keeps a thread-local last-error string; each
 // wrapper runs the op and turns a non-empty last error into an Err. The
 // non-fallible queries (exists, is_file, is_dir) treat a missing path as a
-// normal false. Path manipulation is pure Raven string work on `/`. See
-// docs/v2/specs/std-fs.md.
+// normal false. Path helpers come from std.path. See
+// docs/guide/stdlib/fs.md.
 
-import std/error { error_kind }
-import std/string
+from std.error import error_kind
+from std.io import Reader, Writer
+import std.string
+from std.path import (
+    last_slash as path_last_slash,
+    join as path_join,
+    basename as path_basename,
+    dirname as path_dirname,
+    components as path_components,
+    metadata as path_metadata,
+    symlink_metadata as path_symlink_metadata,
+    Metadata,
+)
 
 extern "C" {
-    fun raven_fs_last_error() -> String
-    fun raven_fs_read(path: String) -> String
-    fun raven_fs_write(path: String, contents: String) -> Bool
-    fun raven_fs_append(path: String, contents: String) -> Bool
-    fun raven_fs_remove_file(path: String) -> Bool
-    fun raven_fs_create_dir(path: String) -> Bool
-    fun raven_fs_remove_dir(path: String) -> Bool
-    fun raven_fs_list(path: String) -> String
-    fun raven_fs_size(path: String) -> Int
-    fun raven_fs_exists(path: String) -> Bool
-    fun raven_fs_is_file(path: String) -> Bool
-    fun raven_fs_is_dir(path: String) -> Bool
-    fun raven_fs_is_symlink(path: String) -> Bool
+    fun raven_fs_modified(path: str) -> int
+    fun raven_fs_last_error() -> str
+    fun raven_fs_read(path: str) -> str
+    fun raven_fs_write(path: str, contents: str) -> bool
+    fun raven_fs_append(path: str, contents: str) -> bool
+    fun raven_fs_remove_file(path: str) -> bool
+    fun raven_fs_create_dir(path: str) -> bool
+    fun raven_fs_remove_dir(path: str) -> bool
+    fun raven_fs_list(path: str) -> str
+    fun raven_fs_size(path: str) -> int
+    fun raven_fs_exists(path: str) -> bool
+    fun raven_fs_is_file(path: str) -> bool
+    fun raven_fs_is_dir(path: str) -> bool
+    fun raven_fs_is_symlink(path: str) -> bool
+    fun raven_fs_rename(from: str, to: str) -> bool
+    fun raven_fs_temp_dir() -> str
+    fun raven_fs_make_temp_dir(prefix: str) -> str
+    fun raven_file_open(path: str, mode: str) -> int
+    fun raven_file_read(id: int, n: int) -> str
+    fun raven_file_read_line(id: int) -> str
+    fun raven_file_write(id: int, data: str) -> bool
+    fun raven_file_flush(id: int) -> bool
+    fun raven_file_seek(id: int, pos: int) -> bool
+    fun raven_file_close(id: int) -> bool
+    fun raven_fs_set_mode(path: str, mode: int) -> bool
+    fun raven_fs_set_readonly(path: str, readonly: bool) -> bool
+    fun raven_fs_symlink(target: str, link: str) -> bool
+    fun raven_fs_read_link(path: str) -> str
+    fun raven_fs_canonicalize(path: str) -> str
+    fun raven_fs_copy_file(src: str, dst: str) -> int
+    fun raven_fs_copy_tree(src: str, dst: str) -> bool
+    fun raven_fs_remove_tree(path: str) -> bool
+    fun raven_fs_move(src: str, dst: str) -> str
+    fun raven_fs_glob(pattern: str) -> str
+    fun raven_fs_fnmatch(name: str, pattern: str, fold: bool) -> bool
+    fun raven_fs_temp_file(dir: str, prefix: str, suffix: str) -> str
+    fun raven_fs_which(name: str) -> str
+    fun raven_fs_disk_usage(path: str) -> str
 }
 
 // An Error tagged with kind "io" (the IoError realization), its message a
 // context prefix joined to the runtime's last-error text.
-fun io_error(ctx: String) -> Error {
+fun _io_error(ctx: str) -> Error {
     return error_kind("io", ctx.concat(": ").concat(raven_fs_last_error()))
 }
 
-// Whole file at `path` as a String.
-fun read(path: String) -> Result<String, Error> {
+// Whole file at `path` as a str.
+fun read(path: str) -> Result[str, Error] {
     let out = raven_fs_read(path)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("read"))
+        return Err(_io_error("read ${path}"))
     }
     return Ok(out)
 }
 
-// Create or truncate `path` and write `contents`. Returns Ok(true) on
-// success; the Bool payload is always true and exists only because the
-// surface uses Result<Bool, Error> rather than a Unit payload.
-fun write(path: String, contents: String) -> Result<Bool, Error> {
+// Create or truncate `path` and write `contents`.
+fun write(path: str, contents: str) -> Result[Unit, Error] {
     raven_fs_write(path, contents)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("write"))
+        return Err(_io_error("write ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
-// Append `contents` to `path`, creating it when absent. Ok(true) on success.
-fun append(path: String, contents: String) -> Result<Bool, Error> {
+// Append `contents` to `path`, creating it when absent. Ok(()) on success.
+fun append(path: str, contents: str) -> Result[Unit, Error] {
     raven_fs_append(path, contents)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("append"))
+        return Err(_io_error("append ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
-// Remove the file at `path`. Ok(true) on success.
-fun remove_file(path: String) -> Result<Bool, Error> {
+// Remove the file at `path`. Ok(()) on success.
+fun remove_file(path: str) -> Result[Unit, Error] {
     raven_fs_remove_file(path)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("remove_file"))
+        return Err(_io_error("remove_file ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
-// Create the directory at `path`, including any missing parents. Ok(true)
+// Create the directory at `path`, including any missing parents. Ok(())
 // on success.
-fun create_dir(path: String) -> Result<Bool, Error> {
+fun create_dir(path: str) -> Result[Unit, Error] {
     raven_fs_create_dir(path)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("create_dir"))
+        return Err(_io_error("create_dir ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
-// Remove the directory at `path` and all of its contents. Ok(true) on
+// Remove the directory at `path` and all of its contents. Ok(()) on
 // success.
-fun remove_dir(path: String) -> Result<Bool, Error> {
+fun remove_dir(path: str) -> Result[Unit, Error] {
     raven_fs_remove_dir(path)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("remove_dir"))
+        return Err(_io_error("remove_dir ${path}"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
 // Entry names (not full paths) of the directory at `path`. An empty
 // directory yields an empty list.
-fun list_dir(path: String) -> Result<List<String>, Error> {
+fun list_dir(path: str) -> Result[list[str], Error] {
     let joined = raven_fs_list(path)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("list_dir"))
+        return Err(_io_error("list_dir ${path}"))
     }
     // Names are joined by a NUL byte, which cannot appear in a filename, so a
     // name containing a newline is not split and a non-UTF-8 name is preserved.
     if joined.length() == 0 {
-        let empty: List<String> = []
+        let empty: list[str] = []
         return Ok(empty)
     }
     return Ok(joined.split(__str_from_byte(0)))
 }
 
 // File size at `path` in bytes.
-fun size(path: String) -> Result<Int, Error> {
+fun size(path: str) -> Result[int, Error] {
     let n = raven_fs_size(path)
     if raven_fs_last_error().length() > 0 {
-        return Err(io_error("size"))
+        return Err(_io_error("size ${path}"))
     }
     return Ok(n)
 }
 
+// When `path` was last modified, in milliseconds since 1970-01-01 UTC, or -1
+// when it does not exist or cannot be read. Compare two readings to notice a
+// change made by another program.
+fun modified(path: str) -> int {
+    return raven_fs_modified(path)
+}
+
+// When `path` was last modified, in milliseconds since 1970-01-01 UTC, or an
+// Error when it does not exist or cannot be read.
+fun try_modified(path: str) -> Result[int, Error] {
+    let ms = raven_fs_modified(path)
+    if ms < 0 {
+        return Err(error_kind("io", "modified ${path}: cannot read its modification time"))
+    }
+    return Ok(ms)
+}
+
 // Whether anything exists at `path`. A missing path is a normal false.
-fun exists(path: String) -> Bool {
+fun exists(path: str) -> bool {
     return raven_fs_exists(path)
 }
 
 // Whether `path` is a regular file. A missing path is false.
-fun is_file(path: String) -> Bool {
+fun is_file(path: str) -> bool {
     return raven_fs_is_file(path)
 }
 
 // Whether `path` is a directory. A missing path is false.
-fun is_dir(path: String) -> Bool {
+fun is_dir(path: str) -> bool {
     return raven_fs_is_dir(path)
 }
 
 // True when `path` itself is a symbolic link. This does not follow the link, so
 // unlike `is_dir` it reports on the link rather than its target.
-fun is_symlink(path: String) -> Bool {
+fun is_symlink(path: str) -> bool {
     return raven_fs_is_symlink(path)
 }
 
@@ -143,37 +194,168 @@ fun is_symlink(path: String) -> Bool {
 // (`//server/share`), rebuilding it as `/server/share` rooted on the current
 // drive, so the whole path is handed to `create_dir`, which already creates
 // every missing parent.
-fun create_dir_all(path: String) -> Result<Bool, Error> {
+fun create_dir_all(path: str) -> Result[Unit, Error] {
     return create_dir(path)
 }
 
 // Read a whole file and split it into lines (handling CRLF).
-fun read_lines(path: String) -> Result<List<String>, Error> {
+fun read_lines(path: str) -> Result[list[str], Error] {
     let content = read(path)?
     return Ok(content.lines())
 }
 
-// Copy the contents of `src` to `dst`, creating or truncating `dst`.
-fun copy(src: String, dst: String) -> Result<Bool, Error> {
-    let content = read(src)?
-    return write(dst, content)
+// Copy the file `src` to `dst` with its permission bits, creating or
+// truncating `dst`.
+fun copy(src: str, dst: str) -> Result[Unit, Error] {
+    raven_fs_copy_file(src, dst)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("copy ${src} to ${dst}"))
+    }
+    return Ok(())
+}
+
+// Copy the directory `src` and everything in it to `dst`, which must not
+// exist yet. Symbolic links are copied as links, not followed.
+fun copy_tree(src: str, dst: str) -> Result[Unit, Error] {
+    raven_fs_copy_tree(src, dst)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("copy_tree ${src} to ${dst}"))
+    }
+    return Ok(())
+}
+
+// Remove the directory `path` and everything in it. A symbolic link inside
+// is removed, never followed; `path` itself must be a real directory.
+fun remove_tree(path: str) -> Result[Unit, Error] {
+    raven_fs_remove_tree(path)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("remove_tree ${path}"))
+    }
+    return Ok(())
+}
+
+// Move a file or directory and return where it ended up. A `dst` that is a
+// directory receives `src` inside it. Across volumes this copies, then
+// removes `src`.
+fun move(src: str, dst: str) -> Result[str, Error] {
+    let out = raven_fs_move(src, dst)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("move ${src} to ${dst}"))
+    }
+    return Ok(out)
+}
+
+// The paths matching `pattern`, sorted within each directory. `*`, `?`,
+// and `[abc]` match within a name, `**` matches any number of directories,
+// and a name starting with `.` matches only a pattern that starts with `.`.
+fun glob(pattern: str) -> list[str] = _split_nul(raven_fs_glob(pattern))
+
+// Whether `name` matches the shell pattern `pattern` (`*`, `?`, `[abc]`,
+// `[!abc]`). Case matters on every platform.
+fun matches(name: str, pattern: str) -> bool = raven_fs_fnmatch(name, pattern, false)
+
+// The full path of the program `name` as found on PATH, or None.
+fun which(name: str) -> Option[str] {
+    let found = raven_fs_which(name)
+    if found.length() == 0 {
+        return None
+    }
+    return Some(found)
+}
+
+fun _split_nul(joined: str) -> list[str] {
+    if joined.length() == 0 {
+        let empty: list[str] = []
+        return empty
+    }
+    return joined.split(__str_from_byte(0))
+}
+
+// The metadata of `path`, following symbolic links.
+fun metadata(path: str) -> Result[Metadata, Error] = path_metadata(path)
+
+// The metadata of `path` itself, even when it is a symbolic link.
+fun symlink_metadata(path: str) -> Result[Metadata, Error] = path_symlink_metadata(path)
+
+// Set the permission bits, such as 0o644. On Windows only the write bits
+// count: clearing them all makes the file read-only.
+fun set_permissions(path: str, mode: int) -> Result[Unit, Error] {
+    raven_fs_set_mode(path, mode)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("set_permissions ${path}"))
+    }
+    return Ok(())
+}
+
+fun set_readonly(path: str, readonly: bool) -> Result[Unit, Error] {
+    raven_fs_set_readonly(path, readonly)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("set_readonly ${path}"))
+    }
+    return Ok(())
+}
+
+// Create a symbolic link at `link` that points to `target`. Windows allows
+// this only with developer mode or administrator rights.
+fun symlink(target: str, link: str) -> Result[Unit, Error] {
+    raven_fs_symlink(target, link)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("symlink ${link}"))
+    }
+    return Ok(())
+}
+
+// Where the symbolic link `path` points.
+fun read_link(path: str) -> Result[str, Error] {
+    let out = raven_fs_read_link(path)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("read_link ${path}"))
+    }
+    return Ok(out)
+}
+
+// The absolute form of `path` with every link resolved. The path must exist.
+fun canonicalize(path: str) -> Result[str, Error] {
+    let out = raven_fs_canonicalize(path)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("canonicalize ${path}"))
+    }
+    return Ok(out)
+}
+
+// Space on the volume that holds `path`, in bytes.
+class DiskUsage {
+    total: int
+    used: int
+    free: int
+}
+
+fun disk_usage(path: str) -> Result[DiskUsage, Error] {
+    let raw = raven_fs_disk_usage(path)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("disk_usage ${path}"))
+    }
+    let parts = raw.split(";")
+    let total = parts[0].parse_int().unwrap_or(0)
+    let free = parts[1].parse_int().unwrap_or(0)
+    return Ok(DiskUsage(total: total, used: total - free, free: free))
 }
 
 // Recursively list every path under `path`, directories included, in
 // depth-first order. Each entry is the full path joined from `path`.
-fun walk(path: String) -> Result<List<String>, Error> {
-    let out: List<String> = []
+fun walk(path: str) -> Result[list[str], Error] {
+    let out: list[str] = []
     let entries = list_dir(path)?
-    let i = 0
+    var i = 0
     while i < entries.len() {
         let full = join(path, entries.get(i))
         out.push(full)
         // Descend into real subdirectories only. A symlinked directory is
         // listed but not followed, so a link that points back up the tree
         // cannot send the walk into an endless loop.
-        if is_dir(full) && !is_symlink(full) {
+        if is_dir(full) and not is_symlink(full) {
             let sub = walk(full)?
-            let j = 0
+            var j = 0
             while j < sub.len() {
                 out.push(sub.get(j))
                 j = j + 1
@@ -185,102 +367,190 @@ fun walk(path: String) -> Result<List<String>, Error> {
 }
 
 // Split `s` on `\n` into a list of lines. An empty string yields an empty
-// list (not a one-element list of ""), so an empty directory listing maps
+// `list` (not a one-element list of ""), so an empty directory listing maps
 // to an empty list.
-fun split_lines(s: String) -> List<String> {
-    let out: List<String> = []
-    if s.length() == 0 {
+fun _split_lines(s: str) -> list[str] {
+    if s.is_empty() {
+        let out: list[str] = []
         return out
     }
-    let n = s.length()
-    let start = 0
-    let i = 0
-    while i < n {
-        if s.char_at(i).starts_with("\n") {
-            out.push(s.substring(start, i))
-            start = i + 1
+    return s.split("\n")
+}
+
+// Path helpers kept for `from std.fs import join`; std.path does the work.
+fun _last_slash(p: str) -> int = path_last_slash(p)
+
+fun join(a: str, b: str) -> str = path_join(a, b)
+
+fun basename(p: str) -> str = path_basename(p)
+
+fun dirname(p: str) -> str = path_dirname(p)
+
+// The non-empty components of `p`.
+fun split(p: str) -> list[str] = path_components(p)
+
+// Rename or move `from` to `to`, replacing `to` if it is a file.
+fun rename(from: str, to: str) -> Result[Unit, Error] {
+    raven_fs_rename(from, to)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("rename ${from} to ${to}"))
+    }
+    return Ok(())
+}
+
+// The system's directory for temporary files.
+fun temp_dir() -> str = raven_fs_temp_dir()
+
+// Create a new, uniquely named directory in the temp directory, its name
+// starting with `prefix`, and return its path. The caller removes it.
+fun make_temp_dir(prefix: str) -> Result[str, Error] {
+    let path = raven_fs_make_temp_dir(prefix)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("make temp dir ${prefix}"))
+    }
+    return Ok(path)
+}
+
+// Create a new empty file in the temp directory named `prefix`, a random
+// part, then `suffix`, and return its path. The caller removes it.
+fun temp_file(prefix: str = "tmp", suffix: str = "") -> Result[str, Error] {
+    let path = raven_fs_temp_file("", prefix, suffix)
+    if raven_fs_last_error().length() > 0 {
+        return Err(_io_error("temp file ${prefix}"))
+    }
+    return Ok(path)
+}
+
+// A temporary directory removed with everything in it by `cleanup`, or at
+// the end of a `with` block.
+class TempDir {
+    path: str
+}
+
+impl TempDir {
+    fun new(prefix: str = "tmp") -> Result[TempDir, Error] {
+        let path = make_temp_dir(prefix)?
+        return Ok(TempDir(path: path))
+    }
+
+    fun join(self, name: str) -> str = join(self.path, name)
+
+    fun cleanup(self) {
+        if raven_fs_is_dir(self.path) {
+            raven_fs_remove_tree(self.path)
         }
-        i = i + 1
     }
-    out.push(s.substring(start, n))
-    return out
 }
 
-// Path manipulation on `/` separators. Forward slash works on Windows for
-// these std ops; the OS separator is not detected. These overlap with
-// std/path; they are duplicated here so std/fs is usable without a second
-// import.
+impl Resource for TempDir {
+    fun exit(self, failed: bool) {
+        self.cleanup()
+    }
+}
 
-// Byte index of the last `/`, or -1 when none.
-fun last_slash(p: String) -> Int {
-    let i = p.length() - 1
-    while i >= 0 {
-        if p.char_at(i).starts_with("/") {
-            return i
+// Write `contents` to a temporary file next to `path`, then rename it over
+// `path`, so readers see the old file or the new one, never half of it.
+fun write_atomic(path: str, contents: str) -> Result[Unit, Error] {
+    let tmp = "${path}.tmp"
+    write(tmp, contents)?
+    return match rename(tmp, path) {
+        case Ok(v) { Ok(v) }
+        case Err(e) {
+            let _ = remove_file(tmp)
+            Err(e)
         }
-        i = i - 1
     }
-    return -1
 }
 
-fun join(a: String, b: String) -> String {
-    if a.length() == 0 {
-        return b
+// An open file, read or written a piece at a time instead of all at once.
+// Close it when done; writes are buffered until `flush` or `close`.
+class File {
+    id: int
+    path: str
+}
+
+fun _open(path: str, mode: str) -> Result[File, Error] {
+    let id = raven_file_open(path, mode)
+    if id == 0 {
+        return Err(_io_error("open ${path}"))
     }
-    if b.length() == 0 {
-        return a
-    }
-    let a_slash = a.ends_with("/")
-    let b_slash = b.starts_with("/")
-    if a_slash {
-        if b_slash {
-            return a.concat(b.substring(1, b.length()))
+    return Ok(File(id: id, path: path))
+}
+
+// Open `path` for reading.
+fun open(path: str) -> Result[File, Error] = _open(path, "r")
+
+// Create `path` (or truncate it) for writing.
+fun create(path: str) -> Result[File, Error] = _open(path, "w")
+
+// Open `path` for appending, creating it if needed.
+fun open_append(path: str) -> Result[File, Error] = _open(path, "a")
+
+impl File {
+    fun _check(self, what: str) -> Result[Unit, Error] {
+        if raven_fs_last_error().length() > 0 {
+            return Err(_io_error("${what} ${self.path}"))
         }
-        return a.concat(b)
+        return Ok(())
     }
-    if b_slash {
-        return a.concat(b)
-    }
-    return a.concat("/").concat(b)
-}
 
-fun basename(p: String) -> String {
-    let i = last_slash(p)
-    if i < 0 {
-        return p
-    }
-    return p.substring(i + 1, p.length())
-}
-
-fun dirname(p: String) -> String {
-    let i = last_slash(p)
-    if i < 0 {
-        return "."
-    }
-    if i == 0 {
-        return "/"
-    }
-    return p.substring(0, i)
-}
-
-// Split `p` on `/` into its components, dropping empty pieces produced by
-// leading, trailing, or repeated separators.
-fun split(p: String) -> List<String> {
-    let out: List<String> = []
-    let n = p.length()
-    let start = 0
-    let i = 0
-    while i < n {
-        if p.char_at(i).starts_with("/") {
-            if i > start {
-                out.push(p.substring(start, i))
-            }
-            start = i + 1
+    // The next line without its line ending, or None at the end of the file.
+    fun read_line(self) -> Result[Option[str], Error] {
+        let raw = raven_file_read_line(self.id)
+        self._check("read")?
+        if raw.length() == 0 {
+            return Ok(None)
         }
-        i = i + 1
+        var line = raw
+        if line.ends_with("\n") {
+            line = line.substring(0, line.length() - 1)
+        }
+        if line.ends_with("\r") {
+            line = line.substring(0, line.length() - 1)
+        }
+        return Ok(Some(line))
     }
-    if n > start {
-        out.push(p.substring(start, n))
+
+    // Move to byte offset `pos` from the start.
+    fun seek(self, pos: int) -> Result[Unit, Error] {
+        raven_file_seek(self.id, pos)
+        return self._check("seek")
     }
-    return out
+
+    fun close(self) -> Result[Unit, Error] {
+        raven_file_close(self.id)
+        return self._check("close")
+    }
+}
+
+// `read`, `write`, and `flush` come from std.io's Reader and Writer, so a
+// File goes wherever a stream is expected.
+impl Reader for File {
+    // Up to `n` bytes; "" at the end of the file.
+    fun read(self, n: int) -> Result[str, Error] {
+        let out = raven_file_read(self.id, n)
+        self._check("read")?
+        return Ok(out)
+    }
+}
+
+impl Writer for File {
+    // Write `data` and return its length in bytes.
+    fun write(self, data: str) -> Result[int, Error] {
+        raven_file_write(self.id, data)
+        self._check("write")?
+        return Ok(__str_len(data))
+    }
+
+    fun flush(self) -> Result[Unit, Error] {
+        raven_file_flush(self.id)
+        return self._check("flush")
+    }
+}
+
+// `with open(path)? as f { ... }` closes the file when the block ends.
+impl Resource for File {
+    fun exit(self, failed: bool) {
+        raven_file_close(self.id)
+    }
 }

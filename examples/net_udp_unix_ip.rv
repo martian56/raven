@@ -1,0 +1,113 @@
+// UDP datagrams over loopback, a Unix domain socket echo (Linux and other
+// Unix systems; elsewhere connect_unix and listen_unix report that they are
+// unsupported), stream options, IP address parsing, and TLS server config
+// errors.
+from std.net import UdpSocket, IpAddr, listen, connect, listen_unix, connect_unix, TcpStream
+from std.tls import server_config
+from std.fs import temp_dir, remove_file, exists
+from std.sync import channel, Channel
+
+fun udp() {
+    let server = UdpSocket.bind("127.0.0.1:0").unwrap()
+    let addr = server.local_addr().unwrap()
+    let client = UdpSocket.bind("127.0.0.1:0").unwrap()
+    print("sent", client.send_to("ping", addr).unwrap())
+    let (data, from) = server.recv_from(1500).unwrap()
+    print("server got", data, from == client.local_addr().unwrap())
+    let _ = server.send_to("pong", from).unwrap()
+    let (reply, _) = client.recv_from(1500).unwrap()
+    print("client got", reply)
+
+    // A connected socket talks to one peer.
+    client.connect(addr).unwrap()
+    let _ = client.send("again").unwrap()
+    let (cut, _) = server.recv_from(2).unwrap()
+    print("server got", cut)
+    server.set_read_timeout_ms(50)
+    print("timeout:", server.recv_from(100).is_err())
+    client.close()
+    server.close()
+}
+
+fun unix() {
+    let path = temp_dir() + "/raven_net_example.sock"
+    if exists(path) {
+        let _ = remove_file(path)
+    }
+    match listen_unix(path) {
+        case Ok(l) {
+            let done: Channel[str] = channel()
+            spawn {
+                let conn = l.accept().unwrap()
+                let got = conn.read(100).unwrap()
+                let _ = conn.write("echo " + got)
+                conn.close()
+                done.send(got)
+            }
+            let c = connect_unix(path).unwrap()
+            let _ = c.write("hi")
+            let reply = c.read_all().unwrap()
+            c.close()
+            let seen = done.recv()
+            l.close()
+            print("unix sockets behave:", reply == "echo hi" and seen == "hi" and not exists(path))
+        }
+        case Err(e) {
+            let unsupported = e.message.contains("only supported")
+            print("unix sockets behave:", unsupported and connect_unix(path).is_err())
+        }
+    }
+}
+
+fun half_close() {
+    let l = listen("127.0.0.1:0").unwrap()
+    let addr = l.local_addr().unwrap()
+    let done: Channel[str] = channel()
+    spawn {
+        let conn = l.accept().unwrap()
+        let all = conn.read_all().unwrap()
+        let _ = conn.write("got ${all.byte_len()} bytes")
+        conn.close()
+        done.send(all)
+    }
+    let c = connect(addr).unwrap()
+    c.set_nodelay(true).unwrap()
+    c.set_keepalive(true).unwrap()
+    let _ = c.write("request body")
+    c.shutdown_write().unwrap()
+    print(c.read_all().unwrap(), done.recv())
+    c.close()
+    l.close()
+}
+
+fun ips() {
+    let a = IpAddr.parse("10.0.0.5").unwrap()
+    print(
+        a,
+        a.is_v4(),
+        a.is_private(),
+        a.in_network("10.0.0.0/8").unwrap(),
+        a.in_network("10.1.0.0/16").unwrap(),
+    )
+    let b = IpAddr.parse("[0:0:0:0:0:0:0:1]").unwrap()
+    print(b, b.is_v6(), b.is_loopback(), b.in_network("10.0.0.0/8").unwrap())
+    let c = IpAddr.parse("fe80::1").unwrap()
+    print(c.is_link_local(), c.is_private(), c.in_network("fe80::/10").unwrap())
+    print(
+        IpAddr.parse("224.0.0.1").unwrap().is_multicast(),
+        IpAddr.parse("0.0.0.0").unwrap().is_unspecified(),
+    )
+    print(IpAddr.parse("300.1.1.1").is_err(), IpAddr.parse("example.com").is_err())
+    print(a.in_network("10.0.0.0/40").is_err())
+}
+
+fun main() {
+    udp()
+    unix()
+    half_close()
+    ips()
+    match server_config("missing-cert.pem", "missing-key.pem") {
+        case Ok(_) { print("loaded a missing certificate") }
+        case Err(e) { print(e.kind, e.message.contains("missing-cert.pem")) }
+    }
+}

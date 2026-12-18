@@ -26,7 +26,9 @@
 
 ## Why Raven
 
-- Compiled to native machine code through Cranelift, into a single static binary.
+- Reads like Python with braces: classes, tuples, comprehensions, `x in xs`, f-string formatting, `len`/`sorted`/`enumerate` and the other builtins, named and default arguments, `x => x * 2` lambdas, inferred types.
+- Runs at native speed: compiled through Cranelift into a native executable. On the benchmarks below it is ahead of Go on seven of nine and within 9% on the other two, faster than C on dictionaries and strings, within 8% of C on recursion, mandelbrot, and the sieve, and ahead of C, Go, and Rust on allocation-heavy code.
+- Compiles fast: a small program builds in about 0.25 seconds, and a 10,000-line program in about 0.77 seconds, roughly four times faster than `go build` on the same program.
 - Static typing with generics, traits, and sum types checked by an exhaustive `match`.
 - A tracing garbage collector and `Result`/`Option` instead of `null`.
 - Goroutines and channels that run in parallel across CPU cores (an M:N scheduler over a multi-threaded collector), with mutexes, wait groups, and `select`, and a C FFI for native libraries.
@@ -35,20 +37,43 @@
 ## Quick Example
 
 ```rust
-struct User {
-    name: String,
-    age: Int,
-}
-
-fun greet(user: User) -> String {
-    return "Hello ${user.name}, you are ${user.age}"
+class User {
+    name: str
+    age: int
 }
 
 fun main() {
-    let u = User { name: "Raven", age: 2 }
-    print(greet(u))
+    let users = [User("ada", 36), User("alan", 41), User("grace", 85)]
+    let names = [u.name for u in users if u.age > 40]
+    let ages = {u.name: u.age for u in users}
+    for (i, name) in enumerate(sorted(names)) {
+        print("${i + 1}. ${name:<6} ${ages[name]:>3}")
+    }
 }
 ```
+
+## Performance
+
+Best runs in milliseconds on Windows x86_64 (`benchmarks/runtime`, run with
+`benchmarks/runtime/run.sh`). Times are for the whole process, so each
+includes process startup: a program that only prints one line takes about
+58 ms in both C and Raven on this machine.
+
+| Benchmark | Raven | C (clang -O2) | Go | Rust (-O) |
+|-----------|------:|------:|---:|-----:|
+| fib(35), recursion | 90 | 84 | 115 | 83 |
+| 1M dict inserts and lookups | 117 | 131 | 284 | 190 |
+| 20M sieve | 292 | 280 | 317 | 272 |
+| 200k string build | 74 | 79 | 98 | 84 |
+| binary trees, allocation | 207 | 395 | 265 | 442 |
+| mandelbrot 1600x1600, float loop | 280 | 272 | 283 | 268 |
+| spectral norm, n = 2000 | 324 | 247 | 317 | 266 |
+| fannkuch(10), list permutations | 291 | 252 | 268 | 227 |
+| n-body, float math | 453 | 340 | 463 | 279 |
+
+Compile time for the same programs is about 250 ms with Raven. The
+`benchmarks/compile-time` corpus (10,000 lines: a main file and 62 modules) builds in
+about 0.77 s with Raven against 3.3 s for `go build`.
 
 ## Install
 
@@ -57,7 +82,21 @@ Download the installer or archive for your platform from the [releases page](htt
 - Linux: `.deb`, `.rpm`, or `.tar.gz`
 - Windows: `.msi` or `.zip`
 
-This installs the `raven` compiler and the `rvpm` package manager and adds them to your `PATH`. Compiling a program also needs a C linker on your machine (the MSVC build tools on Windows, `cc`/`clang` on Linux).
+This installs the `raven` compiler and the `rvpm` package manager and adds them to your `PATH`. Compiling a program also needs a C linker on your machine (the MSVC build tools on Windows, `cc`/`clang` on Linux). A compiled program runs without Raven installed; on Windows it needs the Visual C++ runtime (`vcruntime140.dll`), and on Linux it links glibc dynamically.
+
+A Docker image with the toolchain and a C linker is published for every release, as `ghcr.io/martian56/raven:<version>` and `:latest`. Build in it and copy the binary into a small runtime image:
+
+```dockerfile
+FROM ghcr.io/martian56/raven:3.8 AS build
+COPY . /app
+RUN rvpm build
+
+FROM debian:bookworm-slim
+COPY --from=build /app/target/raven-out/myapp /usr/local/bin/myapp
+CMD ["myapp"]
+```
+
+In GitHub Actions, [`martian56/setup-raven`](https://github.com/martian56/setup-raven) installs Raven on the runner.
 
 ## Quick Start
 
@@ -79,7 +118,7 @@ rvpm dist         # package the application for distribution
 ```
 
 rvpm also supports multi-package workspaces, explicit package selection, and
-manifest-defined compiled commands. See the [rvpm guide](https://martian56.github.io/raven/v2/guide/rvpm/#workspaces).
+manifest-defined compiled commands. See the [rvpm guide](https://martian56.github.io/raven/guide/rvpm/#workspaces).
 
 ### Build from source
 
@@ -97,10 +136,10 @@ The `raven` and `rvpm` binaries land in `target/release/`.
 
 - Full docs: [https://martian56.github.io/raven/](https://martian56.github.io/raven/)
 - Project website: [https://raven.ufazien.com/](https://raven.ufazien.com/)
-- Getting started: [https://martian56.github.io/raven/v2/guide/getting-started/](https://martian56.github.io/raven/v2/guide/getting-started/)
-- Language reference: [https://martian56.github.io/raven/v2/guide/language-reference/](https://martian56.github.io/raven/v2/guide/language-reference/)
-- Standard library: [https://martian56.github.io/raven/v2/guide/standard-library/](https://martian56.github.io/raven/v2/guide/standard-library/)
-- rvpm: [https://martian56.github.io/raven/v2/guide/rvpm/](https://martian56.github.io/raven/v2/guide/rvpm/)
+- Getting started: [https://martian56.github.io/raven/guide/getting-started/](https://martian56.github.io/raven/guide/getting-started/)
+- Language reference: [https://martian56.github.io/raven/guide/language-reference/](https://martian56.github.io/raven/guide/language-reference/)
+- Standard library: [https://martian56.github.io/raven/guide/standard-library/](https://martian56.github.io/raven/guide/standard-library/)
+- rvpm: [https://martian56.github.io/raven/guide/rvpm/](https://martian56.github.io/raven/guide/rvpm/)
 
 ## Technologies Used
 
@@ -115,9 +154,9 @@ The `raven` and `rvpm` binaries land in `target/release/`.
 
 <a href="https://www.star-history.com/?repos=martian56%2Fraven&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/image?repos=martian56/raven&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/image?repos=martian56/raven&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/image?repos=martian56/raven&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=martian56/raven&type=date&theme=dark&legend=top-left&sealed_token=Crj5o_2OEA2-wcrzi-7xRap-VRqtbtuU5Gf3nU_ctCQNqy53dr25fH5VPH5hETwBGb0lTI4iq8lc0JjIgC73ePV-DRpnvJoT2WnVZDUIIZAMReYXXCZKVg" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=martian56/raven&type=date&legend=top-left&sealed_token=Crj5o_2OEA2-wcrzi-7xRap-VRqtbtuU5Gf3nU_ctCQNqy53dr25fH5VPH5hETwBGb0lTI4iq8lc0JjIgC73ePV-DRpnvJoT2WnVZDUIIZAMReYXXCZKVg" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=martian56/raven&type=date&legend=top-left&sealed_token=Crj5o_2OEA2-wcrzi-7xRap-VRqtbtuU5Gf3nU_ctCQNqy53dr25fH5VPH5hETwBGb0lTI4iq8lc0JjIgC73ePV-DRpnvJoT2WnVZDUIIZAMReYXXCZKVg" />
  </picture>
 </a>
 
@@ -139,6 +178,3 @@ The `raven` and `rvpm` binaries land in `target/release/`.
 ## License
 
 MIT License. See [LICENSE](./LICENSE).
-<!-- GitAds-Verify: Q5CON76MHBAPN78Y87F3Q18WQ1W4L13Z -->
-## GitAds Sponsored
-[![Sponsored by GitAds](https://gitads.dev/v1/ad-serve?source=martian56/raven@github)](https://gitads.dev/v1/ad-track?source=martian56/raven@github)

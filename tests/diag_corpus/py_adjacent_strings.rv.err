@@ -1,0 +1,5 @@
+error: adjacent strings do not join in Raven; combine them with `+` or write one literal
+  ┌─ py_adjacent_strings.rv:2:15
+  │
+2 │     print("a" "b")
+  │               ^^^

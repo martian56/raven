@@ -144,6 +144,7 @@ fn check_arg_bound(env: &TypeEnv, arg: &Ty, bound: &str, span: &Span) -> Result<
             type_constructor_has_impl(env, arg, bound)
         }
         Ty::Struct { .. } | Ty::Enum { .. } => type_constructor_has_impl(env, arg, bound),
+        Ty::Dyn { .. } if super::ty::dyn_satisfies(arg, bound) => true,
         // Primitives: Int, Float, Bool, Char, Str, ...
         _ => type_satisfies(env, arg, bound),
     };
@@ -158,17 +159,40 @@ fn check_arg_bound(env: &TypeEnv, arg: &Ty, bound: &str, span: &Span) -> Result<
         },
         span.clone(),
     )
-    .with_hint(format!(
-        "`{ty_name}` must implement `{bound}` to be used here; add `@derive({bound})` to its definition, or write an `impl {bound} for {ty_name}`"
-    )))
+    .with_hint(missing_impl_hint(arg, bound)))
+}
+
+/// The hint for a type that lacks a trait impl. A built-in type cannot take
+/// a `@derive`, so it gets a hint about its items instead.
+pub(crate) fn missing_impl_hint(ty: &Ty, trait_name: &str) -> String {
+    let builtin = match ty.strip_self() {
+        Ty::Struct { name, .. } => {
+            matches!(name.as_str(), "Map" | "Set") || name.starts_with("Tuple")
+        }
+        Ty::Enum { .. } => false,
+        _ => true,
+    };
+    let generic = match ty.strip_self() {
+        Ty::Struct { args, .. } => !args.is_empty(),
+        Ty::List(_) | Ty::Option(_) | Ty::Result(_, _) => true,
+        _ => false,
+    };
+    if builtin && generic {
+        format!("`{ty}` implements `{trait_name}` only when its item types do; check that each of them implements `{trait_name}`")
+    } else if builtin {
+        format!("the built-in type `{ty}` does not implement `{trait_name}`")
+    } else {
+        format!("add `@derive({trait_name})` to the definition of `{ty}`, or write an `impl {trait_name} for {ty}`")
+    }
 }
 
 /// Whether the environment holds an impl of `trait_name` whose self type equals
 /// `concrete` (the same match the checker uses for `implements_trait`).
 fn type_satisfies(env: &TypeEnv, concrete: &Ty, trait_name: &str) -> bool {
-    env.impls.iter().any(|imp| {
-        imp.trait_name.as_deref() == Some(trait_name) && tys_equal(&imp.self_ty, concrete)
-    })
+    env.demand_trait(trait_name, concrete);
+    env.impls_of_trait(trait_name)
+        .iter()
+        .any(|&i| tys_equal(&env.impls[i].self_ty, concrete))
 }
 
 /// Whether any impl of `trait_name` exists whose self type has the *same
@@ -180,9 +204,10 @@ fn type_satisfies(env: &TypeEnv, concrete: &Ty, trait_name: &str) -> bool {
 /// `true` result means an impl might apply; the call site or codegen settles
 /// the details.
 pub fn type_constructor_has_impl(env: &TypeEnv, ty: &Ty, trait_name: &str) -> bool {
-    env.impls.iter().any(|imp| {
-        imp.trait_name.as_deref() == Some(trait_name) && same_constructor(&imp.self_ty, ty)
-    })
+    env.demand_trait(trait_name, ty);
+    env.impls_of_trait(trait_name)
+        .iter()
+        .any(|&i| same_constructor(&env.impls[i].self_ty, ty))
 }
 
 /// Whether a type is still abstract: a generic parameter, an inference

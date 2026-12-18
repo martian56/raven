@@ -1,8 +1,6 @@
-//! Raven v2 lexer.
+//! Raven lexer.
 //!
 //! Tokenizes UTF-8 source text into a `Vec<Token>` ending in `TokenKind::Eof`.
-//! See `docs/v2/specs/lexer.md` for the full token catalog,
-//! conventions, and edge cases.
 //!
 //! The lexer owns its source as a `String` (not a `&str`) so that the
 //! returned `Token` values, which carry `Span`s referencing this source, can
@@ -22,7 +20,7 @@ use crate::span::Span;
 /// escaped; the interpolation splitter strips it and treats the dollar
 /// as ordinary text. `U+E000` is in the Unicode private-use area and is
 /// reserved for this internal purpose. See
-/// `docs/v2/specs/interpolation.md`.
+/// `docs/guide/language-reference.md`.
 pub const ESCAPED_DOLLAR_SENTINEL: char = '\u{E000}';
 
 /// Kinds of tokens produced by the lexer.
@@ -81,6 +79,10 @@ pub enum TokenKind {
     PlusEq,
     MinusEq,
     StarEq,
+    /// `**`, the power operator.
+    StarStar,
+    /// `**=`
+    StarStarEq,
     SlashEq,
     PercentEq,
 
@@ -166,6 +168,37 @@ pub struct Lexer {
     col: u32,
     /// Shared owner of the source file path for `Span`s.
     file: Arc<PathBuf>,
+    /// The line of the last token when it ends an operand, so a `//` after it
+    /// on the same line may be Python's floor division.
+    operand_line: Option<u32>,
+}
+
+/// Whether the text of a `//` comment after an operand reads as the right
+/// operand of Python's `//` (`2`, `(n + 1)`, `width`) rather than prose.
+fn looks_like_floor_division(text: &str) -> bool {
+    let Some(first) = text.chars().next() else {
+        return false;
+    };
+    let word = |w: &str| w.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    if first.is_ascii_digit() || (first == '(' && text.ends_with(')')) {
+        // Two words in a row are prose: `3 retries`, `(see below)`.
+        let words: Vec<&str> = text
+            .split_whitespace()
+            .map(|w| w.trim_start_matches('('))
+            .collect();
+        return !words.windows(2).any(|p| {
+            word(p[0])
+                && word(p[1])
+                && ![p[0], p[1]]
+                    .iter()
+                    .any(|w| matches!(*w, "div" | "if" | "else"))
+        });
+    }
+    word(text)
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        && !matches!(text, "TODO" | "FIXME" | "XXX" | "HACK" | "NOTE")
 }
 
 impl Lexer {
@@ -184,6 +217,7 @@ impl Lexer {
             line: 1,
             col: 1,
             file: Arc::new(file.into()),
+            operand_line: None,
         }
     }
 
@@ -194,6 +228,15 @@ impl Lexer {
         loop {
             match self.next_token()? {
                 Some(t) => {
+                    self.operand_line = matches!(
+                        t.kind,
+                        TokenKind::Identifier(_)
+                            | TokenKind::IntLit(_)
+                            | TokenKind::FloatLit(_)
+                            | TokenKind::RParen
+                            | TokenKind::RBracket
+                    )
+                    .then_some(self.line);
                     let is_eof = matches!(t.kind, TokenKind::Eof);
                     out.push(t);
                     if is_eof {
@@ -204,6 +247,78 @@ impl Lexer {
             }
         }
         Ok(out)
+    }
+
+    /// Like [`Lexer::tokenize`], but goes on after an error, for tools that
+    /// work on files being edited: an open quote ends at its line, a stray
+    /// character is skipped, and `#` reads as a comment.
+    pub fn tokenize_recover(&mut self) -> (Vec<Token>, Vec<RavenError>) {
+        let mut out = Vec::new();
+        let mut errors = Vec::new();
+        loop {
+            let before = (self.pos, self.line, self.col);
+            match self.next_token() {
+                Ok(Some(t)) => {
+                    let eof = matches!(t.kind, TokenKind::Eof);
+                    out.push(t);
+                    if eof {
+                        return (out, errors);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    errors.push(e);
+                    // Back to the start of the token.
+                    (self.pos, self.line, self.col) = before;
+                    loop {
+                        match (self.peek(), self.peek_at(1)) {
+                            (Some(' ' | '\t'), _) => {
+                                self.bump();
+                            }
+                            (Some('/'), Some('/')) => self.consume_line_comment(),
+                            (Some('/'), Some('*')) => {
+                                let at = (self.pos, self.line, self.col);
+                                if self.consume_block_comment().is_err() {
+                                    (self.pos, self.line, self.col) = at;
+                                    break;
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+                    self.skip_bad_token(&mut out);
+                }
+            }
+        }
+    }
+
+    /// Pass over what could not be lexed at the cursor, leaving an empty
+    /// string token for a broken string.
+    fn skip_bad_token(&mut self, out: &mut Vec<Token>) {
+        let (start, line, col) = (self.pos, self.line, self.col);
+        let Some(first) = self.peek() else {
+            return;
+        };
+        let block = self.source[start..].starts_with("\"\"\"");
+        self.bump();
+        if !matches!(first, '"' | '\'' | '#' | '/') {
+            return;
+        }
+        while let Some(c) = self.peek() {
+            if c == '\n' || c == '\r' {
+                break;
+            }
+            self.bump();
+            if c == '\\' && !matches!(self.peek(), None | Some('\n' | '\r')) {
+                self.bump();
+            } else if !block && c == first && matches!(first, '"' | '\'') {
+                break;
+            }
+        }
+        if matches!(first, '"' | '\'') {
+            let span = self.make_span(start, line, col);
+            out.push(Token::new(TokenKind::StringLit(String::new()), span));
+        }
     }
 
     /// Produce the next token, or `Ok(None)` if the current step consumed
@@ -319,6 +434,7 @@ impl Lexer {
 
     fn consume_line_comment(&mut self) {
         // `//` has been peeked, not consumed.
+        let (start, line, col) = (self.pos, self.line, self.col);
         self.bump();
         self.bump();
         while let Some(ch) = self.peek() {
@@ -326,6 +442,17 @@ impl Lexer {
                 break;
             }
             self.bump();
+        }
+        if self.operand_line == Some(line) && !self.file.to_string_lossy().starts_with('<') {
+            let text = self.source[start + 2..self.pos].trim();
+            if looks_like_floor_division(text) {
+                let span = Span::new(self.file.clone(), start, start + 2, line, col);
+                crate::error::warn_parse(crate::error::Warning::new(
+                    "`//` starts a comment in Raven; floor division is `a div b`",
+                    span,
+                    "write `a div b`, or put the comment on its own line",
+                ));
+            }
         }
     }
 
@@ -800,12 +927,26 @@ impl Lexer {
                     self.make_span(start, line, col),
                 ))
             }
-            Some(_) => Err(self.err(
-                LexError::InvalidCharLit("must contain exactly one character".into()),
-                start,
-                line,
-                col,
-            )),
+            Some(_) => {
+                let rest: String = self.source[self.pos..]
+                    .chars()
+                    .take_while(|c| *c != '\'' && *c != '\n')
+                    .collect();
+                let closed = self.source[self.pos + rest.len()..].starts_with('\'');
+                let e = self.err(
+                    LexError::InvalidCharLit("must contain exactly one character".into()),
+                    start,
+                    line,
+                    col,
+                );
+                Err(if closed {
+                    e.with_hint(format!(
+                        "strings use double quotes in Raven: \"{value}{rest}\""
+                    ))
+                } else {
+                    e
+                })
+            }
             None => Err(self.err(
                 LexError::InvalidCharLit("unterminated".into()),
                 start,
@@ -861,7 +1002,7 @@ impl Lexer {
                 // decoded literal, can tell an escaped `$` apart from a real
                 // `${` interpolation start. The sentinel is dropped when the
                 // splitter emits the literal text. See
-                // `docs/v2/specs/interpolation.md`.
+                // `docs/guide/language-reference.md`.
                 self.bump();
                 Ok(format!("{}$", ESCAPED_DOLLAR_SENTINEL))
             }
@@ -976,6 +1117,14 @@ impl Lexer {
             }
             '*' => {
                 self.bump();
+                if self.peek() == Some('*') {
+                    self.bump();
+                    if self.peek() == Some('=') {
+                        self.bump();
+                        return make(self, TokenKind::StarStarEq);
+                    }
+                    return make(self, TokenKind::StarStar);
+                }
                 if self.peek() == Some('=') {
                     self.bump();
                     return make(self, TokenKind::StarEq);
@@ -1156,7 +1305,12 @@ impl Lexer {
             }
             other => {
                 self.bump();
-                Err(self.err(LexError::UnexpectedChar(other), start, line, col))
+                let e = self.err(LexError::UnexpectedChar(other), start, line, col);
+                Err(if other == '#' {
+                    e.with_hint("comments start with `//` in Raven")
+                } else {
+                    e
+                })
             }
         }
     }

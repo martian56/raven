@@ -22,6 +22,10 @@ use super::{mir_ty, stmt, LoopFrame, LowerCx};
 /// current block. Control-flow constructs may switch the current
 /// block before returning.
 pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
+    crate::stack::guard(|| lower_expr_inner(cx, expr))
+}
+
+fn lower_expr_inner(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
     let ty = mir_ty(&expr.ty, cx.subst);
     match &expr.kind {
         HirExprKind::Int(i) => MirOperand::Const(MirConstant::Int(*i)),
@@ -98,6 +102,24 @@ pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             // rather than a plain binary op so a guard like
             // `i < xs.len() && xs[i] == x` never evaluates the index when the
             // bound check fails.
+            // `a < b` on a `T: Ord`: the plain comparison when `T` turned out
+            // to be a number, str or char, the trait's method otherwise.
+            if matches!(lhs.ty.strip_self(), crate::tycheck::Ty::Param(_)) {
+                let method = match op {
+                    HirBinaryOp::Lt => Some("lt"),
+                    HirBinaryOp::Le => Some("le"),
+                    HirBinaryOp::Gt => Some("gt"),
+                    HirBinaryOp::Ge => Some("ge"),
+                    _ => None,
+                };
+                let plain = matches!(
+                    mir_ty(&lhs.ty, cx.subst),
+                    MirType::Int | MirType::Float | MirType::Str | MirType::Char
+                );
+                if let (Some(m), false) = (method, plain) {
+                    return lower_method_call(cx, lhs, m, std::slice::from_ref(rhs), ty, &expr.ty);
+                }
+            }
             if matches!(op, HirBinaryOp::And | HirBinaryOp::Or) {
                 return lower_short_circuit(cx, matches!(op, HirBinaryOp::And), lhs, rhs, ty);
             }
@@ -122,6 +144,37 @@ pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             }
             let l = lower_expr(cx, lhs);
             let r = lower_expr(cx, rhs);
+            // `()` has one value, so it always equals itself.
+            if matches!(op, HirBinaryOp::Eq | HirBinaryOp::Ne)
+                && mir_ty(&lhs.ty, cx.subst) == MirType::Unit
+            {
+                return MirOperand::Const(MirConstant::Bool(matches!(op, HirBinaryOp::Eq)));
+            }
+            if matches!(op, HirBinaryOp::Add) && mir_ty(&lhs.ty, cx.subst) == MirType::Str {
+                let dst = cx.builder.fresh_temp("concat", MirType::Str);
+                cx.builder.assign(
+                    cx.current,
+                    dst,
+                    MirRvalue::Call {
+                        callee: MirFnRef {
+                            mangled: super::super::intrinsics::STR_CONCAT.into(),
+                            origin: None,
+                        },
+                        args: vec![l, r],
+                    },
+                );
+                return MirOperand::Copy(dst);
+            }
+            let compare = matches!(
+                op,
+                HirBinaryOp::Eq
+                    | HirBinaryOp::Ne
+                    | HirBinaryOp::Lt
+                    | HirBinaryOp::Le
+                    | HirBinaryOp::Gt
+                    | HirBinaryOp::Ge
+            );
+            let (l, r) = widen_operands(cx, l, &lhs.ty, r, &rhs.ty, compare);
             let dst = cx.builder.fresh_temp("bin", ty);
             cx.builder
                 .assign(cx.current, dst, MirRvalue::BinaryOp(map_binary(*op), l, r));
@@ -174,10 +227,80 @@ pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             trait_name,
             methods,
             concrete_ty,
+            header,
+            subclasses,
         } => {
             let v = lower_expr(cx, value);
-            let concrete = mir_ty(concrete_ty, cx.subst);
+            // `to_any` of the trait object boxes this class, so reflection
+            // needs its record. A generic class is left out: its field types
+            // can grow without bound.
+            let concrete_t = super::substitute(concrete_ty, cx.subst);
+            if matches!(&concrete_t, crate::tycheck::Ty::Struct { args, .. } if args.is_empty()) {
+                record_reflect_type(cx, &concrete_t);
+            }
+            let concrete = MirType::from_ty(&concrete_t);
+            let methods_for = |cx: &LowerCx<'_>, t: &crate::tycheck::Ty| -> Vec<String> {
+                methods
+                    .iter()
+                    .map(|m| trait_method(cx, t, m).to_string())
+                    .collect()
+            };
+            let own_methods = methods_for(cx, &concrete_t);
+            // A generic class reached only through the trait object still
+            // needs its methods instantiated for the vtable.
+            if matches!(&concrete_t, crate::tycheck::Ty::Struct { args, .. } if !args.is_empty()) {
+                let headers = crate::mir::DYN_HEADER
+                    .iter()
+                    .zip(header.iter())
+                    .filter(|(_, on)| **on)
+                    .map(|(m, _)| *m);
+                for m in own_methods.iter().map(String::as_str).chain(headers) {
+                    let _ =
+                        queue_generic_method(cx, &concrete_t, m, &[], &crate::tycheck::Ty::Error);
+                }
+            }
             let dst = cx.builder.fresh_temp("dyn", ty);
+            // A base-class value may hold a subclass; the trait object takes
+            // the vtable of the class the object really is.
+            let done = (!subclasses.is_empty()).then(|| cx.builder.new_block());
+            for (sub, sub_header) in subclasses {
+                record_reflect_type(cx, sub);
+                let sub_ty = MirType::from_ty(sub);
+                let sub_methods = methods_for(cx, sub);
+                let is = cx.builder.fresh_temp("is_sub", MirType::Bool);
+                cx.builder.assign(
+                    cx.current,
+                    is,
+                    MirRvalue::StructIs {
+                        value: v.clone(),
+                        targets: vec![sub_ty.clone()],
+                    },
+                );
+                let hit = cx.builder.new_block();
+                let next = cx.builder.new_block();
+                cx.builder.close_block(
+                    cx.current,
+                    MirTerminator::SwitchInt {
+                        discriminant: MirOperand::Copy(is),
+                        targets: vec![(1, hit)],
+                        otherwise: next,
+                    },
+                );
+                cx.builder.assign(
+                    hit,
+                    dst,
+                    MirRvalue::DynCoerce {
+                        value: v.clone(),
+                        concrete_ty: sub_ty,
+                        trait_name: trait_name.clone(),
+                        methods: sub_methods,
+                        header: *sub_header,
+                    },
+                );
+                cx.builder
+                    .close_block(hit, MirTerminator::Goto(done.expect("set when subclasses")));
+                cx.current = next;
+            }
             cx.builder.assign(
                 cx.current,
                 dst,
@@ -185,9 +308,15 @@ pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
                     value: v,
                     concrete_ty: concrete,
                     trait_name: trait_name.clone(),
-                    methods: methods.clone(),
+                    methods: own_methods,
+                    header: *header,
                 },
             );
+            if let Some(done) = done {
+                cx.builder
+                    .close_block(cx.current, MirTerminator::Goto(done));
+                cx.current = done;
+            }
             MirOperand::Copy(dst)
         }
         HirExprKind::Field { receiver, name } => {
@@ -202,8 +331,15 @@ pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             let base = lower_expr(cx, receiver);
             let idx = lower_expr(cx, index);
             let dst = cx.builder.fresh_temp("index", ty);
-            cx.builder
-                .assign(cx.current, dst, MirRvalue::IndexAccess { base, index: idx });
+            cx.builder.assign(
+                cx.current,
+                dst,
+                MirRvalue::IndexAccess {
+                    base,
+                    index: idx,
+                    checked: true,
+                },
+            );
             MirOperand::Copy(dst)
         }
         HirExprKind::If {
@@ -224,7 +360,7 @@ pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             // The return value is evaluated above. Deferred thunks run in
             // the function epilogue codegen emits at the `Return`
             // terminator (after the value, before leaving the GC frame),
-            // so no defer work is emitted here. See `docs/v2/specs/defer.md`.
+            // so no defer work is emitted here. See `docs/guide/language-reference.md`.
             if !cx.builder.is_closed(cx.current) {
                 cx.builder
                     .close_block(cx.current, MirTerminator::Return(op));
@@ -277,22 +413,68 @@ pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
             end,
             inclusive,
         } => {
+            // A range used as a value is the list of its integers.
             let s = lower_expr(cx, start);
             let e = lower_expr(cx, end);
-            let inc = MirOperand::Const(MirConstant::Bool(*inclusive));
-            let dst = cx.builder.fresh_temp("range", ty);
+            let list = cx.builder.fresh_temp("range", ty.clone());
             cx.builder.assign(
                 cx.current,
-                dst,
-                MirRvalue::Call {
-                    callee: MirFnRef {
-                        mangled: "__range_new".into(),
-                        origin: None,
-                    },
-                    args: vec![s, e, inc],
+                list,
+                MirRvalue::ArrayLit {
+                    ty,
+                    elements: Vec::new(),
                 },
             );
-            MirOperand::Copy(dst)
+            let i = cx.builder.fresh_temp("range_i", MirType::Int);
+            cx.builder.assign(cx.current, i, MirRvalue::Use(s));
+            let header = cx.builder.new_block();
+            let body = cx.builder.new_block();
+            let exit = cx.builder.new_block();
+            cx.builder.mark_loop_header(header);
+            cx.builder
+                .close_block(cx.current, MirTerminator::Goto(header));
+            let more = cx.builder.fresh_temp("range_more", MirType::Bool);
+            let op = if *inclusive {
+                MirBinOp::Le
+            } else {
+                MirBinOp::Lt
+            };
+            cx.builder.assign(
+                header,
+                more,
+                MirRvalue::BinaryOp(op, MirOperand::Copy(i), e),
+            );
+            cx.builder.close_block(
+                header,
+                MirTerminator::SwitchInt {
+                    discriminant: MirOperand::Copy(more),
+                    targets: vec![(1, body)],
+                    otherwise: exit,
+                },
+            );
+            let unit = cx.builder.fresh_temp("range_push", MirType::Unit);
+            cx.builder.assign(
+                body,
+                unit,
+                MirRvalue::ListMethod {
+                    op: ListMethodOp::Push,
+                    receiver: MirOperand::Copy(list),
+                    arg: Some(MirOperand::Copy(i)),
+                    elem_ty: MirType::Int,
+                },
+            );
+            cx.builder.assign(
+                body,
+                i,
+                MirRvalue::BinaryOp(
+                    MirBinOp::Add,
+                    MirOperand::Copy(i),
+                    MirOperand::Const(MirConstant::Int(1)),
+                ),
+            );
+            cx.builder.close_block(body, MirTerminator::Goto(header));
+            cx.current = exit;
+            MirOperand::Copy(list)
         }
         HirExprKind::IterNew(inner) => {
             let v = lower_expr(cx, inner);
@@ -394,10 +576,15 @@ pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
         HirExprKind::FnTrampoline => {
             // A closure passed where a C `CFnPtr` is expected: emit the
             // address of a generated trampoline whose last argument is the
-            // userdata pointer (the closure object) C threads back.
+            // userdata pointer (the closure object) C threads back. The
+            // result is a code address, so it must not be typed as the
+            // closure: a `Function` slot is a GC root and the collector
+            // would trace the address as an object.
             match super::closure::lower_fn_trampoline(cx, &expr.ty, &expr.span) {
                 Some(rvalue) => {
-                    let dst = cx.builder.fresh_temp("trampoline", ty);
+                    let dst = cx
+                        .builder
+                        .fresh_temp("trampoline", MirType::Ffi(MirFfiTy::CFnPtr));
                     cx.builder.assign(cx.current, dst, rvalue);
                     MirOperand::Copy(dst)
                 }
@@ -421,78 +608,145 @@ pub fn lower_expr(cx: &mut LowerCx<'_>, expr: &HirExpr) -> MirOperand {
         HirExprKind::PtrBuiltin { op, pointee, args } => {
             lower_ptr_builtin(cx, *op, pointee, args, ty)
         }
-        HirExprKind::ReflectBuiltin { op, type_arg, args } => {
-            lower_reflect_builtin(cx, *op, type_arg.as_ref(), args, ty)
-        }
+        HirExprKind::ReflectBuiltin {
+            op,
+            type_arg,
+            args,
+            targets,
+        } => lower_reflect_builtin(cx, *op, type_arg.as_ref(), args, targets, ty),
     }
 }
 
-/// Record runtime reflection metadata for `mty` (and transitively any
-/// struct field types) into the function's accumulator, keyed by the
-/// mangled type name. Idempotent: a type already recorded is skipped, so
-/// the recursion over field types terminates on cycles.
-fn record_reflect_type(cx: &mut LowerCx<'_>, mty: &MirType) {
+/// Record runtime reflection metadata for the ground type `t` (and
+/// transitively any struct field types) into the function's accumulator,
+/// keyed by the mangled type name. Idempotent: a type already recorded is
+/// skipped, so the recursion over field types terminates on cycles. A
+/// generic struct's field types are grounded with the instance's type
+/// arguments, so `value: T` in `Box[int]` records the `int` type id.
+fn record_reflect_type(cx: &mut LowerCx<'_>, t: &crate::tycheck::Ty) {
+    let mty = MirType::from_ty(t);
     let key = mty.mangle();
     if cx.reflect_types.contains_key(&key) {
         return;
     }
-    let (is_struct, fields) = match mty {
-        MirType::Struct { name, .. } => {
-            let decl = cx.decls.structs.get(name.as_str());
-            let fields: Vec<ReflectField> = decl
-                .map(|s| {
-                    s.fields
-                        .iter()
-                        .map(|(fname, fty, _)| {
-                            let fmty = mir_ty(fty, cx.subst);
-                            ReflectField {
-                                name: fname.clone(),
-                                type_mangle: fmty.mangle(),
-                                is_gc_ptr: crate::codegen::layout::is_gc_pointer(&fmty),
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            (true, fields)
-        }
-        _ => (false, Vec::new()),
+    let field_tys: Vec<(String, crate::tycheck::Ty)> = match (&mty, t.strip_self()) {
+        (MirType::Struct { name, .. }, crate::tycheck::Ty::Struct { args, .. }) => cx
+            .decls
+            .structs
+            .get(name.as_str())
+            .map(|s| {
+                let mut subst: super::SubstMap = super::SubstMap::new();
+                for (p, a) in struct_generic_params(s).iter().zip(args.iter()) {
+                    subst.insert(p.clone(), a.clone());
+                }
+                s.fields
+                    .iter()
+                    .map(|(fname, fty, _)| {
+                        let fty = super::substitute(&super::substitute(fty, &subst), cx.subst);
+                        (fname.clone(), fty)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
     };
+    let fields: Vec<ReflectField> = field_tys
+        .iter()
+        .map(|(fname, fty)| {
+            let fmty = MirType::from_ty(fty);
+            ReflectField {
+                name: fname.clone(),
+                type_mangle: fmty.mangle(),
+                is_gc_ptr: crate::codegen::layout::is_gc_pointer(&fmty),
+            }
+        })
+        .collect();
     // Insert before recursing so a self-referential struct stops.
     cx.reflect_types.insert(
         key,
         ReflectType {
             name: format!("{}", mty),
-            is_struct,
-            fields: fields.clone(),
+            is_struct: matches!(mty, MirType::Struct { .. }),
+            fields,
         },
     );
-    if let MirType::Struct { name, .. } = mty {
-        if let Some(decl) = cx.decls.structs.get(name.as_str()).copied() {
-            for (_, fty, _) in &decl.fields {
-                let fmty = mir_ty(fty, cx.subst);
-                record_reflect_type(cx, &fmty);
-            }
-        }
+    for (_, fty) in &field_tys {
+        record_reflect_type(cx, fty);
     }
 }
 
 /// Lower a runtime reflection builtin. The boxed/target type argument is
 /// grounded under the current substitution; reflection metadata for it is
 /// recorded so the back end registers the runtime type record. See
-/// `docs/v2/specs/runtime-reflection.md`.
+/// `docs/guide/language-reference.md`.
 fn lower_reflect_builtin(
     cx: &mut LowerCx<'_>,
     op: ReflectBuiltinOp,
     type_arg: Option<&crate::tycheck::Ty>,
     args: &[HirExpr],
+    targets: &[crate::tycheck::Ty],
     ty: MirType,
 ) -> MirOperand {
     let ops: Vec<MirOperand> = args.iter().map(|a| lower_expr(cx, a)).collect();
+    let arg_is_dyn = args
+        .first()
+        .is_some_and(|a| matches!(mir_ty(&a.ty, cx.subst), MirType::Dyn { .. }));
+    let arg_ty = args.first().map(|a| mir_ty(&a.ty, cx.subst));
+    let class_targets: Vec<MirType> = targets.iter().map(MirType::from_ty).collect();
+    let arg_is_class = !class_targets.is_empty() && matches!(arg_ty, Some(MirType::Struct { .. }));
     match op {
+        ReflectBuiltinOp::Downcast => {
+            let dst = cx.builder.fresh_temp("downcast", ty);
+            cx.builder
+                .assign(cx.current, dst, MirRvalue::Use(ops[0].clone()));
+            MirOperand::Copy(dst)
+        }
+        ReflectBuiltinOp::IsInstance => {
+            let target_t = super::substitute(type_arg.expect("isinstance names a class"), cx.subst);
+            let target = MirType::from_ty(&target_t);
+            let dst = cx.builder.fresh_temp("isinstance", MirType::Bool);
+            let rvalue = if arg_is_dyn {
+                MirRvalue::DynIs {
+                    value: ops[0].clone(),
+                    targets: if class_targets.is_empty() {
+                        vec![target]
+                    } else {
+                        class_targets
+                    },
+                }
+            } else if arg_is_class {
+                // A value whose static class is a target is always one.
+                if class_targets.contains(arg_ty.as_ref().expect("checked")) {
+                    MirRvalue::Use(MirOperand::Const(MirConstant::Bool(true)))
+                } else {
+                    MirRvalue::StructIs {
+                        value: ops[0].clone(),
+                        targets: class_targets,
+                    }
+                }
+            } else {
+                let same = mir_ty(&args[0].ty, cx.subst) == target;
+                MirRvalue::Use(MirOperand::Const(MirConstant::Bool(same)))
+            };
+            cx.builder.assign(cx.current, dst, rvalue);
+            MirOperand::Copy(dst)
+        }
+        ReflectBuiltinOp::Cast if arg_is_dyn || matches!(arg_ty, Some(MirType::Struct { .. })) => {
+            let target_t =
+                super::substitute(type_arg.expect("cast carries a type argument"), cx.subst);
+            let target = MirType::from_ty(&target_t);
+            let targets = if class_targets.is_empty() {
+                vec![target.clone()]
+            } else {
+                class_targets
+            };
+            lower_dyn_cast(cx, ops[0].clone(), target, targets, !arg_is_dyn, ty)
+        }
         ReflectBuiltinOp::ToAny => {
-            let value_ty = mir_ty(type_arg.expect("to_any carries a type argument"), cx.subst);
-            record_reflect_type(cx, &value_ty);
+            let value_t =
+                super::substitute(type_arg.expect("to_any carries a type argument"), cx.subst);
+            record_reflect_type(cx, &value_t);
+            let value_ty = MirType::from_ty(&value_t);
             let dst = cx.builder.fresh_temp("any_box", ty);
             cx.builder.assign(
                 cx.current,
@@ -505,8 +759,10 @@ fn lower_reflect_builtin(
             MirOperand::Copy(dst)
         }
         ReflectBuiltinOp::Cast => {
-            let target_ty = mir_ty(type_arg.expect("cast carries a type argument"), cx.subst);
-            record_reflect_type(cx, &target_ty);
+            let target_t =
+                super::substitute(type_arg.expect("cast carries a type argument"), cx.subst);
+            record_reflect_type(cx, &target_t);
+            let target_ty = MirType::from_ty(&target_t);
             let dst = cx.builder.fresh_temp("any_cast", ty.clone());
             cx.builder.assign(
                 cx.current,
@@ -573,7 +829,7 @@ fn lower_reflect_builtin(
 /// Lower `type_name<T>()`. The carried type argument is grounded under the
 /// current substitution (so a generic parameter becomes the concrete type
 /// for this monomorphization), then rendered to its source spelling as a
-/// `String` constant. See `docs/v2/specs/reflection.md`.
+/// `String` constant. See `docs/guide/language-reference.md`.
 fn lower_type_name(cx: &mut LowerCx<'_>, arg: &crate::tycheck::Ty, ty: MirType) -> MirOperand {
     let concrete = super::substitute(arg, cx.subst);
     let rendered = format!("{}", concrete.strip_self());
@@ -720,8 +976,10 @@ fn lower_variant_field_types(
             .get(name.as_str())
             .map(|e| {
                 let mut subst: super::SubstMap = super::SubstMap::new();
-                for (p, a) in enum_generic_params(e).iter().zip(args.iter()) {
-                    subst.insert(p.clone(), a.clone());
+                for p in enum_generic_params(e) {
+                    if let Some(a) = args.get(p.index) {
+                        subst.insert(p, a.clone());
+                    }
                 }
                 e.variants
                     .iter()
@@ -771,7 +1029,7 @@ fn lower_variant_field_types(
 
 /// Lower a raw-pointer FFI builtin. The pointee is grounded under the
 /// current substitution so its machine width is known; the resulting MIR
-/// rvalue or statement carries it to codegen. See `docs/v2/specs/std-ffi.md`.
+/// rvalue or statement carries it to codegen. See `docs/specs/std-ffi.md`.
 fn lower_ptr_builtin(
     cx: &mut LowerCx<'_>,
     op: PtrBuiltinOp,
@@ -839,6 +1097,15 @@ fn lower_ptr_builtin(
         PtrBuiltinOp::Free => {
             let addr = ops.remove(0);
             cx.builder.emit(cx.current, MirStatement::PtrFree { addr });
+            MirOperand::Const(MirConstant::Unit)
+        }
+        PtrBuiltinOp::Keep | PtrBuiltinOp::Release => {
+            let value = ops.remove(0);
+            if crate::codegen::layout::is_gc_pointer(&pointee) {
+                let keep = op == PtrBuiltinOp::Keep;
+                cx.builder
+                    .emit(cx.current, MirStatement::GcPin { value, keep });
+            }
             MirOperand::Const(MirConstant::Unit)
         }
     }
@@ -925,20 +1192,12 @@ fn lower_if(
     else_block: Option<&HirBlock>,
     ty: MirType,
 ) -> MirOperand {
-    let discr = lower_expr(cx, cond);
     let then_bb = cx.builder.new_block();
     let else_bb = cx.builder.new_block();
     let cont_bb = cx.builder.new_block();
     let result = cx.builder.fresh_temp("if", ty);
 
-    cx.builder.close_block(
-        cx.current,
-        MirTerminator::SwitchInt {
-            discriminant: discr,
-            targets: vec![(0, else_bb), (1, then_bb)],
-            otherwise: else_bb,
-        },
-    );
+    lower_cond_branch(cx, cond, then_bb, else_bb);
 
     cx.current = then_bb;
     let tv = lower_expr_block(cx, then_block);
@@ -963,6 +1222,59 @@ fn lower_if(
     // The merge block is reachable even if one branch diverged.
     cx.diverged = false;
     MirOperand::Copy(result)
+}
+
+/// Branch to `then_bb` when `cond` holds and to `else_bb` otherwise. `and`,
+/// `or`, and `not` become branches instead of a materialized `bool`, so the
+/// block that computed a condition's operands dominates the branch it takes
+/// and later code can reuse those values.
+fn lower_cond_branch(
+    cx: &mut LowerCx<'_>,
+    cond: &HirExpr,
+    then_bb: super::super::ir::MirBlockId,
+    else_bb: super::super::ir::MirBlockId,
+) {
+    crate::stack::guard(|| lower_cond_branch_inner(cx, cond, then_bb, else_bb))
+}
+
+fn lower_cond_branch_inner(
+    cx: &mut LowerCx<'_>,
+    cond: &HirExpr,
+    then_bb: super::super::ir::MirBlockId,
+    else_bb: super::super::ir::MirBlockId,
+) {
+    match &cond.kind {
+        HirExprKind::Paren(x) => lower_cond_branch(cx, x, then_bb, else_bb),
+        HirExprKind::Unary {
+            op: HirUnaryOp::Not,
+            operand,
+        } => lower_cond_branch(cx, operand, else_bb, then_bb),
+        HirExprKind::Binary { op, lhs, rhs }
+            if matches!(op, HirBinaryOp::And | HirBinaryOp::Or) =>
+        {
+            let mid = cx.builder.new_block();
+            if *op == HirBinaryOp::And {
+                lower_cond_branch(cx, lhs, mid, else_bb);
+            } else {
+                lower_cond_branch(cx, lhs, then_bb, mid);
+            }
+            cx.current = mid;
+            lower_cond_branch(cx, rhs, then_bb, else_bb);
+        }
+        _ => {
+            let c = lower_expr(cx, cond);
+            if !cx.builder.is_closed(cx.current) {
+                cx.builder.close_block(
+                    cx.current,
+                    MirTerminator::SwitchInt {
+                        discriminant: c,
+                        targets: vec![(0, else_bb), (1, then_bb)],
+                        otherwise: else_bb,
+                    },
+                );
+            }
+        }
+    }
 }
 
 fn lower_expr_block(cx: &mut LowerCx<'_>, block: &HirBlock) -> MirOperand {
@@ -998,7 +1310,11 @@ fn lower_loop(cx: &mut LowerCx<'_>, body: &HirBlock, ty: MirType) -> MirOperand 
     MirOperand::Copy(result)
 }
 
-fn lower_while(cx: &mut LowerCx<'_>, cond: &HirExpr, body: &HirBlock, _ty: MirType) -> MirOperand {
+fn lower_while(cx: &mut LowerCx<'_>, cond: &HirExpr, body: &HirBlock, ty: MirType) -> MirOperand {
+    let _ = ty;
+    if simple_cond(cond) {
+        return lower_while_rotated(cx, cond, body);
+    }
     let header = cx.builder.new_block();
     cx.builder.mark_loop_header(header);
     let body_bb = cx.builder.new_block();
@@ -1010,15 +1326,7 @@ fn lower_while(cx: &mut LowerCx<'_>, cond: &HirExpr, body: &HirBlock, _ty: MirTy
     }
 
     cx.current = header;
-    let c = lower_expr(cx, cond);
-    cx.builder.close_block(
-        cx.current,
-        MirTerminator::SwitchInt {
-            discriminant: c,
-            targets: vec![(0, cont), (1, body_bb)],
-            otherwise: cont,
-        },
-    );
+    lower_cond_branch(cx, cond, body_bb, cont);
 
     cx.current = body_bb;
     cx.loops.push(LoopFrame {
@@ -1036,6 +1344,82 @@ fn lower_while(cx: &mut LowerCx<'_>, cond: &HirExpr, body: &HirBlock, _ty: MirTy
     cx.current = cont;
     cx.diverged = false;
     MirOperand::Const(MirConstant::Unit)
+}
+
+/// `while c { body }` as `if c { do { body } while c }`: the condition is
+/// tested once before the loop and once at the bottom of each iteration, so
+/// the loop runs one conditional branch per iteration instead of a test at
+/// the top plus a jump back. `continue` goes to the bottom test.
+fn lower_while_rotated(cx: &mut LowerCx<'_>, cond: &HirExpr, body: &HirBlock) -> MirOperand {
+    let body_bb = cx.builder.new_block();
+    cx.builder.mark_loop_header(body_bb);
+    let latch = cx.builder.new_block();
+    let cont = cx.builder.new_block();
+
+    if !cx.builder.is_closed(cx.current) {
+        lower_cond_branch(cx, cond, body_bb, cont);
+    }
+
+    cx.current = body_bb;
+    cx.loops.push(LoopFrame {
+        header: latch,
+        continuation: cont,
+        result: None,
+    });
+    let _ = lower_block(cx, body);
+    if !cx.builder.is_closed(cx.current) {
+        cx.builder
+            .close_block(cx.current, MirTerminator::Goto(latch));
+    }
+    cx.loops.pop();
+
+    cx.current = latch;
+    lower_cond_branch(cx, cond, body_bb, cont);
+
+    cx.current = cont;
+    cx.diverged = false;
+    MirOperand::Const(MirConstant::Unit)
+}
+
+/// A loop condition cheap and plain enough to lower twice: operators,
+/// names, literals, fields, indexing, and calls over those. Anything that
+/// could carry a closure, a block, or control flow keeps the one test.
+fn simple_cond(e: &HirExpr) -> bool {
+    match &e.kind {
+        HirExprKind::Int(_)
+        | HirExprKind::Float(_)
+        | HirExprKind::Bool(_)
+        | HirExprKind::Char(_)
+        | HirExprKind::Ident(_)
+        | HirExprKind::GlobalGet(_)
+        | HirExprKind::SelfValue => true,
+        HirExprKind::Paren(x) => simple_cond(x),
+        HirExprKind::Unary { operand, .. } => simple_cond(operand),
+        // Arithmetic in the test is usually shared with the body (`zr * zr`
+        // in a mandelbrot loop); a second copy of the test would keep the
+        // body from reusing it, so only plain comparisons are rotated.
+        HirExprKind::Binary { op, lhs, rhs } => {
+            !matches!(
+                op,
+                HirBinaryOp::Add
+                    | HirBinaryOp::Sub
+                    | HirBinaryOp::Mul
+                    | HirBinaryOp::Div
+                    | HirBinaryOp::FloorDiv
+                    | HirBinaryOp::Mod
+            ) && simple_cond(lhs)
+                && simple_cond(rhs)
+        }
+        HirExprKind::Field { receiver, .. } => simple_cond(receiver),
+        HirExprKind::Index { receiver, index } => simple_cond(receiver) && simple_cond(index),
+        HirExprKind::MethodCall { receiver, args, .. } => {
+            simple_cond(receiver) && args.iter().all(simple_cond)
+        }
+        HirExprKind::Call { callee, args, .. } => {
+            matches!(callee.kind, HirExprKind::Ident(_)) && args.iter().all(simple_cond)
+        }
+        _ => false,
+    }
 }
 
 /// Lower a `String` `==`/`!=` into a call to the runtime byte-equality
@@ -1112,14 +1496,13 @@ fn lower_string_cmp(
     MirOperand::Copy(dst)
 }
 
-/// Desugar an interpolated string into a left-folded chain of runtime
-/// string concatenations. Each part is first turned into a heap `String`
+/// Desugar an interpolated string into runtime string concatenations. Each part is first turned into a heap `String`
 /// operand: a literal-text part is a string constant (codegen promotes
 /// it to a heap String), and an embedded-expression part is converted
 /// with the per-type `to_string` intrinsic selected from its static
-/// type (a `String` part needs no conversion). The parts are then folded
-/// with `__raven_str_concat` so
-/// `["a", x, "b"]` becomes `concat(concat("a", to_string(x)), "b")`.
+/// type (a `String` part needs no conversion). The parts then go to one
+/// n-ary concatenation, so `["a", x, "b"]` becomes
+/// `concat3("a", to_string(x), "b")`.
 ///
 /// An empty interpolation, or one with no parts, still yields a valid
 /// (empty) `String`.
@@ -1166,24 +1549,35 @@ fn lower_interpolate(cx: &mut LowerCx<'_>, parts: &[InterpolPart], ty: MirType) 
         return MirOperand::Copy(dst);
     }
 
-    // Left-fold: acc = concat(acc, next).
+    // Concatenate up to eight pieces per runtime call, each call allocating
+    // once; a longer interpolation carries the result into the next call.
+    let mut rest = operands.into_iter().skip(1);
     let mut acc = first;
-    for next in operands.into_iter().skip(1) {
+    loop {
+        let mut args = vec![acc];
+        args.extend(rest.by_ref().take(7));
+        if args.len() == 1 {
+            return args.pop().expect("one operand");
+        }
+        let mangled = if args.len() == 2 {
+            super::super::intrinsics::STR_CONCAT
+        } else {
+            super::super::intrinsics::STR_CONCAT_N[args.len() - 3]
+        };
         let dst = cx.builder.fresh_temp("concat", MirType::Str);
         cx.builder.assign(
             cx.current,
             dst,
             MirRvalue::Call {
                 callee: MirFnRef {
-                    mangled: super::super::intrinsics::STR_CONCAT.into(),
+                    mangled: mangled.into(),
                     origin: None,
                 },
-                args: vec![acc, next],
+                args,
             },
         );
         acc = MirOperand::Copy(dst);
     }
-    acc
 }
 
 /// Lower an embedded interpolation expression and convert it to a heap
@@ -1439,7 +1833,7 @@ pub(super) fn struct_generic_params(s: &crate::hir::HirStruct) -> Vec<crate::tyc
 /// The generic parameters of an enum declaration, in `ParamId` order. Like
 /// `struct_generic_params` but gathered across every variant's payload field
 /// types, so an enum's instantiation can ground its variant payloads.
-fn enum_generic_params(e: &crate::hir::HirEnum) -> Vec<crate::tycheck::ty::ParamId> {
+pub(super) fn enum_generic_params(e: &crate::hir::HirEnum) -> Vec<crate::tycheck::ty::ParamId> {
     let mut found: Vec<crate::tycheck::ty::ParamId> = Vec::new();
     for v in &e.variants {
         for (_, ty, _) in &v.fields {
@@ -1588,6 +1982,30 @@ fn lower_closure_call(
 /// Lower a method call. A concrete receiver dispatches statically to the
 /// per-type method symbol `<RecvType>$<method>`. A `dyn Trait` receiver
 /// dispatches virtually through the receiver's vtable.
+/// The method a call through a trait reaches on `recv`: the trait's own
+/// `m$$Trait` when this type's impl was renamed because an inherent `m`
+/// shadows it, otherwise plain `m`.
+fn trait_method<'n>(cx: &LowerCx<'_>, recv: &crate::tycheck::Ty, name: &'n str) -> &'n str {
+    let Some((base, _)) = name.split_once(crate::tycheck::env::TRAIT_METHOD_SEP) else {
+        return name;
+    };
+    let recv = super::substitute(recv, cx.subst);
+    // A trait object's vtable slots carry the trait's plain method names.
+    if matches!(recv.strip_self(), crate::tycheck::Ty::Dyn { .. }) {
+        return base;
+    }
+    let renamed = cx.decls.methods.get(name).is_some_and(|b| {
+        b.entries()
+            .iter()
+            .any(|e| crate::tycheck::env::types_overlap(&e.self_ty, &recv))
+    });
+    if renamed {
+        name
+    } else {
+        base
+    }
+}
+
 fn lower_method_call(
     cx: &mut LowerCx<'_>,
     receiver: &HirExpr,
@@ -1596,7 +2014,23 @@ fn lower_method_call(
     ty: MirType,
     result_ty: &crate::tycheck::Ty,
 ) -> MirOperand {
+    let name = trait_method(cx, &receiver.ty, name);
     let recv_ty = mir_ty(&receiver.ty, cx.subst);
+
+    // `a is b`: a heap object's identity is its address.
+    if name == "__id" {
+        let recv = lower_expr(cx, receiver);
+        let dst = cx.builder.fresh_temp("id", MirType::Int);
+        cx.builder.assign(
+            cx.current,
+            dst,
+            MirRvalue::Cast {
+                operand: recv,
+                target: MirType::Int,
+            },
+        );
+        return MirOperand::Copy(dst);
+    }
 
     // The integer C FFI types have no `ToString` impl of their own. A
     // `to_string` call on one (inserted by HIR lowering for a `print`
@@ -1605,6 +2039,43 @@ fn lower_method_call(
     // widening is a sign extension (`CInt` is i32; `CLong`/`CSize` are
     // already pointer-width and pass through). `CSize` is treated as a
     // signed `Int`, correct for realistic sizes (below 2^63).
+    if name == "as_int" || name == "as_float" {
+        let from_int = matches!(
+            &recv_ty,
+            MirType::Ffi(MirFfiTy::CInt | MirFfiTy::CLong | MirFfiTy::CSize)
+        );
+        let from_float = matches!(&recv_ty, MirType::Ffi(MirFfiTy::CFloat | MirFfiTy::CDouble));
+        if from_int || from_float {
+            let mut value = lower_expr(cx, receiver);
+            let native = if from_int {
+                MirType::Int
+            } else {
+                MirType::Float
+            };
+            let mut steps = vec![native.clone()];
+            let target = if name == "as_int" {
+                MirType::Int
+            } else {
+                MirType::Float
+            };
+            if target != native {
+                steps.push(target);
+            }
+            for ty in steps {
+                let dst = cx.builder.fresh_temp("fficonv", ty.clone());
+                cx.builder.assign(
+                    cx.current,
+                    dst,
+                    MirRvalue::Cast {
+                        operand: value,
+                        target: ty,
+                    },
+                );
+                value = MirOperand::Copy(dst);
+            }
+            return value;
+        }
+    }
     if name == "to_string" {
         if let MirType::Ffi(MirFfiTy::CInt | MirFfiTy::CLong | MirFfiTy::CSize) = &recv_ty {
             let recv = lower_expr(cx, receiver);
@@ -1661,9 +2132,22 @@ fn lower_method_call(
     }
 
     if let MirType::Dyn { methods, .. } = &recv_ty {
-        // Virtual dispatch: the slot index is the method's position in the
-        // trait's declaration order, which the dyn type carries.
-        let slot = methods.iter().position(|m| m == name).unwrap_or(0);
+        // Virtual dispatch: a trait method's slot follows the vtable header
+        // in the trait's declaration order; `to_string`, `equals`, and
+        // `hash` come from the header when the trait does not declare them.
+        // `repr` defaults to `to_string`, which is what a trait object shows.
+        let header_name = if name == "repr" { "to_string" } else { name };
+        let header = super::super::DYN_HEADER
+            .iter()
+            .position(|m| *m == header_name);
+        let slot = match (methods.iter().position(|m| m == name), header) {
+            (Some(i), _) => super::super::DYN_METHODS_START + i,
+            (None, Some(h)) => super::super::dyn_header_slot(h),
+            (None, None) => super::super::DYN_METHODS_START,
+        };
+        if name == "equals" && !methods.iter().any(|m| m == "equals") && args.len() == 1 {
+            return lower_dyn_equals(cx, receiver, &args[0]);
+        }
         let recv = lower_expr(cx, receiver);
         let mut arg_ops = Vec::with_capacity(args.len());
         let mut param_tys = Vec::with_capacity(args.len());
@@ -1747,8 +2231,8 @@ fn lower_method_call(
     // user `impl` shadows the name, mirroring the `String` built-ins above.
     // `to_int` truncates toward zero.
     if recv_ty == MirType::Int
-        && name == "to_float"
-        && !prim_has_user_method(cx, name, &MirType::Int)
+        && (name == super::super::PROMOTE_TO_FLOAT
+            || (name == "to_float" && !prim_has_user_method(cx, name, &MirType::Int)))
     {
         let recv = lower_expr(cx, receiver);
         let dst = cx.builder.fresh_temp("tofloat", MirType::Float);
@@ -1814,6 +2298,126 @@ fn lower_method_call(
     MirOperand::Copy(dst)
 }
 
+/// `cast[C](x)` on a trait object: `Some` of the value inside when it is a
+/// `C`, otherwise `None`.
+fn lower_dyn_cast(
+    cx: &mut LowerCx<'_>,
+    value: MirOperand,
+    target: MirType,
+    targets: Vec<MirType>,
+    class_value: bool,
+    option_ty: MirType,
+) -> MirOperand {
+    let result = cx.builder.fresh_temp("dyncast", option_ty.clone());
+    let is = cx.builder.fresh_temp("dynis", MirType::Bool);
+    let test = if class_value {
+        MirRvalue::StructIs {
+            value: value.clone(),
+            targets,
+        }
+    } else {
+        MirRvalue::DynIs {
+            value: value.clone(),
+            targets,
+        }
+    };
+    cx.builder.assign(cx.current, is, test);
+    let some = cx.builder.new_block();
+    let none = cx.builder.new_block();
+    let done = cx.builder.new_block();
+    cx.builder.close_block(
+        cx.current,
+        MirTerminator::SwitchInt {
+            discriminant: MirOperand::Copy(is),
+            targets: vec![(1, some)],
+            otherwise: none,
+        },
+    );
+    let data = cx.builder.fresh_temp("dyndata", target.clone());
+    let data_rv = if class_value {
+        MirRvalue::Use(value)
+    } else {
+        MirRvalue::DynData { value }
+    };
+    cx.builder.assign(some, data, data_rv);
+    cx.builder.assign(
+        some,
+        result,
+        MirRvalue::EnumCreate {
+            ty: option_ty.clone(),
+            variant: 0,
+            payload: vec![MirOperand::Copy(data)],
+            payload_tys: vec![target],
+        },
+    );
+    cx.builder.close_block(some, MirTerminator::Goto(done));
+    cx.builder.assign(
+        none,
+        result,
+        MirRvalue::EnumCreate {
+            ty: option_ty,
+            variant: 1,
+            payload: Vec::new(),
+            payload_tys: Vec::new(),
+        },
+    );
+    cx.builder.close_block(none, MirTerminator::Goto(done));
+    cx.current = done;
+    MirOperand::Copy(result)
+}
+
+/// `a == b` on trait objects: false when the concrete types differ,
+/// otherwise the concrete type's `equals` on the two inner values.
+fn lower_dyn_equals(cx: &mut LowerCx<'_>, a: &HirExpr, b: &HirExpr) -> MirOperand {
+    let a_ty = mir_ty(&a.ty, cx.subst);
+    let a = lower_expr(cx, a);
+    let b = lower_expr(cx, b);
+    let result = cx.builder.fresh_temp("dyneq", MirType::Bool);
+    let same = cx.builder.fresh_temp("dynsame", MirType::Bool);
+    cx.builder.assign(
+        cx.current,
+        same,
+        MirRvalue::DynSameType {
+            a: a.clone(),
+            b: b.clone(),
+        },
+    );
+    let compare = cx.builder.new_block();
+    let differ = cx.builder.new_block();
+    let done = cx.builder.new_block();
+    cx.builder.close_block(
+        cx.current,
+        MirTerminator::SwitchInt {
+            discriminant: MirOperand::Copy(same),
+            targets: vec![(1, compare)],
+            otherwise: differ,
+        },
+    );
+    cx.builder.assign(
+        differ,
+        result,
+        MirRvalue::Use(MirOperand::Const(MirConstant::Bool(false))),
+    );
+    cx.builder.close_block(differ, MirTerminator::Goto(done));
+    let other = cx.builder.fresh_temp("dyndata", a_ty.clone());
+    cx.builder
+        .assign(compare, other, MirRvalue::DynData { value: b });
+    cx.builder.assign(
+        compare,
+        result,
+        MirRvalue::VirtualCall {
+            receiver: a,
+            slot: super::super::dyn_header_slot(1),
+            args: vec![MirOperand::Copy(other)],
+            param_tys: vec![a_ty],
+            ret_ty: MirType::Bool,
+        },
+    );
+    cx.builder.close_block(compare, MirTerminator::Goto(done));
+    cx.current = done;
+    MirOperand::Copy(result)
+}
+
 /// Lower an associated function call `Type.func(args)`. Like a static
 /// method call but with no receiver argument. The per-type symbol comes
 /// from the named implementing type; a generic type's instantiation is
@@ -1864,7 +2468,8 @@ fn queue_generic_method(
     args: &[HirExpr],
     result_ty: &crate::tycheck::Ty,
 ) -> Option<String> {
-    let entries = cx.decls.methods.get(name).cloned()?;
+    let decls = cx.decls;
+    let bucket = decls.methods.get(name)?;
     let recv = super::substitute(receiver_ty, cx.subst);
     let recv = recv.strip_self().clone();
     let concrete_result = super::substitute(result_ty, cx.subst);
@@ -1872,7 +2477,7 @@ fn queue_generic_method(
     // receiver. A concrete-receiver method is skipped: it is reached
     // through its own root. The structural match against the implementing
     // type both selects the entry and binds the impl's parameters.
-    for entry in entries.iter().filter(|e| e.generic) {
+    for entry in bucket.generic_candidates(&recv) {
         let mut subst: super::SubstMap = super::SubstMap::new();
         match_param(&entry.self_ty, &recv, &mut subst);
         // Also bind any method-level parameters from the concrete argument
@@ -1946,6 +2551,7 @@ fn map_binary(op: HirBinaryOp) -> MirBinOp {
         HirBinaryOp::Sub => MirBinOp::Sub,
         HirBinaryOp::Mul => MirBinOp::Mul,
         HirBinaryOp::Div => MirBinOp::Div,
+        HirBinaryOp::FloorDiv => MirBinOp::FloorDiv,
         HirBinaryOp::Mod => MirBinOp::Mod,
         HirBinaryOp::Eq => MirBinOp::Eq,
         HirBinaryOp::Ne => MirBinOp::Ne,
@@ -1971,6 +2577,8 @@ fn list_method_op(name: &str) -> Option<ListMethodOp> {
         "len" => ListMethodOp::Len,
         "is_empty" => ListMethodOp::IsEmpty,
         "push" => ListMethodOp::Push,
+        "reserve" => ListMethodOp::Reserve,
+        "__repeat_last" => ListMethodOp::RepeatLast,
         "pop" => ListMethodOp::Pop,
         "get" => ListMethodOp::Get,
         _ => return None,
@@ -1998,10 +2606,11 @@ fn str_has_user_method(cx: &LowerCx<'_>, name: &str) -> bool {
 /// Whether the program defines an `impl` method `name` whose receiver is the
 /// primitive type `ty`, so a built-in of the same name should defer to it.
 fn prim_has_user_method(cx: &LowerCx<'_>, name: &str, ty: &MirType) -> bool {
-    cx.decls
-        .methods
-        .get(name)
-        .is_some_and(|entries| entries.iter().any(|e| MirType::from_ty(&e.self_ty) == *ty))
+    cx.decls.methods.get(name).is_some_and(|b| {
+        b.entries()
+            .iter()
+            .any(|e| MirType::from_ty(&e.self_ty) == *ty)
+    })
 }
 
 fn map_unary(op: HirUnaryOp) -> MirUnOp {
@@ -2014,3 +2623,47 @@ fn map_unary(op: HirUnaryOp) -> MirUnOp {
 
 #[allow(dead_code)]
 pub(crate) fn unused_marker(_: MirLocal, _: MirBlockId, _: MirStatement) {}
+
+/// A C number mixed with a native `int` or `float` in a binary operator:
+/// widen the C operand so both sides have the native machine type. An int
+/// mixed with a float is then promoted to float, except in a comparison:
+/// codegen compares an int with a float exactly, as Python does.
+fn widen_operands(
+    cx: &mut LowerCx<'_>,
+    l: MirOperand,
+    lt: &crate::tycheck::Ty,
+    r: MirOperand,
+    rt: &crate::tycheck::Ty,
+    compare: bool,
+) -> (MirOperand, MirOperand) {
+    let lm = mir_ty(lt, cx.subst);
+    let rm = mir_ty(rt, cx.subst);
+    let native = |t: &MirType| match t {
+        MirType::Ffi(MirFfiTy::CInt | MirFfiTy::CLong | MirFfiTy::CSize) => Some(MirType::Int),
+        MirType::Ffi(MirFfiTy::CFloat | MirFfiTy::CDouble) => Some(MirType::Float),
+        _ => None,
+    };
+    let mut widen = |op: MirOperand, target: MirType| {
+        let dst = cx.builder.fresh_temp("ffiwiden", target.clone());
+        cx.builder.assign(
+            cx.current,
+            dst,
+            MirRvalue::Cast {
+                operand: op,
+                target,
+            },
+        );
+        MirOperand::Copy(dst)
+    };
+    let (l, r, lm, rm) = match (native(&lm), native(&rm)) {
+        (Some(n), None) if n == rm => (widen(l, n.clone()), r, n, rm),
+        (None, Some(n)) if n == lm => (l, widen(r, n.clone()), lm, n),
+        _ => (l, r, lm, rm),
+    };
+    match (lm, rm) {
+        _ if compare => (l, r),
+        (MirType::Int, MirType::Float) => (widen(l, MirType::Float), r),
+        (MirType::Float, MirType::Int) => (l, widen(r, MirType::Float)),
+        _ => (l, r),
+    }
+}

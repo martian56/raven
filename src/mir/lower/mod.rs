@@ -91,7 +91,70 @@ pub struct MethodEntry {
 /// impls may define a method of the same name on different types, so the
 /// call site picks the entry whose `self_ty` matches the concrete
 /// receiver. Built once by the monomorphization driver.
-pub type MethodIndex = HashMap<String, Vec<MethodEntry>>;
+pub type MethodIndex = HashMap<String, MethodBucket>;
+
+/// The impl methods sharing one name. Generic entries are also indexed by
+/// the struct or enum name of their implementing type, so a call site only
+/// tries the impls that can match its receiver instead of every type that
+/// defines a method of this name.
+#[derive(Clone, Default)]
+pub struct MethodBucket {
+    entries: Vec<MethodEntry>,
+    by_head: HashMap<String, Vec<usize>>,
+    /// Generic entries whose implementing type has no struct or enum head
+    /// (a blanket impl, a builtin type); they are candidates for any receiver.
+    open: Vec<usize>,
+}
+
+impl MethodBucket {
+    pub fn push(&mut self, entry: MethodEntry) {
+        let idx = self.entries.len();
+        if entry.generic {
+            match ty_head(&entry.self_ty) {
+                Some(head) => self.by_head.entry(head.to_string()).or_default().push(idx),
+                None => self.open.push(idx),
+            }
+        }
+        self.entries.push(entry);
+    }
+
+    pub fn entries(&self) -> &[MethodEntry] {
+        &self.entries
+    }
+
+    /// The generic entries that may implement the method for `recv`, in
+    /// declaration order.
+    pub fn generic_candidates(&self, recv: &Ty) -> Vec<&MethodEntry> {
+        let Some(head) = ty_head(recv) else {
+            return self.entries.iter().filter(|e| e.generic).collect();
+        };
+        let headed = self.by_head.get(head).map(Vec::as_slice).unwrap_or(&[]);
+        let (mut i, mut j) = (0, 0);
+        let mut out = Vec::with_capacity(headed.len() + self.open.len());
+        while i < headed.len() || j < self.open.len() {
+            let take_headed =
+                j >= self.open.len() || (i < headed.len() && headed[i] < self.open[j]);
+            if take_headed {
+                out.push(&self.entries[headed[i]]);
+                i += 1;
+            } else {
+                out.push(&self.entries[self.open[j]]);
+                j += 1;
+            }
+        }
+        out
+    }
+}
+
+/// The struct or enum name at the head of `ty`. Two types with different
+/// heads never lower to the same `MirType`, so the head selects candidates.
+fn ty_head(ty: &Ty) -> Option<&str> {
+    match ty {
+        Ty::Struct { name, .. } | Ty::Enum { name, .. } => Some(name),
+        Ty::SelfTy(inner) => ty_head(inner),
+        _ => None,
+    }
+}
 
 /// Declaration tables the expression lowering consults to resolve
 /// struct field offsets and enum variant payloads. Keyed by the source
@@ -160,9 +223,52 @@ pub struct LowerCx<'a> {
     /// transitively its field types) gets one entry; the monomorphizer
     /// drains these into the program for the back end to register.
     pub reflect_types: HashMap<String, super::ir::ReflectType>,
+    /// The function's name as a backtrace shows it.
+    pub display: std::sync::Arc<str>,
+}
+
+/// `Type.method` for a method symbol (`Type_Args$method`), else `name`.
+pub fn display_name(mangled: &str, name: &str) -> String {
+    // Names from an imported module carry its qualifier (`mod.hash.f`).
+    let unqualified = |s: &str| s.rsplit('.').next().unwrap_or(s).to_string();
+    let name = unqualified(name);
+    let Some((ty, _)) = mangled.split_once('$') else {
+        return name;
+    };
+    let ty = unqualified(ty);
+    // Type names double their own underscores; a single one starts the
+    // type arguments.
+    let mut base = String::new();
+    let mut chars = ty.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '_' {
+            if chars.peek() == Some(&'_') {
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        base.push(c);
+    }
+    format!("{base}.{name}")
 }
 
 impl LowerCx<'_> {
+    /// Record that the code lowered next comes from `span`'s line.
+    pub fn mark_loc(&mut self, span: &crate::span::Span) {
+        if self.diverged || span.line == 0 {
+            return;
+        }
+        self.builder.emit(
+            self.current,
+            super::ir::MirStatement::Loc(super::ir::MirLoc {
+                file: span.file.clone(),
+                line: span.line,
+                func: self.display.clone(),
+            }),
+        );
+    }
+
     /// Look up an identifier across the scope stack.
     pub fn lookup(&self, name: &str) -> Option<MirLocal> {
         for scope in self.scopes.iter().rev() {
@@ -263,6 +369,15 @@ pub fn substitute(ty: &Ty, subst: &SubstMap) -> Ty {
         Ty::Ffi(crate::tycheck::FfiTy::CPtr(inner)) => Ty::Ffi(crate::tycheck::FfiTy::CPtr(
             Box::new(substitute(inner, subst)),
         )),
+        Ty::Dyn {
+            name,
+            methods,
+            args,
+        } => Ty::Dyn {
+            name: name.clone(),
+            methods: methods.clone(),
+            args: args.iter().map(|a| substitute(a, subst)).collect(),
+        },
         other => other.clone(),
     }
 }
@@ -293,6 +408,7 @@ pub fn lower_function(
     decls: &DeclTables<'_>,
 ) -> LoweredFunction {
     let ret_ty = mir_ty(&hir.ret, subst);
+    let returns_value = ret_ty != super::ty::MirType::Unit;
     let mut builder =
         FunctionBuilder::new(mangled.clone(), hir.name.clone(), ret_ty, hir.span.clone());
 
@@ -315,6 +431,7 @@ pub fn lower_function(
         diverged: false,
         lifted: Vec::new(),
         lambda_seq: 0,
+        display: display_name(&mangled, &hir.name).into(),
         enclosing: mangled,
         reflect_types: HashMap::new(),
     };
@@ -324,6 +441,7 @@ pub fn lower_function(
         .as_ref()
         .expect("HIR function passed to MIR lowering must have a body");
 
+    cx.mark_loc(&hir.span);
     // Lower the body. The result of the block (its tail or `()`) is
     // the function's return value.
     let result = stmt::lower_block(&mut cx, body);
@@ -335,6 +453,17 @@ pub fn lower_function(
             // dead one. Mark the dead block `Unreachable` to keep the dump
             // tidy. A non-diverged empty block carries a real tail value
             // (for example `fun f() -> Int = 1`) and must return it.
+            cx.builder
+                .close_block(cx.current, super::ir::MirTerminator::Unreachable);
+        } else if returns_value
+            && matches!(
+                result,
+                super::ir::MirOperand::Const(super::ir::MirConstant::Unit)
+            )
+        {
+            // Every path of a value-returning function returns explicitly
+            // (the type checker requires it), so a fallthrough that only
+            // carries `()` can never run.
             cx.builder
                 .close_block(cx.current, super::ir::MirTerminator::Unreachable);
         } else {

@@ -1,0 +1,90 @@
+// Class patterns, isinstance, and cast on trait objects; trait objects
+// print, compare, and hash through the class behind them.
+
+trait Shape {
+    fun area(self) -> float
+}
+
+class Circle: Shape {
+    r: float
+
+    fun area(self) -> float = 3.0 * self.r * self.r
+}
+
+class Rect: Shape {
+    w: float
+    h: float
+
+    fun area(self) -> float = self.w * self.h
+}
+
+class Blob: Shape {
+    f: fun(int) -> int
+
+    fun area(self) -> float = 0.0
+}
+
+class Point {
+    x: int
+    y: int
+}
+
+class Tag: Shape {
+    id: int
+
+    fun area(self) -> float = 0.0
+}
+
+fun describe(s: Shape) -> str {
+    match s {
+        case Circle { r: 0.0 } {
+            return "a dot"
+        }
+        case Circle(r) {
+            return "a circle of radius ${r}"
+        }
+        case Rect() as rect {
+            return "a rect ${rect.w} wide"
+        }
+        case _ {
+            return "something else"
+        }
+    }
+}
+
+fun main() {
+    let shapes: list[Shape] = [Circle(1.0), Rect(2.0, 3.0), Circle(0.0), Blob((x) => x)]
+    for s in shapes {
+        print(describe(s))
+    }
+    for s in shapes {
+        if isinstance(s, Circle) {
+            print("circle with area", s.area())
+        }
+        match cast[Rect](s) {
+            case Some(r) { print("rect height", r.h) }
+            case None {}
+        }
+    }
+
+    print(shapes[0])
+    print("first: ${shapes[1]}")
+    print(shapes[0], shapes[3])
+    print(shapes[0] == shapes[0], shapes[0] == shapes[1])
+    let again: Shape = Circle(1.0)
+    print(again == shapes[0], again != shapes[2])
+
+    var seen: dict[Shape, int] = {}
+    seen[Tag(1)] = 1
+    seen[Tag(1)] = 2
+    seen[Tag(2)] = 3
+    print(seen.len())
+
+    let boxed = to_any[Shape](shapes[1])
+    print(cast[Rect](boxed).is_some(), cast[Circle](boxed).is_some())
+
+    match Point(0, 5) {
+        case Point(0, y) { print("on the y axis at", y) }
+        case Point(x, y) { print(x, y) }
+    }
+}

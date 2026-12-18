@@ -1,0 +1,7 @@
+error: this should be `float`, but it's `int`
+  ┌─ ty_int_literal_for_float.rv:4:16
+  │
+4 │     print(half(3))
+  │                ^ this is `int`
+  │
+  help: write the literal as `3.0`

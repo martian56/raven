@@ -1,0 +1,5 @@
+error: a file with top-level statements cannot also define `fun main`; move the statements into `main`, or drop `main`
+  ┌─ py_top_level_print.rv:1:1
+  │
+1 │ print("top")
+  │ ^^^^^^^^^^^^

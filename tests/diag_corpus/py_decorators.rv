@@ -1,0 +1,29 @@
+@functools.cache
+class A {
+    x: int
+}
+
+@cache(maxsize: 3)
+fun f(n: int) -> int = n
+
+class Counter {
+    count: int = 0
+
+    @classmethod
+    fun build(cls, n: int) -> Counter = Counter(n)
+
+    @abstractmethod
+    fun area(self) -> int = 1
+
+    @staticmethod
+    fun bad(self) -> int = 2
+
+    fun other(cls) -> int = 3
+
+    @logged
+    fun log(self) {}
+}
+
+fun main() {
+    print(Counter(1))
+}

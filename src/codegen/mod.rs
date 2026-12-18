@@ -1,4 +1,4 @@
-//! Cranelift backend for the Raven v2 compiler.
+//! Cranelift backend for the Raven compiler.
 //!
 //! The codegen module consumes a fully monomorphized [`MirProgram`]
 //! and produces a native relocatable object file. The object is then
@@ -10,8 +10,6 @@
 //! function calls, returns, and the `print` intrinsic. Heap allocated
 //! values, trait objects, closures, and `defer` are tracked by issues
 //! #65, #66, #67, and #68.
-//!
-//! See `docs/v2/specs/codegen.md` for the full design.
 
 pub mod context;
 pub mod function;
@@ -45,7 +43,7 @@ pub enum CodegenError {
     /// The MIR construct is not yet supported by the backend.
     Unsupported(String),
     /// The Cranelift module API rejected a declaration or definition.
-    Module(ModuleError),
+    Module(Box<ModuleError>),
     /// Cranelift's instruction selection failed.
     Codegen(String),
     /// The host target could not be resolved.
@@ -67,7 +65,7 @@ impl std::error::Error for CodegenError {}
 
 impl From<ModuleError> for CodegenError {
     fn from(e: ModuleError) -> Self {
-        CodegenError::Module(e)
+        CodegenError::Module(Box::new(e))
     }
 }
 
@@ -83,6 +81,25 @@ pub fn host_isa() -> Result<Arc<dyn TargetIsa>, CodegenError> {
     flag_builder
         .set("is_pic", "true")
         .map_err(|e| CodegenError::Target(e.to_string()))?;
+    let opt = std::env::var("RAVEN_OPT").unwrap_or_else(|_| "speed".into());
+    flag_builder
+        .set("opt_level", &opt)
+        .map_err(|e| CodegenError::Target(e.to_string()))?;
+    let tls_model = if cfg!(windows) { "coff" } else { "elf_gd" };
+    flag_builder
+        .set("tls_model", tls_model)
+        .map_err(|e| CodegenError::Target(e.to_string()))?;
+    // A frame bigger than a page must touch each page in order, or it can
+    // jump past the guard page (a crash on Windows, silent corruption on
+    // Linux).
+    for (name, value) in [
+        ("enable_probestack", "true"),
+        ("probestack_strategy", "inline"),
+    ] {
+        flag_builder
+            .set(name, value)
+            .map_err(|e| CodegenError::Target(e.to_string()))?;
+    }
     let flags = settings::Flags::new(flag_builder);
     let isa_builder = cranelift_native::builder()
         .map_err(|s| CodegenError::Target(format!("native ISA: {}", s)))?;

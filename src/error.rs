@@ -55,7 +55,6 @@ pub enum ParseError {
     ChainedComparison,
     DuplicateField(String),
     InvalidImportPath,
-    /// Tuple syntax is parsed but not yet supported in v2.0.
     UnsupportedTuple,
     InvalidPattern(String),
     Custom(String),
@@ -93,7 +92,7 @@ impl fmt::Display for ParseError {
     }
 }
 
-/// Name resolution errors. See `docs/v2/specs/resolver.md` for the full catalog.
+/// Name resolution errors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveError {
     UnresolvedName(String),
@@ -114,6 +113,8 @@ pub enum ResolveError {
     /// parameter. Distinct from `SelfOutsideImpl`: the use is inside an `impl`,
     /// but the enclosing method has no `self` to refer to.
     SelfNotMethodParam,
+    /// Assignment inside a lambda to a local the lambda captured by value.
+    AssignToCapture(String),
     /// A resolve-stage diagnostic that does not fit the structured variants,
     /// carrying its own message (for example a `@derive(...)` rejection).
     Other(String),
@@ -146,12 +147,19 @@ impl fmt::Display for ResolveError {
                     "`self` is used here, but this method has no `self` parameter"
                 )
             }
+            ResolveError::AssignToCapture(name) => {
+                write!(
+                    f,
+                    "cannot assign to `{}` inside a lambda that captured it",
+                    name
+                )
+            }
             ResolveError::Other(msg) => write!(f, "{}", msg),
         }
     }
 }
 
-/// Type checking errors. See `docs/v2/specs/tycheck.md` for the full catalog.
+/// Type checking errors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeError {
     TypeMismatch {
@@ -203,6 +211,24 @@ pub enum TypeError {
         candidates: Vec<String>,
     },
     NotCallable(String),
+    /// A binary operator applied to operand types it is not defined for.
+    ///
+    /// Kept apart from [`TypeError::TypeMismatch`] because the two have
+    /// different remedies. A mismatch means one side is the wrong type and a
+    /// conversion fixes it; this means the operator has no meaning for these
+    /// types at all, and Raven has no operator overloading, so no conversion
+    /// helps. Reusing `TypeMismatch` here also rendered the expected and
+    /// actual halves identically when both operands shared a type.
+    BinaryOpUnsupported {
+        /// The operator as written, e.g. `+`.
+        op: String,
+        /// The left operand's type.
+        left: String,
+        /// The right operand's type.
+        right: String,
+        /// What the operator does accept, for the `note:` line.
+        accepts: String,
+    },
     Custom(String),
 }
 
@@ -217,7 +243,7 @@ impl fmt::Display for TypeError {
                 )
             }
             TypeError::UndefinedField { struct_name, field } => {
-                write!(f, "struct `{}` has no field `{}`", struct_name, field)
+                write!(f, "class `{}` has no field `{}`", struct_name, field)
             }
             TypeError::UndefinedMethod {
                 receiver_ty,
@@ -293,6 +319,15 @@ impl fmt::Display for TypeError {
             TypeError::NotCallable(actual) => {
                 write!(f, "values of type `{}` are not callable", actual)
             }
+            TypeError::BinaryOpUnsupported {
+                op, left, right, ..
+            } => {
+                if left == right {
+                    write!(f, "`{}` is not defined for `{}`", op, left)
+                } else {
+                    write!(f, "`{}` is not defined for `{}` and `{}`", op, left, right)
+                }
+            }
             TypeError::Custom(msg) => f.write_str(msg),
         }
     }
@@ -350,6 +385,18 @@ impl RavenError {
         self
     }
 
+    /// Point this error's span at `file`, for errors raised while parsing
+    /// text under a placeholder name.
+    pub fn set_file(&mut self, file: &std::path::Path) {
+        let sp = match self {
+            RavenError::Lex(_, sp, _)
+            | RavenError::Parse(_, sp, _)
+            | RavenError::Resolve(_, sp, _)
+            | RavenError::Type(_, sp, _) => sp,
+        };
+        sp.file = std::sync::Arc::new(file.to_path_buf());
+    }
+
     /// The span associated with this error.
     pub fn span(&self) -> &Span {
         match self {
@@ -382,16 +429,37 @@ impl RavenError {
     ///   note: Raven has no implicit conversions
     /// ```
     pub fn render(&self, source: &str, color: bool) -> String {
+        self.render_level(source, color, false)
+    }
+
+    fn render_level(&self, source: &str, color: bool, warning: bool) -> String {
         let p = Palette::new(color);
+        let (level, mark) = if warning {
+            ("warning", p.warn)
+        } else {
+            ("error", p.err)
+        };
         let d = self.diagnostic();
-        let span = self.span();
+        let mut span = self.span().clone();
+        // A span inside a `${...}` fragment points into the fragment's own
+        // text; map it back onto the file so the pointer lands on the source.
+        if let Some((file, offset)) = span.interpolation_origin() {
+            if offset <= source.len() && source.is_char_boundary(offset) {
+                let before = &source[..offset];
+                let line = before.matches('\n').count() as u32 + 1;
+                let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) as u32 + 1;
+                let len = span.len();
+                span = Span::new(std::sync::Arc::new(file), offset, offset + len, line, col);
+            }
+        }
+        let span = &span;
         let line_no = span.line.max(1);
         let g = line_no.to_string().len();
         let pad = " ".repeat(g);
 
         let mut out = String::new();
         // Headline.
-        out.push_str(&format!("{}error{}: {}\n", p.err, p.reset, d.headline));
+        out.push_str(&format!("{}{}{}: {}\n", mark, level, p.reset, d.headline));
         // Location, with the box arm aligned under the gutter bar.
         out.push_str(&format!(
             "{}{} \u{250c}\u{2500}{} {}\n",
@@ -422,7 +490,7 @@ impl RavenError {
             };
             out.push_str(&format!(
                 "{}{} \u{2502}{} {}{}{}{}{}\n",
-                pad, p.gutter, p.reset, lead, p.err, carets, label, p.reset
+                pad, p.gutter, p.reset, lead, mark, carets, label, p.reset
             ));
         }
 
@@ -437,6 +505,23 @@ impl RavenError {
             }
         }
 
+        out
+    }
+
+    /// The diagnostic as plain text for an editor: the headline, the caret
+    /// label, then the `help:` and `note:` lines.
+    pub fn plain_message(&self) -> String {
+        let d = self.diagnostic();
+        let mut out = d.headline;
+        if let Some(l) = d.label {
+            out.push_str(&format!("\n{l}"));
+        }
+        for h in &d.helps {
+            out.push_str(&format!("\nhelp: {h}"));
+        }
+        for n in &d.notes {
+            out.push_str(&format!("\nnote: {n}"));
+        }
         out
     }
 
@@ -456,8 +541,13 @@ impl RavenError {
             RavenError::Parse(k, _, _) => (format!("{}", k), None, Vec::new()),
             RavenError::Resolve(k, _, _) => (format!("{}", k), None, Vec::new()),
         };
+        let mut notes = notes;
         let mut helps = Vec::new();
         if let Some(h) = hint {
+            // A specific fix makes the general conversion note noise.
+            if !h.contains(".to_") {
+                notes.retain(|n| !n.starts_with("Raven has no implicit conversions"));
+            }
             helps.push(h);
         }
         Diag {
@@ -467,6 +557,88 @@ impl RavenError {
             notes,
         }
     }
+}
+
+/// A diagnostic that is reported like an error, labelled `warning:`, but
+/// never stops the build.
+#[derive(Debug, Clone)]
+pub struct Warning(RavenError);
+
+impl Warning {
+    pub fn new(message: impl Into<String>, span: Span, help: impl Into<String>) -> Self {
+        Warning(RavenError::Type(
+            Box::new(TypeError::Custom(message.into())),
+            span,
+            Some(help.into()),
+        ))
+    }
+
+    pub fn span(&self) -> &Span {
+        self.0.span()
+    }
+
+    /// Render like [`RavenError::render`], with a `warning:` headline.
+    pub fn render(&self, source: &str, color: bool) -> String {
+        self.0.render_level(source, color, true)
+    }
+
+    pub fn display(&self, source: &str) -> String {
+        self.render(source, color_for_stderr())
+    }
+
+    pub fn plain_message(&self) -> String {
+        self.0.plain_message()
+    }
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+thread_local! {
+    static WARNINGS: std::cell::RefCell<Vec<Warning>> = const { std::cell::RefCell::new(Vec::new()) };
+    static PARSE_WARNINGS: std::cell::RefCell<Vec<Warning>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record a warning found while parsing; type checking reports it with its
+/// own warnings.
+pub fn warn_parse(w: Warning) {
+    PARSE_WARNINGS.with(|ws| ws.borrow_mut().push(w));
+}
+
+/// Drop parse warnings left from an earlier run.
+pub fn clear_parse_warnings() {
+    PARSE_WARNINGS.with(|ws| ws.borrow_mut().clear());
+}
+
+/// Start a type check's warnings with the ones parsing found.
+pub fn reset_warnings() {
+    let parsed = PARSE_WARNINGS.with(|ws| std::mem::take(&mut *ws.borrow_mut()));
+    WARNINGS.with(|ws| *ws.borrow_mut() = parsed);
+}
+
+/// Record a warning for the current compilation.
+pub fn warn(w: Warning) {
+    WARNINGS.with(|ws| ws.borrow_mut().push(w));
+}
+
+/// Take the warnings recorded so far, in source order without duplicates.
+pub fn take_warnings() -> Vec<Warning> {
+    let mut ws = WARNINGS.with(|ws| std::mem::take(&mut *ws.borrow_mut()));
+    // A span inside `${...}` is relative to the fragment; order by where the
+    // fragment sits in its file.
+    let key = |w: &Warning| {
+        let s = w.span();
+        match s.interpolation_origin() {
+            Some((file, offset)) => (file, offset),
+            None => (s.file.to_path_buf(), s.start),
+        }
+    };
+    ws.sort_by_key(key);
+    ws.dedup_by(|a, b| a.span() == b.span() && a.to_string() == b.to_string());
+    ws
 }
 
 /// The rendered parts of one error.
@@ -484,6 +656,7 @@ struct Diag {
 /// ANSI color codes, or empty strings when color is disabled.
 struct Palette {
     err: &'static str,
+    warn: &'static str,
     gutter: &'static str,
     help: &'static str,
     note: &'static str,
@@ -495,6 +668,7 @@ impl Palette {
         if color {
             Palette {
                 err: "\x1b[1;31m",
+                warn: "\x1b[1;33m",
                 gutter: "\x1b[36m",
                 help: "\x1b[1;32m",
                 note: "\x1b[1;36m",
@@ -503,6 +677,7 @@ impl Palette {
         } else {
             Palette {
                 err: "",
+                warn: "",
                 gutter: "",
                 help: "",
                 note: "",
@@ -524,15 +699,23 @@ fn color_for_stderr() -> bool {
 /// variant's own `Display`.
 fn type_diagnostic(te: &TypeError) -> (String, Option<String>, Vec<String>) {
     match te {
-        TypeError::TypeMismatch { expected, actual } => (
-            format!("this should be `{}`, but it's `{}`", expected, actual),
-            Some(format!("this is `{}`", actual)),
-            vec!["Raven has no implicit conversions; convert explicitly".into()],
-        ),
+        TypeError::TypeMismatch { expected, actual } => {
+            let scalar = |t: &str| matches!(t, "int" | "float" | "str" | "bool" | "char");
+            let notes = if scalar(expected) && scalar(actual) {
+                vec!["Raven has no implicit conversions; convert explicitly".into()]
+            } else {
+                Vec::new()
+            };
+            (
+                format!("this should be `{}`, but it's `{}`", expected, actual),
+                Some(format!("this is `{}`", actual)),
+                notes,
+            )
+        }
         TypeError::UnknownType(name) => (
             format!("cannot find the type `{}` in scope", name),
             Some("not a type in scope".into()),
-            vec!["type names are PascalCase: Int, Float, Bool, String, Char".into()],
+            vec!["the built-in types are int, float, bool, str and char".into()],
         ),
         TypeError::UndefinedMethod {
             receiver_ty,
@@ -565,7 +748,7 @@ fn type_diagnostic(te: &TypeError) -> (String, Option<String>, Vec<String>) {
         TypeError::NonExhaustiveMatch { missing } => (
             "this match does not cover every case".into(),
             Some(format!("missing: {}", missing.join(", "))),
-            vec!["add the missing arms, or a wildcard `_ -> ...` to catch the rest".into()],
+            vec!["add the missing arms, or `case _ { ... }` to catch the rest".into()],
         ),
         TypeError::BoundNotSatisfied { ty, trait_name } => (
             format!("`{}` does not implement `{}`", ty, trait_name),
@@ -582,6 +765,33 @@ fn type_diagnostic(te: &TypeError) -> (String, Option<String>, Vec<String>) {
             Some("not callable".into()),
             Vec::new(),
         ),
+        TypeError::BinaryOpUnsupported {
+            op,
+            left,
+            right,
+            accepts,
+        } => {
+            // Naming one type reads better than repeating it when both
+            // operands agree, which is the common case for a user-defined
+            // type: `V + V` should say "not defined for `V`", not
+            // "not defined for `V` and `V`".
+            let (headline, label) = if left == right {
+                (
+                    format!("`{}` is not defined for `{}`", op, left),
+                    format!("both operands are `{}`", left),
+                )
+            } else {
+                (
+                    format!("`{}` is not defined for `{}` and `{}`", op, left, right),
+                    format!("`{}` and `{}`", left, right),
+                )
+            };
+            (
+                headline,
+                Some(label),
+                vec![format!("`{}` works on {}", op, accepts)],
+            )
+        }
         other => (format!("{}", other), None, Vec::new()),
     }
 }
@@ -595,6 +805,48 @@ impl fmt::Display for RavenError {
             RavenError::Type(k, s, _) => write!(f, "{}: {}", s, k),
         }
     }
+}
+
+/// Closest candidate by edit distance, for "did you mean" hints.
+pub fn closest_match<'a, I>(name: &str, candidates: I) -> Option<&'a str>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let limit = (name.chars().count() / 3).max(1);
+    let lower = name.to_lowercase();
+    candidates
+        .into_iter()
+        .filter(|c| *c != name)
+        .map(|c| (edit_distance(&lower, &c.to_lowercase()), c))
+        .filter(|(d, _)| *d <= limit)
+        .min_by_key(|(d, c)| (*d, *c))
+        .map(|(_, c)| c)
+}
+
+/// Edit distance where swapping two adjacent characters counts as one edit.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = best;
+        }
+    }
+    d[a.len()][b.len()]
 }
 
 #[cfg(test)]
@@ -646,20 +898,20 @@ mod tests {
 
     #[test]
     fn parse_error_renders_with_carets_and_hint() {
-        let src = "fun add(a Int)\n";
+        let src = "fun add(a int)\n";
         // The bad spot is the missing colon between `a` and `Int`.
         let span = Span::new(file(), 10, 13, 1, 11);
         let err = RavenError::parse(
             ParseError::UnexpectedToken {
                 expected: "`:`".into(),
-                found: "`Int`".into(),
+                found: "`int`".into(),
             },
             span,
         )
-        .with_hint("parameters need a type annotation: `a: Int`");
+        .with_hint("parameters need a type annotation: `a: int`");
         let rendered = err.render(src, false);
-        assert!(rendered.contains("expected `:`, found `Int`"));
-        assert!(rendered.contains("fun add(a Int)"));
+        assert!(rendered.contains("expected `:`, found `int`"));
+        assert!(rendered.contains("fun add(a int)"));
         assert!(rendered.contains('^'));
         assert!(rendered.contains("help:"));
         assert!(rendered.contains("type annotation"));
@@ -679,7 +931,7 @@ mod tests {
         // `println` starts at byte 13, col 14.
         let span = Span::new(file(), 13, 20, 1, 14);
         let err = RavenError::resolve(ResolveError::UnresolvedName("println".into()), span)
-            .with_hint("did you mean to `import std/io { println }`?");
+            .with_hint("did you mean to `from std.io import println`?");
         let rendered = err.render(src, false);
         assert!(rendered.contains("cannot find `println` in scope"));
         assert!(rendered.contains("fun main() { println"));
@@ -700,20 +952,20 @@ mod tests {
 
     #[test]
     fn type_error_renders_with_carets_and_hint() {
-        let src = "let x: Int = 1.5\n";
+        let src = "let x: int = 1.5\n";
         // The `1.5` literal sits at byte 13, line 1, col 14.
         let span = Span::new(file(), 13, 16, 1, 14);
         let err = RavenError::ty(
             TypeError::TypeMismatch {
-                expected: "Int".into(),
-                actual: "Float".into(),
+                expected: "int".into(),
+                actual: "float".into(),
             },
             span,
         )
         .with_hint("did you mean to call `.to_int()`?");
         let rendered = err.render(src, false);
-        assert!(rendered.contains("this should be `Int`, but it's `Float`"));
-        assert!(rendered.contains("let x: Int = 1.5"));
+        assert!(rendered.contains("this should be `int`, but it's `float`"));
+        assert!(rendered.contains("let x: int = 1.5"));
         assert!(rendered.contains('^'));
         assert!(rendered.contains("help:"));
     }
@@ -729,27 +981,27 @@ mod tests {
             span,
         );
         let s = format!("{}", err);
-        assert_eq!(s, "test.rv:7:2: struct `Point` has no field `z`");
+        assert_eq!(s, "test.rv:7:2: class `Point` has no field `z`");
     }
 
     #[test]
     fn rich_format_has_box_pointer_label_and_note() {
-        let src = "    let count: Int = \"42\"\n";
+        let src = "    let count: int = \"42\"\n";
         // `"42"` starts at col 22.
         let span = Span::new(file(), 21, 25, 1, 22);
         let err = RavenError::ty(
             TypeError::TypeMismatch {
-                expected: "Int".into(),
-                actual: "String".into(),
+                expected: "int".into(),
+                actual: "str".into(),
             },
             span,
         );
         let r = err.render(src, false);
-        assert!(r.contains("error: this should be `Int`, but it's `String`"));
+        assert!(r.contains("error: this should be `int`, but it's `str`"));
         assert!(r.contains('\u{250c}')); // box arm ┌
         assert!(r.contains('\u{2502}')); // gutter bar │
         assert!(r.contains("^^^^"));
-        assert!(r.contains("this is `String`")); // inline caret label
+        assert!(r.contains("this is `str`")); // inline caret label
         assert!(r.contains("note: Raven has no implicit conversions"));
         // No ANSI escapes when color is disabled.
         assert!(!r.contains('\u{1b}'));
@@ -766,10 +1018,39 @@ mod tests {
     }
 
     #[test]
+    fn closest_match_counts_a_swap_as_one_edit() {
+        assert_eq!(closest_match("coutn", ["count", "other"]), Some("count"));
+        assert_eq!(closest_match("upperr", ["upper", "lower"]), Some("upper"));
+        assert_eq!(closest_match("nope1", ["None", "print"]), None);
+    }
+
+    #[test]
+    fn a_specific_hint_drops_the_conversion_note() {
+        let span = Span::new(file(), 0, 1, 1, 1);
+        let mismatch = || {
+            RavenError::ty(
+                TypeError::TypeMismatch {
+                    expected: "bool".into(),
+                    actual: "int".into(),
+                },
+                span.clone(),
+            )
+        };
+        let r = mismatch()
+            .with_hint("Raven has no truthiness; write `n != 0`")
+            .render("n\n", false);
+        assert!(!r.contains("implicit conversions"), "{r}");
+        let r = mismatch()
+            .with_hint("did you mean to call `.to_int()`?")
+            .render("n\n", false);
+        assert!(r.contains("implicit conversions"), "{r}");
+    }
+
+    #[test]
     fn carets_do_not_overrun_the_source_line() {
         // A span covering a multi-line construct must not print more carets
         // than the visible part of the first line.
-        let src = "match c {\n  A -> 1,\n}\n";
+        let src = "match c {\n  case A { 1 }\n}\n";
         let span = Span::new(file(), 0, 21, 1, 1);
         let err = RavenError::ty(
             TypeError::NonExhaustiveMatch {

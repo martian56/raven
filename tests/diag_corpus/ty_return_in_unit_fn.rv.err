@@ -1,0 +1,7 @@
+error: `f` has no return type, so it cannot return a value
+  ┌─ ty_return_in_unit_fn.rv:2:5
+  │
+2 │     return 3
+  │     ^^^^^^^^
+  │
+  help: add `-> int` to its signature

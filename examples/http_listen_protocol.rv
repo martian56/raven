@@ -1,0 +1,178 @@
+// The std.http listen API and protocol handling, checked over raw TCP against
+// a server bound to port 0: HEAD falls back to GET, OPTIONS and 405 carry
+// Allow, unknown methods get 501, captures and static names are
+// percent-decoded, repeated request headers are joined, response headers
+// replace each other case-insensitively, absolute-form targets route by path,
+// `Expect: 100-continue` is answered, gzip honors q=0, cookies are encoded,
+// and the server shuts down and listens again.
+from std.http import Server, Request, Response, Cookie
+from std.net import connect
+import std.string
+from std.fs import create_dir_all, write, remove_file, remove_dir, temp_dir
+from std.sync import sleep_millis
+
+fun raw(port: int, request: str) -> str {
+    match connect("127.0.0.1:${port}") {
+        case Ok(s) {
+            s.set_read_timeout_ms(5000)
+            let _ = s.write(request)
+            let out = s.read_all().unwrap_or("")
+            s.close()
+            return out
+        }
+        case Err(e) {
+            return "connect failed: ${e.message}"
+        }
+    }
+}
+
+// Send only the headers, wait for the interim 100, then send the body.
+fun expect_continue(port: int) -> str {
+    let s = connect("127.0.0.1:${port}").unwrap()
+    s.set_read_timeout_ms(5000)
+    let _ = s.write(
+        "POST /upload HTTP/1.1\r\nHost: t\r\nConnection: close\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n",
+    )
+    let interim = s.read(25).unwrap_or("")
+    let _ = s.write("hello")
+    let rest = s.read_all().unwrap_or("")
+    s.close()
+    return "${status(interim)}, then ${status(rest)}, ${body(rest)}"
+}
+
+fun req(method: str, path: str, extra: str) -> str {
+    return "${method} ${path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n${extra}\r\n"
+}
+
+fun status(resp: str) -> str {
+    let end = resp.index_of("\r\n")
+    return resp if end < 0 else resp.substring(0, end)
+}
+
+fun header(resp: str, name: str) -> str {
+    for line in resp.split("\r\n") {
+        if line.to_lower().starts_with(name.to_lower() + ":") {
+            return line.substring(name.length() + 1, line.length()).trim()
+        }
+    }
+    return "-"
+}
+
+fun count_header(resp: str, name: str) -> int {
+    var n = 0
+    for line in resp.split("\r\n") {
+        if line.to_lower().starts_with(name.to_lower() + ":") {
+            n += 1
+        }
+    }
+    return n
+}
+
+fun body(resp: str) -> str {
+    let i = resp.index_of("\r\n\r\n")
+    return "" if i < 0 else resp.substring(i + 4, resp.length())
+}
+
+fun echo_name(r: Request) -> Response = Response.text("name=${r.param("name")}")
+
+fun headers_seen(r: Request) -> Response = Response.text(
+    "${r.header("x-tag")}|${r.header("cookie")}",
+)
+
+fun typed(r: Request) -> Response = Response.text("{}").header("content-type", "application/json")
+
+fun cookie_out(r: Request) -> Response = Response.text("ok").set_cookie(
+    Cookie.new("s", "a;b c").with_path("/x;Secure"),
+)
+
+fun cookie_in(r: Request) -> Response = Response.text(r.cookie("s").unwrap_or("none"))
+
+fun big(r: Request) -> Response = Response.text("abc".repeat(1000))
+
+fun upload(r: Request) -> Response = Response.text("got ${r.body.length()}")
+
+fun main() {
+    let dir = temp_dir() + "/raven_http_listen_protocol"
+    let _ = create_dir_all(dir)
+    let _ = write(dir + "/a b.txt", "spaced")
+
+    let app = Server.new().with_gzip().with_logging(false)
+    app.get("/users/:name", echo_name)
+    app.post("/users/:name", echo_name)
+    app.get("/seen", headers_seen)
+    app.get("/typed", typed)
+    app.get("/cookie-out", cookie_out)
+    app.get("/cookie-in", cookie_in)
+    app.get("/big", big)
+    app.post("/upload", upload)
+    app.static("/files", dir)
+    spawn {
+        match app.listen(0) {
+            case Ok(at) { print("first listen returned: ${at.host}") }
+            case Err(e) { print("listen failed: ${e.message}") }
+        }
+    }
+    let at = app.wait_listening().unwrap()
+    let port = at.port
+    print("bound to ${at.host}, port picked: ${port > 0}")
+
+    let busy = Server.new().with_logging(false)
+    match busy.listen(port) {
+        case Ok(_) { print("second bind: unexpectedly ok") }
+        case Err(e) { print("second bind: err kind ${e.kind}") }
+    }
+
+    let head = raw(port, req("HEAD", "/users/ada", ""))
+    print(
+        "HEAD: ${status(head)}, length ${header(head, "Content-Length")}, body empty ${body(head) == ""}",
+    )
+    let options = raw(port, req("OPTIONS", "/users/ada", ""))
+    print("OPTIONS: ${status(options)}, Allow ${header(options, "Allow")}")
+    let delete = raw(port, req("DELETE", "/users/ada", ""))
+    print("DELETE: ${status(delete)}, Allow ${header(delete, "Allow")}")
+    print("unknown method: ${status(raw(port, req("BREW", "/users/ada", "")))}")
+    print("missing path: ${status(raw(port, req("GET", "/nope", "")))}")
+
+    print("decoded capture: ${body(raw(port, req("GET", "/users/John%20Doe", "")))}")
+    print("decoded static: ${body(raw(port, req("GET", "/files/a%20b.txt", "")))}")
+    print("encoded traversal: ${status(raw(port, req("GET", "/files/..%2Fsecret", "")))}")
+    print("absolute form: ${body(raw(port, req("GET", "http://example.com/users/abs?x=1", "")))}")
+
+    let seen = raw(
+        port,
+        req("GET", "/seen", "X-Tag: one\r\nX-Tag: two\r\nCookie: a=1\r\nCookie: b=2\r\n"),
+    )
+    print("repeated headers: ${body(seen)}")
+    let typed_resp = raw(port, req("GET", "/typed", ""))
+    print(
+        "content-type lines: ${count_header(typed_resp, "Content-Type")}, value ${header(typed_resp, "Content-Type")}",
+    )
+
+    print("set-cookie: ${header(raw(port, req("GET", "/cookie-out", "")), "Set-Cookie")}")
+    print(
+        "cookie read: ${body(raw(port, req("GET", "/cookie-in", "Cookie: s=\"a%3Bb%20c\"\r\n")))}",
+    )
+
+    let gz = raw(port, req("GET", "/big", "Accept-Encoding: gzip\r\n"))
+    let no_gz = raw(port, req("GET", "/big", "Accept-Encoding: gzip;q=0, identity\r\n"))
+    print("gzip: ${header(gz, "Content-Encoding")}, q=0: ${header(no_gz, "Content-Encoding")}")
+
+    print("expect: ${expect_continue(port)}")
+
+    app.shutdown()
+    app.shutdown()
+    sleep_millis(100)
+    spawn {
+        match app.listen(0) {
+            case Ok(_) { print("second listen returned") }
+            case Err(e) { print("relisten failed: ${e.message}") }
+        }
+    }
+    let again = app.wait_listening().unwrap()
+    print("restarted: ${status(raw(again.port, req("GET", "/users/x", "")))}")
+    app.shutdown()
+    sleep_millis(100)
+    let _ = remove_file(dir + "/a b.txt")
+    let _ = remove_dir(dir)
+    print("done")
+}

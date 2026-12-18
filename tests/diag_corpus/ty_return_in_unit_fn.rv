@@ -1,0 +1,7 @@
+fun f() {
+    return 3
+}
+
+fun main() {
+    f()
+}

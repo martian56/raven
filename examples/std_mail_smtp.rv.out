@@ -1,0 +1,50 @@
+("Ada Lovelace", "ada@example.com") ("", "bob@x.org") ("Lovelace, Ada", "ada@x")
+Ada <ada@x> "Lovelace, Ada" <ada@x> =?utf-8?b?Wm/Dqw==?= <z@x>
+["ada@example.com", "bob@example.com", "audit@example.com"]
+false false true
+From: Bot <bot@example.com>
+To: ada@example.com
+Cc: Bob <bob@example.com>
+Subject: Reset your password
+Date: Mon, 14 Dec 2026 10:00:00 +0000
+Message-ID: <1@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="=_raven_mix_2318341078"
+
+--=_raven_mix_2318341078
+Content-Type: multipart/alternative; boundary="=_raven_alt_2318341078"
+
+--=_raven_alt_2318341078
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Click the link
+.hidden dot line
+--=_raven_alt_2318341078
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<p>Click</p>
+--=_raven_alt_2318341078--
+
+--=_raven_mix_2318341078
+Content-Type: text/plain; name="notes.txt"
+Content-Disposition: attachment; filename="notes.txt"
+Content-Transfer-Encoding: base64
+
+aGVsbG8=
+--=_raven_mix_2318341078--
+
+C: EHLO localhost
+true false
+C: AUTH PLAIN AHVzZXIAcGFzcw==
+true
+C: MAIL FROM:<bot@example.com>
+C: RCPT TO:<ada@example.com>
+C: RCPT TO:<bob@example.com>
+C: RCPT TO:<audit@example.com>
+C: DATA
+S: To: ada@example.com
+S: Subject: Reset your password
+S: ..hidden dot line
+C: QUIT

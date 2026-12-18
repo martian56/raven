@@ -1,0 +1,4 @@
+fun main() {
+    let s = "a"
+    print(s.upperr())
+}

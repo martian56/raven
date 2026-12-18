@@ -1,0 +1,34 @@
+// A library module that reaches a stdlib free function through a bare module
+// import and a qualified call (`fmt.repeat`). Regression for #831: this must
+// resolve when the file is merged in as a library, not only in a main file.
+
+import std.fmt
+import std.string
+
+fun banner(text: str) -> str {
+    let bar = fmt.repeat("=", 3)
+    return bar.concat(text).concat(bar)
+}
+
+import std.math
+
+fun root(x: float) -> float = math.sqrt(x)
+
+// A parameter or local named like the module hides it.
+fun shout(math: str) -> str = math.upper()
+
+fun twice() -> str {
+    let math = "ab"
+    return math.upper() + math.upper()
+}
+
+// A parameter named like the C function does not capture `math.sqrt`.
+fun hyp(sqrt: float) -> float = math.sqrt(sqrt * sqrt + 9.0)
+
+trait Rooted {
+    fun root_of(self, sqrt: float) -> float = math.sqrt(sqrt)
+}
+
+class Num: Rooted {
+    v: int
+}

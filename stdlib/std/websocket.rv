@@ -1,0 +1,484 @@
+// std.websocket: RFC 6455 WebSockets over std.net and std.tls. `connect`
+// opens a client connection to a ws:// or wss:// URL; `Server.websocket` in
+// std.http accepts them. One WebSocket type serves both ends: it answers pings,
+// joins fragmented messages, and finishes the close handshake. See
+// docs/guide/stdlib/websocket.md.
+
+from std.error import error_kind
+from std.net import Conn, connect as tcp_connect
+from std.tls import connect as tls_connect
+from std.crypto import sha1, random_bytes
+from std.encoding import base64_encode
+from std.sync import mutex, Mutex
+import std.string
+
+extern "C" {
+    fun raven_ws_mask(data: str, key: str) -> str
+    fun raven_str_is_utf8(s: str) -> bool
+}
+
+// One received message. `Close` carries the peer's status code (1005 when it
+// sent none) and reason.
+enum Message {
+    Text(str),
+    Binary(str),
+    Close(int, str),
+}
+
+// An open WebSocket connection. Send from several goroutines at once if you
+// like; receive from one at a time.
+class WebSocket {
+    _read: fun(int) -> Result[str, Error]
+    _write: fun(str) -> Result[int, Error]
+    _close: fun() -> Unit
+    _set_timeout: fun(int) -> Unit
+    _buf: str
+    _pos: int = 0
+    _client: bool
+    _lock: Mutex
+    _sent_close: bool
+    _got_close: bool
+    // The largest message `recv` accepts, in bytes. A bigger one closes the
+    // connection with status 1009.
+    max_message: int = 1048576
+}
+
+let _GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+let _MAX_FRAGMENTS = 4096
+
+// The Sec-WebSocket-Accept value for a client's Sec-WebSocket-Key.
+fun accept_key(key: str) -> str = base64_encode(sha1(key.trim() + _GUID))
+
+fun _ws_error(msg: str) -> Error = error_kind("websocket", msg)
+
+// Wrap the server end of a connection whose upgrade handshake is done.
+// `pending` holds bytes already read past the handshake. std.http calls this;
+// use it directly only when you answer the handshake yourself. `stream` is a
+// TcpStream or a TlsStream.
+fun server_socket(stream: Conn, pending: str) -> WebSocket {
+    return WebSocket(
+        _read: (n: int) -> Result[str, Error] => stream.read(n),
+        _write: (data: str) -> Result[int, Error] => stream.write(data),
+        _close: () => stream.close(),
+        _set_timeout: (ms: int) => stream.set_read_timeout_ms(ms),
+        _buf: pending,
+        _client: false,
+        _lock: mutex(),
+        _sent_close: false,
+        _got_close: false,
+    )
+}
+
+// Open a client connection to `url` (`ws://host[:port]/path` or `wss://...`).
+fun connect(url: str) -> Result[WebSocket, Error] {
+    let none: dict[str, str] = Map.new()
+    return connect_with(url, none)
+}
+
+// Like `connect`, sending `headers` (an `Authorization` or `Origin`, say) with
+// the handshake request.
+fun connect_with(url: str, headers: dict[str, str]) -> Result[WebSocket, Error] {
+    var rest = ""
+    var secure = false
+    if url.starts_with("ws://") {
+        rest = url.byte_slice(5, url.byte_len())
+    } else if url.starts_with("wss://") {
+        rest = url.byte_slice(6, url.byte_len())
+        secure = true
+    } else {
+        return Err(_ws_error("url must start with ws:// or wss://: ${url}"))
+    }
+    var path = "/"
+    let slash = rest.byte_index_of("/")
+    var authority = rest
+    if slash >= 0 {
+        authority = rest.byte_slice(0, slash)
+        path = rest.byte_slice(slash, rest.byte_len())
+    }
+    var host = authority
+    var addr = authority
+    if authority.starts_with("[") {
+        let close = authority.byte_index_of("]")
+        if close < 0 {
+            return Err(_ws_error("bad host in ${url}"))
+        }
+        host = authority.byte_slice(1, close)
+        if close + 1 == authority.byte_len() {
+            addr = "${authority}:${443 if secure else 80}"
+        }
+    } else {
+        let colon = authority.byte_index_of(":")
+        if colon >= 0 {
+            host = authority.byte_slice(0, colon)
+        } else {
+            addr = "${authority}:${443 if secure else 80}"
+        }
+    }
+    if host == "" {
+        return Err(_ws_error("missing host in ${url}"))
+    }
+    for part in [authority, path] {
+        for i in range(part.byte_len()) {
+            let b = __str_byte_at(part, i)
+            if b <= 32 or b == 127 {
+                return Err(_ws_error("url contains a space or control character"))
+            }
+        }
+    }
+    for k in headers.keys() {
+        let v = headers.get_or(k, "")
+        if k.contains("\r") or k.contains("\n") or v.contains("\r") or v.contains("\n") {
+            return Err(_ws_error("header ${k} contains a line break"))
+        }
+    }
+    var ws = WebSocket(
+        _read: (n: int) -> Result[str, Error] => Ok(""),
+        _write: (data: str) -> Result[int, Error] => Ok(0),
+        _close: () => {},
+        _set_timeout: (ms: int) => {},
+        _buf: "",
+        _client: true,
+        _lock: mutex(),
+        _sent_close: false,
+        _got_close: false,
+    )
+    if secure {
+        let s = tls_connect(addr, host)?
+        ws._read = (n: int) -> Result[str, Error] => s.read(n)
+        ws._write = (data: str) -> Result[int, Error] => s.write(data)
+        ws._close = () => s.close()
+        ws._set_timeout = (ms: int) => s.set_read_timeout_ms(ms)
+    } else {
+        let s = tcp_connect(addr)?
+        ws._read = (n: int) -> Result[str, Error] => s.read(n)
+        ws._write = (data: str) -> Result[int, Error] => s.write(data)
+        ws._close = () => s.close()
+        ws._set_timeout = (ms: int) => s.set_read_timeout_ms(ms)
+    }
+    match ws._handshake(authority, path, headers) {
+        case Ok(_) {}
+        case Err(e) {
+            let close = ws._close
+            close()
+            return Err(e)
+        }
+    }
+    return Ok(ws)
+}
+
+impl WebSocket {
+    fun _handshake(
+        self,
+        authority: str,
+        path: str,
+        headers: dict[str, str],
+    ) -> Result[Unit, Error] {
+        let key = base64_encode(random_bytes(16))
+        var req = "GET ${path} HTTP/1.1\r\nHost: ${authority}\r\nUpgrade: websocket\r\n"
+        req += "Connection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n"
+        for k in headers.keys() {
+            req += "${k}: ${headers.get_or(k, "")}\r\n"
+        }
+        self._send_raw(req + "\r\n")?
+        let read = self._read
+        var end = self._buf.byte_index_of("\r\n\r\n")
+        while end < 0 {
+            let chunk = read(4096)?
+            if chunk.byte_len() == 0 {
+                return Err(_ws_error("connection closed during the handshake"))
+            }
+            self._buf += chunk
+            if self._buf.byte_len() > 65536 {
+                return Err(_ws_error("handshake response too large"))
+            }
+            end = self._buf.byte_index_of("\r\n\r\n")
+        }
+        let head = self._buf.byte_slice(0, end)
+        self._buf = self._buf.byte_slice(end + 4, self._buf.byte_len())
+        self._pos = 0
+        let lines = head.split("\r\n")
+        let status = lines[0].split(" ")
+        if status.len() < 2 or status[1] != "101" {
+            return Err(_ws_error("handshake refused: ${lines[0]}"))
+        }
+        var accept = ""
+        for line in lines {
+            let colon = line.byte_index_of(":")
+            if colon > 0 and line.byte_slice(0, colon).trim().to_lower() == "sec-websocket-accept" {
+                accept = line.byte_slice(colon + 1, line.byte_len()).trim()
+            }
+        }
+        if accept != accept_key(key) {
+            return Err(_ws_error("handshake failed: bad Sec-WebSocket-Accept"))
+        }
+        return Ok(())
+    }
+
+    fun _send_raw(self, data: str) -> Result[Unit, Error] {
+        let write = self._write
+        let _ = write(data)?
+        return Ok(())
+    }
+
+    fun _frame(self, opcode: int, payload: str) -> str {
+        let n = payload.byte_len()
+        var head = __str_from_byte(128 | opcode)
+        let mask_bit = 128 if self._client else 0
+        if n < 126 {
+            head += __str_from_byte(mask_bit | n)
+        } else if n < 65536 {
+            head += __str_from_byte(mask_bit | 126) + __str_from_byte(n >> 8) + __str_from_byte(n & 255)
+        } else {
+            head += __str_from_byte(mask_bit | 127)
+            var shift = 56
+            while shift >= 0 {
+                head += __str_from_byte((n >> shift) & 255)
+                shift -= 8
+            }
+        }
+        if self._client {
+            let key = random_bytes(4)
+            return head + key + raven_ws_mask(payload, key)
+        }
+        return head + payload
+    }
+
+    fun _send_frame(self, opcode: int, payload: str) -> Result[Unit, Error] {
+        let frame = self._frame(opcode, payload)
+        self._lock.lock()
+        if self._sent_close {
+            self._lock.unlock()
+            return Err(_ws_error("connection is closing"))
+        }
+        if opcode == 8 {
+            self._sent_close = true
+        }
+        let write = self._write
+        let r = write(frame)
+        self._lock.unlock()
+        let _ = r?
+        return Ok(())
+    }
+
+    // Send a text message. Text that is not valid UTF-8 is an Err; send raw
+    // bytes with `send_binary`.
+    fun send_text(self, text: str) -> Result[Unit, Error] {
+        if not raven_str_is_utf8(text) {
+            return Err(_ws_error("text message is not valid UTF-8; use send_binary for bytes"))
+        }
+        return self._send_frame(1, text)
+    }
+
+    // Send a binary message (`data` holds raw bytes).
+    fun send_binary(self, data: str) -> Result[Unit, Error] = self._send_frame(2, data)
+
+    // Send a ping; the peer answers with a pong, which `recv` absorbs.
+    fun ping(self, data: str) -> Result[Unit, Error] {
+        if data.byte_len() > 125 {
+            return Err(_ws_error("ping payload over 125 bytes"))
+        }
+        return self._send_frame(9, data)
+    }
+
+    // Start the close handshake with status `code` (1000 is a normal close).
+    // Keep calling `recv` until it returns `Close` or an Err to read the
+    // peer's answer, or call `close_now` to drop the connection.
+    fun close(self, code: int, reason: str) -> Result[Unit, Error] {
+        if not raven_str_is_utf8(reason) {
+            return Err(_ws_error("close reason is not valid UTF-8"))
+        }
+        let body = __str_from_byte((code >> 8) & 255) + __str_from_byte(code & 255) + reason
+        if body.byte_len() > 125 {
+            return Err(_ws_error("close reason over 123 bytes"))
+        }
+        return self._send_frame(8, body)
+    }
+
+    // Close the underlying connection at once.
+    fun close_now(self) {
+        let close = self._close
+        close()
+    }
+
+    // Bound how long `recv` waits for data, in milliseconds (0 waits forever).
+    fun set_read_timeout_ms(self, ms: int) {
+        let set = self._set_timeout
+        set(ms)
+    }
+
+    // Buffer at least `n` unread bytes. Consumed bytes are dropped only when
+    // more must be read, so taking a frame never copies the rest.
+    fun _fill(self, n: int) -> Result[Unit, Error] {
+        let read = self._read
+        while self._buf.byte_len() - self._pos < n {
+            let chunk = read(65536)?
+            if chunk.byte_len() == 0 {
+                return Err(_ws_error("connection closed"))
+            }
+            if self._pos > 0 {
+                self._buf = self._buf.byte_slice(self._pos, self._buf.byte_len())
+                self._pos = 0
+            }
+            self._buf += chunk
+        }
+        return Ok(())
+    }
+
+    fun _byte(self, i: int) -> int = __str_byte_at(self._buf, self._pos + i)
+
+    fun _take(self, n: int) -> str {
+        if n == 0 {
+            return ""
+        }
+        let out = self._buf.byte_slice(self._pos, self._pos + n)
+        self._pos += n
+        if self._pos == self._buf.byte_len() {
+            self._buf = ""
+            self._pos = 0
+        }
+        return out
+    }
+
+    fun _fail(self, code: int, msg: str) -> Error {
+        let _ = self.close(code, "")
+        self.close_now()
+        return _ws_error(msg)
+    }
+
+    // Wait for the next message. Pings are answered and pongs dropped on the
+    // way. After a `Close`, or an Err such as a read timeout, call
+    // `close_now` once you are done with the connection (or open it in a
+    // `with` block); a protocol error closes it for you.
+    fun recv(self) -> Result[Message, Error] {
+        if self._got_close {
+            return Err(_ws_error("connection closed"))
+        }
+        var parts: list[str] = []
+        var size = 0
+        var kind = 0
+        while true {
+            self._fill(2)?
+            let b0 = self._byte(0)
+            let b1 = self._byte(1)
+            let fin = (b0 & 128) != 0
+            let opcode = b0 & 15
+            let masked = (b1 & 128) != 0
+            if (b0 & 112) != 0 {
+                return Err(self._fail(1002, "reserved bits set"))
+            }
+            if masked == self._client {
+                return Err(self._fail(1002, "wrong frame masking"))
+            }
+            var len = b1 & 127
+            var at = 2
+            if len == 126 {
+                self._fill(4)?
+                len = (self._byte(2) << 8) | self._byte(3)
+                at = 4
+            } else if len == 127 {
+                self._fill(10)?
+                len = 0
+                for i in range(8) {
+                    len = (len << 8) | self._byte(2 + i)
+                }
+                at = 10
+            }
+            // Checked before the payload is read, so a bogus length cannot
+            // make `recv` wait for or buffer it.
+            if opcode >= 8 {
+                if not fin or len > 125 {
+                    return Err(self._fail(1002, "bad control frame"))
+                }
+            } else if len < 0 or len > self.max_message - size {
+                return Err(self._fail(1009, "message too large"))
+            } else if parts.len() >= _MAX_FRAGMENTS {
+                return Err(self._fail(1009, "too many fragments"))
+            }
+            let key_len = 4 if masked else 0
+            self._fill(at + key_len + len)?
+            let _ = self._take(at)
+            let key = self._take(key_len)
+            var payload = self._take(len)
+            if masked {
+                payload = raven_ws_mask(payload, key)
+            }
+            if opcode >= 8 {
+                if opcode == 9 {
+                    let _ = self._send_frame(10, payload)
+                } else if opcode == 8 {
+                    self._got_close = true
+                    var code = 1005
+                    var reason = ""
+                    if len >= 2 {
+                        code = (__str_byte_at(payload, 0) << 8) | __str_byte_at(payload, 1)
+                        reason = payload.byte_slice(2, len)
+                    }
+                    if not raven_str_is_utf8(reason) {
+                        return Err(self._fail(1007, "close reason is not valid UTF-8"))
+                    }
+                    self._lock.lock()
+                    let answer = not self._sent_close
+                    self._lock.unlock()
+                    if answer {
+                        let _ = self._send_frame(8, payload.byte_slice(0, 2) if len >= 2 else "")
+                    }
+                    return Ok(Message.Close(code, reason))
+                } else if opcode != 10 {
+                    return Err(self._fail(1002, "unknown opcode ${opcode}"))
+                }
+            } else {
+                if opcode == 0 {
+                    if kind == 0 {
+                        return Err(self._fail(1002, "continuation without a message"))
+                    }
+                } else if opcode == 1 or opcode == 2 {
+                    if kind != 0 {
+                        return Err(self._fail(1002, "new message inside a fragmented one"))
+                    }
+                    kind = opcode
+                } else {
+                    return Err(self._fail(1002, "unknown opcode ${opcode}"))
+                }
+                if len > 0 {
+                    parts.push(payload)
+                }
+                size += len
+                if fin {
+                    let data = "".join(parts)
+                    if kind == 1 {
+                        if not raven_str_is_utf8(data) {
+                            return Err(self._fail(1007, "text message is not valid UTF-8"))
+                        }
+                        return Ok(Message.Text(data))
+                    }
+                    return Ok(Message.Binary(data))
+                }
+            }
+        }
+        return Err(_ws_error("unreachable"))
+    }
+
+    // The next text message, skipping binary ones; Err once the connection
+    // closes.
+    fun recv_text(self) -> Result[str, Error] {
+        while true {
+            match self.recv()? {
+                case Text(t) {
+                    return Ok(t)
+                }
+                case Binary(_) {}
+                case Close(code, reason) {
+                    return Err(_ws_error("closed by peer (${code})"))
+                }
+            }
+        }
+        return Err(_ws_error("unreachable"))
+    }
+}
+
+impl Resource for WebSocket {
+    fun exit(self, failed: bool) {
+        self.close_now()
+    }
+}

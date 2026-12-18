@@ -1,4 +1,4 @@
-//! Recursive descent parser for the v2 grammar.
+//! Recursive descent parser for the Raven grammar.
 //!
 //! The parser consumes a token slice produced by `crate::lexer` and
 //! emits an AST (`crate::ast::File`). It is hand written and single pass.
@@ -16,19 +16,29 @@
 //! The cursor and helper machinery live in this module on the `Parser`
 //! struct; the category modules implement methods on it.
 //!
-//! See `docs/v2/specs/parser.md` for the full grammar and the design
-//! notes on disambiguation rules.
+//! The surface grammar is documented in `docs/guide/language-reference.md`.
 
 use crate::ast::File;
 use crate::error::{ParseError, RavenError};
 use crate::lexer::{Token, TokenKind};
 use crate::span::Span;
 
+mod closures;
+mod comprehension;
 mod decl;
+mod desugar;
 mod expr;
+mod flow;
+mod generators;
+pub(crate) mod nested;
 mod pattern;
+mod scoped;
+mod scopes;
 mod stmt;
+mod tailrec;
 mod ty;
+pub(crate) use expr::{same_format_spec, snippet_spec};
+pub(crate) use ty::canonical_type_name;
 
 #[cfg(test)]
 mod tests;
@@ -73,6 +83,14 @@ pub struct Parser {
     /// `parse_with_macros`/`parse_with_macros_all` so the resolver resolves them
     /// at the macro's module scope, not against a call-site local.
     def_sites: crate::macros::DefSites,
+    /// Parsing a `case` pattern, where `{` opens the arm body.
+    pub(crate) in_case_pattern: bool,
+    /// Set while parsing the value of a `with` item, where `as` names it
+    /// instead of starting a cast. Parentheses lift it.
+    pub(crate) no_cast: bool,
+    /// Open `(` and `[` groups around the cursor, reset inside a `{` block.
+    /// Inside a group a newline never ends the expression, as in Python.
+    pub(crate) group_depth: u32,
 }
 
 impl Parser {
@@ -90,6 +108,9 @@ impl Parser {
             errors: Vec::new(),
             token_edits: Vec::new(),
             def_sites: crate::macros::DefSites::new(),
+            in_case_pattern: false,
+            no_cast: false,
+            group_depth: 0,
         }
     }
 
@@ -107,6 +128,9 @@ impl Parser {
             errors: Vec::new(),
             token_edits: Vec::new(),
             def_sites: crate::macros::DefSites::new(),
+            in_case_pattern: false,
+            no_cast: false,
+            group_depth: 0,
         }
     }
 
@@ -126,6 +150,7 @@ impl Parser {
         Ok(File {
             items,
             span: merge_spans(&start_span, &end_span),
+            script: None,
         })
     }
 
@@ -137,13 +162,26 @@ impl Parser {
     /// discarded, since a damaged AST would only produce cascade errors
     /// downstream).
     pub fn parse_file_recover(&mut self) -> Result<File, Vec<RavenError>> {
+        let (file, errors) = self.parse_file_partial();
+        if errors.is_empty() {
+            Ok(file)
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Like [`Parser::parse_file_recover`], but keeps the items that parsed
+    /// alongside the errors, for tools that work on files being edited.
+    pub fn parse_file_partial(&mut self) -> (File, Vec<RavenError>) {
         self.recovering = true;
         let start_span = self.peek().span.clone();
         let mut items = Vec::new();
         self.skip_separators();
         while !self.is_at_end() {
             match self.parse_decl() {
-                Ok(item) => items.push(item),
+                Ok(item) => {
+                    items.push(item);
+                }
                 Err(e) => {
                     self.errors.push(e);
                     self.recover_to_next_item();
@@ -155,15 +193,24 @@ impl Parser {
         // statement-level errors recovered inside block bodies.
         let mut errors = std::mem::take(&mut self.errors);
         dedup_parse_errors(&mut errors);
-        if errors.is_empty() {
-            let end_span = self.peek().span.clone();
-            Ok(File {
-                items,
-                span: merge_spans(&start_span, &end_span),
-            })
-        } else {
-            Err(errors)
+        // Recovery can leave the parser short of a `}` it skipped over; an
+        // end-of-file error after a real one is noise.
+        if errors.len() > 1 {
+            let mut first = true;
+            errors.retain(|e| {
+                let keep =
+                    first || !matches!(e, RavenError::Parse(ParseError::UnexpectedEof { .. }, ..));
+                first = false;
+                keep
+            });
         }
+        let end_span = self.peek().span.clone();
+        let file = File {
+            items,
+            span: merge_spans(&start_span, &end_span),
+            script: None,
+        };
+        (file, errors)
     }
 
     /// Skip tokens after a failed item parse until the next item-starting
@@ -181,6 +228,13 @@ impl Parser {
         while !self.is_at_end() {
             let k = self.peek_kind();
             if depth <= 0 && is_item_start(k) {
+                break;
+            }
+            // `class` is a contextual keyword.
+            if depth <= 0
+                && self.peek_word("class")
+                && matches!(self.peek_kind_at(1), TokenKind::Identifier(_))
+            {
                 break;
             }
             match k {
@@ -212,8 +266,10 @@ impl Parser {
                     depth += 1;
                     self.advance();
                 }
+                // A `)` or `]` at depth 0 closes a group the failed statement
+                // opened before the error; it does not leave the block.
                 TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
-                    depth -= 1;
+                    depth = (depth - 1).max(0);
                     self.advance();
                 }
                 _ => {
@@ -319,6 +375,11 @@ impl Parser {
     pub(crate) fn unexpected(&self, expected: &str) -> RavenError {
         let tok = self.peek();
         if matches!(tok.kind, TokenKind::Eof) {
+            if expected == "`}`" {
+                if let Some(e) = self.unclosed_brace() {
+                    return e;
+                }
+            }
             RavenError::parse(
                 ParseError::UnexpectedEof {
                     expected: expected.to_string(),
@@ -334,6 +395,60 @@ impl Parser {
                 tok.span.clone(),
             )
         }
+    }
+
+    /// At end of file with a `{` left open: point at the `{` that is most
+    /// likely missing its `}`. Braces pair up by count, so the culprit is
+    /// usually an inner block whose `}` sits at a shallower indent than the
+    /// line that opened it; failing that, the innermost unclosed `{`.
+    fn unclosed_brace(&self) -> Option<RavenError> {
+        let mut indent: std::collections::HashMap<u32, u32> = Default::default();
+        let mut open: Vec<usize> = Vec::new();
+        let mut mismatched: Vec<usize> = Vec::new();
+        for (i, t) in self.tokens.iter().enumerate() {
+            if t.span.copy_id() != 0 || matches!(t.kind, TokenKind::Newline | TokenKind::Eof) {
+                continue;
+            }
+            indent.entry(t.span.line).or_insert(t.span.col);
+            match t.kind {
+                TokenKind::LBrace => open.push(i),
+                TokenKind::RBrace => {
+                    if let Some(o) = open.pop() {
+                        let o_line = self.tokens[o].span.line;
+                        if indent[&t.span.line] < indent[&o_line] {
+                            mismatched.push(o);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A misplaced `}` before the first unclosed block is not the cause.
+        let opener = mismatched
+            .into_iter()
+            .find(|m| open.first().is_none_or(|o| m > o))
+            .or_else(|| open.last().copied())?;
+        let o = &self.tokens[opener];
+        let base = indent.get(&o.span.line).copied().unwrap_or(1);
+        let back_out = self.tokens[opener + 1..]
+            .iter()
+            .filter(|t| t.span.copy_id() == 0 && t.span.line > o.span.line)
+            .find(|t| {
+                indent.get(&t.span.line) == Some(&t.span.col)
+                    && t.span.col <= base
+                    && !matches!(t.kind, TokenKind::RBrace | TokenKind::Eof)
+            })
+            .map(|t| t.span.line);
+        let err = RavenError::parse(
+            ParseError::Custom("this `{` is never closed".into()),
+            o.span.clone(),
+        );
+        Some(match back_out {
+            Some(line) => err.with_hint(format!(
+                "the indentation leaves this block at line {line}; add the `}}` before it"
+            )),
+            None => err.with_hint("add a `}` to close this block"),
+        })
     }
 
     // ----- separator handling -----
@@ -355,8 +470,52 @@ impl Parser {
     }
 }
 
+/// Syntax the file being parsed uses, so desugaring can skip the passes for
+/// what it does not.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Seen {
+    pub yields: bool,
+    pub comprehensions: bool,
+    /// `with`, `try`, or `raise`.
+    pub scoped: bool,
+}
+
+thread_local! {
+    static SEEN: std::cell::Cell<Seen> = const {
+        std::cell::Cell::new(Seen {
+            yields: false,
+            comprehensions: false,
+            scoped: false,
+        })
+    };
+}
+
+pub(crate) fn note(f: impl FnOnce(&mut Seen)) {
+    SEEN.with(|c| {
+        let mut s = c.get();
+        f(&mut s);
+        c.set(s);
+    });
+}
+
+pub(crate) fn seen() -> Seen {
+    SEEN.with(|c| c.get())
+}
+
+fn reset_seen() {
+    SEEN.with(|c| c.set(Seen::default()));
+}
+
 /// Parse a complete source file from its token slice.
 pub fn parse(tokens: &[Token]) -> ParseResult<File> {
+    reset_seen();
+    let mut file = parse_syntax(tokens)?;
+    desugar::desugar(&mut file)?;
+    Ok(file)
+}
+
+/// Parse without lowering surface syntax, for tools that print source back.
+pub fn parse_syntax(tokens: &[Token]) -> ParseResult<File> {
     let mut p = Parser::new(tokens);
     p.parse_file()
 }
@@ -367,8 +526,10 @@ pub fn parse_with_macros(
     tokens: &[Token],
     macros: crate::macros::MacroTable,
 ) -> ParseResult<(File, crate::macros::DefSites)> {
+    reset_seen();
     let mut p = Parser::new_with_macros(tokens, macros);
-    let file = p.parse_file()?;
+    let mut file = p.parse_file()?;
+    desugar::desugar(&mut file)?;
     Ok((file, p.def_sites))
 }
 
@@ -379,9 +540,37 @@ pub fn parse_with_macros_all(
     tokens: &[Token],
     macros: crate::macros::MacroTable,
 ) -> Result<(File, crate::macros::DefSites), Vec<RavenError>> {
+    reset_seen();
     let mut p = Parser::new_with_macros(tokens, macros);
-    let file = p.parse_file_recover()?;
+    let mut file = p.parse_file_recover()?;
+    desugar::desugar(&mut file).map_err(|e| vec![e])?;
     Ok((file, p.def_sites))
+}
+
+/// Parse with item-level recovery and keep what parsed: the desugared items
+/// that parsed cleanly, the macro def-sites, and every error. The file is
+/// `None` when desugaring the partial items fails. Used by the language
+/// server, which analyzes files while they are being edited.
+pub fn parse_with_macros_partial(
+    tokens: &[Token],
+    macros: crate::macros::MacroTable,
+) -> (Option<(File, crate::macros::DefSites)>, Vec<RavenError>) {
+    reset_seen();
+    let mut p = Parser::new_with_macros(tokens, macros);
+    let (mut file, mut errors) = p.parse_file_partial();
+    match desugar::desugar(&mut file) {
+        Ok(()) => (Some((file, p.def_sites)), errors),
+        Err(e) => {
+            errors.push(e);
+            (None, errors)
+        }
+    }
+}
+
+/// Parse without lowering surface syntax, keeping the items that parsed and
+/// the errors.
+pub fn parse_syntax_partial(tokens: &[Token]) -> (File, Vec<RavenError>) {
+    Parser::new(tokens).parse_file_partial()
 }
 
 /// Whether `k` begins an unambiguous top-level item, used as a parser
@@ -425,7 +614,7 @@ pub(crate) fn merge_spans(a: &Span, b: &Span) -> Span {
 }
 
 /// Human readable label for a token kind, used in error messages.
-pub(crate) fn describe_token(kind: &TokenKind) -> String {
+pub fn describe_token(kind: &TokenKind) -> String {
     match kind {
         TokenKind::Identifier(s) => format!("identifier `{}`", s),
         TokenKind::IntLit(n) => format!("integer `{}`", n),
@@ -464,6 +653,8 @@ pub(crate) fn describe_token(kind: &TokenKind) -> String {
         TokenKind::Plus => "`+`".to_string(),
         TokenKind::Minus => "`-`".to_string(),
         TokenKind::Star => "`*`".to_string(),
+        TokenKind::StarStar => "`**`".to_string(),
+        TokenKind::StarStarEq => "`**=`".to_string(),
         TokenKind::Slash => "`/`".to_string(),
         TokenKind::Percent => "`%`".to_string(),
         TokenKind::PlusEq => "`+=`".to_string(),
@@ -477,8 +668,8 @@ pub(crate) fn describe_token(kind: &TokenKind) -> String {
         TokenKind::Gt => "`>`".to_string(),
         TokenKind::LtEq => "`<=`".to_string(),
         TokenKind::GtEq => "`>=`".to_string(),
-        TokenKind::AndAnd => "`&&`".to_string(),
-        TokenKind::OrOr => "`||`".to_string(),
+        TokenKind::AndAnd => "`and`".to_string(),
+        TokenKind::OrOr => "`or`".to_string(),
         TokenKind::Bang => "`!`".to_string(),
         TokenKind::Amp => "`&`".to_string(),
         TokenKind::Pipe => "`|`".to_string(),
@@ -513,5 +704,38 @@ pub(crate) fn describe_token(kind: &TokenKind) -> String {
         TokenKind::Dollar => "`$`".to_string(),
         TokenKind::Newline => "newline".to_string(),
         TokenKind::Eof => "end of file".to_string(),
+    }
+}
+
+impl Parser {
+    /// An error for syntax Raven no longer accepts, naming what replaced it.
+    pub(crate) fn legacy(&self, old: &str, new: &str) -> RavenError {
+        RavenError::parse(
+            ParseError::Custom(format!("{old} is not Raven syntax; {new}")),
+            self.peek().span.clone(),
+        )
+    }
+
+    /// A `:` where a Python block would start.
+    pub(crate) fn colon_block(&self, example: &str) -> RavenError {
+        RavenError::parse(
+            ParseError::Custom(format!(
+                "Raven blocks use braces, not `:` and indentation: write `{example}`"
+            )),
+            self.peek().span.clone(),
+        )
+    }
+
+    /// An error at the current token with a plain message.
+    pub(crate) fn custom(&self, msg: impl Into<String>) -> RavenError {
+        RavenError::parse(ParseError::Custom(msg.into()), self.peek().span.clone())
+    }
+
+    /// A Python spelling Raven writes differently: name both.
+    pub(crate) fn python_form(&self, python: &str, raven: &str) -> RavenError {
+        RavenError::parse(
+            ParseError::Custom(format!("{python} is Python; in Raven {raven}")),
+            self.peek().span.clone(),
+        )
     }
 }

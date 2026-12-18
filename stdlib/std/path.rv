@@ -1,174 +1,561 @@
-// std/path: POSIX-style path manipulation on `/` separators. Built on the
-// `String` methods from std/string. Windows `\` handling is out of scope.
+// std.path: path string manipulation, and the `Path` class with
+// pathlib-style filesystem methods. `/` is a separator everywhere; on
+// Windows `\` is one too, and a path may start with a drive (`C:`) or a UNC
+// share (`\\server\share`). `join` and `normalize` always write `/`, which
+// Windows accepts. Indices are byte offsets.
 
-import std/string
+import std.string
 
-// Byte index of the last `/`, or -1 when none.
-fun last_slash(p: String) -> Int {
-    let i = p.length() - 1
-    while i >= 0 {
-        if p.char_at(i).starts_with("/") {
+extern "C" {
+    fun raven_env_os_name() -> str
+    fun raven_env_home_dir() -> str
+    fun raven_env_current_dir() -> str
+    fun raven_fs_last_error() -> str
+    fun raven_fs_stat(path: str, follow: bool) -> str
+    fun raven_fs_exists(path: str) -> bool
+    fun raven_fs_is_file(path: str) -> bool
+    fun raven_fs_is_dir(path: str) -> bool
+    fun raven_fs_is_symlink(path: str) -> bool
+    fun raven_fs_read(path: str) -> str
+    fun raven_fs_write(path: str, contents: str) -> bool
+    fun raven_fs_append(path: str, contents: str) -> bool
+    fun raven_fs_list(path: str) -> str
+    fun raven_fs_mkdir(path: str) -> bool
+    fun raven_fs_create_dir(path: str) -> bool
+    fun raven_fs_remove_file(path: str) -> bool
+    fun raven_fs_rename(from: str, to: str) -> bool
+    fun raven_fs_canonicalize(path: str) -> str
+    fun raven_fs_glob(pattern: str) -> str
+    fun raven_fs_touch(path: str) -> bool
+    fun raven_fs_symlink(target: str, link: str) -> bool
+    fun raven_fs_read_link(path: str) -> str
+    fun raven_fs_set_mode(path: str, mode: int) -> bool
+    fun raven_fs_rmdir(path: str) -> bool
+}
+
+fun _win() -> bool = raven_env_os_name() == "windows"
+
+// The native separator: `\` on Windows, `/` elsewhere.
+fun sep() -> str = "\\" if _win() else "/"
+
+fun _is_sep(b: int, win: bool) -> bool = b == 47 or (win and b == 92)
+
+// Byte length of the drive (`C:`) or UNC share (`\\server\share`) at the
+// start of `p`, or 0. Always 0 off Windows.
+fun _drive_len(p: str, win: bool) -> int {
+    if not win {
+        return 0
+    }
+    let n = __str_len(p)
+    if n < 2 {
+        return 0
+    }
+    let b0 = __str_byte_at(p, 0)
+    let b1 = __str_byte_at(p, 1)
+    if b1 == 58 and ((b0 >= 65 and b0 <= 90) or (b0 >= 97 and b0 <= 122)) {
+        return 2
+    }
+    if not (_is_sep(b0, true) and _is_sep(b1, true)) {
+        return 0
+    }
+    if n == 2 or _is_sep(__str_byte_at(p, 2), true) {
+        return 0
+    }
+    var i = 2
+    while i < n and not _is_sep(__str_byte_at(p, i), true) {
+        i += 1
+    }
+    if i >= n {
+        return n
+    }
+    i += 1
+    while i < n and not _is_sep(__str_byte_at(p, i), true) {
+        i += 1
+    }
+    return i
+}
+
+fun _last_sep(p: str, win: bool) -> int {
+    let d = _drive_len(p, win)
+    var i = __str_len(p) - 1
+    while i >= d {
+        if _is_sep(__str_byte_at(p, i), win) {
             return i
         }
-        i = i - 1
+        i -= 1
     }
     return -1
 }
 
-fun join(a: String, b: String) -> String {
-    if a.length() == 0 {
+// Byte index of the last separator, or -1 when none.
+fun last_slash(p: str) -> int = _last_sep(p, _win())
+
+fun join(a: str, b: str) -> str {
+    let win = _win()
+    let na = __str_len(a)
+    let nb = __str_len(b)
+    if na == 0 {
         return b
     }
-    if b.length() == 0 {
+    if nb == 0 {
         return a
     }
-    let a_slash = a.ends_with("/")
-    let b_slash = b.starts_with("/")
-    if a_slash {
-        if b_slash {
-            return a.concat(b.substring(1, b.length()))
-        }
-        return a.concat(b)
+    let a_sep = _is_sep(__str_byte_at(a, na - 1), win)
+    let b_sep = _is_sep(__str_byte_at(b, 0), win)
+    if a_sep and b_sep {
+        return a + __str_substring(b, 1, nb)
     }
-    if b_slash {
-        return a.concat(b)
+    if a_sep or b_sep {
+        return a + b
     }
-    return a.concat("/").concat(b)
+    return a + "/" + b
 }
 
-fun basename(p: String) -> String {
-    let i = last_slash(p)
+fun basename(p: str) -> str {
+    let win = _win()
+    let i = _last_sep(p, win)
     if i < 0 {
-        return p
+        return __str_substring(p, _drive_len(p, win), __str_len(p))
     }
-    return p.substring(i + 1, p.length())
+    return __str_substring(p, i + 1, __str_len(p))
 }
 
-fun dirname(p: String) -> String {
-    let i = last_slash(p)
+fun dirname(p: str) -> str {
+    let win = _win()
+    let d = _drive_len(p, win)
+    let i = _last_sep(p, win)
     if i < 0 {
-        return "."
+        return __str_substring(p, 0, d) if d > 0 else "."
     }
-    if i == 0 {
-        return "/"
+    if i == d {
+        return __str_substring(p, 0, d + 1)
     }
-    return p.substring(0, i)
+    return __str_substring(p, 0, i)
 }
 
-// Substring after the last `.` in the basename, or "" when none. A leading
-// dot (a dotfile such as ".gitignore") is not an extension.
-fun extension(p: String) -> String {
-    let base = basename(p)
-    let n = base.length()
-    let i = n - 1
+// Byte index of the extension's dot in `base`, or -1. A leading dot (a
+// dotfile such as ".gitignore") does not start an extension.
+fun _ext_dot(base: str) -> int {
+    var i = __str_len(base) - 1
     while i > 0 {
-        if base.char_at(i).starts_with(".") {
-            return base.substring(i + 1, n)
+        if __str_byte_at(base, i) == 46 {
+            return i
         }
-        i = i - 1
+        i -= 1
     }
-    return ""
+    return -1
 }
 
-fun stem(p: String) -> String {
+// Substring after the last `.` in the basename, or "" when none.
+fun extension(p: str) -> str {
     let base = basename(p)
-    let n = base.length()
-    let i = n - 1
-    while i > 0 {
-        if base.char_at(i).starts_with(".") {
-            return base.substring(0, i)
-        }
-        i = i - 1
+    let i = _ext_dot(base)
+    return __str_substring(base, i + 1, __str_len(base)) if i > 0 else ""
+}
+
+fun stem(p: str) -> str {
+    let base = basename(p)
+    let i = _ext_dot(base)
+    return __str_substring(base, 0, i) if i > 0 else base
+}
+
+// True for `/x`, and on Windows also for `\x`, `C:\x`, `C:/x`, and
+// `\\server\share`.
+fun is_absolute(p: str) -> bool {
+    let win = _win()
+    let d = _drive_len(p, win)
+    if d > 2 {
+        return true
     }
-    return base
+    return d < __str_len(p) and _is_sep(__str_byte_at(p, d), win)
 }
 
-fun is_absolute(p: String) -> Bool {
-    return p.starts_with("/")
-}
-
-fun is_relative(p: String) -> Bool {
+fun is_relative(p: str) -> bool {
     return is_absolute(p) == false
 }
 
+// The pieces between separators, skipping empty ones.
+fun _segments(p: str, start: int, win: bool) -> list[str] {
+    let out: list[str] = []
+    let n = __str_len(p)
+    var from = start
+    var i = start
+    while i < n {
+        if _is_sep(__str_byte_at(p, i), win) {
+            if i > from {
+                out.push(__str_substring(p, from, i))
+            }
+            from = i + 1
+        }
+        i += 1
+    }
+    if n > from {
+        out.push(__str_substring(p, from, n))
+    }
+    return out
+}
+
 // The non-empty path segments, in order. Leading, trailing, and repeated
-// slashes produce no empty components.
-fun components(p: String) -> List<String> {
-    let out: List<String> = []
-    for seg in p.split("/") {
-        if seg.length() > 0 {
-            out.push(seg)
+// separators produce no empty components. A Windows drive or share is the
+// first component.
+fun components(p: str) -> list[str] {
+    let win = _win()
+    let d = _drive_len(p, win)
+    let out: list[str] = []
+    if d > 0 {
+        out.push(__str_substring(p, 0, d))
+    }
+    for seg in _segments(p, d, win) {
+        out.push(seg)
+    }
+    return out
+}
+
+// Collapse `.` and `..` segments and redundant separators. An absolute path
+// keeps its root and drive; an empty relative result becomes ".". Segments
+// are joined with `/`.
+fun normalize(p: str) -> str {
+    let win = _win()
+    let d = _drive_len(p, win)
+    let drive = __str_substring(p, 0, d)
+    let rooted = d > 2 or (d < __str_len(p) and _is_sep(__str_byte_at(p, d), win))
+    let stack: list[str] = []
+    for seg in _segments(p, d, win) {
+        if seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if stack.len() > 0 and stack[stack.len() - 1] != ".." {
+                let _popped = stack.pop()
+            } else if not rooted {
+                stack.push(seg)
+            }
+            continue
+        }
+        stack.push(seg)
+    }
+    let body = "/".join(stack)
+    if rooted {
+        return drive + "/" + body
+    }
+    if __str_len(body) == 0 {
+        return drive if d > 0 else "."
+    }
+    return drive + body
+}
+
+// Replace the path's extension with `ext` (no leading dot). An empty `ext`
+// removes the extension.
+fun with_extension(p: str, ext: str) -> str {
+    let base = basename(p)
+    let i = _ext_dot(base)
+    var without = p
+    if i > 0 {
+        without = __str_substring(p, 0, __str_len(p) - __str_len(base) + i)
+    }
+    if __str_len(ext) == 0 {
+        return without
+    }
+    return without + "." + ext
+}
+
+// `~` or `~/rest` with the home directory put in; other paths unchanged.
+fun expand_user(p: str) -> str {
+    if p == "~" {
+        return raven_env_home_dir()
+    }
+    if p.starts_with("~/") or (_win() and p.starts_with("~\\")) {
+        return join(raven_env_home_dir(), __str_substring(p, 2, __str_len(p)))
+    }
+    return p
+}
+
+// `p` made absolute against the current directory, without touching the
+// disk or resolving links.
+fun absolute(p: str) -> str {
+    if is_absolute(p) {
+        return normalize(p)
+    }
+    return normalize(join(raven_env_current_dir(), p))
+}
+
+// What `stat` reports about a file. Times are milliseconds since
+// 1970-01-01 UTC, -1 where the platform does not record one. `mode` holds
+// the Unix permission bits; on Windows it is 0o444 or 0o644 for a file
+// depending on the read-only flag.
+class Metadata {
+    size: int
+    modified: int
+    accessed: int
+    created: int
+    mode: int
+    is_dir: bool
+    is_file: bool
+    is_symlink: bool
+    readonly: bool
+}
+
+fun _io(what: str, p: str) -> Error {
+    return Error(kind: "io", message: "${what} ${p}: ${raven_fs_last_error()}")
+}
+
+fun _failed() -> bool = raven_fs_last_error().length() > 0
+
+fun _done(what: str, p: str) -> Result[Unit, Error] {
+    if _failed() {
+        return Err(_io(what, p))
+    }
+    return Ok(())
+}
+
+fun _stat(p: str, follow: bool) -> Result[Metadata, Error] {
+    let raw = raven_fs_stat(p, follow)
+    if _failed() {
+        return Err(_io("stat", p))
+    }
+    let f = raw.split(";")
+    let kind = f[5]
+    return Ok(Metadata(
+        size: f[0].parse_int().unwrap_or(0),
+        modified: f[1].parse_int().unwrap_or(-1),
+        accessed: f[2].parse_int().unwrap_or(-1),
+        created: f[3].parse_int().unwrap_or(-1),
+        mode: f[4].parse_int().unwrap_or(0),
+        is_dir: kind == "d",
+        is_file: kind == "f",
+        is_symlink: kind == "l",
+        readonly: f[6] == "1",
+    ))
+}
+
+// The metadata of `p`, following a symbolic link to its target.
+fun metadata(p: str) -> Result[Metadata, Error] = _stat(p, true)
+
+// The metadata of `p` itself, even when it is a symbolic link.
+fun symlink_metadata(p: str) -> Result[Metadata, Error] = _stat(p, false)
+
+// `s` with the glob wildcards bracketed, so it matches only itself.
+fun _glob_literal(s: str) -> str {
+    var out = ""
+    for c in s {
+        if c == "*" or c == "?" or c == "[" {
+            out = out + "[" + c + "]"
+        } else {
+            out = out + c
         }
     }
     return out
 }
 
-// Collapse `.` and `..` segments and redundant slashes. An absolute path
-// keeps its leading `/`; an empty relative result becomes ".".
-fun normalize(p: String) -> String {
-    let abs = is_absolute(p)
-    let stack: List<String> = []
-    for seg in p.split("/") {
-        if seg.length() == 0 {
-            continue
-        }
-        if seg == "." {
-            continue
-        }
-        if seg == ".." {
-            if stack.len() > 0 {
-                let top = stack.get(stack.len() - 1)
-                if top == ".." {
-                    stack.push(seg)
-                } else {
-                    let _popped = stack.pop()
-                }
-            } else {
-                if abs == false {
-                    stack.push(seg)
-                }
-            }
-        } else {
-            stack.push(seg)
-        }
+fun _split_nul(joined: str) -> list[str] {
+    if joined.length() == 0 {
+        let empty: list[str] = []
+        return empty
     }
-    let result = ""
-    let i = 0
-    while i < stack.len() {
-        if i > 0 {
-            result = result.concat("/")
-        }
-        result = result.concat(stack.get(i))
-        i = i + 1
-    }
-    if abs {
-        return "/".concat(result)
-    }
-    if result.length() == 0 {
-        return "."
-    }
-    return result
+    return joined.split(__str_from_byte(0))
 }
 
-// Replace the path's extension with `ext` (no leading dot). An empty `ext`
-// removes the extension.
-fun with_extension(p: String, ext: String) -> String {
-    let base = basename(p)
-    let n = base.length()
-    let prefix = p.length() - n
-    let i = n - 1
-    while i > 0 {
-        if base.char_at(i).starts_with(".") {
-            let without = p.substring(0, prefix + i)
-            if ext.length() == 0 {
-                return without
-            }
-            return without.concat(".").concat(ext)
+// A path as a value, like Python's pathlib.Path: `Path("data") / "a.txt"`.
+// Building and taking apart a path only works on the text, so it is safe
+// for paths that do not exist yet; the methods from `exists` on touch the
+// disk.
+class Path {
+    text: str
+}
+
+impl Path {
+    fun new(text: str) -> Path = Path(text: text)
+
+    // The current working directory.
+    fun cwd() -> Path = Path(text: raven_env_current_dir())
+
+    // The user's home directory.
+    fun home() -> Path = Path(text: raven_env_home_dir())
+
+    fun join(self, part: str) -> Path = Path(text: join(self.text, part))
+
+    // `p / "name"` is `p.join("name")`.
+    fun div(self, part: str) -> Path = Path(text: join(self.text, part))
+
+    // The parent directory.
+    fun parent(self) -> Path = Path(text: dirname(self.text))
+
+    // The last component: `report.tar.gz`.
+    fun name(self) -> str = basename(self.text)
+
+    // The name without its last extension: `report.tar`.
+    fun stem(self) -> str = stem(self.text)
+
+    // The last extension without the dot: `gz`, or "".
+    fun extension(self) -> str = extension(self.text)
+
+    fun with_extension(self, ext: str) -> Path = Path(text: with_extension(self.text, ext))
+
+    fun with_name(self, name: str) -> Path = Path(text: join(dirname(self.text), name))
+
+    fun components(self) -> list[str] = components(self.text)
+
+    fun normalize(self) -> Path = Path(text: normalize(self.text))
+
+    fun is_absolute(self) -> bool = is_absolute(self.text)
+
+    fun expand_user(self) -> Path = Path(text: expand_user(self.text))
+
+    // Absolute against the current directory; links are not resolved.
+    fun absolute(self) -> Path = Path(text: absolute(self.text))
+
+    // The absolute path with every link resolved. The path must exist.
+    fun resolve(self) -> Result[Path, Error] {
+        let out = raven_fs_canonicalize(self.text)
+        if _failed() {
+            return Err(_io("resolve", self.text))
         }
-        i = i - 1
+        return Ok(Path(text: out))
     }
-    if ext.length() == 0 {
-        return p
+
+    fun exists(self) -> bool = raven_fs_exists(self.text)
+
+    fun is_file(self) -> bool = raven_fs_is_file(self.text)
+
+    fun is_dir(self) -> bool = raven_fs_is_dir(self.text)
+
+    fun is_symlink(self) -> bool = raven_fs_is_symlink(self.text)
+
+    fun stat(self) -> Result[Metadata, Error] = _stat(self.text, true)
+
+    fun lstat(self) -> Result[Metadata, Error] = _stat(self.text, false)
+
+    fun read_text(self) -> Result[str, Error] {
+        let out = raven_fs_read(self.text)
+        if _failed() {
+            return Err(_io("read", self.text))
+        }
+        return Ok(out)
     }
-    return p.concat(".").concat(ext)
+
+    // A str is a byte buffer, so this is `read_text` under its pathlib name.
+    fun read_bytes(self) -> Result[str, Error] = self.read_text()
+
+    fun write_text(self, data: str) -> Result[Unit, Error] {
+        raven_fs_write(self.text, data)
+        return _done("write", self.text)
+    }
+
+    fun write_bytes(self, data: str) -> Result[Unit, Error] = self.write_text(data)
+
+    fun append_text(self, data: str) -> Result[Unit, Error] {
+        raven_fs_append(self.text, data)
+        return _done("append", self.text)
+    }
+
+    // The entries of this directory, in no particular order.
+    fun iterdir(self) -> Result[list[Path], Error] {
+        let joined = raven_fs_list(self.text)
+        if _failed() {
+            return Err(_io("list", self.text))
+        }
+        let out: list[Path] = []
+        for name in _split_nul(joined) {
+            out.push(Path(text: join(self.text, name)))
+        }
+        return Ok(out)
+    }
+
+    // The paths below this directory that match `pattern`, sorted. `*`, `?`,
+    // and `[abc]` match within a name and `**` matches any number of
+    // directories.
+    fun glob(self, pattern: str) -> list[Path] {
+        let out: list[Path] = []
+        for p in _split_nul(raven_fs_glob(join(_glob_literal(self.text), pattern))) {
+            out.push(Path(text: p))
+        }
+        return out
+    }
+
+    // `glob("**/" + pattern)`: matches at any depth.
+    fun rglob(self, pattern: str) -> list[Path] = self.glob(join("**", pattern))
+
+    // Create this directory. With `parents`, missing parents are created
+    // too; with `exist_ok`, an existing directory is not an error.
+    fun mkdir(self, parents: bool = false, exist_ok: bool = false) -> Result[Unit, Error] {
+        if exist_ok and raven_fs_is_dir(self.text) {
+            return Ok(())
+        }
+        if parents {
+            raven_fs_create_dir(self.text)
+        } else {
+            raven_fs_mkdir(self.text)
+        }
+        return _done("mkdir", self.text)
+    }
+
+    // `mkdir -p`: this directory and its missing parents.
+    fun mkdir_all(self) -> Result[Unit, Error] = self.mkdir(true, true)
+
+    // Create the file if it is missing, otherwise update its modification
+    // time.
+    fun touch(self) -> Result[Unit, Error] {
+        raven_fs_touch(self.text)
+        return _done("touch", self.text)
+    }
+
+    // Remove this file. With `missing_ok`, a missing file is not an error.
+    fun unlink(self, missing_ok: bool = false) -> Result[Unit, Error] {
+        if missing_ok and not raven_fs_exists(self.text) and not raven_fs_is_symlink(self.text) {
+            return Ok(())
+        }
+        raven_fs_remove_file(self.text)
+        return _done("unlink", self.text)
+    }
+
+    // Remove this directory, which must be empty.
+    fun rmdir(self) -> Result[Unit, Error] {
+        raven_fs_rmdir(self.text)
+        return _done("rmdir", self.text)
+    }
+
+    // Move this file or directory to `target` and return the new path.
+    fun rename(self, target: str) -> Result[Path, Error] {
+        raven_fs_rename(self.text, target)
+        if _failed() {
+            return Err(_io("rename", self.text))
+        }
+        return Ok(Path(text: target))
+    }
+
+    fun chmod(self, mode: int) -> Result[Unit, Error] {
+        raven_fs_set_mode(self.text, mode)
+        return _done("chmod", self.text)
+    }
+
+    // Make this path a symbolic link to `target`.
+    fun symlink_to(self, target: str) -> Result[Unit, Error] {
+        raven_fs_symlink(target, self.text)
+        return _done("symlink", self.text)
+    }
+
+    // Where this symbolic link points.
+    fun readlink(self) -> Result[Path, Error] {
+        let out = raven_fs_read_link(self.text)
+        if _failed() {
+            return Err(_io("readlink", self.text))
+        }
+        return Ok(Path(text: out))
+    }
+}
+
+impl ToString for Path {
+    fun to_string(self) -> str = self.text
+}
+
+impl Eq for Path {
+    fun equals(self, other: Path) -> bool = normalize(self.text) == normalize(other.text)
+}
+
+impl Hash for Path {
+    fun hash(self) -> int = normalize(self.text).hash()
+}
+
+impl Ord for Path {
+    fun compare(self, other: Path) -> int = normalize(self.text).compare(normalize(other.text))
 }

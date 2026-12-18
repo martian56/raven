@@ -1,0 +1,14 @@
+trait Source[T] {
+    fun get(self) -> T
+}
+trait Derived: Source[int] {}
+class C: Derived {
+    fun get(self) -> int {
+        return 42
+    }
+}
+fun main() {
+    let d: dyn Derived = C()
+    let s: dyn Source[str] = d
+    print(s.get())
+}

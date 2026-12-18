@@ -2,7 +2,7 @@
 members = [".", "raven-runtime"]
 
 [workspace.package]
-version = "2.26.1"
+version = "3.17.0"
 edition = "2021"
 authors = ["martian56"]
 license = "MIT"
@@ -15,42 +15,45 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "A modern compiled programming language (v2 in development)"
+description = "A compiled programming language that reads like Python with braces"
 homepage = "https://raven.ufazien.com"
 keywords = ["programming", "language", "compiler"]
 categories = ["development-tools", "command-line-utilities"]
 
 # Packaging metadata for the tagged-release workflow (.github/workflows/release.yml).
-# The v2 stdlib is embedded in the binaries via include_str!, so no .rv files ship
-# as installed assets. The raven_runtime static library is placed next to the raven
-# binary so the compiler locates it without configuration when linking user programs.
+# The stdlib is embedded in the binaries via include_str!, so no .rv files ship
+# as installed assets. The raven_runtime static library goes to /usr/lib/raven/,
+# which the compiler searches relative to its own binary (../lib/raven/).
 [package.metadata.deb]
 maintainer = "martian56"
 copyright = "2026 martian56"
 license-file = ["LICENSE"]
-depends = "gcc"
+depends = "$auto, gcc, libc6-dev, git"
 section = "devel"
 priority = "optional"
 extended-description = """\
 Raven is a statically typed compiled programming language.
 Ships the raven compiler and the rvpm package manager. The compiler links
-programs at build time, so a C toolchain (gcc) is required at runtime.
+programs at build time, so a C toolchain (gcc) is required at runtime, and
+rvpm uses git to fetch dependencies.
 """
 assets = [
     ["target/release/raven", "usr/bin/", "755"],
     ["target/release/rvpm", "usr/bin/", "755"],
-    ["target/release/libraven_runtime.a", "usr/bin/", "644"],
+    ["target/release/libraven_runtime.a", "usr/lib/raven/", "644"],
+    ["target/release/libraven_runtime_musl.a", "usr/lib/raven/", "644"],
     ["README.md", "usr/share/doc/raven/", "644"],
 ]
 
 [package.metadata.generate-rpm]
 license = "MIT"
 summary = "Statically typed compiled programming language"
-requires = { gcc = "*" }
+requires = { gcc = "*", glibc-devel = "*", git = "*" }
 assets = [
     { source = "target/release/raven", dest = "/usr/bin/raven", mode = "755" },
     { source = "target/release/rvpm", dest = "/usr/bin/rvpm", mode = "755" },
-    { source = "target/release/libraven_runtime.a", dest = "/usr/bin/libraven_runtime.a", mode = "644" },
+    { source = "target/release/libraven_runtime.a", dest = "/usr/lib/raven/libraven_runtime.a", mode = "644" },
+    { source = "target/release/libraven_runtime_musl.a", dest = "/usr/lib/raven/libraven_runtime_musl.a", mode = "644" },
     { source = "README.md", dest = "/usr/share/doc/raven/README.md", mode = "644", doc = true },
 ]
 
@@ -64,25 +67,41 @@ path = "src/bin/rvpm.rs"
 
 [dependencies]
 # Cranelift is the codegen backend (issue #63).
-cranelift-codegen = "0.108"
-cranelift-frontend = "0.108"
-cranelift-module = "0.108"
-cranelift-native = "0.108"
-cranelift-object = "0.108"
+cranelift-codegen = "0.138"
+cranelift-frontend = "0.138"
+cranelift-module = "0.138"
+cranelift-native = "0.138"
+cranelift-object = "0.138"
 # Locates the MSVC `link.exe` toolchain via the Windows registry so the
 # driver can link Cranelift's MSVC-flavor objects on windows-msvc hosts.
 cc = "1.2"
+# Fast hashing for the compiler's span-keyed tables.
+rustc-hash = "2.1"
 # Cross-process package build locks for binary and fingerprint publication.
 fs2 = "0.4"
 # Supplies the host target triple to key linker selection.
-target-lexicon = "0.12"
+target-lexicon = "0.13"
 # rv.toml manifest parsing for the rvpm package manager.
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+# JSON-RPC messages for the language server (`raven lsp`).
+serde_json = "1"
+toml = "1.2"
 # Format-preserving rv.toml edits for `rvpm add`.
-toml_edit = "0.22"
+toml_edit = "0.25"
 # Content (tree) hashing for the rvpm lock file (rv.lock).
 sha2 = "0.10"
+# Grows the stack for passes that recurse on expression nesting.
+stacker = "0.1.25"
+
+# Every test program links the runtime as a static library. Built without
+# debug info, and optimized, it is about a seventh of the size, and linking the
+# hundreds of programs the test suites build takes a fraction of the time.
+[profile.dev.package.raven-runtime]
+opt-level = 2
+debug = false
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = 3

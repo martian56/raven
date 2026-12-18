@@ -1,0 +1,8 @@
+error: `+` is not defined for `str` and `int`
+  ┌─ ty_str_plus_int.rv:3:11
+  │
+3 │     print("n = " + n)
+  │           ^^^^^^^^^^ `str` and `int`
+  │
+  help: interpolate instead: "n = ${n}"
+  note: `+` works on int, float, and two matching C integer types

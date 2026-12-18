@@ -1,0 +1,7 @@
+error: cannot find `greett` in scope
+  ┌─ dym_function.rv:4:5
+  │
+4 │     greett()
+  │     ^^^^^^
+  │
+  help: did you mean `greet`?

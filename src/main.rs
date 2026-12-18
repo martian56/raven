@@ -1,13 +1,13 @@
-//! Raven v2 compiler entry point.
+//! Raven compiler entry point.
 //!
 //! Supports:
-//!   raven build <source.rv> [-o <output>]
+//!   raven build <source.rv> [-o <output>] [--static]
 //!     Compile a single source file to a native executable.
 //!   raven help | --help | -h     Print usage.
-//!   raven --version | -V         Print the compiler version.
+//!   raven version | --version | -V   Print the compiler version.
 //!   raven                        Print usage.
 //!
-//! The `build` subcommand runs the entire v2 pipeline (lex, parse,
+//! The `build` subcommand runs the entire pipeline (lex, parse,
 //! resolve, type check, HIR, MIR) and feeds the resulting `MirProgram`
 //! to the Cranelift back end. The relocatable object is then linked
 //! with the `raven-runtime` staticlib by the toolchain-aware linker
@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use raven::driver::{self, DriverError};
+use raven::exit_status::{crash_description, exit_byte};
 
 /// Stack size for the compiler worker thread.
 ///
@@ -59,8 +60,18 @@ fn run() -> ExitCode {
             print_usage();
             ExitCode::SUCCESS
         }
-        Some("--version") | Some("-V") => {
+        Some("--version") | Some("-V") | Some("version") => {
             print_version();
+            ExitCode::SUCCESS
+        }
+        Some("build") if wants_help(&args[2..]) => {
+            println!("Usage: raven build <file.rv> [-o <output>] [--static]");
+            println!();
+            println!("Compiles a single source file to a native executable. Use rvpm build");
+            println!("for packages with dependencies.");
+            println!();
+            println!("  --static   Link a fully static Linux binary against musl (needs musl-gcc");
+            println!("             and the musl runtime library)");
             ExitCode::SUCCESS
         }
         Some("build") => match run_build(&args[2..]) {
@@ -76,6 +87,10 @@ fn run() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Some("fmt") => run_fmt(&args[2..]),
+        Some("check") => run_check(&args[2..]),
+        Some("run") => run_program(&args[2..]),
+        Some("lsp") => run_lsp(&args[2..]),
         _ => {
             eprintln!("raven: unknown subcommand '{}'", first.to_string_lossy());
             eprintln!("Run 'raven help' for usage.");
@@ -96,7 +111,13 @@ fn print_usage() {
     println!();
     println!("Commands:");
     println!("  build <file.rv> [-o <output>]   Compile a source file to a native executable");
+    println!("  run <file.rv> [args...]         Compile and run a source file");
+    println!("  check <file.rv>...              Type-check source files without building them");
+    println!("  fmt <file.rv>... [--write | --check]");
+    println!("                                  Print formatted source, rewrite it, or verify it");
+    println!("  lsp                             Start the language server on stdio");
     println!("  help                            Print this message");
+    println!("  version                         Print the compiler version");
     println!();
     println!("Options:");
     println!("  -h, --help                      Print this message");
@@ -120,7 +141,12 @@ fn run_build(rest: &[OsString]) -> Result<(), BuildError> {
     // The single-file `raven build` has no package context, so external
     // (`github.com/...`) imports stay deferred and surface as unresolved.
     // Package-aware builds go through `rvpm build`.
-    driver::build_binary(&opts.input, &opts.output, None).map_err(BuildError::Driver)
+    let native = raven::codegen::linker::NativeLink {
+        static_link: opts.static_link,
+        ..Default::default()
+    };
+    driver::build_binary_native(&opts.input, &opts.output, None, &native)
+        .map_err(BuildError::Driver)
 }
 
 /// Whether two paths refer to the same file. Canonicalization resolves `.`,
@@ -137,6 +163,7 @@ fn same_file(input: &Path, output: &Path) -> bool {
 struct BuildOpts {
     input: PathBuf,
     output: PathBuf,
+    static_link: bool,
 }
 
 /// Whether an argument is an option flag, i.e. begins with `-`. The leading
@@ -149,6 +176,7 @@ fn is_flag(arg: &OsStr) -> bool {
 fn parse_build_args(args: &[OsString]) -> Result<BuildOpts, BuildError> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
+    let mut static_link = false;
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -160,6 +188,8 @@ fn parse_build_args(args: &[OsString]) -> Result<BuildOpts, BuildError> {
             // The path keeps its original bytes; a non-UTF-8 path then surfaces
             // as an ordinary "no such file" diagnostic from the driver.
             output = Some(PathBuf::from(&args[i]));
+        } else if a == "--static" {
+            static_link = true;
         } else if is_flag(a) {
             return Err(BuildError::Args(format!(
                 "unknown flag `{}`",
@@ -177,7 +207,11 @@ fn parse_build_args(args: &[OsString]) -> Result<BuildOpts, BuildError> {
     }
     let input = input.ok_or_else(|| BuildError::Args("missing input source file".into()))?;
     let output = output.unwrap_or_else(|| default_output_for(&input));
-    Ok(BuildOpts { input, output })
+    Ok(BuildOpts {
+        input,
+        output,
+        static_link,
+    })
 }
 
 fn default_output_for(input: &Path) -> PathBuf {
@@ -208,9 +242,254 @@ impl std::fmt::Display for BuildError {
     }
 }
 
+fn report(e: DriverError) -> ExitCode {
+    match e {
+        DriverError::Diagnostic(s) => eprint!("{}", s),
+        other => eprintln!("raven: {}", other),
+    }
+    ExitCode::from(1)
+}
+
+fn wants_help(args: &[OsString]) -> bool {
+    args.iter().any(|a| a == "--help" || a == "-h")
+}
+
+/// Report a usage error for `cmd` and return the usage exit code.
+fn usage_error(cmd: &str, message: impl std::fmt::Display) -> ExitCode {
+    eprintln!("raven: {}", message);
+    eprintln!("Run 'raven {} --help' for usage.", cmd);
+    ExitCode::from(2)
+}
+
+/// The `[fmt]` widths from the nearest `rv.toml` above `file`, or the
+/// defaults when there is none.
+fn fmt_widths_for(file: &Path) -> (u32, u32) {
+    let defaults = (
+        raven::manifest::DEFAULT_INDENT_WIDTH,
+        raven::format::DEFAULT_WRAP_WIDTH,
+    );
+    let Ok(abs) = std::path::absolute(file) else {
+        return defaults;
+    };
+    for dir in abs.ancestors().skip(1) {
+        let manifest = dir.join("rv.toml");
+        if manifest.is_file() {
+            return raven::manifest::Manifest::load(&manifest)
+                .map(|m| (m.fmt.indent_width, m.fmt.wrap_width))
+                .unwrap_or(defaults);
+        }
+    }
+    defaults
+}
+
+fn run_fmt(args: &[OsString]) -> ExitCode {
+    if wants_help(args) {
+        println!("Usage: raven fmt <file.rv>... [--write | --check]");
+        println!();
+        println!("Prints the formatted source by default. --write (-w) rewrites the");
+        println!("files in place; --check lists files that are not formatted and exits");
+        println!("non-zero without writing. [fmt] settings come from the nearest rv.toml.");
+        return ExitCode::SUCCESS;
+    }
+    let mut write = false;
+    let mut check = false;
+    let mut files: Vec<&OsString> = Vec::new();
+    for a in args {
+        if a == "--write" || a == "-w" {
+            write = true;
+        } else if a == "--check" {
+            check = true;
+        } else if is_flag(a) {
+            return usage_error("fmt", format!("unknown flag `{}`", a.to_string_lossy()));
+        } else {
+            files.push(a);
+        }
+    }
+    if write && check {
+        return usage_error("fmt", "--write and --check cannot be combined");
+    }
+    if files.is_empty() {
+        return usage_error("fmt", "fmt needs at least one file");
+    }
+    let mut failed = false;
+    let mut unformatted: Vec<&Path> = Vec::new();
+    for f in files {
+        let path = Path::new(f);
+        let src = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("raven: read {}: {}", path.display(), e);
+                failed = true;
+                continue;
+            }
+        };
+        let (indent, wrap) = fmt_widths_for(path);
+        match raven::format::format_source_with_opts(&src, indent, wrap) {
+            Ok(out) if check => {
+                if out != src.replace("\r\n", "\n") {
+                    unformatted.push(path);
+                }
+            }
+            Ok(out) if write => {
+                if out != src {
+                    if let Err(e) = std::fs::write(path, out) {
+                        eprintln!("raven: write {}: {}", path.display(), e);
+                        failed = true;
+                    }
+                }
+            }
+            Ok(out) => print!("{}", out),
+            Err(e) => {
+                eprint!("{}", e.display(path, &src));
+                failed = true;
+            }
+        }
+    }
+    if !unformatted.is_empty() {
+        eprintln!("The following files are not formatted:");
+        for p in &unformatted {
+            eprintln!("  {}", p.display());
+        }
+        failed = true;
+    }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn run_check(args: &[OsString]) -> ExitCode {
+    if wants_help(args) {
+        println!("Usage: raven check <file.rv>...");
+        println!();
+        println!("Type-checks each file without building it.");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(flag) = args.iter().find(|a| is_flag(a)) {
+        return usage_error(
+            "check",
+            format!("unknown flag `{}`", flag.to_string_lossy()),
+        );
+    }
+    if args.is_empty() {
+        return usage_error("check", "check needs a file");
+    }
+    let mut failed = false;
+    for file in args {
+        let path = Path::new(file);
+        let src = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("raven: read {}: {}", path.display(), e);
+                failed = true;
+                continue;
+            }
+        };
+        if let Err(e) = driver::check(&src, path, None) {
+            let _ = report(e);
+            failed = true;
+        }
+    }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn run_lsp(args: &[OsString]) -> ExitCode {
+    if wants_help(args) {
+        println!("Usage: raven lsp");
+        println!();
+        println!("Serves the Language Server Protocol on stdin and stdout, for editors.");
+        return ExitCode::SUCCESS;
+    }
+    // Editors pass `--stdio`; stdio is the only transport.
+    if let Some(flag) = args.iter().find(|a| *a != "--stdio") {
+        return usage_error(
+            "lsp",
+            format!("unexpected argument `{}`", flag.to_string_lossy()),
+        );
+    }
+    match raven::lsp::run_stdio() {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            eprintln!("raven: lsp: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_program(args: &[OsString]) -> ExitCode {
+    let Some(file) = args.first() else {
+        return usage_error("run", "run needs a file");
+    };
+    if file == "--help" || file == "-h" {
+        println!("Usage: raven run <file.rv> [--] [args...]");
+        println!();
+        println!("Compiles the file and runs it, passing the remaining arguments to the");
+        println!("program (a leading `--` is dropped) and exiting with its exit code.");
+        return ExitCode::SUCCESS;
+    }
+    if is_flag(file) {
+        return usage_error("run", format!("unknown flag `{}`", file.to_string_lossy()));
+    }
+    let input = Path::new(file);
+    let stem = input
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "main".into());
+    let exe = std::env::temp_dir().join(format!(
+        "raven-run-{}-{}{}",
+        stem,
+        std::process::id(),
+        std::env::consts::EXE_SUFFIX
+    ));
+    if let Err(e) = driver::build_binary(input, &exe, None) {
+        return report(e);
+    }
+    let status = std::process::Command::new(&exe)
+        .args(program_args(&args[1..]))
+        .status();
+    let _ = std::fs::remove_file(&exe);
+    match status {
+        Ok(s) => {
+            if let Some(msg) = crash_description(&s) {
+                eprintln!("raven: the program crashed: {msg}");
+            }
+            ExitCode::from(exit_byte(&s))
+        }
+        Err(e) => {
+            eprintln!("raven: run {}: {}", exe.display(), e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// The arguments `raven run` passes to the program: everything after the
+/// file, minus a leading `--` separator.
+fn program_args(rest: &[OsString]) -> &[OsString] {
+    match rest.split_first() {
+        Some((first, tail)) if first == "--" => tail,
+        _ => rest,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_drops_the_leading_separator() {
+        let args: Vec<OsString> = ["--", "-n", "3", "--", "x"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        assert_eq!(program_args(&args), &args[1..]);
+        assert_eq!(program_args(&args[1..]), &args[1..]);
+        assert!(program_args(&[]).is_empty());
+    }
 
     #[test]
     fn same_file_detects_the_input_as_output() {
@@ -239,7 +518,7 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
 
         let input = OsString::from_vec(b"bad-\xff.rv".to_vec());
-        let opts = parse_build_args(&[input.clone()]).expect("non-UTF-8 path parses");
+        let opts = parse_build_args(std::slice::from_ref(&input)).expect("non-UTF-8 path parses");
         assert_eq!(opts.input.as_os_str(), input.as_os_str());
     }
 }

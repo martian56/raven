@@ -2,8 +2,9 @@
 //!
 //! Expressions are the recursive heart of the language. Most of the
 //! grammar's nesting lives here: arithmetic, calls, control flow,
-//! lambdas, struct literals. The variants below mirror the grammar in
-//! `docs/v2/specs/parser.md` closely.
+//! lambdas, constructor calls.
+
+use std::fmt;
 
 use crate::lexer::Token;
 use crate::span::Span;
@@ -13,10 +14,121 @@ use super::stmt::Stmt;
 use super::ty::Type;
 
 /// An expression with its source span.
-#[derive(Debug, Clone, PartialEq)]
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
+}
+
+// Written out instead of derived so a very deep expression gets more stack.
+impl Clone for Expr {
+    fn clone(&self) -> Self {
+        crate::stack::guard(|| Expr {
+            kind: self.kind.clone(),
+            span: self.span.clone(),
+        })
+    }
+}
+
+impl Drop for Expr {
+    fn drop(&mut self) {
+        let kind = std::mem::replace(&mut self.kind, ExprKind::Bool(false));
+        crate::stack::guard(move || drop(kind));
+    }
+}
+
+impl Expr {
+    /// The node's kind, taken out of it. `Expr` implements `Drop`, so its
+    /// fields cannot be moved out directly.
+    pub fn into_kind(mut self) -> ExprKind {
+        std::mem::replace(&mut self.kind, ExprKind::Bool(false))
+    }
+
+    /// A stand-in for argument `i` in a [`ExprKind::MethodChoice`] layout.
+    pub fn choice_arg(i: usize, span: Span) -> Expr {
+        Expr {
+            kind: ExprKind::Ident {
+                name: format!("\0{i}"),
+                generics: Vec::new(),
+            },
+            span,
+        }
+    }
+
+    /// The argument index this stand-in names.
+    pub fn as_choice_arg(&self) -> Option<usize> {
+        match &self.kind {
+            ExprKind::Ident { name, .. } => name.strip_prefix('\0')?.parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// The arguments of a method choice laid out by `layout`.
+    pub fn fill_choice(layout: &[Expr], args: &[Expr]) -> Vec<Expr> {
+        let value = |a: &Expr| match &a.kind {
+            ExprKind::NamedArg { value, .. } => (**value).clone(),
+            _ => a.clone(),
+        };
+        // Stand-ins sit at the top of a layout or as the items of a `*` list
+        // or `**` dict; anything deeper, such as a nested call in a copied
+        // default, holds its own.
+        let fill = |e: &Expr| match e.as_choice_arg() {
+            Some(i) => value(&args[i]),
+            None => e.clone(),
+        };
+        layout
+            .iter()
+            .map(|e| match &e.kind {
+                _ if e.as_choice_arg().is_some() => fill(e),
+                ExprKind::Array(xs) => Expr {
+                    kind: ExprKind::Array(xs.iter().map(fill).collect()),
+                    span: e.span.clone(),
+                },
+                ExprKind::MapLit(pairs) => Expr {
+                    kind: ExprKind::MapLit(
+                        pairs.iter().map(|(k, v)| (k.clone(), fill(v))).collect(),
+                    ),
+                    span: e.span.clone(),
+                },
+                _ => e.clone(),
+            })
+            .collect()
+    }
+
+    /// This expression as a call argument.
+    pub fn into_arg(self) -> Arg {
+        if !matches!(self.kind, ExprKind::NamedArg { .. }) {
+            return Arg::Positional(self);
+        }
+        let span = self.span.clone();
+        match self.into_kind() {
+            ExprKind::NamedArg { name, value } => Arg::Named(name, *value, span),
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// A call argument: `name: value` with the argument's span, or a plain
+/// expression.
+pub enum Arg {
+    Named(String, Expr, Span),
+    Positional(Expr),
+}
+
+impl PartialEq for Expr {
+    fn eq(&self, other: &Self) -> bool {
+        crate::stack::guard(|| self.kind == other.kind && self.span == other.span)
+    }
+}
+
+impl std::fmt::Debug for Expr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::stack::guard(|| {
+            f.debug_struct("Expr")
+                .field("kind", &self.kind)
+                .field("span", &self.span)
+                .finish()
+        })
+    }
 }
 
 /// All expression node kinds.
@@ -35,7 +147,7 @@ pub enum ExprKind {
     /// segments, split into an ordered run of literal-text and embedded
     /// expression fragments. The parser produces this only when at least
     /// one real (non-escaped) `${...}` is present; otherwise the literal
-    /// stays a plain `Str`. See `docs/v2/specs/interpolation.md`.
+    /// stays a plain `Str`. See `docs/guide/language-reference.md`.
     InterpolatedString(Vec<StrFragment>),
     /// Triple quoted block string literal. Block strings are raw and are
     /// never interpolated.
@@ -72,13 +184,10 @@ pub enum ExprKind {
     /// HIR lowers this to a `Set.new()` constructor plus one `add` call
     /// per element.
     SetLit(Vec<Expr>),
-    /// `[k1: v1, k2: v2]` map literal. The empty map is the distinct `[:]`
-    /// form, which still lowers here with no pairs. The HIR lowers this to
+    /// `{k1: v1, k2: v2}` dict literal; `{}` is the empty dict. The HIR lowers this to
     /// a `Map.new()` constructor plus one `set` call per pair.
     MapLit(Vec<(Expr, Expr)>),
-    /// `(a, b, c)` tuple literal. Always at least two elements. The
-    /// parser produces this and the resolver rejects it until tuples
-    /// land; see `docs/v2/specs/parser.md`.
+    /// `(a, b, c)` tuple literal. Always at least two elements.
     Tuple(Vec<Expr>),
     /// `(expr)` parenthesized expression, retained so spans cover the
     /// parens for error reporting.
@@ -95,6 +204,17 @@ pub enum ExprKind {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
+    /// `[v for p in xs if c]`, `{v for ...}`, `{k: v for ...}`, or the
+    /// generator `(v for ...)`; desugared to loops. The first clause is a
+    /// `for`.
+    Comprehension {
+        kind: CompKind,
+        key: Option<Box<Expr>>,
+        value: Box<Expr>,
+        clauses: Vec<CompClause>,
+    },
+    /// `value as T`, desugared to a conversion method call.
+    Cast { value: Box<Expr>, ty: super::Type },
     /// Range expression: `start..end` or `start..=end`.
     Range {
         start: Box<Expr>,
@@ -105,12 +225,43 @@ pub enum ExprKind {
     // ----- calls, fields, indexing -----
     /// Function call: `callee(arg1, arg2)`.
     Call { callee: Box<Expr>, args: Vec<Expr> },
+    /// `name: value` inside a call's arguments, or `..base` (name `..`).
+    /// Expansion rewrites calls that carry them; none survive past it.
+    NamedArg { name: String, value: Box<Expr> },
+    /// `if let P = e { .. } else { .. }`; desugared after parsing.
+    IfLet {
+        pattern: Pattern,
+        scrutinee: Box<Expr>,
+        then_branch: Block,
+        else_branch: Option<Box<ElseBranch>>,
+    },
+    /// `while let P = e { .. }`; desugared after parsing.
+    WhileLet {
+        pattern: Pattern,
+        scrutinee: Box<Expr>,
+        body: Block,
+    },
     /// Method call: `receiver.name<G>(arg1, ...)`.
     MethodCall {
         receiver: Box<Expr>,
         name: String,
         generics: Vec<Type>,
         args: Vec<Expr>,
+    },
+    /// A method call with named or default arguments whose classes disagree
+    /// on the parameters of `name`. `args` are the arguments as written;
+    /// each choice lays them out for one class or trait, naming argument `i`
+    /// with [`Expr::choice_arg`] placeholders. The type checker picks a
+    /// layout once it knows the receiver's type, or the arguments as written
+    /// when `positional` and no layout fits. Only the whole-program call
+    /// expansion makes these.
+    MethodChoice {
+        receiver: Box<Expr>,
+        name: String,
+        generics: Vec<Type>,
+        args: Vec<Expr>,
+        choices: Vec<(String, Vec<Expr>)>,
+        positional: bool,
     },
     /// Field access: `receiver.name`. No call parens.
     Field { receiver: Box<Expr>, name: String },
@@ -139,6 +290,28 @@ pub enum ExprKind {
     Loop(Block),
     /// `while cond { ... }`.
     While { cond: Box<Expr>, body: Block },
+    /// A `for` or `while` loop with an `else` block, which runs when the
+    /// loop ends without `break`; desugared after parsing.
+    LoopElse {
+        looped: Box<Expr>,
+        else_block: Block,
+    },
+    /// `(name := value)`; desugared after parsing.
+    Walrus { name: String, value: Box<Expr> },
+    /// `a < b <= c`: each operand is evaluated once and the chain stops at
+    /// the first false comparison; desugared after parsing.
+    CompareChain {
+        first: Box<Expr>,
+        rest: Vec<(BinaryOp, Expr)>,
+    },
+    /// `xs[a:b:k]`, Python's slice with a step; any of `a` and `b` may be
+    /// left out. Desugared after parsing.
+    StepSlice {
+        receiver: Box<Expr>,
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        step: Box<Expr>,
+    },
     /// `for pat in iter { ... }`.
     For {
         pattern: Pattern,
@@ -179,6 +352,8 @@ pub enum UnaryOp {
     Not,
     /// `&x` reference. Semantics deferred to the type checker.
     Ref,
+    /// `~x` bitwise not; `bitnot` on a class.
+    BitNot,
 }
 
 /// A macro invocation, kept as raw argument tokens for the formatter.
@@ -206,6 +381,8 @@ pub enum BinaryOp {
     Sub,
     Mul,
     Div,
+    /// `a div b`, floor division.
+    FloorDiv,
     Mod,
     Eq,
     Ne,
@@ -220,6 +397,80 @@ pub enum BinaryOp {
     BitXor,
     Shl,
     Shr,
+    /// `x in xs`, desugared to `xs.contains(x)`.
+    In,
+    /// `x not in xs`.
+    NotIn,
+    /// `a is b`: object identity, desugared to an address compare.
+    Is,
+    /// `a is not b`.
+    IsNot,
+    /// `**`; desugared to a `pow` call after parsing.
+    Pow,
+}
+
+impl BinaryOp {
+    /// The method a class defines to overload this operator.
+    pub fn method_name(self) -> Option<&'static str> {
+        Some(match self {
+            BinaryOp::Add => "add",
+            BinaryOp::Sub => "sub",
+            BinaryOp::Mul => "mul",
+            BinaryOp::Div => "div",
+            BinaryOp::FloorDiv => "floordiv",
+            BinaryOp::Mod => "mod",
+            BinaryOp::Lt => "lt",
+            BinaryOp::Le => "le",
+            BinaryOp::Gt => "gt",
+            BinaryOp::Ge => "ge",
+            BinaryOp::BitOr => "bitor",
+            BinaryOp::BitAnd => "bitand",
+            BinaryOp::BitXor => "bitxor",
+            BinaryOp::Shl => "shl",
+            BinaryOp::Shr => "shr",
+            _ => return None,
+        })
+    }
+
+    /// The operator as it is written in source.
+    ///
+    /// This is the one definition of the spelling. The pretty printer, the
+    /// formatter, and the type checker's diagnostics all render through it,
+    /// so a new operator cannot pick up a different spelling in one of them.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinaryOp::In => "in",
+            BinaryOp::NotIn => "not in",
+            BinaryOp::Is => "is",
+            BinaryOp::IsNot => "is not",
+            BinaryOp::Pow => "**",
+            BinaryOp::Add => "+",
+            BinaryOp::Sub => "-",
+            BinaryOp::Mul => "*",
+            BinaryOp::Div => "/",
+            BinaryOp::FloorDiv => "div",
+            BinaryOp::Mod => "%",
+            BinaryOp::Eq => "==",
+            BinaryOp::Ne => "!=",
+            BinaryOp::Lt => "<",
+            BinaryOp::Le => "<=",
+            BinaryOp::Gt => ">",
+            BinaryOp::Ge => ">=",
+            BinaryOp::And => "and",
+            BinaryOp::Or => "or",
+            BinaryOp::BitAnd => "&",
+            BinaryOp::BitOr => "|",
+            BinaryOp::BitXor => "^",
+            BinaryOp::Shl => "<<",
+            BinaryOp::Shr => ">>",
+        }
+    }
+}
+
+impl fmt::Display for BinaryOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.symbol())
+    }
 }
 
 /// One initializer in a struct literal. Shorthand form `{ name }` is
@@ -272,4 +523,21 @@ pub struct LambdaParam {
 pub enum LambdaBody {
     Block(Block),
     Expr(Box<Expr>),
+}
+
+/// The collection a comprehension builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompKind {
+    List,
+    Set,
+    Dict,
+    /// A generator expression.
+    Gen,
+}
+
+/// One `for p in xs` or `if c` clause of a comprehension.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CompClause {
+    For { pattern: Pattern, iter: Expr },
+    If(Expr),
 }

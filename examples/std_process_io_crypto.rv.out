@@ -1,0 +1,38 @@
+shell: hello 0 true
+exit code: 3 check is err: true
+env: from-env
+cwd ends with dir: true
+timeout: timeout
+missing program is err: true
+first: Some("a")
+line: []
+line: [b]
+line: [c]
+eof: None
+pw=secret;rest: x|y|
+pid positive: true
+waited: Some(0)
+streamed: streamed
+vars has PATH: true
+pid: true cpus: true exe: true
+chdir: true
+chdir missing is err: true
+builder: abc|| 5
+readline: first tell: 6
+rest: ["second", "third", "fourth"]
+read 5: first
+copied: 9 stream me
+bufreader: ["one", "two", "", "four"]
+file writer: 10
+written: abcdefghij
+md5: 900150983cd24fb0d6963f7d28e17f72
+sha1: a9993e364706816aba3e25717850c26c9cd0d89d
+hasher: a9993e364706816aba3e25717850c26c9cd0d89d
+unknown: true
+file md5: true
+file missing: true
+token_hex: 32
+token_urlsafe: 43
+randbelow in range: true
+choice: true
+compare_digest: true false

@@ -1,0 +1,11 @@
+src/**
+out/**/*.map
+tsconfig.json
+sample.rv
+**/*.ts
+icons/**
+!icons/raven-fullsize.png
+.vscode/**
+*.vsix
+.gitignore
+raven.png

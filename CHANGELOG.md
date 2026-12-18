@@ -2,6 +2,677 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.17.0] - 2026-12-18
+
+Valueless success is now `Result[Unit, Error]` across the standard library, large `match` statements compile quickly, and `try`/`finally` handles every way out of a block. One breaking change; the migration note comes first.
+
+### Breaking changes
+
+- About 50 standard library functions that succeed without a value now return `Result[Unit, Error]` and `Ok(())` instead of `Result[bool, Error]` and `Ok(true)`. This covers `std.fs`, `path.Path`, `File`, `env.set_current_dir`, `io.Writer.flush`, `std.net`, `std.tls`, `std.shutil`, `std.tempfile`, `std.archive`, `std.mail` and `std.websocket`. Code that uses `?`, `is_ok()` or `case Ok(_)` keeps working. Change `case Ok(true)` to `case Ok(_)`, and make your own `Writer.flush` implementations return `Result[Unit, Error]`.
+
+### Language
+
+- `()` is a value: it prints and compares equal to itself, so `Result[Unit, Error]` works anywhere.
+- A `break` or `continue` inside `finally` cancels a pending `return`, and the cleanup runs once, also in nested `try` blocks.
+- Two unrelated traits that define a method with the same name on one type no longer clash.
+- A name bound inside a block is no longer mistaken for a class constant of the same name.
+
+### Standard library
+
+- New `std.difflib` (`unified_diff`, `ndiff`, `SequenceMatcher`, `get_close_matches`), `std.calendar` and `std.pprint`.
+- `html.unescape` decodes entities as Python does, including names without a closing `;`.
+- `str.join` accepts a dict or a string literal.
+
+### Tooling
+
+- `raven run`, `raven build` and `raven check` on a file that imports a `github.com/...` package stop with one error on the import line that points at `rvpm run` or `rvpm build`, instead of errors about the imported names.
+
+### Performance
+
+- A `match` over eight or more strings does one lookup and then a switch, and integer matches use a jump table. Generating code for 4,000 string arms takes 1.8 s instead of 5 to 16 s.
+
+## [3.16.0] - 2026-12-18
+
+Code written the Python way now mostly works as written: list unpacking, dunder methods, builtins over any iterable, plain slices and `del`. The standard library follows Python more closely too, and a review pass fixed security and correctness problems across it. Several changes break existing code; the migration notes come first.
+
+### Breaking changes
+
+- `${n:5}` and `${n:5d}` right-align numbers, as in Python. Write `${n:<5}` to keep left alignment.
+- `repr()`, and strings printed inside lists, dicts, tuples and `Option`, escape quotes, backslashes and control characters as Python does, so a string holding a newline or a quote prints unambiguously.
+- `math.floor`, `math.ceil` and `math.trunc` return `int`.
+- `enumerate(it)` on an iterator yields `(int, T)` tuples. The method form `it.enumerate()` still yields `Indexed`.
+- A method named like a Python dunder that Raven does not support (`__del__`, `__ne__`, `__format__`) is a compile error; rename it.
+- Private fields cannot be set from another module through a constructor, and the internal fields of `dict`, `set` and standard library classes are private. Use `len(d)`, `d.keys()`, `d.values()` and `s.to_list()`.
+- `Server.static` no longer serves dotfiles or dot directories such as `/.env` and `/.git`. Pass `dotfiles: true` to `static_with` to serve them.
+- `std.log`: `get_logger(name)` returns one logger per name that follows the root logger, so a later `basicConfig` applies to it. Records also reach the root's handlers unless `propagate = false`, and a handler added to a named logger stays on that logger.
+- `json.stringify` writes whole-number floats as `2.0`, so a float stays a float after a round trip.
+- `std.ini` reports duplicate sections and options and lines without `=`; `strict: false` and `allow_no_value: true` bring back the old behaviour. `std.toml` and `std.xml` reject invalid documents they used to accept, and both stop at 256 levels of nesting.
+- `websocket.send_text` rejects text that is not valid UTF-8, and receiving such text closes the connection with code 1007.
+
+### Language
+
+- Unpacking a list: `a, b = s.split("-")`, `let a, b = xs` and `for a, b in rows`. A length mismatch stops the program with a clear message.
+- Python special methods work: `__str__`, `__repr__`, `__eq__`, `__hash__`, `__len__`, `__iter__`, `__contains__`, `__getitem__`, `__add__` and the other arithmetic and comparison methods.
+- `sorted`, `min`, `max`, `sum`, `reversed`, `enumerate`, `zip` and `str.join` accept dicts, sets, strings and generators as well as lists.
+- Plain slices `xs[a:b]`, `t[0]` on tuples, `del xs[i]` and `del d[k]`, and `len`, `in` and loops over tuples.
+- Builtins as values: `map(int, parts)`, `sorted(words, key: len)`.
+- `<`, `<=`, `>` and `>=` on a generic `T: Ord`, including chains like `lo <= x < hi`.
+- List iterators and every `std.iter` adapter can be passed and returned as `Iterator[T]`.
+- A `try` whose body and handlers all return no longer reports a missing return.
+- Top-level destructuring in scripts: `let a, *rest = xs`.
+- A warning when `//` follows a value on the same line, since `total // 2` is a comment in Raven; integer division is `div`.
+
+### Standard library
+
+- `std.regex` has Python's `re` API: `search`, `sub` with `\1` and `\g<name>`, `findall`, `split`, `Match` objects and flags.
+- `std.random` has module functions: `random`, `randint`, `choice`, `shuffle`, `uniform`, `gauss`, `seed`.
+- New `std.shlex` (`quote`, `split`) and `std.template` (`Template`); `Condition`, `Barrier` and `Event.clear` in `std.sync`; `erf`, `gamma` and more in `std.math`.
+- `process.Child` can read its output line by line with `read_line` and `lines()`, and blocks instead of polling.
+- `std.log` file handlers keep the file open: 50,000 lines went from 8.5 s to 0.4 s.
+
+### Tooling
+
+- `raven fmt` keeps Python spellings (`elif`, `for i, x in`, `@property`) and writes number literals as you wrote them (`0xff`, `1_000_000`).
+- The language server keeps working after a syntax error, finds references from a declaration, and adds rename and signature help. Completion no longer lists internal names.
+- Error messages no longer show the compiler's internal names, and `@staticmethod`, `@classmethod` and `@dataclass` get accurate hints.
+- The VS Code extension runs a package's files with `rvpm run` and its tests with `rvpm test` (extension 3.2.1).
+
+### Fixes
+
+- Deeply nested XML or TOML returns an error instead of crashing the process.
+- `std.toml`, `std.xml` and `std.ini` follow their specifications more closely.
+
+## [3.15.0] - 2026-12-16
+
+A language server for editors, package search and HTML docs in rvpm, static Linux binaries, an HTTPS server, and faster channels.
+
+### Breaking changes
+
+- After only `import std.math`, a bare `sqrt(x)` no longer compiles. Write `math.sqrt(x)`, or bring the name in with `from std.math import sqrt`. In return, two std modules can no longer clash on names you never imported (`std.math` and `std.log` both define `log`), and your own function may share a name with a stdlib C function.
+- Since 3.14.0, `trim`, `trim_start`, `trim_end` and `strip` remove Unicode whitespace, and `parse_int` and `parse_float` trim first, so `"8080\u{a0}".parse_int()` is `Some(8080)`, as in Python. The 3.14.0 notes did not say so. Parsers that must accept only ASCII whitespace should trim it themselves.
+
+### Tooling
+
+- `raven lsp` is a language server: errors as you type, hover with types and doc comments, go to definition (into the stdlib too), references, completion after `.` and in imports, the document outline, and formatting. It keeps working on files with syntax errors. The VS Code extension starts it by default; set `raven.languageServer.enabled` to `false` to turn it off.
+- `rvpm search <words>` finds published Raven libraries, and `rvpm add <name>` accepts a library name from that index.
+- `rvpm doc --html` writes a static documentation site, and `rvpm doc --std` writes the whole standard library's docs for offline reading.
+- `rvpm new` and `rvpm init` write a starter test.
+- `raven build --static` (or `static = true` under `[build]` in `rv.toml`) links a fully static Linux binary against musl, which runs in a `FROM scratch` image.
+- Every pull request gets a comment with compile-time and runtime benchmark results against main.
+
+### Language
+
+- Macros can be imported from another module with `from "./m" import name`.
+- `ffi.keep(value)` and `ffi.release(value)` keep a value alive while C code holds it, for callbacks stored on the C side.
+
+### Networking
+
+- `Server.listen_tls` serves HTTPS. TLS connections run on the event loop like plain TCP, so they no longer hold a thread each, and `req.ctx()` is cancelled when an HTTPS client hangs up.
+- `TcpStream.read_ctx` and `TlsStream.read_ctx` return as soon as their context is cancelled.
+- Streaming uploads: `route_stream`, `post_stream` and `put_stream` hand the handler `req.body_reader()`, with a size limit per route.
+- `tls.self_signed` generates a certificate for tests and local development.
+- `std.signal` subscriptions can be `Select` arms.
+
+### Standard library
+
+- `compress.open_gzip(path)` and `create_gzip(path)` stream gzip files without loading them whole.
+- `Regex`, `TlsConfig`, `TlsServerConfig` and `process.Child` are released by the garbage collector; `free()` is optional.
+- `time.sleep(seconds)`, `time.sleep_for(duration)` and `Map.with_capacity(n)`.
+
+### Performance
+
+- Channels hand a value straight from a waiting sender to a receiver: the channel benchmark runs in 0.41x the time on Linux.
+- `for ch in s` walks the string without building a list of characters, about a third faster.
+
+### Fixes
+
+- A function taking a trait object declared before its trait no longer crashes with an empty vtable.
+- Closing a server-side TLS stream on Windows wakes a blocked read at once.
+- Stdlib modules no longer depend on other modules' C functions without importing them, so combinations like `std.http` with `std.csv` compile.
+
+## [3.14.0] - 2026-12-16
+
+Networking (WebSockets, streaming responses, UDP, a TLS server), another round of standard library modules, a parallel garbage collector, and a formatter that never changes what code means.
+
+### Breaking changes
+
+- `std.test.skip()` prints its reason and exits the test with code 77, so `rvpm test` reports it as skipped. A program run with `raven run` that calls `skip()` exits with 77 too.
+- `str.is_alpha`, `is_digit`, `is_alnum`, `isspace` and `strip` follow Unicode. The classes are close to Python's but not identical: `is_digit` also accepts numeric characters such as `½`. Use `is_ascii_alpha` and `is_ascii_digit` for the old ASCII-only checks.
+
+### Networking
+
+- `std.http` responses have `is_success`, `header`, `header_map`, `text`, `json` and `error_for_status`; requests take headers as a dict and `with_query` builds query strings.
+- Streaming server responses: `Response.stream`, `sse` for server-sent events, and `Response.file` streams large files.
+- New `std.websocket`: a `ws://` and `wss://` client, and `Server.websocket` on the server side.
+- Request contexts: `req.ctx()` is cancelled when the client hangs up, and `with_handler_timeout` sets a deadline on that context. Cancellation is cooperative: a handler stops early only if it checks its context.
+- `std.net` gains `UdpSocket`, Unix domain sockets (Linux), `IpAddr` with CIDR checks, and `TcpStream` options. `std.tls` can accept TLS connections as a server.
+
+### Standard library
+
+- New modules: `std.statistics`, `std.bigint`, `std.decimal`, `std.fractions`, `std.unicodedata`, `std.xml`, `std.mail` (messages and SMTP), `std.mimetypes`, `std.archive` (zip and tar), `std.heapq` and `std.bisect`.
+- `std.math` gains `comb`, `perm`, `isqrt`, `prod`, `fsum`, `dist` and more, plus `PI`, `E`, `TAU`, `INF` and `NAN`.
+- `std.test` gains `assert_panics`, `assert_approx`, `assert_contains` and `skip`; `rvpm test` runs `setup_each` and `teardown_each` around each test.
+- `Deque` gets `maxlen`, `rotate` and indexing; `ChainMap` and `KeyedPriorityQueue` are new.
+
+### Performance
+
+- The garbage collector marks and sweeps in parallel on large heaps. On a heap of 2 million live objects the worst pause dropped from 178 ms to 85 ms. `RAVEN_GC_TRACE=1` prints each pause.
+- Type checker lookups use indexes: a program with 1500 classes compared with `==` checks about 7 times faster.
+- Implicit `==`, hash and print support for classes is built directly instead of being parsed from generated source.
+
+### Fixes
+
+- `raven fmt` keeps `if`/`else` statements as statements and never turns `let` into `var`. Block strings keep their content when formatted again. A new test formats every example and stdlib module and checks that the syntax tree is unchanged.
+- `std.csv` and `std.io` both define `Reader`, and importing them together no longer fails.
+- `raven run file.rv -- args` passes the arguments to the program.
+- Explicit type arguments on a class constructor (`DefaultDict[str, int](...)`) are used.
+- Stdlib modules can use qualified calls such as `math.sqrt`.
+- rustls and rcgen updated.
+
+## [3.13.0] - 2026-12-16
+
+A large standard library release: csv, toml, ini, a command-line parser, logging handlers, pathlib, subprocess, io buffers and more, plus nested classes and iterator methods on every iterator.
+
+### Breaking changes
+
+- `fs.File.write` returns `Result[int, Error]` with the number of bytes written, instead of `Result[bool, Error]`. Code that matched `Ok(true)` should match `Ok(_)`.
+- The `_` privacy rule from 3.12.0 now applies in every module, not only the entry file. Library files and tests that import another module's `_name` must use a public name.
+- Two applications of the same generic trait on one type (`Parent[bool] + Parent[int]`, or `impl Parent[str]` next to a supertrait `Parent[int]`) are now a compile error instead of silently keeping one of them.
+
+### Standard library
+
+- `std.csv`: `reader`, `DictReader`, `writer`, `DictWriter`, with Python's delimiter, quoting and line terminator options.
+- `std.toml` (TOML 1.0, read and write) and `std.ini` (a configparser-style `ConfigParser`). `std.env` gains `load_dotenv`.
+- `std.cli`: an argparse-style `ArgumentParser` with flags, `nargs`, choices, typed values, generated help and subcommands.
+- `std.log`: handlers for stderr, files, rotating files, memory and callbacks, `Level` constants up to `CRITICAL`, custom formats, and a shared root logger with `basicConfig` and `getLogger`.
+- `Counter` and `DefaultDict` in `std.collections`, `std.textwrap`, `std.html`, Python's string constants in `std.string`, and `str.casefold()`.
+- `std.path.Path` gets pathlib's disk methods (`exists`, `read_text`, `iterdir`, `glob`, `mkdir`, `p / "x"` and more). New `std.glob`, `std.shutil` and `std.tempfile`, and `std.fs` gains metadata, permissions, symlinks, `copy_tree`, `move` and `which`.
+- `std.process.Command` runs programs with arguments, working directory, environment, input and a timeout.
+- `std.io` has `StringIO`, `BufReader`, stdin helpers, and `Reader`/`Writer` traits. `std.crypto` adds md5 and sha1, and `std.secrets` is new.
+- `std.env` gains `pid`, `cpu_count`, `hostname`, `user` and more.
+
+### Language
+
+- Classes and enums can be nested in a class body and named as `Outer.Inner`.
+- Unary `~`, and `bitnot` on classes.
+- `.map`, `.filter`, `.to_list`, `enumerate`, `zip` and the other iterator methods work on every iterator, including your own `Iterator` classes.
+- Named arguments on a method call work when the receiver's class is only known after type inference.
+- A module name reaches that module's constants and enums: `csv.QUOTE_ALL`, `json.JsonValue.Int(1)`.
+
+### Fixes
+
+- A class method and a trait method with the same name no longer replace each other.
+- Many fixes to inheritance and supertraits: `super()` through a supertrait default, generic overrides, overrides that mention `Self`, qualified base classes and supertraits, `dyn` conversions between related traits, class patterns on imported classes, and `cast` on generic classes.
+- Keyword-only parameters are checked on every method, and defaults that call variadic functions work.
+- `std.cli` finds subcommands after positionals with `nargs`, and `std.log` reports a failed file write instead of dropping the record.
+- An error inside a bundled std module shows that module's source line.
+
+## [3.12.0] - 2026-12-15
+
+Classes get inheritance, and functions catch up with Python: nested functions, closures that share variables, `*args` and `**kwargs`, generators, `with`, and `try`/`except`. Two changes can break existing code; the migration notes come first.
+
+### Breaking changes
+
+- Names starting with one `_` are private to their module. Importing `_helper` or reading `obj._field` from another module is now an error; give it a public name. `pub` has no effect any more and produces a warning, so remove it.
+- A lambda shares a `var` it captures when that variable is reassigned, as in Python. `var k = 2; let f = () => k; k = 100; f()` now returns 100 instead of 2. Copy the value into a `let` first to keep the old behavior. Goroutines started with `spawn` still get a copy.
+
+### Classes
+
+- Single inheritance: `class Dog: Animal { ... }` gets the base fields and methods, can override them, and calls the base version with `super().name(...)`. Calls through the base type run the override; classes that are never extended keep static calls.
+- A method without a body is abstract, and a class with abstract methods cannot be built.
+- `isinstance`, `cast` and class patterns accept subclasses.
+- Supertraits: `trait Greeter: Named` folds in `Named`'s methods, and implementing `Greeter` implements `Named`.
+- `fun init(self)` runs after every construction, for validation and derived fields.
+- Class constants (`MAX_R = 100.0` in the class body, read as `Circle.MAX_R`), `Self(...)`, methods inside enum bodies, and `x.copy()`.
+- Properties with `get name(self)` and `set name(self, v)`, also spelled `@property` and `@name.setter`.
+- `obj.method` without a call is a bound method, `Type.method` takes the object as its first argument, and a field holding a function can be called as `obj.f(...)`.
+- Reflected operators (`3 * m` calls `m.rmul(3)`), `<<` and `>>` through `shl` and `shr`, and `obj(args)` through a `call` method.
+
+### Functions and control flow
+
+- Nested `fun` declarations. Those that capture nothing compile to plain functions.
+- `*args: T`, keyword-only parameters after `*`, `**kwargs: T`, and spreading with `f(*xs)` and `f(**d)`.
+- Comprehensions take any number of `for` and `if` clauses. Generator expressions passed to `sum`, `any` and `all` or looped over run without building a list.
+- `yield` and `yield from` make a function a generator. It compiles to a state machine, with no goroutine behind it.
+- `with x as name { }` calls `exit` on every way out of the block. `Mutex`, `Semaphore`, `File`, `TcpStream` and `TcpListener` implement the new `Resource` trait, so `with lock { }` holds the lock.
+- `try { } except pattern as e { } finally { }` catches a failing `?` or `raise`. `raise e` outside a `try` returns `Err(e)`. All of it lowers to plain control flow with no unwinding.
+
+### Fixes
+
+- A class imported from a local module wins over a standard library type of the same name (#1209).
+- Importing a name a std module does not have fails on the import line with a suggestion (#1212).
+
+## [3.11.0] - 2026-12-14
+
+A large step toward Python: most everyday Python syntax and builtins now work, strings count characters, and dicts iterate their keys. Four changes break existing code; the migration notes come first.
+
+### Breaking changes
+
+- `for k in d` yields the keys of a dict, as in Python. Loop over pairs with `for k, v in d.items()`. The old `for (k, v) in d` is a compile error that points at `.items()`.
+- Strings count characters: `len(s)`, `s[i]`, slices, `find`, `index_of` and `reverse` work on characters instead of bytes. ASCII strings stay O(1). Byte offsets are available through `byte_len`, `byte_slice` and `byte_index_of`.
+- `JsonValue` has an `Int` variant, so integers keep their exact value. Code matching `case Number(n)` for whole numbers should also match `case Int(i)`. A JSON integer too large for `int` is a parse error instead of a rounded float.
+- `str.rsplit(sep, n)` takes Python's maxsplit: `rsplit(".", 2)` becomes `rsplit(".", 1)`.
+
+### Language
+
+- Tuple and chained assignment: `a, b = b, a`, `let first, *rest = xs`, `x = y = 0`. Functions can `return a, b`.
+- Chained comparisons (`a < b < c`), `is` and `is not`, `x == None`, `**=`, and set and dict operators (`|`, `&`, `-`, `^`).
+- `for` and `while` take an `else` block; `pass`; the walrus operator in conditions.
+- Truthiness in conditions for lists, dicts, sets, strings, numbers and `Option`, decided at compile time, and `opt or default`.
+- Stepped slices (`xs[::-1]`, `s[::2]`), slice assignment, and `s[i]` on strings.
+- The full format spec inside `${...}`: grouping (`${n:,}`), bases (`x`, `o`, `b`), `e`, `%`, signs, alignment and fill, `${x=}` and `${x!r}`.
+- Script mode: the entry file may hold top-level statements instead of `fun main`.
+- Or-patterns (`case A | B`), list patterns (`case [first, *rest]`), and a faster exhaustiveness check that names the missing cases.
+- Trait objects print, compare and hash through their class, and support `case Circle(r)`, `isinstance(s, Circle)` and `cast[Circle](s)`.
+- Methods called through a generic trait object (`Source[int]`) return the right type.
+- Compound assignment (`+=` and the rest) calls a class's operator methods; a method named `eq` overloads `==`; negative indexes work on computed lists.
+- Defaults and trait default methods work across modules, `from std.m import f as g` works, and `int` and `float` compare exactly.
+
+### Standard library
+
+- Python's builtins: `any`, `all`, `map`, `filter`, `ord`, `chr`, `divmod`, `pow`, `bool`, `hash`, `repr`, `input`, `dict(...)`, `set(...)`, `round(x, n)`, `min`/`max` with several arguments and `key:`, `sorted(key:, reverse:)`, `enumerate(xs, start)`, `sum(xs, start)`. They load only in files that use them.
+- Python names and signatures for string, list, dict and set methods: `strip(chars)`, `split()`, `splitlines`, `zfill`, `center`, `xs.pop(i)`, `d.get(k, default)`, `issubset` and more. The earlier Raven names still work.
+- New `std.itertools` and `std.functools` modules (product, permutations, combinations, groupby, accumulate, reduce, partial, memoize).
+- `std.sync`: channels can be closed and iterated, tasks return values, worker pools, typed `select`, and cancellation contexts. Locks are an atomic operation when free and no longer leak.
+- `std.http`: shutdown closes idle connections at once, and the client reuses connections.
+- String search, `join`, `replace` and JSON run in the runtime: JSON stringify is about 10 times faster and parse about 5 times.
+- `std.path` understands Windows separators, drive letters and UNC shares.
+
+### Tooling and diagnostics
+
+- A panic reports its source line, and `RAVEN_BACKTRACE=1` prints a Raven backtrace.
+- About 30 Python spellings get a hint naming the Raven form, names get "did you mean" suggestions, and every unknown name in a file is reported at once.
+- A warning when an integer `/` is only printed or interpolated, since `/` returns a float.
+- `raven fmt` keeps `spawn` calls and comments in place; an unclosed brace error points at the opening brace.
+- New guide pages: Raven for Python developers, editor setup, and debugging.
+
+### Performance
+
+- Each local module is parsed once per compile: rook builds in about 6 seconds instead of 20.
+- Generic methods are found by receiver type, and implicit `==`, hash and printing are only checked when used.
+- Floor division and `%` by a power of two compile to a shift or mask.
+- Closures created and called in the same function are called directly, without an allocation.
+
+### Fixes
+
+- Goroutines sharing a list, dict or set can no longer corrupt memory; very large stack frames are probed.
+- `catch_panic` no longer hangs when a deferred call panics, and a deadlock in the release runtime is gone.
+- Matching on a generic enum payload gives the right value.
+- Compiling the same program twice in one process gives identical output.
+
+## [3.10.0] - 2026-12-06
+
+### Standard library
+
+- `std.time` has IANA time zones: `zone("Europe/Berlin")`, `DateTime.now_in(zone)`, `of_in`, `in_zone`, `utc_offset`, `dst`, `tzname`, `%Z` in `format`, and named zones in `parse_format`. A wall-clock time in a DST gap or overlap is resolved by `fold`, as in Python. Only programs that use `DateTime` carry the zone data.
+- Dicts and sets keep insertion order after a removal, like Python, and a long run of inserts and removals no longer grows the index without limit.
+
+### Fixes
+
+- `Enum.Variant.method()` and `Enum.Variant(...)` failed in 3.9.0 when some class shared the variant's name (`Level.Error.rank()`). Only a whole-module import can qualify a class now.
+- A payload variant used as a value (`let make = Widget.Image`, `xs.map(Widget.Label)`) crashed at run time; it now works like a function.
+- `cast` on a field of generic type read through `get_field` returned `None`.
+- Passing a capturing closure to C as a callback could crash the collector, which treated the callback's code address as a heap pointer.
+- A very long expression (100,000 terms in one chain) no longer overflows the compiler's stack.
+- Clippy warnings are fixed, and CI now rejects new ones. Every code block in the guide is type checked in CI, and a nightly job runs the examples under GC stress.
+
+## [3.9.0] - 2026-12-06
+
+This release changes how numbers behave and how a server starts listening. Both changes break existing code; the migration notes below cover them.
+
+### Breaking changes
+
+- Numbers follow Python. `/` always returns a float, and integer floor division is written `a div b`. `%` takes the sign of the divisor. An `int` mixed with a `float` is promoted to `float`. Integer `**` and `abs` panic on overflow, and `round` rounds halves to even.
+- `std.http`: `listen(port)` binds 127.0.0.1, `listen_on(host, port)` takes a host, and `listen_addr("host:port")` keeps the old string form. All three return `Result[Listening, Error]`, so a failed bind is an error the caller sees.
+- `list.index_of` in `std.list` returns `Option[int]`, like the method.
+- `DateTime.of` panics on an out-of-range field; `DateTime.try_of` returns a `Result`.
+
+Migration: replace integer `a / b` with `a div b`, and `app.listen("127.0.0.1:8080")` with `app.listen(8080)?` (or `listen_addr`).
+
+### Language
+
+- `float("0.3")` and `json.parse` parse numbers exactly; floats print in their shortest form (`0.1`, `1e+300`).
+- Methods take named arguments and default values when every method with that name has the same parameters. Classes reached through a module alias take named arguments (`geo.Point(x: 1)`) and static methods (`time.DateTime.of(...)`).
+- `case Some(None)` and other nested unit variants in patterns match the variant instead of binding a name.
+- `let (a, b) = value` checks the tuple size, and `f()[-1]` works.
+- A missing or malformed `main`, `==` on a type holding something without `Eq`, and a generic bound on a nested type are reported as errors instead of crashing the code generator.
+- Builds are reproducible: the same source gives the same object file.
+
+### Standard library
+
+- `std.http`: HEAD, OPTIONS and 405 handling, percent-decoded path captures, routers with `mount` and scoped middleware, `cors`, handlers that return `Result`, `req.form()`, `req.ip`, static file caching, and a panicking handler answers 500 instead of stopping the server.
+- `std.sync.catch_panic` runs a function and returns the panic message, if any.
+- JSON for `set`, tuples, `Result`, `char`, `Uuid`, `Url`, `DateTime`, `Duration`, `Error` and `dict[int, T]`.
+- Stdlib types get `==`, hashing and printing like user types; `Option`, `Result` and lists can be hashed and sorted.
+- New string, list, dict, set, iterator, math, bytes, regex and env functions, such as `str.find`, `partition`, `list.sort_by_key`, `chunks`, `dict.pop` and `iter.zip`.
+- `time.parse_timestamp` honors `%z` offsets and accepts dates without a time.
+
+### Runtime
+
+- Deferred calls that block no longer crash when the goroutine moves to another thread.
+- Strings and lists past their size limits raise a panic instead of leaking or wrapping.
+- TLS reads and writes on one connection no longer block each other or a collection.
+
+### Tooling
+
+- `rvpm` pins every dependency to a commit in `rv.lock`, rejects unsafe refs and names, prunes removed dependencies, and adds `rvpm remove` and `--locked`.
+- `raven fmt` keeps comments where they were and has `--check`.
+- `rvpm test` has a per-test timeout and shows a failing test's output.
+- Linux packages install the runtime library under `/usr/lib/raven`; installers are smoke tested before a release is published.
+
+## [3.8.0] - 2026-12-03
+
+### Standard library
+
+- `ToJson` and `FromJson` for `dict[str, T]` and `JsonValue`, so `Response.json(map)` works.
+
+## [3.7.2] - 2026-11-24
+
+### Performance
+
+- Strings of up to 232 bytes keep their bytes inside their own heap slot instead of a separate buffer, so a short string is one allocation and nothing extra to free after a collection. A loop building and encoding JSON documents runs about 12 percent faster on one thread, and more under load, where those frees no longer cross threads.
+
+## [3.7.1] - 2026-11-24
+
+### Performance
+
+- `std.encoding`: `hex_encode`, `base64_encode`, and `url_encode` run in the runtime. On 520 KB, hex went from 205 ms to 4 ms, base64 from 128 ms to 2 ms, and URL encoding from 118 ms to 5 ms. The output is unchanged.
+
+### Fixes
+
+- The collector sized its next budget from object bodies only, while the budget itself counts string, list, map, set, and closure buffers. A program whose live data was mostly in large buffers collected far more often than twice its live size. Survivors' buffers now count toward the live total.
+
+## [3.7.0] - 2026-11-24
+
+Raven's HTTP stack against Go and Rust on a 16-core server, with wrk at 256 connections: plain text went from 67,000 to 113,000 requests a second (Go 134,000, Rust axum 140,000), a 4.9 KB JSON page from 16,000 to 34,000, and the OS thread count from 273 to 18.
+
+### Performance
+
+- Sockets are event driven. A read, write, or accept that would block parks the goroutine and frees its worker, and one poller thread wakes it when the socket is ready or its timeout passes. A server no longer holds an OS thread per open connection, so it handles thousands of connections with one worker per core.
+- Idle workers spin briefly before sleeping, and waking a goroutine skips the futex when no worker is asleep. Contention on the scheduler lock had been the largest cost per request.
+- `std.http` checks for shutdown with an atomic instead of a lock taken twice per request.
+- `std.json.stringify` builds its output in one pass, with string quoting and number formatting in the runtime. The output is unchanged.
+
+### Fixes
+
+- `x % y` on floats crashed the compiler. It now compiles to C `fmod`: the result has the sign of `x`, and a zero divisor gives NaN.
+- Read and write timeouts bound each wait for progress, as before, and carry over when a stream is upgraded to TLS. A STARTTLS on a stream that another operation is using reports that it is busy.
+
+## [3.6.1] - 2026-11-23
+
+Found by load testing the marketplace backend on two 16-core servers.
+
+### Fixes
+
+- A server's memory grew without bound under load (about 0.5 MB per request, until the kernel killed it at 29 GB). A collection swept only the heap of the thread that started it, so garbage on every other worker thread, and on threads that had exited, was never freed. A collection now sweeps every worker heap and adopts the heaps of exited threads.
+- Collections are triggered by a budget shared across worker threads, counting string and list buffers as well as object bodies. The floor is `RAVEN_GC_THRESHOLD` (16 MiB by default) per core.
+- A sweep returns empty heap pages to the allocator.
+
+### Performance
+
+- Worker heaps are swept in parallel. On the load-test server a collection went from about 115 ms to under 10 ms.
+- A worker started to cover a blocking syscall stays idle for 2 seconds before retiring. Retiring at once made a busy server create and destroy an OS thread for almost every socket or database call (about 15,000 a second).
+
+## [3.6.0] - 2026-11-23
+
+Found by load testing the marketplace backend.
+
+### Features
+
+- `std.http`: a route pattern may end with `*name`, which matches the rest of the path (`/assets/*file` matches `/assets/css/main.css`). `Server.static` uses it, so it serves subdirectories.
+
+### Fixes
+
+- A server under concurrent load crashed with an access violation. A function that returned after its goroutine parked (on a contended `Mutex` or a channel) and resumed on another worker thread unlinked its GC root record from the first thread's chain, so the collector lost live roots and freed objects still in use.
+- `Server.static` refuses any path through a symlink, which could lead outside its directory.
+- After a 413 or 400, the server reads and discards the rest of the client's upload before closing, so the client gets the response instead of a connection reset.
+
+## [3.5.0] - 2026-11-23
+
+A standard library for writing services, found by building a full marketplace backend in Raven.
+
+### Features
+
+- `std.crypto`: SHA-256/384/512, HMAC, PBKDF2, secure random bytes, constant-time comparison, `hash_password`/`verify_password` (PBKDF2-SHA256, 600,000 rounds), and an incremental `Hasher`.
+- `std.signal`: graceful shutdown on Ctrl+C, SIGINT, SIGTERM, and console close.
+- `std.sync`: `after`, `ticker`, `recv_timeout`, `try_recv`, `select_recv_timeout`, `AtomicInt`, `RwLock`, `Once`, and `Semaphore`. `sleep_millis` in a goroutine parks on a timer instead of holding a worker thread.
+- `std.time`: `Duration`, a monotonic `Instant`, RFC 3339 formatting and parsing at any offset, the local UTC offset, calendar arithmetic, and `DateTime` as a full value with an instant and an offset.
+- `std.bytes` (binary readers and writers), `std.url` (RFC 3986 parsing, building, and query strings), `std.uuid` (v4 and v7 as a `Uuid` value), and `std.compress` (gzip, zlib, DEFLATE with a size limit).
+- `std.log`: a leveled, structured `Logger` with text or JSON lines.
+- `std.http`: middleware, per-request context, cookies, bearer tokens, a body size limit answered with 413, gzip responses, and a `Client` class with a base URL, headers, and a timeout.
+- `std.fs`: `File` handles, `rename`, `write_atomic`, and temp directories. `std.path`: a `Path` class. `std.encoding`: URL-safe base64. `std.collections`: `Deque` and `PriorityQueue`.
+
+### Fixes
+
+- `T.from_json(j)` in generic code passed an extra argument, so decoding any `list` or `Option` (and every `@derive(FromJson)` class with such a field) crashed. A missing key now decodes an `Option` field as `None`.
+- An `if` or `match` used as a statement no longer needs branches of one type, and a branch with no value makes the expression unit.
+- `?` in a block lambda infers that the lambda returns a `Result` or `Option`.
+- Assigning to a local a lambda captured is a compile error instead of a silently lost write.
+- `raven run` reports a crash (segmentation fault, access violation) instead of exiting 1 with no message.
+- `raven fmt` keeps a string literal's escapes as written.
+
+## [3.4.1] - 2026-11-23
+
+### Build
+
+- CI runs in about 3.5 minutes instead of 20. The golden suite and the GC rooting stress test run their programs across the machine's cores (`RAVEN_GOLDEN_JOBS` and `RAVEN_GC_STRESS_JOBS` set the count, 1 runs them serially), the debug runtime library programs link against shrinks from 179 MB to 55 MB, and every job caches its build.
+
+## [3.4.0] - 2026-11-22
+
+### Features
+
+- `std.io` gains `eprint` and `eprintln`, `std.env` gains `set_env`, `unset_env`, and `current_dir`, `std.process` gains `run_in` and `start_in` to start a child in another directory, and `std.fs` gains `modified` for a file's change time. (#934)
+
+### Fixes
+
+- An empty `[]` nested inside a list literal (such as a class field default inlined into `[Item(...)]`) no longer takes the outer literal's element type.
+- Writes to stderr run as blocking calls, so a full stderr pipe cannot stall garbage collection.
+- `run_in` and `start_in` report a missing directory instead of a confusing spawn error.
+
+## [3.3.4] - 2026-11-22
+
+### Fixes
+
+- Writing to a child process that stops reading no longer freezes the program. The write runs as a blocking call, so a goroutine stuck on a full pipe cannot stall every collection.
+
+### Build
+
+- Each release publishes a Docker image, `ghcr.io/martian56/raven`, with the version, minor, and `latest` tags. Prerelease tags push only their exact version.
+
+## [3.3.3] - 2026-11-22
+
+### Fixes
+
+- `input("Name: ")` showed its prompt only after the answer was typed, because stdout is line-buffered and the prompt has no newline. Reading a line now flushes stdout first, as Python's `input()` does.
+
+## [3.3.2] - 2026-11-22
+
+### Performance
+
+- `s += x` in a loop is amortized linear. A concatenation of 32 bytes or more gets spare room in a buffer that later concatenations fill in place, so building a 1.4 MB string from 200,000 pieces takes 24 ms (20,000 pieces went from 438 ms to 3 ms). Strings stay immutable: two strings extended from the same prefix never share bytes.
+
+## [3.3.1] - 2026-11-22
+
+### Performance
+
+- `std.json.stringify` and string escaping, hex, base64, base32, and URL encoding and decoding, `str.to_upper`, `to_lower`, `reverse`, format padding, and `std.fmt` joining built their result one piece at a time, copying it again for every piece. They now collect pieces and join once: stringifying 20,000 strings takes 44 ms and URL-encoding 190 KB takes 44 ms.
+
+## [3.3.0] - 2026-11-22
+
+### Language
+
+- `print(a, b, sep: ", ", end: "")` takes Python's `sep` and `end` keywords.
+- `spawn work(i)` runs one call in a goroutine, as in Go. `spawn { ... }` and `spawn closure` work as before; `spawn (make_task())` spawns the closure a call returns.
+- `from m import (a, b,)` accepts a trailing comma before the closing parenthesis, and `raven fmt` wraps an import longer than the line width into that form.
+- A module-level `let` infers its type from a list, dict, or tuple of literals (`let PAIRS = {"(": ")"}`) or a class constructor (`let ORIGIN = Point(0, 0)`), instead of asking for an annotation.
+- A field of a call's result can be assigned: `self.doc().lang = 3`.
+
+### Standard library
+
+- `std.io.is_terminal()` and `stdin_is_terminal()` report whether a stream is a terminal rather than a pipe or file.
+- `str.chars()` returns the characters, like `list(s)`.
+- Lists gain Python's `insert(i, x)`, `remove(x)`, `clear()`, and `copy()`, plus `remove_at(i)` for Python's `pop(i)`.
+- `Mutex.new()` and `WaitGroup.new()` construct the std.sync types, matching the rest of the library (`mutex()` and `wait_group()` still work).
+- std.fs and std.net errors name the path or address: `read notes.txt: ...`, `connect 127.0.0.1:5432: ...`.
+
+### Performance
+
+- `str.replace` copied its whole result for every byte, so replacing in a 120 KB string took over 2 seconds; it now keeps unchanged runs whole and takes about 1 ms. It returns the string itself when nothing matches.
+- `list[str].join` and `str.repeat` copied their result for every item; they now take O(n log n) and O(n). Joining 40,000 pieces takes 4 ms.
+
+### Fixes
+
+- `range(n)` accepts a bound whose type comes from a generic call, such as `d.get(k).unwrap_or(0)`.
+- Module-level initializers that call a class constructor or build a tuple compile; they failed with "`(?0, ?1)` is not a function" even when annotated.
+
+### Diagnostics
+
+- A syntax error in an imported module is reported at its own line instead of as "cannot resolve import" pointing at line 1.
+- Module-level names in diagnostics no longer show their internal module prefix.
+- An error inside a `"${...}"` interpolation points at the expression in the source line instead of `file<interp:...>:1:1`.
+
+## [3.2.3] - 2026-11-22
+
+### Performance
+
+- Bounds-check versioning also covers `while lo < hi` loops that move `lo` up and `hi` down (checked against the entry values of both), and offset reads such as `xs[j + 1]` (checked as `n <= len(xs) - 1`). Fannkuch goes from 329 ms to 291 ms.
+- New fannkuch benchmark in all five languages.
+
+## [3.2.2] - 2026-11-22
+
+### Performance
+
+- A counted `while` loop over a list (`while i < n { ... xs[i] ... i += step }`) whose body cannot resize the list runs an unchecked copy when one test before the loop proves every access in range (`0 <= i`, `0 <= step`, `n` within `len(xs)`); otherwise the checked loop runs, so an out-of-range access still panics where it did. This includes loop bodies split into several blocks by inlining (spectral norm 365 ms to 341 ms).
+
+## [3.2.1] - 2026-11-22
+
+### Performance
+
+- `if` and `while` conditions built from `and`, `or`, and `not` branch directly instead of computing a `bool` first, and loops are rotated only when their test has no arithmetic, so the body can reuse values the test computed (mandelbrot 375 ms to 283 ms against C's 275 ms).
+- Integer division and remainder by a constant skip the runtime zero and overflow checks the constant rules out.
+- `list[float]` elements load and store as floats directly.
+- New mandelbrot and spectral-norm benchmarks in all five languages.
+
+## [3.2.0] - 2026-11-22
+
+### Added
+
+- A self-recursive `return f(...)` runs as a loop, so deep tail recursion no longer overflows the stack; for an `int` result, `return x + f(...)` and `return x * f(...)` use an accumulator. Functions with lambdas, loops, `defer`, or `spawn` are left as written.
+
+### Fixed
+
+- A value-returning function whose body ends in a loop no longer fails code generation with a verifier error.
+
+### Performance
+
+- A field read that repeats an earlier read or store of the same field, with no call or store to that field in between, reuses the known value instead of loading it again (about 3% on the nbody benchmark).
+
+## [3.1.1] - 2026-11-21
+
+### Performance
+
+- `[x] * n` fills the list in one runtime call (a memset for `list[bool]`) instead of `n` pushes; the sieve benchmark, written as `[true] * (n + 1)`, went from 349 ms to 316 ms against C's 297 ms.
+
+## [3.1.0] - 2026-11-21
+
+### Added
+
+- Enum variants with named fields take their arguments by name: `Shape.Rect(h: 3.0, w: 2.0)`.
+- A C number mixed with a native `int` or `float` in arithmetic, ordering, or `==` widens to the native type: `strlen(s) + 1` is an `int`.
+
+## [3.0.2] - 2026-11-21
+
+### Fixed
+
+- A spawned child's last output is no longer lost when it exits right after writing: once `poll` reports the exit, it waits up to 500 ms for the pipe readers to reach end of file, so a read that follows sees everything the child wrote. If a grandchild keeps the pipe open past that limit, later output can still arrive after the exit is reported.
+
+## [3.0.1] - 2026-11-21
+
+### Fixed
+
+- On Windows, linking a program no longer fails with undefined `WaitOnAddress` and `WakeByAddressSingle`: the link line now includes `synchronization.lib`, plus `psapi.lib`, `shell32.lib`, and `user32.lib`, which the runtime needs with current Rust toolchains.
+
+## [3.0.0] - 2026-11-21
+
+Raven 3 reads like Python with braces, compiles faster, and runs faster. It is not source compatible with Raven 2: the old syntax is rejected with errors that name the new form, and a package with `edition = "v2"` is rejected with a message that it needs converting.
+
+### Changed
+
+- New surface syntax, the only one Raven accepts. The old forms (`struct`, `const`, `<T>` generics, `Int`/`String`, `&&`/`||`/`!`, `[k: v]`, `Name { field: value }`, `pattern -> value` arms, `{ x -> .. }` and `fun(..) { .. }` lambdas, `import std.x`, `import path { names }`) are errors that name their replacement.
+  - `let` bindings are immutable; `var` declares a reassignable one. A module level `let` bound to a constant is a compile time constant, and assigning to it is an error that suggests `var`.
+  - Built-in type names are lowercase: `int`, `float`, `bool`, `str`, `char`, `list[T]`, `dict[K, V]`, `set[T]`.
+  - Generic parameters and arguments use square brackets: `fun first[T](xs: list[T]) -> Option[T]`.
+  - `class Name: Trait { field: T = default  fun method(self) { .. } }` declares fields, defaults, methods, and implemented traits in one place. A class that writes `to_string`, `equals`, or `hash` implements the matching trait with it.
+  - Values are built with call syntax and named arguments: `Point(1.0, 2.0)`, `Point(x: 1.0)`, `Point(..p, y: 2.0)`. Functions take default parameter values and named arguments.
+  - Lambdas are written `x => x * 2`, `(a, b) => a + b`, `() => { .. }`.
+  - `match` cases are `case Pattern { .. }`, with qualified variants: `case Shape.Circle(r) { .. }`.
+  - `and`, `or`, and `not`; `a if cond else b` for a conditional value.
+  - Python-style imports: `import std.fs`, `from std.json import parse, stringify`, `from "./models" import User`.
+  - Collection literals: `{"a": 1}` dict, `{1, 2}` and `{x}` sets, `{}` empty dict, `set()` empty set.
+  - `spawn { .. }` starts a goroutine and returns a task handle with `join()`; `Channel[T]` carries any type.
+  - Diagnostics and `type_name` print types in this syntax: `int`, `list[int]`, `dict[str, int]`, `(int, str)`.
+  - Floats print with their point (`5.0`), and containers and derived printing quote strings (`["a"]`).
+  - `rv.toml` uses `edition = "v3"`, the default and only accepted edition.
+  - The documentation moved from `docs/v2/` to `docs/guide` and `docs/specs`, and the examples from `examples/v2/` to `examples/`.
+
+### Added
+
+- Tuples: `(int, str)` types, `(a, b)` values, `t.0` fields, `let (a, b) = ..` and `for (k, v) in ..` destructuring, `(a, b) = (b, a)`, tuple patterns, and equality, hashing, ordering, and printing.
+- Comprehensions: `[v for x in xs if c]`, `{v for x in xs}`, `{k: v for x in xs}`.
+- Patterns nest to any depth (`case Some(Ok(0))`), with exhaustiveness checked through them. `if let`, `while let`, and `let ... else`.
+- Python builtins: `len`, `sum`, `min`, `max`, `sorted`, `reversed`, `enumerate`, `zip`, `range`, `int`, `float`, `str`, `abs`, `round`, and multi-argument `print`.
+- `x in xs` and `x not in xs`; `for` loops over dicts (pairs), sets, strings (characters), and any value with an `iter()` method.
+- Format specs in interpolation: `"${x:.2}"`, `"${name:>10}"`, `"${n:05}"`.
+- Operator overloading through methods: `add`, `sub`, `mul`, `div`, `mod`, `neg`, `index`, `set_index`, and ordering from `Ord`. `d[k]`, `d[k] = v`, and `d[k] += 1` on dicts; `str * n`, `list * n`, `list + list`.
+- Indexing and slicing: `xs[-1]`, `xs[1..3]`, `xs[2..]`, `xs[..2]`, and negative slice bounds that count from the end (`xs[-2..]`); stepped ranges `(0..n).step(k)`; casts `x as int`, `x as float`, `x as str`.
+- `assert cond` and `assert cond, "message"`, built in; a failure reports the condition as written.
+- In `main`, a failing `?` stops the program with the error's message, like an uncaught exception.
+- A trait used as a type is a trait object: `list[Shape]` and `fun f(s: Shape)` take any implementing class, and list literals convert each element.
+- Untyped lambda parameters are inferred from how the lambda is called: `let add = (a, b) => a + b` then `add(1, 2)`.
+- `xs.reserve(n)` grows a list once ahead of many pushes.
+- Python spellings: `elif`, `for i, x in xs`, `x ** y`, `xs.append(x)`, `list(x)`, `xs.reverse()`, `xs.sort(reverse: true)`, `sorted(xs, reverse: true)`, and `range(a, b, step)` with Python's semantics (negative steps count down; a zero step is an error). `True`, `f"..."`, `xs[a:b]`, and `let a, b = ...` are errors that name the Raven form.
+- `import std.math` then `math.sqrt(x)`: module-qualified calls reach a stdlib module's C functions.
+- `x as int` and `x as float` convert a C numeric value (`CSize`, `CInt`, `CDouble`, ...) for native arithmetic.
+- `raven run`, `raven check`, and `raven fmt [--write]`; `rvpm test NAME` runs only the tests whose name contains `NAME`.
+- `Option`, `Result`, and list methods in the prelude (`unwrap`, `map`, `and_then`, `filter`, `fold`, `sorted`, `join`, and the rest).
+- `RAVEN_TIMINGS=1` prints how long each compiler phase took.
+
+### Performance
+
+Measured against C (clang -O2), Go, and Rust on `benchmarks/runtime`, Raven is ahead of all three on `trees`, level with C on `maps`, `strings`, and `fib`, ahead of or level with Go on every benchmark, and behind C and Rust on `sieve` and `nbody`. The 10k-line compile benchmark builds in about 0.75 s, roughly ten times faster than 2.26.2 and about four times faster than `go build` on the same program.
+
+- Cranelift 0.138 with its optimizer on; scalar locals in registers; functions compile in parallel and only when reachable from `main`.
+- An MIR inliner, including one level of self-inlining for small recursive functions, and copy propagation.
+- String literals are static objects, so using one allocates nothing.
+- Small objects come from per-thread size-class pages; payload-less enum variants are shared; GC root records are linked inline through a thread-local chain, and functions that cannot trigger a collection skip the root frame.
+- Loops poll the GC safepoint through a register-preserving thunk with the flag address loaded once per function, and simple `while` loops are rotated to test once per iteration.
+- Float fields and float math stay in float registers; `sqrt`, `floor`, `ceil`, `trunc`, and `fabs` are single instructions.
+- `dict` and `set` keep items in dense insertion-ordered lists with an open-addressed index; `list[bool]` stores one byte per element; list indexing, length, and `push` are inline.
+- Linking uses `rust-lld` when available.
+
+### Fixed
+
+- Trait impls are checked against the trait: a missing or extra method, or a mismatched signature, is a compile error instead of a possible segfault.
+- A format spec inside a default trait method no longer crashes code generation.
+- Inlining no longer grows a function until its stack frame overflows.
+- `return`, `break`, `continue`, and `panic` diverge, so they fit anywhere a value is expected; a function that can reach its end without a value is a compile error.
+- A misspelled variant in a pattern is an error instead of a silent catch-all binding.
+- `==` on a type that cannot be compared is a compile error instead of comparing identity.
+- A class whose name starts with `_` accepts named constructor arguments.
+- Diagnostics show a module's type by its own name instead of an internal mangled one.
+- A module `let` cannot be reassigned, and macro hygiene covers `var` bindings.
+- `raven fmt` keeps a `@repr(C)` class a `class` instead of writing `struct`.
+- `std.cmp.sort` and `sorted_by` use the stable merge sort instead of an O(n^2) selection sort.
+- Printing or interpolating the result of an iterator consumer such as `collect(xs.iter().map(f))` works without a type annotation.
+- Diagnostics say class instead of struct, and name the missing package when an imported item comes from one that is not installed.
+
+## [2.26.2] - 2026-09-12
+
+### Fixed
+
+- Indexing a `String` is a type error instead of a segfault. `s[i]` used to type check as `Char` while the back end had no `String` case for index access, so the index lowered through the list layout and read the string header as a list header, crashing at run time. Reads and index assignments are both rejected now, with the error pointing at the byte accessors. (#894, #896)
+- Binary operator errors are their own diagnostic. Applying an operator to types it does not accept used to render as a generic mismatch that could degenerate into "this should be `V and V`, but it's `V and V`". The message now says the operator is not defined for the operand types, names the operator's accepted types, and carries operator-aware hints: `.to_float()` for mixed numerics under arithmetic and ordering, `.to_int()` under the bitwise family, `@derive(Ord)` with `compare` for ordering user types, and a named method for arithmetic on user types. (#895, #897)
+
 ## [2.26.1] - 2026-07-14
 
 ### Fixed
@@ -69,7 +740,7 @@ All notable changes to Raven are documented in this file.
 
 ### Added
 
-- `rvpm dist` packages the built application into distributable artifacts: `tar`, `zip`, `deb`, `rpm`, `msi` (WiX 3), and `inno` (Inno Setup), configured by an optional `[dist]` manifest section (metadata, extra assets, Linux dependencies, installer icon and upgrade GUID) with `--target` and `--out-dir` overrides. Control characters are rejected in `[dist]` metadata and the package version so generated packaging files cannot be injected. See `docs/v2/specs/rvpm-dist.md`. (#857)
+- `rvpm dist` packages the built application into distributable artifacts: `tar`, `zip`, `deb`, `rpm`, `msi` (WiX 3), and `inno` (Inno Setup), configured by an optional `[dist]` manifest section (metadata, extra assets, Linux dependencies, installer icon and upgrade GUID) with `--target` and `--out-dir` overrides. Control characters are rejected in `[dist]` metadata and the package version so generated packaging files cannot be injected. See `docs/specs/rvpm-dist.md`. (#857)
 
 ## [2.19.17] - 2026-07-03
 
@@ -179,7 +850,7 @@ All notable changes to Raven are documented in this file.
 
 ### Added
 
-- `std/tls`: client-side TLS. `connect(addr, server_name)` opens a connection verified against the bundled Mozilla root store, and `TlsStream` reads and writes encrypted bytes with the same `String` buffer and `Result`/`Error` model as `std/net`. A `TlsConfig` builder covers private CAs (`add_ca_file`), mutual TLS client certificates (`client_cert`), and a development-only `insecure_skip_verify`. `upgrade(stream, server_name)` turns an already-connected `std/net` TCP stream into TLS on the same socket, for protocols that negotiate in plaintext first and then start TLS (Postgres SSLRequest, MySQL, SMTP STARTTLS). Backed by rustls with the ring provider in the runtime; no compiler changes. This is the transport layer for upcoming database and cache client libraries (Redis, Postgres, MySQL). Outbound `https://` through the `std/http` client already worked (it is backed by ureq) and is unchanged. See `docs/v2/specs/std-tls.md`. (#828)
+- `std/tls`: client-side TLS. `connect(addr, server_name)` opens a connection verified against the bundled Mozilla root store, and `TlsStream` reads and writes encrypted bytes with the same `String` buffer and `Result`/`Error` model as `std/net`. A `TlsConfig` builder covers private CAs (`add_ca_file`), mutual TLS client certificates (`client_cert`), and a development-only `insecure_skip_verify`. `upgrade(stream, server_name)` turns an already-connected `std/net` TCP stream into TLS on the same socket, for protocols that negotiate in plaintext first and then start TLS (Postgres SSLRequest, MySQL, SMTP STARTTLS). Backed by rustls with the ring provider in the runtime; no compiler changes. This is the transport layer for upcoming database and cache client libraries (Redis, Postgres, MySQL). Outbound `https://` through the `std/http` client already worked (it is backed by ureq) and is unchanged. See `docs/specs/std-tls.md`. (#828)
 
 ## [2.18.225] - 2026-06-26
 
@@ -552,7 +1223,7 @@ All notable changes to Raven are documented in this file.
 
 ### Fixed
 
-- Removed stray `</content>` and `</invoke>` wrapper tags accidentally left at the end of `docs/v2/guide/stdlib/io.md`, `docs/v2/guide/stdlib/net.md`, and `docs/v2/migration.md`, which MkDocs copied verbatim into the published HTML (#658).
+- Removed stray `</content>` and `</invoke>` wrapper tags accidentally left at the end of `docs/guide/stdlib/io.md`, `docs/guide/stdlib/net.md`, and `docs/migration.md`, which MkDocs copied verbatim into the published HTML (#658).
 
 ## [2.18.164] - 2026-06-24
 

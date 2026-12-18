@@ -1,0 +1,7 @@
+error: unexpected character '#'
+  ┌─ py_hash_comment.rv:1:1
+  │
+1 │ # a comment
+  │ ^
+  │
+  help: comments start with `//` in Raven

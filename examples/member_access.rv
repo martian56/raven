@@ -1,0 +1,58 @@
+// Properties, bound methods, method references, and function fields called
+// with method syntax.
+
+class Button {
+    label: str
+    on_click: fun(str) -> str
+
+    fun press(self) -> str = self.on_click(self.label)
+}
+
+class P {
+    x: int
+
+    fun get(self) -> int = self.x
+
+    fun add(self, n: int) -> int = self.x + n
+
+    fun dbl(n: int) -> int = n * 2
+}
+
+class Temp {
+    _c: float = 0.0
+
+    get celsius(self) -> float = self._c
+
+    set celsius(self, v: float) {
+        if v < -273.15 {
+            self._c = -273.15
+        } else {
+            self._c = v
+        }
+    }
+
+    get fahrenheit(self) -> float = self._c * 9.0 / 5.0 + 32.0
+
+    set fahrenheit(self, f: float) {
+        self._c = (f - 32.0) * 5.0 / 9.0
+    }
+}
+
+fun main() {
+    let b = Button("ok", s => "clicked ${s}")
+    print(b.on_click(b.label), b.press())
+    let ps = [P(1), P(2)]
+    print(ps.map(P.get))
+    let f = ps[0].get
+    let g = ps[1].add
+    print(f(), g(10))
+    let d = P.dbl
+    print(d(21))
+    let t = Temp()
+    t.celsius = 100.0
+    print(t.celsius, t.fahrenheit)
+    t.fahrenheit = 32.0
+    print(t.celsius)
+    t.celsius = -500.0
+    print(t.celsius)
+}

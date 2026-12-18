@@ -1,0 +1,8 @@
+value: int 5
+value: str five
+first: str a
+second: int 1
+value: int 42
+Box<Int>
+value: int 9
+cast[str] on an int field is None

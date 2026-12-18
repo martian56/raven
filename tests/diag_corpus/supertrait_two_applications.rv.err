@@ -1,0 +1,5 @@
+error: trait `Child` extends both `Parent[bool]` and `Parent[int]`; a trait can extend only one application of a generic trait
+  ┌─ supertrait_two_applications.rv:4:29
+  │
+4 │ trait Child: Parent[bool] + Parent[int] {}
+  │                             ^^^^^^^^^^^

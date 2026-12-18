@@ -1,0 +1,163 @@
+// Single class inheritance: base fields and methods, overrides, super(),
+// subclass values where the base is expected, class tests, abstract methods.
+
+trait Named {
+    fun label(self) -> str
+
+    fun shout(self) -> str = self.label().upper() + "!"
+}
+
+class Animal: Named {
+    name: str
+    legs: int = 4
+
+    fun speak(self) -> str = "..."
+
+    fun describe(self) -> str = "${self.name} (${self.legs} legs) says ${self.speak()}"
+
+    fun label(self) -> str = self.name
+}
+
+class Dog: Animal {
+    breed: str = "mutt"
+
+    fun speak(self) -> str = "woof"
+
+    fun describe(self) -> str = super().describe() + ", a ${self.breed}"
+}
+
+class Puppy: Dog {
+    fun speak(self) -> str = "yip"
+
+    // `shout` is a default of the `Named` trait; super() reaches it too.
+    fun shout(self) -> str = super().shout() + "!!"
+}
+
+class Bird: Animal {
+    fun speak(self) -> str = "tweet"
+
+    fun label(self) -> str = "bird " + super().label()
+}
+
+class Counter {
+    n: int = 0
+
+    fun bump(self) {
+        self.n += 1
+    }
+}
+
+class Twice: Counter {
+    fun bump(self) {
+        super().bump()
+        super().bump()
+    }
+}
+
+class Shape {
+    name: str
+
+    fun area(self) -> float
+
+    fun describe(self) -> str = "${self.name}: ${self.area()}"
+}
+
+class Square: Shape {
+    side: float
+
+    fun area(self) -> float = self.side * self.side
+}
+
+class Rect: Shape {
+    w: float
+    h: float
+
+    fun area(self) -> float = self.w * self.h
+}
+
+fun loudest(xs: list[Animal]) -> str {
+    var out = []
+    for x in xs {
+        out.push(x.speak())
+    }
+    return out.join(" ")
+}
+
+fun kind(a: Animal) -> str {
+    match a {
+        case Puppy(name) {
+            return "puppy ${name}"
+        }
+        case Dog { breed } {
+            return "dog of breed ${breed}"
+        }
+        case _ {
+            return "animal"
+        }
+    }
+}
+
+fun pick(dog: bool) -> Animal {
+    return Dog("d") if dog else Bird("b")
+}
+
+fun extras() {
+    let a: Animal = Dog("max", breed: "collie")
+    match a {
+        case Dog() as dog { print("matched ${dog.name} the ${dog.breed}") }
+        case _ { print("no match") }
+    }
+    // A trait object made from a base-typed value keeps the real class.
+    let n: Named = a
+    print(isinstance(n, Dog), n.label())
+    print(loudest([Dog("a"), Dog("b")]))
+    print(pick(true).speak(), pick(false).speak())
+}
+
+fun main() {
+    extras()
+    let d = Dog("rex", breed: "lab")
+    print(d.describe())
+    print(d.name, d.legs, d.breed)
+
+    let zoo = [Animal("generic"), d, Puppy("bit"), Bird("tweety", legs: 2)]
+    for a in zoo {
+        print(a.describe())
+    }
+    print(loudest(zoo))
+    for a in zoo {
+        print(kind(a))
+    }
+
+    let a: Animal = Puppy("pip", breed: "pug")
+    print(isinstance(a, Dog), isinstance(a, Bird), isinstance(a, Animal))
+    match cast[Dog](a) {
+        case Some(dog) { print("cast to dog: ${dog.breed}") }
+        case None { print("not a dog") }
+    }
+    print(cast[Bird](a).is_none())
+
+    let n: Named = Bird("polly")
+    print(n.shout())
+    print(Bird("kiwi").label())
+    let named: list[Named] = [Puppy("bit"), Dog("rex")]
+    for x in named {
+        print(x.shout())
+    }
+    let pup: Animal = Puppy("pip")
+    print(pup.shout())
+
+    let c: Counter = Twice()
+    c.bump()
+    c.bump()
+    print(c.n)
+
+    let shapes: list[Shape] = [Square("square", 2.0), Rect("rect", 2.0, 3.5)]
+    var total = 0.0
+    for s in shapes {
+        print(s.describe())
+        total += s.area()
+    }
+    print(total)
+    print(Dog("ace"))
+}

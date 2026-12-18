@@ -1,0 +1,7 @@
+error: invalid character literal: must contain exactly one character
+  ┌─ py_single_quotes.rv:2:11
+  │
+2 │     print('hello')
+  │           ^^
+  │
+  help: strings use double quotes in Raven: "hello"

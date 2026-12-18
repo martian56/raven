@@ -1,8 +1,9 @@
 //! Project scaffolding for `rvpm init`.
 //!
-//! Writes a starter manifest, a `.gitignore`, and an entry file into a target
-//! directory: `src/main.rv` for an application, or `lib.rv` at the root for a
-//! library (the entry point other projects import). The generated manifest
+//! Writes a starter manifest, a `.gitignore`, an entry file and a test into a
+//! target directory: `src/main.rv` and `src/main_test.rv` for an application,
+//! or `lib.rv` and `lib_test.rv` at the root for a library (the entry point
+//! other projects import). The generated manifest
 //! round-trips through [`super::Manifest`] and the generated source compiles
 //! under the `raven` build.
 
@@ -62,7 +63,7 @@ pub fn manifest_template(name: &str) -> String {
         "[package]\n\
          name = \"{name}\"\n\
          version = \"{STARTER_VERSION}\"\n\
-         edition = \"v2\"\n\
+         edition = \"v3\"\n\
          \n\
          [dependencies]\n"
     )
@@ -70,7 +71,29 @@ pub fn manifest_template(name: &str) -> String {
 
 /// Render the starter `src/main.rv` for `name`.
 pub fn main_rv_template(name: &str) -> String {
-    format!("fun main() {{\n    print(\"hello from {name}\")\n}}\n")
+    format!(
+        "fun greeting(who: str) -> str {{\n    return \"hello from ${{who}}\"\n}}\n\
+         \n\
+         fun main() {{\n    print(greeting(\"{name}\"))\n}}\n"
+    )
+}
+
+/// Render the starter `src/main_test.rv`, which `rvpm test` runs.
+pub fn main_test_template(name: &str) -> String {
+    format!(
+        "from std.test import assert_eq\n\
+         from \"./main\" import greeting\n\
+         \n\
+         fun test_greeting() {{\n    assert_eq(greeting(\"{name}\"), \"hello from {name}\")\n}}\n"
+    )
+}
+
+/// Render the starter `lib_test.rv` for a library.
+pub fn lib_test_template() -> &'static str {
+    "from std.test import assert_eq\n\
+     from \"./lib\" import greet\n\
+     \n\
+     fun test_greet() {\n    assert_eq(greet(\"you\"), \"hello, you\")\n}\n"
 }
 
 /// Render the starter `lib.rv` for a library named `name`. The declarations
@@ -79,16 +102,14 @@ pub fn lib_rv_template(name: &str) -> String {
     format!(
         "// lib.rv is the entry point of the `{name}` package: the items declared\n\
          // here are what other projects import, for example:\n\
-         //   import \"github.com/<user>/{name}\" {{ greet, Greeting }}\n\
+         //   from \"github.com/<user>/{name}\" import greet, Greeting\n\
          //\n\
          // A sub-path import like `github.com/<user>/{name}/util` loads `util.rv`\n\
          // next to this file.\n\
          \n\
-         import std/string\n\
+         class Greeting {{\n    who: str\n}}\n\
          \n\
-         struct Greeting {{\n    who: String,\n}}\n\
-         \n\
-         fun greet(who: String) -> String {{\n    return \"hello, \".concat(who)\n}}\n"
+         fun greet(who: str) -> str {{\n    return \"hello, ${{who}}\"\n}}\n"
     )
 }
 
@@ -129,14 +150,22 @@ pub fn init_project(dir: &Path, name: &str, kind: ProjectKind) -> Result<(), Ini
             let src_dir = dir.join("src");
             std::fs::create_dir_all(&src_dir)?;
             let main_path = src_dir.join("main.rv");
+            let test_path = src_dir.join("main_test.rv");
             if !main_path.exists() {
                 std::fs::write(main_path, main_rv_template(name))?;
+                if !test_path.exists() {
+                    std::fs::write(test_path, main_test_template(name))?;
+                }
             }
         }
         ProjectKind::Lib => {
             let lib_path = dir.join("lib.rv");
+            let test_path = dir.join("lib_test.rv");
             if !lib_path.exists() {
                 std::fs::write(lib_path, lib_rv_template(name))?;
+                if !test_path.exists() {
+                    std::fs::write(test_path, lib_test_template())?;
+                }
             }
         }
     }
@@ -178,12 +207,14 @@ mod tests {
         let m = Manifest::from_toml_str(&manifest_text).expect("generated manifest parses");
         assert_eq!(m.package.name, "demo_pkg");
         assert_eq!(m.package.version, STARTER_VERSION);
-        assert_eq!(m.package.edition, "v2");
+        assert_eq!(m.package.edition, "v3");
         assert!(m.dependencies.is_empty());
 
         let main_rv = std::fs::read_to_string(dir.join("src").join("main.rv")).unwrap();
         assert!(main_rv.contains("fun main()"));
-        assert!(main_rv.contains("hello from demo_pkg"));
+        assert!(main_rv.contains("greeting(\"demo_pkg\")"));
+        let test_rv = std::fs::read_to_string(dir.join("src").join("main_test.rv")).unwrap();
+        assert!(test_rv.contains("fun test_greeting()"));
 
         // A .gitignore is written that ignores the build output.
         let gitignore = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
@@ -242,6 +273,7 @@ mod tests {
             main_rv.contains("mine"),
             "init clobbered the existing source"
         );
+        assert!(!src.join("main_test.rv").exists());
         assert!(dir.join("rv.toml").exists());
         std::fs::remove_dir_all(&dir).ok();
     }

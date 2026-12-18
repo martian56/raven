@@ -1,0 +1,32 @@
+// Comprehensions with several `for` and `if` clauses, and generator
+// expressions that run as one loop with no list in between.
+
+fun main() {
+    let pairs = [(i, j) for i in range(3) for j in range(i)]
+    print(pairs)
+    let flat = [x for row in [[1, 2], [3]] for x in row]
+    print(flat)
+    print([x for x in range(20) if x % 2 == 0 if x % 3 == 0])
+    print({k: v for (k, v) in [("a", 1), ("b", 2)] if v > 1})
+    print({n % 3 for n in range(10)})
+
+    print(sum(x * x for x in range(5)))
+    print(sum(x * 0.5 for x in range(4)))
+    print(sum(x for x in [1, 2] if x > 100))
+    print(sum([x for x in range(4)], 10))
+    print(any(w.startswith("a") for w in ["ant", "bee"]))
+    print(all(w.startswith("a") for w in ["ant", "bee"]))
+    print(any(x == y for x in range(3) for y in range(2, 8)))
+    print(", ".join(str(n) for n in [1, 2, 3]))
+    print(max(len(w) for w in ["a", "abc", "ab"]))
+    print(sorted(-n for n in [3, 1, 2]))
+
+    for sq in (n * n for n in range(10) if n % 2 == 1) {
+        if sq > 30 {
+            break
+        }
+        print(sq)
+    }
+    let words = (w.upper() for w in ["x", "y"])
+    print(words)
+}

@@ -1,11 +1,11 @@
 //! Stop-the-world, tracing mark-and-sweep garbage collector for compiled
-//! Raven v2 programs with parallel mutators.
+//! Raven programs with parallel mutators.
 //!
 //! The collector finds its roots through a shadow stack the code
 //! generator maintains: a runtime-owned stack of the addresses of the
 //! stack slots that currently hold live GC pointers. Codegen registers
 //! a frame's root array on entry and unregisters it on exit. See
-//! `docs/v2/specs/gc.md` for the full design and the ABI contract.
+//! `docs/specs/gc.md` for the full design and the ABI contract.
 //!
 //! Each worker owns an allocation list and shadow stack. A process-wide root
 //! registry and stop-the-world coordinator park parallel Raven mutators at
@@ -19,12 +19,13 @@ use crate::object::{
     TAG_CLOSURE, TAG_LIST, TAG_MAP, TAG_SET, TAG_STRUCT,
 };
 use crate::object::{MapEntry, SetEntry, BOX_PAYLOAD_OFFSET};
-use crate::roots::{RootContext, RootRegistry};
+use crate::raven_dealloc;
+use crate::roots::{for_each_chain_slot, FrameRec, RootContext, RootRegistry};
 use crate::stw::StopTheWorld;
-use crate::{raven_alloc, raven_dealloc};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 /// Registry of every live thread's shadow-stack [`RootContext`]. A collection
 /// scans every registered context, so an object one thread holds survives a
@@ -171,7 +172,11 @@ struct LocalRoots {
 
 impl LocalRoots {
     fn register() -> Self {
-        let ctx = Box::into_raw(Box::new(RootContext::new()));
+        let mut boxed = Box::new(RootContext::new());
+        if let Some(f) = chain_accessor() {
+            boxed.chain_slot = f();
+        }
+        let ctx = Box::into_raw(boxed);
         ROOT_REGISTRY.register(ctx);
         LocalRoots { ctx }
     }
@@ -212,7 +217,7 @@ thread_local! {
     /// is thread-local: a global value would be overwritten by another thread's
     /// concurrent collection between this thread's mark and sweep. Reusing the
     /// `gc_bits` word as the epoch (rather than a wider field) keeps the pinned
-    /// 16-byte header layout. See `docs/v2/specs/concurrency-parallelism.md`.
+    /// 16-byte header layout. See `docs/specs/concurrency-parallelism.md`.
     static CURRENT_EPOCH: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -235,7 +240,7 @@ pub(crate) type RootSlot = *mut *mut u8;
 /// A saved root chain: the `ROOTS` and `FRAMES` vectors of a goroutine
 /// that is not currently running. The scheduler swaps these in and out of
 /// the thread-local cells on a context switch.
-pub(crate) type SavedRoots = (Vec<RootSlot>, Vec<usize>, Vec<Vec<*mut u8>>);
+pub(crate) type SavedRoots = (Vec<RootSlot>, Vec<usize>, Vec<Vec<*mut u8>>, *mut FrameRec);
 
 /// Hook the scheduler installs so the mark phase can reach the roots of
 /// every parked goroutine and every buffered channel value. It is called
@@ -267,6 +272,7 @@ pub(crate) fn take_root_chain() -> SavedRoots {
             std::mem::take(&mut ctx.roots),
             std::mem::take(&mut ctx.frames),
             std::mem::take(&mut ctx.defer_frames),
+            unsafe { std::mem::replace(&mut *ctx.head_slot(), std::ptr::null_mut()) },
         )
     })
 }
@@ -279,6 +285,7 @@ pub(crate) fn install_root_chain(saved: SavedRoots) {
         ctx.roots = saved.0;
         ctx.frames = saved.1;
         ctx.defer_frames = saved.2;
+        unsafe { *ctx.head_slot() = saved.3 };
     });
 }
 
@@ -289,6 +296,8 @@ pub(crate) fn for_each_slot_in(saved: &SavedRoots, visit: &mut dyn FnMut(RootSlo
     for &slot in &saved.0 {
         visit(slot);
     }
+    // SAFETY: a parked goroutine's records live on its preserved stack.
+    unsafe { for_each_chain_slot(saved.3, visit) };
     // A parked goroutine's deferred closures are roots too.
     for frame in &saved.2 {
         for closure_slot in frame.iter() {
@@ -300,21 +309,15 @@ pub(crate) fn for_each_slot_in(saved: &SavedRoots, visit: &mut dyn FnMut(RootSlo
 thread_local! {
     /// The all-objects list: the base pointer of every object handed
     /// out by `raven_gc_alloc`. The sweeper walks it once per cycle.
-    static HEAP: RefCell<Vec<*mut ObjectHeader>> = const { RefCell::new(Vec::new()) };
-
-    /// Live object-body bytes. Drives the collection threshold.
-    static BYTES_ALLOCATED: Cell<usize> = const { Cell::new(0) };
-
-    /// Live object count. Lets tests assert bounded liveness without
-    /// measuring flaky OS memory.
-    static LIVE_OBJECTS: Cell<usize> = const { Cell::new(0) };
-
-    /// Allocation high-water mark: a collection runs before serving an
-    /// allocation that would carry `bytes_allocated` past this. Reset
-    /// after each collection to a multiple of the surviving live bytes.
-    /// Initialised from `collection_floor()`, which honours the
-    /// `RAVEN_GC_THRESHOLD` override.
-    static THRESHOLD: Cell<usize> = Cell::new(collection_floor());
+    static ALLOC: AllocState = AllocState {
+        heap: RefCell::new(Vec::new()),
+        pages: RefCell::new(SmallHeap::new()),
+        bytes: Cell::new(0),
+        live: Cell::new(0),
+        pending: Cell::new(0),
+        registered: Cell::new(false),
+        threshold: Cell::new(collection_floor()),
+    };
 }
 
 /// ABI of a deferred thunk: the runtime calls the closure's lifted body
@@ -354,6 +357,17 @@ pub extern "C" fn raven_defer_push(closure: *mut crate::object::Closure) {
     });
 }
 
+/// Run every open defer frame, innermost first, as a panic does before it ends
+/// a goroutine.
+pub(crate) fn run_all_defer_frames() {
+    // `defer_frame_open` is out of line: a deferred call may park and resume
+    // on another worker, and an inlined check would keep reading the old
+    // worker's roots.
+    while defer_frame_open() {
+        raven_defer_run_frame();
+    }
+}
+
 /// Run and pop the current defer frame.
 ///
 /// Invokes the frame's parked thunks in last-in-first-out order, then
@@ -363,37 +377,18 @@ pub extern "C" fn raven_defer_push(closure: *mut crate::object::Closure) {
 /// with no open frame is a no-op.
 #[no_mangle]
 pub extern "C" fn raven_defer_run_frame() {
-    // Take ownership of the top frame so a thunk that pushes a new defer
-    // grows the still-open frame; we keep draining until it is empty.
-    let mut frame = match with_roots(|ctx| ctx.defer_frames.pop()) {
-        Some(frame) => frame,
-        None => return,
-    };
-    // Re-open the frame while draining so any defer scheduled by a thunk
-    // lands here and runs too. Pop the placeholder afterwards.
-    with_roots(|ctx| ctx.defer_frames.push(Vec::new()));
-    loop {
-        let closure = match frame.pop() {
-            Some(c) => c,
-            None => {
-                // Pull in any defers a thunk scheduled while draining.
-                let scheduled = with_roots(|ctx| {
-                    ctx.defer_frames
-                        .last_mut()
-                        .map(std::mem::take)
-                        .unwrap_or_default()
-                });
-                if scheduled.is_empty() {
-                    break;
-                }
-                frame = scheduled;
-                continue;
-            }
-        };
-        if closure.is_null() {
-            continue;
-        }
-        let closure = closure as *mut crate::object::Closure;
+    // The frame stays on the goroutine's defer stack while it drains, so a
+    // defer scheduled by a thunk lands in it and runs too. The running closure
+    // leaves its entry (a panic while it runs must not run it again) and is
+    // rooted through `slot` instead. A thunk may park and resume on another
+    // worker, so every thread-local access after it goes through an
+    // out-of-line helper that looks up the current thread's roots afresh.
+    if !defer_frame_open() {
+        return;
+    }
+    let mut slot: *mut u8 = std::ptr::null_mut();
+    while let Some(index) = defer_frame_take(&mut slot) {
+        let closure = slot as *mut crate::object::Closure;
         // SAFETY: a parked closure is a live Closure; its lifted body is a
         // `fn(env)` and its capture buffer is the env argument.
         unsafe {
@@ -404,14 +399,582 @@ pub extern "C" fn raven_defer_run_frame() {
                 thunk(env);
             }
         }
+        defer_frame_done(index);
     }
+    defer_frame_close();
+}
+
+#[inline(never)]
+fn defer_frame_open() -> bool {
+    with_roots(|ctx| !ctx.defer_frames.is_empty())
+}
+
+/// Take the last closure of the top defer frame into `slot`, leaving a null
+/// entry in its place, and root `slot`. Trailing null entries are dropped.
+/// Returns the entry's index.
+#[inline(never)]
+fn defer_frame_take(slot: *mut *mut u8) -> Option<usize> {
+    shadow_guard_enter();
+    let index = with_roots(|ctx| {
+        let top = ctx.defer_frames.last_mut()?;
+        while let Some(&closure) = top.last() {
+            if !closure.is_null() {
+                let index = top.len() - 1;
+                top[index] = std::ptr::null_mut();
+                // SAFETY: `slot` is the caller's local, live until
+                // `defer_frame_done` unroots it.
+                unsafe { *slot = closure };
+                ctx.roots.push(slot);
+                return Some(index);
+            }
+            top.pop();
+        }
+        None
+    });
+    shadow_guard_exit();
+    index
+}
+
+/// Unroot the closure taken by `defer_frame_take` and drop its entry. Defers
+/// the thunk scheduled sit after it and keep their order.
+#[inline(never)]
+fn defer_frame_done(index: usize) {
+    shadow_guard_enter();
+    with_roots(|ctx| {
+        ctx.roots.pop();
+        if let Some(top) = ctx.defer_frames.last_mut() {
+            if index < top.len() && top[index].is_null() {
+                top.remove(index);
+            }
+        }
+    });
+    shadow_guard_exit();
+}
+
+#[inline(never)]
+fn defer_frame_close() {
     with_roots(|ctx| {
         ctx.defer_frames.pop();
     });
 }
 
-/// Default collection floor in bytes (1 MiB) when no override is set.
-const INITIAL_THRESHOLD: usize = 1024 * 1024;
+/// Default collection floor in bytes (16 MiB) when no override is set.
+const INITIAL_THRESHOLD: usize = 16 * 1024 * 1024;
+
+/// Per-thread allocation bookkeeping, kept in one thread-local so an
+/// allocation touches thread-local storage once.
+struct AllocState {
+    /// Every large object this thread allocated that is not yet freed. Small
+    /// objects live in `pages`.
+    heap: RefCell<Vec<*mut ObjectHeader>>,
+    /// Size-classed pages for objects of at most `SMALL_MAX` bytes.
+    pages: RefCell<SmallHeap>,
+    /// Live object-body bytes.
+    bytes: Cell<usize>,
+    /// Live object count.
+    live: Cell<usize>,
+    /// Bytes allocated on this thread (object bodies and owned buffers) not
+    /// yet added to `ALLOCATED`.
+    pending: Cell<usize>,
+    /// Whether this heap is in `HEAPS`, so every collection sweeps it.
+    registered: Cell<bool>,
+    /// The trigger for a thread outside compiled Raven (a native caller or a
+    /// test), whose heap only its own collections sweep.
+    threshold: Cell<usize>,
+}
+
+/// Bytes allocated by all threads since the last collection. Threads add to it
+/// in `FLUSH_BYTES` batches.
+static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+/// Live bytes left by the last collection. The next one runs once `ALLOCATED`
+/// passes this (or the floor), so the heap stays about twice the live set no
+/// matter how many threads share the allocation.
+static LIVE_AFTER_GC: AtomicUsize = AtomicUsize::new(0);
+const FLUSH_BYTES: usize = 64 * 1024;
+
+/// Heaps of threads that run compiled Raven. A collection stops all of them, so
+/// it sweeps all of them; with one heap per worker thread, sweeping only the
+/// collector's own heap let garbage pile up on every other worker.
+struct HeapPtr(*const AllocState);
+// SAFETY: a registered heap is only touched by another thread while the world
+// is stopped, and its thread removes it under the lock before it goes away.
+unsafe impl Send for HeapPtr {}
+// SAFETY: as for Send; a sweep hands each heap to exactly one helper.
+unsafe impl Sync for HeapPtr {}
+static HEAPS: Mutex<Vec<HeapPtr>> = Mutex::new(Vec::new());
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A heap whose thread exited. Other threads may still reach its objects, and
+/// no thread would ever sweep it again, so the next collection adopts it.
+struct OrphanHeap {
+    pages: SmallHeap,
+    large: Vec<*mut ObjectHeader>,
+    bytes: usize,
+    live: usize,
+}
+
+// SAFETY: the raw pointers are GC heap memory that any thread may touch while
+// the world is stopped, which is the only time an orphan is adopted.
+unsafe impl Send for OrphanHeap {}
+
+static ORPHANS: Mutex<Vec<OrphanHeap>> = Mutex::new(Vec::new());
+
+/// Collection buffers replaced by a grow while goroutines run. A goroutine
+/// racing on the same object may still read or write the old buffer, so it is
+/// freed at the next collection, when every such goroutine is at a safepoint
+/// and holds no raw buffer pointer.
+static RETIRED: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
+
+/// Hand a replaced buffer to the collector. Before any goroutine is spawned
+/// nothing can race on it, so it is freed at once.
+pub(crate) fn retire_buffer(ptr: *mut u8, size: usize, align: usize) {
+    if !crate::sched::pool_started() {
+        raven_dealloc(ptr, size, align);
+        return;
+    }
+    lock(&RETIRED).push((ptr as usize, size, align));
+}
+
+fn free_retired() {
+    let retired = std::mem::take(&mut *lock(&RETIRED));
+    for (ptr, size, align) in retired {
+        raven_dealloc(ptr as *mut u8, size, align);
+    }
+}
+
+#[cfg(test)]
+static ADOPTED_OBJECTS: AtomicUsize = AtomicUsize::new(0);
+
+impl Drop for AllocState {
+    fn drop(&mut self) {
+        // A sweep helper owns nothing and exits while the sweep holds `HEAPS`.
+        if !self.registered.get()
+            && self.pages.get_mut().is_empty()
+            && self.heap.get_mut().is_empty()
+        {
+            return;
+        }
+        let mut heaps = lock(&HEAPS);
+        if self.registered.get() {
+            let me = self as *const AllocState;
+            heaps.retain(|h| h.0 != me);
+            ALLOCATED.fetch_add(self.pending.get(), Ordering::Relaxed);
+        }
+        let pages = std::mem::replace(self.pages.get_mut(), SmallHeap::new());
+        let large = std::mem::take(self.heap.get_mut());
+        if pages.is_empty() && large.is_empty() {
+            return;
+        }
+        let orphan = OrphanHeap {
+            pages,
+            large,
+            bytes: self.bytes.get(),
+            live: self.live.get(),
+        };
+        lock(&ORPHANS).push(orphan);
+    }
+}
+
+/// Record `size` bytes of owned buffer allocated on this thread. Buffers die
+/// with their objects, so they count toward the next collection.
+pub(crate) fn note_buffer_alloc(size: usize) {
+    let _ = ALLOC.try_with(|a| a.pending.set(a.pending.get().saturating_add(size)));
+}
+
+/// Count `size` new bytes on this thread and report whether the shared budget
+/// since the last collection is spent.
+fn budget_spent(a: &AllocState, size: usize) -> bool {
+    if !a.registered.get() && IN_RAVEN.with(|r| r.get()) {
+        lock(&HEAPS).push(HeapPtr(a as *const AllocState));
+        a.registered.set(true);
+    }
+    let pending = a.pending.get() + size;
+    if !a.registered.get() {
+        a.pending.set(pending);
+        return a.bytes.get() + pending > a.threshold.get();
+    }
+    if pending < FLUSH_BYTES.min(collection_floor()) {
+        a.pending.set(pending);
+        return false;
+    }
+    a.pending.set(0);
+    let total = ALLOCATED.fetch_add(pending, Ordering::Relaxed) + pending;
+    total > shared_floor().max(LIVE_AFTER_GC.load(Ordering::Relaxed))
+}
+
+/// The shared budget's minimum: the collection floor once per core, so a
+/// collection, which stops every worker, runs about as often as one worker
+/// filling its own floor.
+fn shared_floor() -> usize {
+    static FLOOR: AtomicUsize = AtomicUsize::new(0);
+    let cached = FLOOR.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let floor = collection_floor().saturating_mul(cores).max(1);
+    FLOOR.store(floor, Ordering::Relaxed);
+    floor
+}
+
+/// Move every exited thread's heap into this thread's, so the sweep that
+/// follows frees its garbage and later allocations reuse its pages. Runs only
+/// while the world is stopped.
+fn adopt_orphans() {
+    let orphans = std::mem::take(&mut *lock(&ORPHANS));
+    if orphans.is_empty() {
+        return;
+    }
+    ALLOC.with(|a| {
+        let mut pages = a.pages.borrow_mut();
+        let mut heap = a.heap.borrow_mut();
+        for orphan in orphans {
+            #[cfg(test)]
+            ADOPTED_OBJECTS.fetch_add(orphan.live, Ordering::SeqCst);
+            pages.adopt(orphan.pages);
+            heap.extend(orphan.large);
+            a.bytes.set(a.bytes.get() + orphan.bytes);
+            a.live.set(a.live.get() + orphan.live);
+        }
+    });
+}
+
+/// Objects of at most this many bytes come from size-classed pages.
+const SMALL_MAX: usize = 256;
+/// Every page slot is aligned to this.
+const SLOT_ALIGN: usize = 16;
+const PAGE_BYTES: usize = 64 * 1024;
+const CLASS_SIZES: [usize; 10] = [16, 32, 48, 64, 80, 96, 128, 160, 192, 256];
+/// Written over the tag of a free slot so the sweeper can skip it.
+const TAG_FREE: u32 = u32::MAX;
+
+fn size_class(size: usize) -> usize {
+    match size {
+        0..=16 => 0,
+        17..=32 => 1,
+        33..=48 => 2,
+        49..=64 => 3,
+        65..=80 => 4,
+        81..=96 => 5,
+        97..=128 => 6,
+        129..=160 => 7,
+        161..=192 => 8,
+        _ => 9,
+    }
+}
+
+/// One size class: its pages, a free list threaded through freed slots
+/// (the link sits after the header's tag and mark words), and the bump range
+/// of the newest page.
+struct SizeClass {
+    pages: Vec<*mut u8>,
+    free: *mut u8,
+    bump: *mut u8,
+    end: *mut u8,
+}
+
+/// A thread's small-object heap. Allocation pops a free slot or bumps into
+/// the newest page; sweeping walks every page and rebuilds the free lists.
+struct SmallHeap {
+    classes: [SizeClass; 10],
+}
+
+impl SmallHeap {
+    const fn new() -> Self {
+        const EMPTY: SizeClass = SizeClass {
+            pages: Vec::new(),
+            free: std::ptr::null_mut(),
+            bump: std::ptr::null_mut(),
+            end: std::ptr::null_mut(),
+        };
+        SmallHeap {
+            classes: [EMPTY; 10],
+        }
+    }
+
+    fn alloc(&mut self, class: usize) -> *mut u8 {
+        let size = CLASS_SIZES[class];
+        let c = &mut self.classes[class];
+        let slot = if !c.free.is_null() {
+            let slot = c.free;
+            // SAFETY: a free-list slot stores the next link at offset 8.
+            c.free = unsafe { *(slot.add(8) as *mut *mut u8) };
+            slot
+        } else {
+            if c.bump.is_null() || (c.end as usize) - (c.bump as usize) < size {
+                let Ok(layout) = std::alloc::Layout::from_size_align(PAGE_BYTES, 4096) else {
+                    return std::ptr::null_mut();
+                };
+                // SAFETY: the layout has a non-zero size.
+                let page = unsafe { std::alloc::alloc(layout) };
+                if page.is_null() {
+                    return page;
+                }
+                c.pages.push(page);
+                c.bump = page;
+                // SAFETY: `PAGE_BYTES / size` whole slots fit in the page.
+                c.end = unsafe { page.add(PAGE_BYTES / size * size) };
+            }
+            let slot = c.bump;
+            // SAFETY: at least one slot remains before `end`.
+            c.bump = unsafe { c.bump.add(size) };
+            slot
+        };
+        // SAFETY: the slot is `size` writable bytes.
+        unsafe { std::ptr::write_bytes(slot, 0, size) };
+        slot
+    }
+
+    fn is_empty(&self) -> bool {
+        self.classes.iter().all(|c| c.pages.is_empty())
+    }
+
+    /// Take over `other`'s pages. Sweeping trusts every slot of a page except
+    /// the newest one, which it reads only up to `bump`, so the adopted newest
+    /// page has its untouched tail marked free and this heap's newest page
+    /// stays last.
+    fn adopt(&mut self, other: SmallHeap) {
+        for (class, (c, o)) in self.classes.iter_mut().zip(other.classes).enumerate() {
+            if o.pages.is_empty() {
+                continue;
+            }
+            if c.pages.is_empty() {
+                *c = o;
+                continue;
+            }
+            let size = CLASS_SIZES[class];
+            let mut slot = o.bump;
+            while slot < o.end {
+                // SAFETY: slots between bump and end lie inside the page; the
+                // sweep reads both header words, so set the mark word too.
+                unsafe {
+                    std::ptr::write_bytes(slot, 0, 8);
+                    *(slot as *mut u32) = TAG_FREE;
+                }
+                // SAFETY: stepping by whole slots stays at or below `end`.
+                slot = unsafe { slot.add(size) };
+            }
+            let mut pages = o.pages;
+            pages.append(&mut c.pages);
+            c.pages = pages;
+        }
+    }
+
+    #[cfg(test)]
+    fn release(&mut self, slot: *mut u8, class: usize) {
+        let c = &mut self.classes[class];
+        // SAFETY: the slot is a dead object of this class; mark it free and
+        // link it at offset 8.
+        unsafe {
+            *(slot as *mut u32) = TAG_FREE;
+            *(slot.add(8) as *mut *mut u8) = c.free;
+        }
+        c.free = slot;
+    }
+
+    /// Free every slot not marked with `epoch`; returns the bytes and object
+    /// count released.
+    /// Free the unmarked slots. Returns the bytes and count freed, and the
+    /// buffer bytes the survivors own.
+    fn sweep(&mut self, epoch: u32) -> (usize, usize, usize) {
+        let mut jobs = Vec::new();
+        for (class, c) in self.classes.iter().enumerate() {
+            let size = CLASS_SIZES[class];
+            let last = c.pages.last().copied();
+            for &page in &c.pages {
+                let limit = if Some(page) == last {
+                    c.bump
+                } else {
+                    // SAFETY: whole slots fit below this bound.
+                    unsafe { page.add(PAGE_BYTES / size * size) }
+                };
+                jobs.push(PageJob {
+                    page,
+                    limit,
+                    size,
+                    last: Some(page) == last,
+                });
+            }
+        }
+        let swept = sweep_pages(&jobs, epoch);
+        let (mut freed_bytes, mut freed, mut kept_buffers) = (0, 0, 0);
+        let mut at = 0;
+        for c in self.classes.iter_mut() {
+            c.free = std::ptr::null_mut();
+            let range = at..at + c.pages.len();
+            at = range.end;
+            // Linked last page first, so allocation reuses low pages first.
+            for i in range.clone().rev() {
+                let r = &swept[i];
+                freed_bytes += r.freed_bytes;
+                freed += r.freed;
+                kept_buffers += r.kept_buffers;
+                if !r.dropped && !r.tail.is_null() {
+                    // SAFETY: `tail` is a free slot of this page.
+                    unsafe { *(r.tail.add(8) as *mut *mut u8) = c.free };
+                    c.free = r.head;
+                }
+            }
+            c.pages = range
+                .filter(|&i| !swept[i].dropped)
+                .map(|i| jobs[i].page)
+                .collect();
+        }
+        (freed_bytes, freed, kept_buffers)
+    }
+}
+
+/// One page to sweep: its slots of `size` bytes below `limit`.
+struct PageJob {
+    page: *mut u8,
+    limit: *mut u8,
+    size: usize,
+    /// The class's bump page, which stays even when empty.
+    last: bool,
+}
+
+/// What sweeping one page found. A page with no survivors (other than the
+/// bump page) is freed and `dropped`.
+#[derive(Clone, Copy)]
+struct PageSwept {
+    head: *mut u8,
+    tail: *mut u8,
+    freed_bytes: usize,
+    freed: usize,
+    kept_buffers: usize,
+    dropped: bool,
+}
+
+// SAFETY: a sweep hands each page to exactly one thread.
+unsafe impl Send for PageSwept {}
+// SAFETY: jobs are only read while pages are swept.
+unsafe impl Sync for PageJob {}
+
+/// Pages swept on the collecting thread alone; more are shared with helpers.
+const SERIAL_SWEEP_PAGES: usize = 64;
+
+/// Sweep every page, in parallel when there are many. Pages are disjoint, so
+/// each is swept by one thread with its own free list.
+fn sweep_pages(jobs: &[PageJob], epoch: u32) -> Vec<PageSwept> {
+    let threads = gc_threads().min(jobs.len() / SERIAL_SWEEP_PAGES).max(1);
+    if threads <= 1 {
+        // SAFETY: the world is stopped and the pages belong to this sweep.
+        return jobs
+            .iter()
+            .map(|j| unsafe { sweep_page(j, epoch) })
+            .collect();
+    }
+    let next = AtomicUsize::new(0);
+    let claim = || {
+        let mut out = Vec::new();
+        loop {
+            let i = next.fetch_add(16, Ordering::Relaxed);
+            if i >= jobs.len() {
+                break out;
+            }
+            for (k, j) in jobs[i..(i + 16).min(jobs.len())].iter().enumerate() {
+                // SAFETY: each page is claimed by exactly one thread.
+                out.push((i + k, unsafe { sweep_page(j, epoch) }));
+            }
+        }
+    };
+    let claim = &claim;
+    let parts: Vec<Vec<(usize, PageSwept)>> = std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..threads)
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, claim).ok())
+            .collect();
+        let mut parts = vec![claim()];
+        parts.extend(
+            helpers
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))),
+        );
+        parts
+    });
+    let empty = PageSwept {
+        head: std::ptr::null_mut(),
+        tail: std::ptr::null_mut(),
+        freed_bytes: 0,
+        freed: 0,
+        kept_buffers: 0,
+        dropped: false,
+    };
+    let mut out = vec![empty; jobs.len()];
+    for (i, r) in parts.into_iter().flatten() {
+        out[i] = r;
+    }
+    out
+}
+
+/// Free the dead slots of one page and thread them onto a page-local free
+/// list.
+///
+/// # Safety
+///
+/// The world is stopped and no other thread touches this page.
+unsafe fn sweep_page(job: &PageJob, epoch: u32) -> PageSwept {
+    let mut r = PageSwept {
+        head: std::ptr::null_mut(),
+        tail: std::ptr::null_mut(),
+        freed_bytes: 0,
+        freed: 0,
+        kept_buffers: 0,
+        dropped: false,
+    };
+    let mut survivors = 0usize;
+    let mut slot = job.limit;
+    while slot > job.page {
+        // SAFETY: stepping back by whole slots stays in the page.
+        slot = unsafe { slot.sub(job.size) };
+        let header = slot as *mut ObjectHeader;
+        // SAFETY: every slot below the bump limit holds a header.
+        let (tag, mark) = unsafe { ((*header).tag, (*header).gc_bits) };
+        if tag != TAG_FREE && mark == epoch {
+            survivors += 1;
+            // SAFETY: a marked slot holds a live object.
+            r.kept_buffers += unsafe { crate::object::object_buffer_bytes(header) };
+            continue;
+        }
+        if tag != TAG_FREE {
+            // SAFETY: an unmarked live object; release its buffers.
+            unsafe { free_object_buffers(header) };
+            r.freed_bytes += job.size;
+            r.freed += 1;
+        }
+        // SAFETY: the slot is dead; thread it onto the page's free list.
+        unsafe {
+            *(slot as *mut u32) = TAG_FREE;
+            *(slot.add(8) as *mut *mut u8) = r.head;
+        }
+        if r.tail.is_null() {
+            r.tail = slot;
+        }
+        r.head = slot;
+    }
+    // An empty page other than the bump page goes back to the allocator.
+    if survivors == 0 && !job.last {
+        // SAFETY: allocated in `alloc` with this layout; no slot in it is live
+        // or on a free list any more.
+        unsafe {
+            std::alloc::dealloc(
+                job.page,
+                std::alloc::Layout::from_size_align_unchecked(PAGE_BYTES, 4096),
+            )
+        };
+        r.head = std::ptr::null_mut();
+        r.tail = std::ptr::null_mut();
+        r.dropped = true;
+    }
+    r
+}
+
+/// Threads a collection may use for marking and sweeping.
+fn gc_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
 
 /// The collection floor in bytes: the smallest the threshold is ever set
 /// to. Defaults to `INITIAL_THRESHOLD`, but a test or a stress program may
@@ -452,6 +1015,37 @@ pub extern "C" fn raven_gc_push_root(slot: *mut *mut u8) {
     shadow_guard_exit();
 }
 
+/// Objects the program pinned with `raven_gc_keep`, each with its pin
+/// count. A pinned object is a root until it is released as often as it
+/// was kept, so a closure handed to C stays alive after its Raven caller
+/// returns.
+fn pinned() -> &'static Mutex<HashMap<usize, usize>> {
+    static PINNED: std::sync::OnceLock<Mutex<HashMap<usize, usize>>> = std::sync::OnceLock::new();
+    PINNED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Pin `obj` (a GC object pointer) as a root. Null is ignored.
+#[no_mangle]
+pub extern "C" fn raven_gc_keep(obj: *mut u8) {
+    if obj.is_null() {
+        return;
+    }
+    *lock(pinned()).entry(obj as usize).or_insert(0) += 1;
+}
+
+/// Undo one `raven_gc_keep` of `obj`. Releasing an object that is not
+/// pinned does nothing.
+#[no_mangle]
+pub extern "C" fn raven_gc_release(obj: *mut u8) {
+    let mut map = lock(pinned());
+    if let Some(n) = map.get_mut(&(obj as usize)) {
+        *n -= 1;
+        if *n == 0 {
+            map.remove(&(obj as usize));
+        }
+    }
+}
+
 /// Pop the last `n` root slots off the shadow stack.
 ///
 /// Popping more slots than are registered clears the stack rather than
@@ -481,24 +1075,46 @@ pub extern "C" fn raven_gc_pop_roots(n: usize) {
 /// `raven_gc_leave_frame`.
 #[no_mangle]
 pub extern "C" fn raven_gc_enter_frame(roots: *mut *mut u8, count: usize) {
-    shadow_guard_enter();
+    let in_raven = IN_RAVEN.with(|r| r.get());
+    if !in_raven {
+        COORDINATOR.enter_unsafe();
+    }
     with_roots(|ctx| {
         ctx.frames.push(ctx.roots.len());
-        if !roots.is_null() {
-            for i in 0..count {
-                // Each array entry is itself a slot address (the address of
-                // a stack local that holds a GC pointer), so read the entry
-                // to recover the slot address and push that. Pushing the
-                // entry's own address instead would add one extra level of
-                // indirection and make the collector read a stack address
-                // rather than the live GC pointer.
-                // SAFETY: caller guarantees `roots` has `count` entries.
-                let slot = unsafe { *roots.add(i) } as RootSlot;
-                ctx.roots.push(slot);
-            }
+        if !roots.is_null() && count > 0 {
+            // Each entry is the address of a stack local holding a GC pointer.
+            // SAFETY: caller guarantees `roots` has `count` entries.
+            let slots = unsafe { std::slice::from_raw_parts(roots as *const RootSlot, count) };
+            ctx.roots.extend_from_slice(slots);
         }
     });
-    shadow_guard_exit();
+    if !in_raven {
+        COORDINATOR.exit_unsafe();
+    }
+}
+
+/// The compiled program's accessor for its thread-local chain head, or 0.
+static CHAIN_ACCESSOR: AtomicUsize = AtomicUsize::new(0);
+
+type ChainAccessor = extern "C" fn() -> *mut *mut FrameRec;
+
+fn chain_accessor() -> Option<ChainAccessor> {
+    match CHAIN_ACCESSOR.load(Ordering::Acquire) {
+        0 => None,
+        // SAFETY: only `raven_gc_set_chain_accessor` stores a nonzero value,
+        // and it stores a function pointer of this type.
+        f => Some(unsafe { std::mem::transmute::<usize, ChainAccessor>(f) }),
+    }
+}
+
+/// Register the compiled program's accessor for the thread-local head of its
+/// root record chain. Compiled code pushes and pops records (see
+/// [`FrameRec`]) on that head inline; the collector and the scheduler reach
+/// it through each thread's context. Called once at program entry.
+#[no_mangle]
+pub extern "C" fn raven_gc_set_chain_accessor(f: ChainAccessor) {
+    CHAIN_ACCESSOR.store(f as usize, Ordering::Release);
+    with_roots(|ctx| ctx.chain_slot = f());
 }
 
 /// Unregister the most recently registered frame, truncating the shadow
@@ -508,15 +1124,19 @@ pub extern "C" fn raven_gc_enter_frame(roots: *mut *mut u8, count: usize) {
 /// A call with no open frame is a no-op.
 #[no_mangle]
 pub extern "C" fn raven_gc_leave_frame() {
-    shadow_guard_enter();
+    let in_raven = IN_RAVEN.with(|r| r.get());
+    if !in_raven {
+        COORDINATOR.enter_unsafe();
+    }
     with_roots(|ctx| {
         if let Some(boundary) = ctx.frames.pop() {
-            // Defensive: never grow past the current length.
             let target = boundary.min(ctx.roots.len());
             ctx.roots.truncate(target);
         }
     });
-    shadow_guard_exit();
+    if !in_raven {
+        COORDINATOR.exit_unsafe();
+    }
 }
 
 /// Register a struct type's GC pointer descriptor.
@@ -551,19 +1171,6 @@ pub extern "C" fn raven_struct_register(type_id: u32, ptr_mask: u64) {
         .write()
         .unwrap()
         .insert(type_id, ptr_mask);
-}
-
-/// Look up a struct type's GC pointer descriptor. Returns zero (no
-/// pointer fields) when the id was never registered, so an unregistered
-/// struct is traced conservatively as having no pointers rather than
-/// crashing the collector.
-fn struct_descriptor(type_id: u32) -> u64 {
-    struct_descriptors()
-        .read()
-        .unwrap()
-        .get(&type_id)
-        .copied()
-        .unwrap_or(0)
 }
 
 /// Per-variant GC pointer descriptors for enum types, keyed by the enum's type
@@ -637,27 +1244,33 @@ pub extern "C" fn raven_gc_alloc(size: usize, align: usize, tag: u32) -> *mut u8
     }
     // Collect before serving an allocation that would cross the
     // threshold, so the heap stays a bounded multiple of the live set.
-    let current = BYTES_ALLOCATED.with(|b| b.get());
-    let threshold = THRESHOLD.with(|t| t.get());
-    if current + size > threshold {
+    let over = ALLOC.with(|a| budget_spent(a, size));
+    if over {
         collect();
     }
-    let ptr = raven_alloc(size, align);
+    if size <= SMALL_MAX && align <= SLOT_ALIGN {
+        let class = size_class(size);
+        let ptr = ALLOC.with(|a| {
+            a.bytes.set(a.bytes.get() + CLASS_SIZES[class]);
+            a.live.set(a.live.get() + 1);
+            a.pages.borrow_mut().alloc(class)
+        });
+        return ptr;
+    }
+    let Ok(layout) = std::alloc::Layout::from_size_align(size.max(1), align) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: the layout has a non-zero size.
+    let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
     if ptr.is_null() {
         return std::ptr::null_mut();
     }
-    // SAFETY: `raven_alloc` returned `size` writable bytes.
-    unsafe { std::ptr::write_bytes(ptr, 0, size) };
-    register(ptr as *mut ObjectHeader, size);
+    ALLOC.with(|a| {
+        a.heap.borrow_mut().push(ptr as *mut ObjectHeader);
+        a.bytes.set(a.bytes.get() + size);
+        a.live.set(a.live.get() + 1);
+    });
     ptr
-}
-
-/// Record a freshly allocated object in the all-objects list and bump
-/// the live counters.
-fn register(header: *mut ObjectHeader, size: usize) {
-    HEAP.with(|h| h.borrow_mut().push(header));
-    BYTES_ALLOCATED.with(|b| b.set(b.get() + size));
-    LIVE_OBJECTS.with(|n| n.set(n.get() + 1));
 }
 
 /// Free a single object: its owned buffers, then its body. Decrements
@@ -667,14 +1280,17 @@ fn register(header: *mut ObjectHeader, size: usize) {
 ///
 /// `header` must point to a live object registered with the collector
 /// and not yet freed.
+#[cfg(test)]
 unsafe fn free_one(header: *mut ObjectHeader) {
     // SAFETY: caller guarantees `header` is a live registered object.
     let (size, align) = unsafe { object_body_layout(header) };
     // SAFETY: same guarantee; release owned buffers before the body.
     unsafe { free_object_buffers(header) };
-    raven_dealloc(header as *mut u8, size, align);
-    BYTES_ALLOCATED.with(|b| b.set(b.get().saturating_sub(size)));
-    LIVE_OBJECTS.with(|n| n.set(n.get().saturating_sub(1)));
+    raven_dealloc(header as *mut u8, size.max(1), align);
+    ALLOC.with(|a| {
+        a.bytes.set(a.bytes.get().saturating_sub(size));
+        a.live.set(a.live.get().saturating_sub(1));
+    });
 }
 
 /// Force a full mark-and-sweep collection regardless of the threshold.
@@ -704,6 +1320,7 @@ fn collect() {
     if was_running {
         COORDINATOR.exit_running();
     }
+    let started = gc_trace().then(std::time::Instant::now);
     COORDINATOR.stop_the_world();
     // A fresh epoch per collection: survivors from the previous cycle carry the
     // old epoch and so count as unmarked here, which removes the separate
@@ -711,36 +1328,397 @@ fn collect() {
     // marking without a stale-mark bug.
     CURRENT_EPOCH.with(|e| e.set(next_epoch()));
     mark();
-    sweep();
-    // Reset the threshold to twice the surviving live bytes, never
-    // below the floor, so a large live set collects less often and a
-    // small one keeps a tight ceiling.
-    let live = BYTES_ALLOCATED.with(|b| b.get());
-    let next = collection_floor().max(live.saturating_mul(2));
-    THRESHOLD.with(|t| t.set(next));
+    let marked = started.map(|_| std::time::Instant::now());
+    let live = sweep();
+    free_retired();
+    LIVE_AFTER_GC.store(live, Ordering::Relaxed);
+    ALLOCATED.store(0, Ordering::Relaxed);
+    ALLOC.with(|a| {
+        a.pending.set(0);
+        a.threshold
+            .set(collection_floor().max(a.bytes.get().saturating_mul(2)));
+    });
     COORDINATOR.resume_the_world();
+    if let Some(t) = started {
+        let pause = t.elapsed();
+        let n = GC_TRACE_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+        let max = GC_TRACE_MAX_US
+            .fetch_max(pause.as_micros() as usize, Ordering::Relaxed)
+            .max(pause.as_micros() as usize);
+        let mark_ms = marked.map_or(0.0, |m| (m - t).as_secs_f64() * 1000.0);
+        eprintln!(
+            "gc #{n}: pause {:.2} ms (mark {mark_ms:.2} ms, max {:.2} ms), live {} KiB",
+            pause.as_secs_f64() * 1000.0,
+            max as f64 / 1000.0,
+            live / 1024
+        );
+    }
     if was_running {
         COORDINATOR.enter_running();
     }
 }
 
-/// Mark phase: starting from every root, stamp every reachable object with the
-/// current collection epoch. Tracing uses an explicit work stack so a deep or
-/// cyclic graph cannot overflow the native stack.
-fn mark() {
-    let mut work: Vec<*mut ObjectHeader> = Vec::new();
-    for_each_root(|object| {
-        if mark_object(object) {
-            work.push(object);
+static GC_TRACE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static GC_TRACE_MAX_US: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether `RAVEN_GC_TRACE` is set: each collection then reports its pause
+/// on stderr.
+fn gc_trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RAVEN_GC_TRACE").is_some_and(|v| v != "0"))
+}
+
+/// A pointer to an object header that may cross to a mark helper thread.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+struct ObjPtr(*mut ObjectHeader);
+
+/// Pointer slots still to visit: a part of a list's element buffer. Every
+/// slot is null or a pointer the list once held (the buffer is zero-filled
+/// when allocated).
+#[derive(Clone, Copy)]
+struct Slice(*const *mut u8, usize);
+
+// SAFETY: marking runs with the world stopped; pointees are only read, and
+// mark words are updated atomically when helpers run.
+unsafe impl Send for ObjPtr {}
+// SAFETY: as above.
+unsafe impl Send for Slice {}
+
+/// List slots scanned as one unit of mark work.
+const SLICE_SLOTS: usize = 4096;
+
+/// How the collector finds the pointer slots of one struct or enum type.
+enum Layout {
+    Struct(u64),
+    /// Masks by variant discriminant.
+    Enum(Vec<u64>),
+    EnumSparse(HashMap<u32, u64>),
+}
+
+/// The struct and enum pointer masks, copied out of their locked registries
+/// once per collection so tracing an object takes no lock.
+struct Masks {
+    dense: Vec<Option<Layout>>,
+    sparse: HashMap<u32, Layout>,
+}
+
+const DENSE_TYPE_IDS: usize = 1 << 16;
+
+impl Masks {
+    fn snapshot() -> Masks {
+        let mut m = Masks {
+            dense: Vec::new(),
+            sparse: HashMap::new(),
+        };
+        for (&id, &mask) in struct_descriptors().read().unwrap().iter() {
+            m.insert(id, Layout::Struct(mask));
         }
-    });
-    // Closures parked in open defer frames are roots too. The running
-    // goroutine's frames live in its registered root context (marked above by
-    // `for_each_root`); a parked goroutine's are surfaced by the extra-roots
-    // hook below.
-    // Roots of every parked goroutine and every buffered channel value.
-    // The hook is set only after a scheduler starts, so a program with no
-    // goroutines visits nothing extra here.
+        for (&id, variants) in enum_descriptors().read().unwrap().iter() {
+            let max = variants.keys().copied().max().unwrap_or(0) as usize;
+            let layout = if max < DENSE_TYPE_IDS {
+                let mut v = vec![0; max + 1];
+                for (&d, &mask) in variants {
+                    v[d as usize] = mask;
+                }
+                Layout::Enum(v)
+            } else {
+                Layout::EnumSparse(variants.clone())
+            };
+            m.insert(id, layout);
+        }
+        m
+    }
+
+    fn insert(&mut self, id: u32, layout: Layout) {
+        let i = id as usize;
+        if i < DENSE_TYPE_IDS {
+            if self.dense.len() <= i {
+                self.dense.resize_with(i + 1, || None);
+            }
+            self.dense[i] = Some(layout);
+        } else {
+            self.sparse.insert(id, layout);
+        }
+    }
+
+    /// The pointer mask of a struct value whose fields start at `fields`.
+    ///
+    /// # Safety
+    ///
+    /// `fields` must point at the value's first field slot.
+    unsafe fn mask(&self, type_id: u32, fields: *const u8) -> u64 {
+        let layout = match self.dense.get(type_id as usize) {
+            Some(l) => l.as_ref(),
+            None => self.sparse.get(&type_id),
+        };
+        match layout {
+            None => 0,
+            Some(Layout::Struct(m)) => *m,
+            Some(Layout::Enum(v)) => {
+                // SAFETY: an enum always has slot 0 (the discriminant).
+                let disc = unsafe { *(fields as *const usize) } as u32;
+                v.get(disc as usize).copied().unwrap_or(0)
+            }
+            Some(Layout::EnumSparse(v)) => {
+                // SAFETY: as above.
+                let disc = unsafe { *(fields as *const usize) } as u32;
+                v.get(&disc).copied().unwrap_or(0)
+            }
+        }
+    }
+}
+
+/// Objects traced on the collecting thread before helpers are started. A
+/// small heap finishes inside this budget and never pays for threads.
+const SERIAL_MARK_BUDGET: usize = 1 << 16;
+/// Objects a busy helper hands to the shared pool at a time.
+const MARK_CHUNK: usize = 512;
+
+/// One thread's marking state. `ATOMIC` is set when helpers mark
+/// concurrently, so claiming an object must be a single atomic swap.
+struct Marker<'a, const ATOMIC: bool> {
+    epoch: u32,
+    masks: &'a Masks,
+    work: Vec<ObjPtr>,
+    slices: Vec<Slice>,
+}
+
+impl<'a, const ATOMIC: bool> Marker<'a, ATOMIC> {
+    /// Stamp `object` with the epoch and queue it, unless it is null or
+    /// already stamped this cycle.
+    #[inline]
+    fn mark(&mut self, object: *mut ObjectHeader) {
+        if object.is_null() {
+            return;
+        }
+        // SAFETY: a registered object pointer is a live header.
+        let bits = unsafe { std::ptr::addr_of_mut!((*object).gc_bits) };
+        let claimed = if ATOMIC {
+            // SAFETY: `gc_bits` is an aligned u32 that every marking thread
+            // accesses atomically while helpers run.
+            let a = unsafe { AtomicU32::from_ptr(bits) };
+            a.load(Ordering::Relaxed) != self.epoch
+                && a.swap(self.epoch, Ordering::Relaxed) != self.epoch
+        } else {
+            // SAFETY: as above; only this thread marks.
+            unsafe {
+                if *bits == self.epoch {
+                    false
+                } else {
+                    *bits = self.epoch;
+                    true
+                }
+            }
+        };
+        if claimed {
+            self.work.push(ObjPtr(object));
+        }
+    }
+
+    fn new(epoch: u32, masks: &'a Masks, work: Work) -> Self {
+        Marker {
+            epoch,
+            masks,
+            work: work.objects,
+            slices: work.slices,
+        }
+    }
+
+    fn take_work(&mut self) -> Work {
+        Work {
+            objects: std::mem::take(&mut self.work),
+            slices: std::mem::take(&mut self.slices),
+        }
+    }
+
+    /// Trace one queued object or scan one slice. Returns how many slots or
+    /// objects that covered, zero when this thread has nothing queued.
+    fn step(&mut self) -> usize {
+        if let Some(ObjPtr(object)) = self.work.pop() {
+            // SAFETY: every queued object was reached from a root.
+            unsafe { self.trace(object) };
+            return 1;
+        }
+        let Some(Slice(slots, len)) = self.slices.pop() else {
+            return 0;
+        };
+        for i in 0..len {
+            // SAFETY: a queued slice lies inside a live list's buffer.
+            self.visit(unsafe { slots.add(i) });
+        }
+        len
+    }
+
+    /// Mark what a slot that may hold a GC pointer points at.
+    #[inline]
+    fn visit(&mut self, slot: *const *mut u8) {
+        // SAFETY: callers pass a readable pointer slot.
+        let child = unsafe { *slot } as *mut ObjectHeader;
+        self.mark(child);
+    }
+
+    /// Trace one already-marked object: follow the GC pointers its layout
+    /// owns, per `docs/specs/object-layout.md`, queueing newly marked
+    /// children.
+    ///
+    /// # Safety
+    ///
+    /// `object` must be a live registered header.
+    unsafe fn trace(&mut self, object: *mut ObjectHeader) {
+        // SAFETY: caller guarantees `object` is a live header.
+        let tag = unsafe { (*object).tag };
+        match tag {
+            TAG_LIST => {
+                let list = object as *const List;
+                // SAFETY: tag confirms the List layout.
+                // Every slot up to `cap` is traced, not just `len`: an unlocked
+                // push racing a pop can raise `len` back over slots that were
+                // popped, so those must still point at live objects.
+                let (flag, cap, elements) = unsafe {
+                    (
+                        (*list).elements_are_gc_ptrs,
+                        (*list).header.cap,
+                        (*list).elements,
+                    )
+                };
+                if flag != 0 && !elements.is_null() {
+                    // A long list is scanned in slices, so other mark threads
+                    // can take part of it.
+                    let slots = elements as *const *mut u8;
+                    let mut at = 0;
+                    while at < cap as usize {
+                        let len = (cap as usize - at).min(SLICE_SLOTS);
+                        // SAFETY: the slice lies inside the `cap` slots.
+                        self.slices.push(Slice(unsafe { slots.add(at) }, len));
+                        at += len;
+                    }
+                }
+            }
+            TAG_MAP => {
+                let map = object as *const Map;
+                // SAFETY: tag confirms the Map layout.
+                let (keys_flag, values_flag, bucket_count, buckets) = unsafe {
+                    (
+                        (*map).keys_are_gc_ptrs,
+                        (*map).values_are_gc_ptrs,
+                        (*map).bucket_count,
+                        (*map).buckets,
+                    )
+                };
+                if !buckets.is_null() && (keys_flag != 0 || values_flag != 0) {
+                    for i in 0..bucket_count as usize {
+                        // SAFETY: `buckets` holds `bucket_count` slots.
+                        let entry = unsafe { buckets.add(i) } as *const MapEntry;
+                        // SAFETY: each entry slot is initialised.
+                        let key = unsafe { (*entry).key };
+                        if key.is_null() {
+                            continue; // empty or tombstoned slot
+                        }
+                        if keys_flag != 0 {
+                            self.visit(unsafe { std::ptr::addr_of!((*entry).key) });
+                        }
+                        if values_flag != 0 {
+                            self.visit(unsafe { std::ptr::addr_of!((*entry).value) });
+                        }
+                    }
+                }
+            }
+            TAG_SET => {
+                let set = object as *const Set;
+                // SAFETY: tag confirms the Set layout.
+                let (flag, bucket_count, buckets) = unsafe {
+                    (
+                        (*set).elements_are_gc_ptrs,
+                        (*set).bucket_count,
+                        (*set).buckets,
+                    )
+                };
+                if flag != 0 && !buckets.is_null() {
+                    for i in 0..bucket_count as usize {
+                        // SAFETY: `buckets` holds `bucket_count` slots.
+                        let entry = unsafe { buckets.add(i) } as *const SetEntry;
+                        // SAFETY: each entry slot is initialised.
+                        let element = unsafe { (*entry).element };
+                        if element.is_null() {
+                            continue; // empty or tombstoned slot
+                        }
+                        self.visit(unsafe { std::ptr::addr_of!((*entry).element) });
+                    }
+                }
+            }
+            TAG_CLOSURE => {
+                let closure = object as *const Closure;
+                // SAFETY: tag confirms the Closure layout.
+                let (ptr_count, captures) =
+                    unsafe { ((*closure).capture_ptr_count, (*closure).captures) };
+                if ptr_count != 0 && !captures.is_null() {
+                    let slots = captures as *const *mut u8;
+                    for i in 0..ptr_count as usize {
+                        // SAFETY: the first `ptr_count` capture slots are
+                        // pointer-sized GC pointers placed by lowering.
+                        self.visit(unsafe { slots.add(i) });
+                    }
+                }
+            }
+            TAG_BOX => {
+                // SAFETY: tag confirms the Box layout; the flag sits at the
+                // header's start and the payload at BOX_PAYLOAD_OFFSET.
+                let flag = unsafe { (*(object as *const crate::object::Box)).payload_is_gc_ptr };
+                if flag != 0 {
+                    let payload = (object as *const u8).wrapping_add(BOX_PAYLOAD_OFFSET);
+                    self.visit(payload as *const *mut u8);
+                }
+            }
+            TAG_STRUCT => {
+                // SAFETY: tag confirms the struct layout. `len` is the field
+                // count and `cap` is the per-type descriptor id.
+                let (field_count, type_id) = unsafe { ((*object).len, (*object).cap) };
+                let fields = (object as *const u8).wrapping_add(STRUCT_FIELDS_OFFSET);
+                // An enum's pointer layout depends on its active variant, so select
+                // the mask by the discriminant in slot 0; a plain struct uses its
+                // single per-type mask. Without this, a scalar payload (a `Float` in
+                // one variant) sharing a slot with a pointer payload (a `String` in
+                // another) would be traced as a pointer and corrupt the collector.
+                // SAFETY: `fields` is this value's first field slot.
+                let mask = unsafe { self.masks.mask(type_id, fields) };
+                if mask != 0 {
+                    // The descriptor mask is 64 bits, so only the first 64 fields
+                    // can be tracked. Cap the loop so a struct with more than 64
+                    // fields does not shift `1u64 << i` past the word width (a panic
+                    // in debug, undefined in release). The compiler rejects a struct
+                    // whose pointer fields would fall beyond slot 63, so a capped
+                    // field here is never a GC pointer.
+                    let traced = (field_count as usize).min(64);
+                    for i in 0..traced {
+                        if mask & (1u64 << i) != 0 {
+                            let slot = fields.wrapping_add(i * STRUCT_FIELD_SLOT);
+                            self.visit(slot as *const *mut u8);
+                        }
+                    }
+                }
+            }
+            // TAG_STRING and unknown tags own no GC pointers.
+            _ => {}
+        }
+    }
+}
+
+/// Mark phase: starting from every root, stamp every reachable object with the
+/// current collection epoch. Tracing uses explicit work stacks so a deep or
+/// cyclic graph cannot overflow the native stack. A large heap is marked by
+/// several threads once the serial budget runs out.
+fn mark() {
+    let epoch = CURRENT_EPOCH.with(|e| e.get());
+    let masks = Masks::snapshot();
+    let mut m = Marker::<false>::new(epoch, &masks, Work::default());
+    for_each_root(|object| m.mark(object));
+    for &obj in lock(pinned()).keys() {
+        m.mark(obj as *mut ObjectHeader);
+    }
+    // Roots of every parked goroutine and every buffered channel value. The
+    // running goroutine's frames are in its registered root context (marked
+    // above); the hook is set only after a scheduler starts.
     let hook_addr = EXTRA_ROOTS_HOOK.load(Ordering::Acquire);
     if hook_addr != 0 {
         // SAFETY: the address was stored by `set_extra_roots_hook` from a valid
@@ -748,222 +1726,229 @@ fn mark() {
         let hook: ExtraRootsHook =
             unsafe { std::mem::transmute::<usize, ExtraRootsHook>(hook_addr) };
         let mut visit = |slot: RootSlot| {
-            if slot.is_null() {
-                return;
-            }
-            // SAFETY: the scheduler only hands the collector live slot
-            // addresses from parked chains and channel buffers.
-            let object = unsafe { *slot } as *mut ObjectHeader;
-            if mark_object(object) {
-                work.push(object);
+            if !slot.is_null() {
+                // SAFETY: the scheduler only hands the collector live slot
+                // addresses from parked chains and channel buffers.
+                m.mark(unsafe { *slot } as *mut ObjectHeader);
             }
         };
         hook(&mut visit);
     }
-    while let Some(object) = work.pop() {
-        // SAFETY: `object` was reached from a root or another live
-        // object, so it is a live registered header.
-        unsafe {
-            trace_object(object, &mut work);
+    let mut done = 0;
+    while done < SERIAL_MARK_BUDGET {
+        match m.step() {
+            0 => break,
+            n => done += n,
         }
+    }
+    let rest = m.take_work();
+    if !rest.is_empty() {
+        parallel_mark(epoch, &masks, rest);
     }
 }
 
-/// Stamp `object` with the current collection epoch if it is non-null and not
-/// already stamped this cycle. Returns true when this call stamped it (so the
-/// caller should trace its children).
-fn mark_object(object: *mut ObjectHeader) -> bool {
-    if object.is_null() {
-        return false;
-    }
-    let epoch = CURRENT_EPOCH.with(|e| e.get());
-    // SAFETY: a registered object pointer is a live header.
-    let header = unsafe { &mut *object };
-    if header.gc_bits == epoch {
-        return false;
-    }
-    header.gc_bits = epoch;
-    true
+/// Queued mark work: objects to trace and list slices to scan.
+#[derive(Default)]
+struct Work {
+    objects: Vec<ObjPtr>,
+    slices: Vec<Slice>,
 }
 
-/// Visit a slot that may hold a GC pointer: mark the pointee and, when
-/// newly marked, push it for tracing.
-fn visit_slot(slot: *const *mut u8, work: &mut Vec<*mut ObjectHeader>) {
-    // SAFETY: caller guarantees `slot` points to a readable pointer.
-    let child = unsafe { *slot } as *mut ObjectHeader;
-    if mark_object(child) {
-        work.push(child);
+impl Work {
+    fn is_empty(&self) -> bool {
+        self.objects.is_empty() && self.slices.is_empty()
     }
 }
 
-/// Trace one already-marked object: follow the GC pointers its layout
-/// owns, per `docs/v2/specs/object-layout.md`, pushing newly marked
-/// children onto `work`.
-///
-/// # Safety
-///
-/// `object` must be a live registered header.
-unsafe fn trace_object(object: *mut ObjectHeader, work: &mut Vec<*mut ObjectHeader>) {
-    // SAFETY: caller guarantees `object` is a live header.
-    let tag = unsafe { (*object).tag };
-    match tag {
-        TAG_LIST => {
-            let list = object as *const List;
-            // SAFETY: tag confirms the List layout.
-            let (flag, len, elements) = unsafe {
-                (
-                    (*list).elements_are_gc_ptrs,
-                    (*list).header.len,
-                    (*list).elements,
-                )
-            };
-            if flag != 0 && !elements.is_null() {
-                let slots = elements as *const *mut u8;
-                for i in 0..len as usize {
-                    // SAFETY: the first `len` slots are initialised.
-                    visit_slot(unsafe { slots.add(i) }, work);
+/// Work shared between mark threads.
+struct MarkPool {
+    chunks: Mutex<Vec<Work>>,
+    pooled: AtomicUsize,
+    idle: AtomicUsize,
+    threads: usize,
+}
+
+impl MarkPool {
+    fn give(&self, chunk: Work) {
+        let mut chunks = lock(&self.chunks);
+        chunks.push(chunk);
+        self.pooled.store(chunks.len(), Ordering::Release);
+    }
+
+    fn take(&self) -> Option<Work> {
+        if self.pooled.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let mut chunks = lock(&self.chunks);
+        let c = chunks.pop();
+        self.pooled.store(chunks.len(), Ordering::Release);
+        c
+    }
+}
+
+fn parallel_mark(epoch: u32, masks: &Masks, work: Work) {
+    let threads = gc_threads();
+    if threads <= 1 {
+        let mut m = Marker::<false>::new(epoch, masks, work);
+        while m.step() > 0 {}
+        return;
+    }
+    let pool = MarkPool {
+        chunks: Mutex::new(Vec::new()),
+        pooled: AtomicUsize::new(0),
+        idle: AtomicUsize::new(0),
+        threads,
+    };
+    let run = |work: Work| {
+        let mut m = Marker::<true>::new(epoch, masks, work);
+        loop {
+            while m.step() > 0 {
+                if pool.pooled.load(Ordering::Relaxed) >= pool.threads {
+                    continue;
+                }
+                if m.slices.len() > 1 {
+                    let slice = m.slices.remove(0);
+                    pool.give(Work {
+                        objects: Vec::new(),
+                        slices: vec![slice],
+                    });
+                } else if m.work.len() > 2 * MARK_CHUNK {
+                    let at = m.work.len() - MARK_CHUNK;
+                    pool.give(Work {
+                        objects: m.work.split_off(at),
+                        slices: Vec::new(),
+                    });
                 }
             }
-        }
-        TAG_MAP => {
-            let map = object as *const Map;
-            // SAFETY: tag confirms the Map layout.
-            let (keys_flag, values_flag, bucket_count, buckets) = unsafe {
-                (
-                    (*map).keys_are_gc_ptrs,
-                    (*map).values_are_gc_ptrs,
-                    (*map).bucket_count,
-                    (*map).buckets,
-                )
-            };
-            if !buckets.is_null() && (keys_flag != 0 || values_flag != 0) {
-                for i in 0..bucket_count as usize {
-                    // SAFETY: `buckets` holds `bucket_count` slots.
-                    let entry = unsafe { buckets.add(i) } as *const MapEntry;
-                    // SAFETY: each entry slot is initialised.
-                    let key = unsafe { (*entry).key };
-                    if key.is_null() {
-                        continue; // empty or tombstoned slot
-                    }
-                    if keys_flag != 0 {
-                        visit_slot(unsafe { std::ptr::addr_of!((*entry).key) }, work);
-                    }
-                    if values_flag != 0 {
-                        visit_slot(unsafe { std::ptr::addr_of!((*entry).value) }, work);
-                    }
+            if let Some(chunk) = pool.take() {
+                m = Marker::new(epoch, masks, chunk);
+                continue;
+            }
+            // Out of work: wait for a chunk, or stop once every thread is
+            // waiting (no one is left to produce work).
+            pool.idle.fetch_add(1, Ordering::AcqRel);
+            let mut spins = 0u32;
+            loop {
+                if pool.pooled.load(Ordering::Acquire) > 0 {
+                    pool.idle.fetch_sub(1, Ordering::AcqRel);
+                    break;
                 }
-            }
-        }
-        TAG_SET => {
-            let set = object as *const Set;
-            // SAFETY: tag confirms the Set layout.
-            let (flag, bucket_count, buckets) = unsafe {
-                (
-                    (*set).elements_are_gc_ptrs,
-                    (*set).bucket_count,
-                    (*set).buckets,
-                )
-            };
-            if flag != 0 && !buckets.is_null() {
-                for i in 0..bucket_count as usize {
-                    // SAFETY: `buckets` holds `bucket_count` slots.
-                    let entry = unsafe { buckets.add(i) } as *const SetEntry;
-                    // SAFETY: each entry slot is initialised.
-                    let element = unsafe { (*entry).element };
-                    if element.is_null() {
-                        continue; // empty or tombstoned slot
-                    }
-                    visit_slot(unsafe { std::ptr::addr_of!((*entry).element) }, work);
+                if pool.idle.load(Ordering::Acquire) == pool.threads {
+                    return;
                 }
-            }
-        }
-        TAG_CLOSURE => {
-            let closure = object as *const Closure;
-            // SAFETY: tag confirms the Closure layout.
-            let (ptr_count, captures) =
-                unsafe { ((*closure).capture_ptr_count, (*closure).captures) };
-            if ptr_count != 0 && !captures.is_null() {
-                let slots = captures as *const *mut u8;
-                for i in 0..ptr_count as usize {
-                    // SAFETY: the first `ptr_count` capture slots are
-                    // pointer-sized GC pointers placed by lowering.
-                    visit_slot(unsafe { slots.add(i) }, work);
-                }
-            }
-        }
-        TAG_BOX => {
-            // SAFETY: tag confirms the Box layout; the flag sits at the
-            // header's start and the payload at BOX_PAYLOAD_OFFSET.
-            let flag = unsafe { (*(object as *const crate::object::Box)).payload_is_gc_ptr };
-            if flag != 0 {
-                let payload = (object as *const u8).wrapping_add(BOX_PAYLOAD_OFFSET);
-                visit_slot(payload as *const *mut u8, work);
-            }
-        }
-        TAG_STRUCT => {
-            // SAFETY: tag confirms the struct layout. `len` is the field
-            // count and `cap` is the per-type descriptor id.
-            let (field_count, type_id) = unsafe { ((*object).len, (*object).cap) };
-            let fields = (object as *const u8).wrapping_add(STRUCT_FIELDS_OFFSET);
-            // An enum's pointer layout depends on its active variant, so select
-            // the mask by the discriminant in slot 0; a plain struct uses its
-            // single per-type mask. Without this, a scalar payload (a `Float` in
-            // one variant) sharing a slot with a pointer payload (a `String` in
-            // another) would be traced as a pointer and corrupt the collector.
-            let mask = {
-                let enums = enum_descriptors().read().unwrap();
-                if let Some(variants) = enums.get(&type_id) {
-                    // SAFETY: an enum always has slot 0 (the discriminant).
-                    let disc = unsafe { *(fields as *const usize) } as u32;
-                    variants.get(&disc).copied().unwrap_or(0)
+                spins += 1;
+                if spins < 64 {
+                    std::hint::spin_loop();
                 } else {
-                    drop(enums);
-                    struct_descriptor(type_id)
-                }
-            };
-            if mask != 0 {
-                // The descriptor mask is 64 bits, so only the first 64 fields
-                // can be tracked. Cap the loop so a struct with more than 64
-                // fields does not shift `1u64 << i` past the word width (a panic
-                // in debug, undefined in release). The compiler rejects a struct
-                // whose pointer fields would fall beyond slot 63, so a capped
-                // field here is never a GC pointer.
-                let traced = (field_count as usize).min(64);
-                for i in 0..traced {
-                    if mask & (1u64 << i) != 0 {
-                        let slot = fields.wrapping_add(i * STRUCT_FIELD_SLOT);
-                        visit_slot(slot as *const *mut u8, work);
-                    }
+                    std::thread::yield_now();
                 }
             }
         }
-        // TAG_STRING and unknown tags own no GC pointers.
-        _ => {}
-    }
+    };
+    let run = &run;
+    std::thread::scope(|scope| {
+        let mut helpers = 0;
+        for _ in 1..threads {
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, move || run(Work::default()))
+                .is_ok()
+            {
+                helpers += 1;
+            }
+        }
+        // A helper the OS refused never counts itself idle, so stand in for it.
+        pool.idle.fetch_add(threads - 1 - helpers, Ordering::AcqRel);
+        run(work);
+    });
 }
 
 /// Sweep phase: free every object not stamped with the current epoch. No
 /// clear pass is needed: the next collection takes a fresh epoch, so survivors
 /// are implicitly unmarked then.
-fn sweep() {
+/// Sweep this thread's heap, the heaps of exited threads, and every other
+/// registered heap. Returns the live bytes left across all of them.
+fn sweep() -> usize {
     let epoch = CURRENT_EPOCH.with(|e| e.get());
-    HEAP.with(|h| {
-        let mut heap = h.borrow_mut();
-        let mut write = 0usize;
-        for read in 0..heap.len() {
-            let object = heap[read];
-            // SAFETY: every heap entry is a live registered header.
-            let marked = unsafe { (*object).gc_bits } == epoch;
-            if marked {
-                heap[write] = object;
-                write += 1;
-            } else {
-                // SAFETY: unmarked this cycle and registered; free it.
-                unsafe { free_one(object) };
-            }
+    let heaps = lock(&HEAPS);
+    adopt_orphans();
+    let own = ALLOC.with(|a| a as *const AllocState);
+    let mut all: Vec<HeapPtr> = vec![HeapPtr(own)];
+    all.extend(heaps.iter().filter(|h| h.0 != own).map(|h| HeapPtr(h.0)));
+    let helpers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(all.len());
+    if helpers <= 1 {
+        // SAFETY: the world is stopped, so each owning thread is parked or
+        // outside its heap, and none can unregister while `heaps` is held.
+        return all
+            .iter()
+            .map(|h| unsafe { sweep_heap(&*h.0, epoch) })
+            .sum();
+    }
+    // Heaps are disjoint, so helpers sweep them in parallel, each claiming the
+    // next unswept heap.
+    let next = AtomicUsize::new(0);
+    let all = &all;
+    let next = &next;
+    let claim = move || {
+        let mut live = 0;
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(h) = all.get(i) else { break live };
+            // SAFETY: as above; each heap is claimed by exactly one thread.
+            live += unsafe { sweep_heap(&*h.0, epoch) };
         }
-        heap.truncate(write);
-    });
+    };
+    std::thread::scope(|scope| {
+        // A helper the OS refuses (at its thread limit) is simply skipped: the
+        // collecting thread claims heaps too, so every heap is still swept.
+        let workers: Vec<_> = (1..helpers)
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, claim).ok())
+            .collect();
+        let own = claim();
+        own + workers
+            .into_iter()
+            .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .sum::<usize>()
+    })
+}
+
+/// Free every object in `a` not marked with `epoch`; returns `a`'s live bytes.
+///
+/// # Safety
+///
+/// No other thread may touch `a` for the duration of the call.
+unsafe fn sweep_heap(a: &AllocState, epoch: u32) -> usize {
+    let (freed_bytes, freed, mut kept_buffers) = a.pages.borrow_mut().sweep(epoch);
+    a.bytes.set(a.bytes.get().saturating_sub(freed_bytes));
+    a.live.set(a.live.get().saturating_sub(freed));
+    let mut heap = a.heap.borrow_mut();
+    let mut write = 0usize;
+    for read in 0..heap.len() {
+        let object = heap[read];
+        // SAFETY: every heap entry is a live registered header.
+        let marked = unsafe { (*object).gc_bits } == epoch;
+        if marked {
+            heap[write] = object;
+            write += 1;
+            // SAFETY: a marked entry is a live object.
+            kept_buffers += unsafe { crate::object::object_buffer_bytes(object) };
+        } else {
+            // SAFETY: unmarked this cycle and registered in `a`; free it and
+            // charge `a`, which may belong to another thread.
+            unsafe {
+                let (size, align) = object_body_layout(object);
+                free_object_buffers(object);
+                raven_dealloc(object as *mut u8, size.max(1), align);
+                a.bytes.set(a.bytes.get().saturating_sub(size));
+            }
+            a.live.set(a.live.get().saturating_sub(1));
+        }
+    }
+    heap.truncate(write);
+    // The live total sizes the next shared budget, which counts buffer bytes
+    // as they are allocated, so it counts the survivors' buffers too.
+    a.bytes.get() + kept_buffers
 }
 
 /// Visit the current object pointer held by every registered root slot, across
@@ -989,7 +1974,7 @@ fn for_each_root(mut visit: impl FnMut(*mut ObjectHeader)) {
 /// call it.
 #[no_mangle]
 pub extern "C" fn raven_gc_bytes_allocated() -> usize {
-    BYTES_ALLOCATED.with(|b| b.get())
+    ALLOC.with(|a| a.bytes.get())
 }
 
 /// Number of live objects currently tracked by the collector. A
@@ -997,7 +1982,7 @@ pub extern "C" fn raven_gc_bytes_allocated() -> usize {
 /// without measuring flaky OS memory.
 #[no_mangle]
 pub extern "C" fn raven_gc_live_objects() -> usize {
-    LIVE_OBJECTS.with(|n| n.get())
+    ALLOC.with(|a| a.live.get())
 }
 
 /// Unregister a single object from the all-objects list and free it.
@@ -1013,8 +1998,23 @@ pub(crate) unsafe fn free_for_test(header: *mut ObjectHeader) {
     if header.is_null() {
         return;
     }
-    HEAP.with(|h| {
-        let mut heap = h.borrow_mut();
+    // SAFETY: caller guarantees `header` is a live registered object.
+    let (size, _) = unsafe { object_body_layout(header) };
+    if size <= SMALL_MAX {
+        // SAFETY: as above; the slot came from this thread's pages.
+        unsafe { free_object_buffers(header) };
+        ALLOC.with(|a| {
+            a.pages
+                .borrow_mut()
+                .release(header as *mut u8, size_class(size));
+            a.bytes
+                .set(a.bytes.get().saturating_sub(CLASS_SIZES[size_class(size)]));
+            a.live.set(a.live.get().saturating_sub(1));
+        });
+        return;
+    }
+    ALLOC.with(|a| {
+        let mut heap = a.heap.borrow_mut();
         if let Some(idx) = heap.iter().position(|&p| p == header) {
             heap.swap_remove(idx);
         }
@@ -1088,7 +2088,7 @@ mod collector_tests {
     use crate::object::{
         raven_box_new, raven_box_payload, raven_closure_captures, raven_closure_new,
         raven_list_new, raven_map_buckets, raven_map_new, raven_set_buckets, raven_set_new,
-        raven_string_new,
+        raven_string_new, raven_struct_fields, raven_struct_new,
     };
 
     /// Run each collector test on its own thread so the thread-local
@@ -1099,6 +2099,25 @@ mod collector_tests {
 
     /// A dummy closure body pointer.
     extern "C" fn dummy_body() {}
+
+    #[test]
+    fn survivors_report_the_buffers_they_own() {
+        isolated(|| {
+            let list = crate::object::list::raven_list_new(8, 8, 1000, 0);
+            assert!(!list.is_null());
+            // SAFETY: a freshly allocated list.
+            let bytes = unsafe { crate::object::object_buffer_bytes(list as *mut ObjectHeader) };
+            assert_eq!(bytes, 8000);
+            let s = raven_string_new(1000);
+            // SAFETY: a freshly allocated string.
+            let sb = unsafe { crate::object::object_buffer_bytes(s as *mut ObjectHeader) };
+            assert!(sb >= 1000);
+            let short = raven_string_new(64);
+            // SAFETY: as above; a short string keeps its bytes inline.
+            let inline = unsafe { crate::object::object_buffer_bytes(short as *mut ObjectHeader) };
+            assert_eq!(inline, 0);
+        });
+    }
 
     #[test]
     fn unrooted_object_is_collected() {
@@ -1181,6 +2200,60 @@ mod collector_tests {
             assert_eq!(raven_gc_live_objects(), 2);
             raven_gc_collect();
             assert_eq!(raven_gc_live_objects(), 2);
+            raven_gc_pop_roots(1);
+            raven_gc_collect();
+            assert_eq!(raven_gc_live_objects(), 0);
+        });
+    }
+
+    #[test]
+    fn large_heap_marks_and_sweeps_in_parallel() {
+        isolated(|| {
+            // Enough live structs to pass the serial mark budget and enough
+            // pages to share the sweep, with garbage interleaved on every page.
+            const N: usize = 300_000;
+            raven_struct_register(31, 0b10);
+            let list = raven_list_new(8, 8, N as u32, 1);
+            let mut slot: *mut u8 = list as *mut u8;
+            raven_gc_push_root(&mut slot as *mut *mut u8);
+            // Each new object is stored where the root reaches it before the
+            // next allocation, which may collect.
+            for i in 0..N {
+                let s = raven_struct_new(2, 31);
+                // SAFETY: two field slots, and the list holds `N` slots.
+                unsafe {
+                    (raven_struct_fields(s) as *mut u64).write(i as u64);
+                    ((*list).elements as *mut *mut u8)
+                        .add(i)
+                        .write(s as *mut u8);
+                    (*list).header.len = i as u32 + 1;
+                }
+                let name = raven_string_new(8);
+                // SAFETY: as above.
+                unsafe {
+                    (raven_struct_fields(s) as *mut u64)
+                        .add(1)
+                        .write(name as u64)
+                };
+                let _garbage = raven_struct_new(2, 31);
+            }
+            raven_gc_collect();
+            assert_eq!(raven_gc_live_objects(), 1 + 2 * N);
+            // Freed slots are reused, and a second cycle keeps the same set.
+            for _ in 0..N {
+                let _garbage = raven_struct_new(2, 31);
+            }
+            raven_gc_collect();
+            assert_eq!(raven_gc_live_objects(), 1 + 2 * N);
+            for i in (0..N).step_by(997) {
+                // SAFETY: slot `i` holds a live struct with two fields.
+                unsafe {
+                    let s = *((*list).elements as *const *const u64).add(i);
+                    let fields = raven_struct_fields(s as *mut _) as *const u64;
+                    assert_eq!(fields.read(), i as u64);
+                    assert!(fields.add(1).read() != 0);
+                }
+            }
             raven_gc_pop_roots(1);
             raven_gc_collect();
             assert_eq!(raven_gc_live_objects(), 0);
@@ -1512,11 +2585,11 @@ mod collector_tests {
     #[test]
     fn allocation_triggers_collection_at_threshold() {
         isolated(|| {
-            // Each string body is 24 bytes, so 1 MiB of bodies is about
-            // 43.7k objects. Allocating well past that with unrooted
+            // Each string body is 24 bytes, so the 16 MiB floor is about
+            // 700k objects. Allocating well past that with unrooted
             // strings must trigger at least one automatic collection,
             // keeping liveness below the total allocated count.
-            const COUNT: usize = 120_000;
+            const COUNT: usize = 2_000_000;
             for _ in 0..COUNT {
                 let _garbage = raven_string_new(8);
             }
@@ -1527,6 +2600,53 @@ mod collector_tests {
             );
             raven_gc_collect();
             assert_eq!(raven_gc_live_objects(), 0);
+        });
+    }
+
+    fn small_pages() -> usize {
+        ALLOC.with(|a| a.pages.borrow().classes.iter().map(|c| c.pages.len()).sum())
+    }
+
+    #[test]
+    fn sweep_returns_empty_pages() {
+        isolated(|| {
+            for _ in 0..200_000 {
+                let _garbage = raven_string_new(8);
+            }
+            let grown = small_pages();
+            raven_gc_collect();
+            assert!(grown > 10, "expected many pages, got {grown}");
+            // Another test's exited thread may leave live pages for this
+            // collection to adopt, so only require most pages to go.
+            assert!(
+                small_pages() < grown / 4,
+                "kept {} of {grown} pages",
+                small_pages()
+            );
+        });
+    }
+
+    #[test]
+    fn exited_thread_heap_is_adopted_by_the_next_collection() {
+        isolated(|| {
+            for _ in 0..100 {
+                let _garbage = raven_string_new(8);
+            }
+            let before = ADOPTED_OBJECTS.load(Ordering::SeqCst);
+            std::thread::spawn(|| {
+                for _ in 0..5000 {
+                    let _garbage = raven_string_new(8);
+                }
+            })
+            .join()
+            .unwrap();
+            raven_gc_collect();
+            let adopted = ADOPTED_OBJECTS.load(Ordering::SeqCst) - before;
+            assert!(adopted >= 5000, "adopted {adopted} objects");
+            for _ in 0..20_000 {
+                let _garbage = raven_string_new(8);
+            }
+            raven_gc_collect();
         });
     }
 }

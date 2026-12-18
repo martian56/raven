@@ -1,0 +1,15 @@
+class C {
+    n: int
+}
+
+impl C {
+    fun to_string(self) -> int = self.n
+}
+
+impl ToString for C {
+    fun to_string(self) -> str = "c"
+}
+
+fun main() {
+    print(C(1))
+}

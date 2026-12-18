@@ -1,0 +1,78 @@
+// Blocked senders hand their values straight to receivers, and stop
+// requests from std.signal arrive as Select arms.
+from std.sync import channel, channel_buffered, Channel, Select, wait_group, sleep_millis
+from std.signal import on_interrupt, raise_interrupt
+
+fun main() {
+    // Senders that block on an unbuffered channel are served in order.
+    let ch: Channel[int] = channel()
+    let started = wait_group()
+    for i in range(3) {
+        started.add(1)
+        spawn {
+            started.done()
+            sleep_millis(20 * i)
+            ch.send(i)
+        }
+    }
+    started.wait()
+    sleep_millis(120)
+    print("waiting senders, len", ch.len())
+    print(ch.recv(), ch.recv(), ch.recv())
+
+    // A waiting sender's value is ready for try_recv.
+    let quick: Channel[str] = channel()
+    spawn {
+        quick.send("handed over")
+    }
+    var got = quick.try_recv()
+    while got.is_none() {
+        sleep_millis(5)
+        got = quick.try_recv()
+    }
+    print(got.unwrap())
+
+    // A send already waiting when the channel closes still delivers.
+    let closing: Channel[int] = channel()
+    let sent: Channel[bool] = channel_buffered(1)
+    spawn {
+        closing.send(42)
+        sent.send(true)
+    }
+    sleep_millis(50)
+    closing.close()
+    print("after close", closing.recv_opt(), closing.recv_opt(), sent.recv())
+
+    // A full buffered channel releases a blocked sender once there is room.
+    let buf: Channel[int] = channel_buffered(2)
+    buf.send(1)
+    buf.send(2)
+    let third: Channel[bool] = channel_buffered(1)
+    spawn {
+        buf.send(3)
+        third.send(true)
+    }
+    sleep_millis(50)
+    print("buffered len", buf.len(), "third sent", third.try_recv().is_some())
+    print(buf.recv(), third.recv(), buf.recv(), buf.recv())
+
+    // A stop request wins a Select over a quiet job channel.
+    let stops = on_interrupt()
+    let jobs: Channel[str] = channel()
+    spawn {
+        sleep_millis(30)
+        raise_interrupt()
+    }
+    let sel = Select.new()
+    let job = sel.recv(jobs)
+    let stop = sel.signal(stops)
+    let timeout = sel.after(5000)
+    let fired = sel.wait()
+    print("stop arm fired", fired == stop, fired == job.index, fired == timeout)
+
+    // Requests arriving while nobody waits are kept for the next wait.
+    raise_interrupt()
+    print("wait_timeout", stops.wait_timeout(1000))
+    print("quiet wait_timeout", stops.wait_timeout(20))
+    stops.stop()
+}

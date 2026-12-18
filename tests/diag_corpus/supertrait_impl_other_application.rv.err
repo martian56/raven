@@ -1,0 +1,5 @@
+error: `C` implements `Parent[str]`, but `Child` needs `Parent[int]`; a type can implement only one application of a generic trait
+   ┌─ supertrait_impl_other_application.rv:15:1
+   │
+15 │ impl Child for C {
+   │ ^^^^^^^^^^^^^^^^^^

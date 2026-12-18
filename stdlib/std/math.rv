@@ -1,47 +1,63 @@
-// std/math: numeric constants and functions. The transcendental and
+// std.math: numeric constants and functions. The transcendental and
 // rounding functions bind directly to the C runtime math library through
 // `extern "C"`; the rest is pure Raven.
 
 extern "C" {
-    fun sqrt(x: Float) -> Float
-    fun pow(base: Float, exp: Float) -> Float
-    fun exp(x: Float) -> Float
-    fun log10(x: Float) -> Float
-    fun sin(x: Float) -> Float
-    fun cos(x: Float) -> Float
-    fun tan(x: Float) -> Float
-    fun floor(x: Float) -> Float
-    fun ceil(x: Float) -> Float
-    fun trunc(x: Float) -> Float
-    fun round(x: Float) -> Float
-    fun log(x: Float) -> Float
-    fun fabs(x: Float) -> Float
-    fun atan2(y: Float, x: Float) -> Float
-    fun asin(x: Float) -> Float
-    fun acos(x: Float) -> Float
-    fun atan(x: Float) -> Float
-    fun log2(x: Float) -> Float
-    fun cbrt(x: Float) -> Float
-    fun hypot(a: Float, b: Float) -> Float
-    fun sinh(x: Float) -> Float
-    fun cosh(x: Float) -> Float
-    fun tanh(x: Float) -> Float
-    fun fmod(a: Float, b: Float) -> Float
+    fun sqrt(x: float) -> float
+    fun pow(base: float, exp: float) -> float
+    fun exp(x: float) -> float
+    fun log10(x: float) -> float
+    fun sin(x: float) -> float
+    fun cos(x: float) -> float
+    fun tan(x: float) -> float
+    fun round(x: float) -> float
+    fun fabs(x: float) -> float
+    fun atan2(y: float, x: float) -> float
+    fun asin(x: float) -> float
+    fun acos(x: float) -> float
+    fun atan(x: float) -> float
+    fun log2(x: float) -> float
+    fun cbrt(x: float) -> float
+    fun hypot(a: float, b: float) -> float
+    fun sinh(x: float) -> float
+    fun cosh(x: float) -> float
+    fun tanh(x: float) -> float
+    fun fmod(a: float, b: float) -> float
+    fun expm1(x: float) -> float
+    fun log1p(x: float) -> float
+    fun copysign(x: float, y: float) -> float
+    fun nextafter(x: float, y: float) -> float
+    fun erf(x: float) -> float
+    fun erfc(x: float) -> float
+    fun tgamma(x: float) -> float
+    fun lgamma(x: float) -> float
+    fun exp2(x: float) -> float
+    fun remainder(x: float, y: float) -> float
+    fun asinh(x: float) -> float
+    fun acosh(x: float) -> float
+    fun atanh(x: float) -> float
+    fun raven_float_ln(x: float) -> float
 }
 
-fun pi() -> Float {
+let PI: float = 3.141592653589793
+let E: float = 2.718281828459045
+let TAU: float = 6.283185307179586
+let INF: float = 1.0 / 0.0
+let NAN: float = 0.0 / 0.0
+
+fun pi() -> float {
     return 3.141592653589793
 }
 
-fun e() -> Float {
+fun e() -> float {
     return 2.718281828459045
 }
 
-fun tau() -> Float {
+fun tau() -> float {
     return 6.283185307179586
 }
 
-fun abs_int(x: Int) -> Int {
+fun abs_int(x: int) -> int {
     if x < 0 {
         // i64::MIN has no positive counterpart in i64, so negating it would
         // wrap back to a negative value. Report it rather than return a wrong,
@@ -55,21 +71,21 @@ fun abs_int(x: Int) -> Int {
     return x
 }
 
-fun min_int(a: Int, b: Int) -> Int {
+fun min_int(a: int, b: int) -> int {
     if a < b {
         return a
     }
     return b
 }
 
-fun max_int(a: Int, b: Int) -> Int {
+fun max_int(a: int, b: int) -> int {
     if a > b {
         return a
     }
     return b
 }
 
-fun clamp_int(x: Int, lo: Int, hi: Int) -> Int {
+fun clamp_int(x: int, lo: int, hi: int) -> int {
     if x < lo {
         return lo
     }
@@ -80,30 +96,102 @@ fun clamp_int(x: Int, lo: Int, hi: Int) -> Int {
 }
 
 // Natural logarithm. C names this `log`; `ln` is the conventional spelling.
-fun ln(x: Float) -> Float {
-    return log(x)
+fun ln(x: float) -> float {
+    return raven_float_ln(x)
 }
 
-// Float absolute value. C names this `fabs`.
-fun abs(x: Float) -> Float {
+// The logarithm of `x`, natural unless `base` is given, as Python's
+// `math.log(x, base)`.
+fun log(x: float, base: float = 2.718281828459045) -> float {
+    if base == E {
+        return raven_float_ln(x)
+    }
+    return raven_float_ln(x) / raven_float_ln(base)
+}
+
+// The largest int not above `x`, as in Python; panics on NaN or infinity.
+fun floor(x: float) -> int {
+    let t = x.as_int()
+    return t - 1 if float(t) > x else t
+}
+
+// The smallest int not below `x`; panics on NaN or infinity.
+fun ceil(x: float) -> int {
+    let t = x.as_int()
+    return t + 1 if float(t) < x else t
+}
+
+// `x` with its fraction dropped, as an int; panics on NaN or infinity.
+fun trunc(x: float) -> int = x.as_int()
+
+// The gamma function, as Python's `math.gamma`. C names it `tgamma`.
+fun gamma(x: float) -> float = tgamma(x)
+
+// The fractional and integer parts of `x`, both floats with the sign of `x`.
+fun modf(x: float) -> (float, float) {
+    if is_nan(x) {
+        return (x, x)
+    }
+    // From 2**52 up every float is whole (infinity included).
+    if fabs(x) >= 4503599627370496.0 {
+        return (copysign(0.0, x), x)
+    }
+    let whole = copysign(float(x.as_int()), x)
+    return (x - whole, whole)
+}
+
+// `(m, e)` with `x == m * 2**e` and `0.5 <= abs(m) < 1` (or `m` 0).
+fun frexp(x: float) -> (float, int) {
+    if x == 0.0 or is_nan(x) or is_inf(x) {
+        return (x, 0)
+    }
+    var m = x
+    var e = 0
+    while fabs(m) >= 1.0 {
+        m /= 2.0
+        e += 1
+    }
+    while fabs(m) < 0.5 {
+        m *= 2.0
+        e -= 1
+    }
+    return (m, e)
+}
+
+// The gap between `abs(x)` and the next larger float.
+fun ulp(x: float) -> float {
+    let a = fabs(x)
+    if is_nan(a) or is_inf(a) {
+        return a
+    }
+    return nextafter(a, INF) - a
+}
+
+// Python's names for `to_degrees` and `to_radians`.
+fun degrees(rad: float) -> float = to_degrees(rad)
+
+fun radians(deg: float) -> float = to_radians(deg)
+
+// `float` absolute value. C names this `fabs`.
+fun abs(x: float) -> float {
     return fabs(x)
 }
 
-fun min(a: Float, b: Float) -> Float {
+fun min(a: float, b: float) -> float {
     if a < b {
         return a
     }
     return b
 }
 
-fun max(a: Float, b: Float) -> Float {
+fun max(a: float, b: float) -> float {
     if a > b {
         return a
     }
     return b
 }
 
-fun clamp(x: Float, lo: Float, hi: Float) -> Float {
+fun clamp(x: float, lo: float, hi: float) -> float {
     if x < lo {
         return lo
     }
@@ -115,32 +203,32 @@ fun clamp(x: Float, lo: Float, hi: Float) -> Float {
 
 // Integer power by squaring. A negative exponent has no integer result
 // and returns 0.
-fun pow_int(base: Int, exp: Int) -> Int {
+fun pow_int(base: int, exp: int) -> int {
     if exp < 0 {
         return 0
     }
-    let result = 1
-    let b = base
-    let n = exp
+    var result = 1
+    var b = base
+    var n = exp
     while n > 0 {
         if n % 2 == 1 {
             let p = result * b
             // Detect a wrapped product: a correct `result * b` divides back to
             // `result`, a wrapped one does not.
             if b != 0 {
-                if p / b != result {
+                if p div b != result {
                     __panic("pow_int overflow")
                 }
             }
             result = p
         }
-        n = n / 2
+        n = n div 2
         // Square only when another round needs it, so the final unused squaring
         // cannot overflow on its own.
         if n > 0 {
             let sq = b * b
             if b != 0 {
-                if sq / b != b {
+                if sq div b != b {
                     __panic("pow_int overflow")
                 }
             }
@@ -151,9 +239,9 @@ fun pow_int(base: Int, exp: Int) -> Int {
 }
 
 // Greatest common divisor of `a` and `b` (always non-negative).
-fun gcd(a: Int, b: Int) -> Int {
-    let x = abs_int(a)
-    let y = abs_int(b)
+fun gcd(a: int, b: int) -> int {
+    var x = abs_int(a)
+    var y = abs_int(b)
     while y != 0 {
         let t = y
         y = x % y
@@ -163,17 +251,17 @@ fun gcd(a: Int, b: Int) -> Int {
 }
 
 // Least common multiple of `a` and `b`. Zero when either is zero.
-fun lcm(a: Int, b: Int) -> Int {
+fun lcm(a: int, b: int) -> int {
     if a == 0 {
         return 0
     }
     if b == 0 {
         return 0
     }
-    let q = a / gcd(a, b)
+    let q = a div gcd(a, b)
     let p = q * b
     if q != 0 {
-        if p / q != b {
+        if p div q != b {
             __panic("lcm overflow")
         }
     }
@@ -181,7 +269,7 @@ fun lcm(a: Int, b: Int) -> Int {
 }
 
 // The sign of a float: 1.0 for positive, -1.0 for negative, 0.0 for zero.
-fun sign(x: Float) -> Float {
+fun sign(x: float) -> float {
     if x > 0.0 {
         return 1.0
     }
@@ -192,7 +280,7 @@ fun sign(x: Float) -> Float {
 }
 
 // The sign of an integer: 1, -1, or 0.
-fun sign_int(n: Int) -> Int {
+fun sign_int(n: int) -> int {
     if n > 0 {
         return 1
     }
@@ -203,23 +291,23 @@ fun sign_int(n: Int) -> Int {
 }
 
 // Positive infinity.
-fun infinity() -> Float {
+fun infinity() -> float {
     return pow(10.0, 400.0)
 }
 
 // A NaN value (not a number).
-fun nan() -> Float {
+fun nan() -> float {
     let inf = infinity()
     return inf - inf
 }
 
 // True when `x` is NaN (relies on NaN never being equal to itself).
-fun is_nan(x: Float) -> Bool {
+fun is_nan(x: float) -> bool {
     return x != x
 }
 
 // True when `x` is positive or negative infinity.
-fun is_inf(x: Float) -> Bool {
+fun is_inf(x: float) -> bool {
     let inf = infinity()
     if x == inf {
         return true
@@ -231,11 +319,148 @@ fun is_inf(x: Float) -> Bool {
 }
 
 // Convert degrees to radians.
-fun to_radians(deg: Float) -> Float {
+fun to_radians(deg: float) -> float {
     return deg * pi() / 180.0
 }
 
 // Convert radians to degrees.
-fun to_degrees(rad: Float) -> Float {
+fun to_degrees(rad: float) -> float {
     return rad * 180.0 / pi()
 }
+
+// True when `x` is neither NaN nor infinite.
+fun is_finite(x: float) -> bool = not is_nan(x) and not is_inf(x)
+
+// Whether `a` and `b` are equal within a relative or an absolute tolerance,
+// as Python's `math.isclose`.
+fun isclose(a: float, b: float, rel_tol: float = 0.000000001, abs_tol: float = 0.0) -> bool {
+    if a == b {
+        return true
+    }
+    if not is_finite(a) or not is_finite(b) {
+        return false
+    }
+    let diff = fabs(a - b)
+    let scale = max(fabs(a), fabs(b))
+    return diff <= rel_tol * scale or diff <= abs_tol
+}
+
+// `n!` for `n` from 0 to 20; panics outside that range, where it would
+// overflow.
+fun factorial(n: int) -> int {
+    if n < 0 or n > 20 {
+        panic("factorial needs n in 0..20, got ${n}")
+    }
+    var out = 1
+    var i = 2
+    while i <= n {
+        out *= i
+        i += 1
+    }
+    return out
+}
+
+// The logarithm of `x` in `base`: `log_base(8.0, 2.0)` is 3.
+fun log_base(x: float, base: float) -> float = log(x) / log(base)
+
+// The number of ways to choose `k` items from `n` without order.
+fun comb(n: int, k: int) -> int {
+    if n < 0 or k < 0 {
+        panic("comb needs non-negative n and k")
+    }
+    if k > n {
+        return 0
+    }
+    let kk = min_int(k, n - k)
+    var out = 1
+    for i in range(1, kk + 1) {
+        let g = gcd(out, i)
+        out = (out div g) * ((n - kk + i) div (i div g))
+    }
+    return out
+}
+
+// The number of ways to choose `k` items from `n` in order; `k` defaults
+// to `n`.
+fun perm(n: int, k: int = -1) -> int {
+    let kk = n if k < 0 else k
+    if n < 0 {
+        panic("perm needs a non-negative n")
+    }
+    if kk > n {
+        return 0
+    }
+    var out = 1
+    for i in range(n - kk + 1, n + 1) {
+        out *= i
+    }
+    return out
+}
+
+// The integer square root: the largest `r` with `r * r <= n`.
+fun isqrt(n: int) -> int {
+    if n < 0 {
+        panic("isqrt needs a non-negative n")
+    }
+    if n < 2 {
+        return n
+    }
+    var x = int(sqrt(float(n)))
+    while x > n div x {
+        x -= 1
+    }
+    while x + 1 <= n div (x + 1) {
+        x += 1
+    }
+    return x
+}
+
+// The product of `xs`, 1 for an empty list.
+fun prod(xs: list[int]) -> int {
+    var out = 1
+    for x in xs {
+        out *= x
+    }
+    return out
+}
+
+fun prod_float(xs: list[float]) -> float {
+    var out = 1.0
+    for x in xs {
+        out *= x
+    }
+    return out
+}
+
+// The sum of `xs` without the rounding error a plain loop collects
+// (Neumaier's compensated sum).
+fun fsum(xs: list[float]) -> float {
+    var total = 0.0
+    var comp = 0.0
+    for x in xs {
+        let t = total + x
+        if fabs(total) >= fabs(x) {
+            comp += (total - t) + x
+        } else {
+            comp += (x - t) + total
+        }
+        total = t
+    }
+    return total + comp
+}
+
+// The Euclidean distance between points `p` and `q`.
+fun dist(p: list[float], q: list[float]) -> float {
+    if len(p) != len(q) {
+        panic("dist needs points of the same dimension")
+    }
+    var acc = 0.0
+    for i in range(len(p)) {
+        let d = p[i] - q[i]
+        acc += d * d
+    }
+    return sqrt(acc)
+}
+
+// `x * 2 ** e`.
+fun ldexp(x: float, e: int) -> float = x * pow(2.0, float(e))

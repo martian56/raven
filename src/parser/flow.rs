@@ -1,0 +1,619 @@
+//! Python statement forms lowered to core AST: a script's top-level
+//! statements, `for`/`while` ... `else`, the walrus `:=`, chained
+//! assignment, `pass`, and `let a, *rest = xs`.
+
+use crate::ast::visit;
+use crate::ast::{
+    AssignOp, BinaryOp, Block, Decl, DeclKind, ElseBranch, Expr, ExprKind, File, Function,
+    FunctionBody, Pattern, PatternKind, Stmt, StmtKind, UnaryOp,
+};
+use crate::error::{ParseError, RavenError};
+use crate::span::Span;
+
+fn at(s: &Span) -> Span {
+    s.in_copy(crate::span::next_copy_id())
+}
+
+fn ident(name: &str, span: &Span) -> Expr {
+    Expr {
+        kind: ExprKind::Ident {
+            name: name.to_string(),
+            generics: Vec::new(),
+        },
+        span: at(span),
+    }
+}
+
+fn int(n: i64, span: &Span) -> Expr {
+    Expr {
+        kind: ExprKind::Int(n),
+        span: at(span),
+    }
+}
+
+fn method(receiver: Expr, name: &str, args: Vec<Expr>, span: &Span) -> Expr {
+    Expr {
+        kind: ExprKind::MethodCall {
+            receiver: Box::new(receiver),
+            name: name.to_string(),
+            generics: Vec::new(),
+            args,
+        },
+        span: at(span),
+    }
+}
+
+fn let_stmt(name: &str, init: Expr, mutable: bool, span: &Span) -> Stmt {
+    Stmt {
+        kind: StmtKind::Let {
+            name: name.to_string(),
+            ty: None,
+            init: Some(init),
+            mutable,
+        },
+        span: at(span),
+    }
+}
+
+fn assign(target: Expr, value: Expr, span: &Span) -> Stmt {
+    Stmt {
+        kind: StmtKind::Assign {
+            target,
+            op: AssignOp::Assign,
+            value,
+        },
+        span: at(span),
+    }
+}
+
+fn err(msg: &str, span: &Span) -> RavenError {
+    RavenError::parse(ParseError::Custom(msg.into()), span.clone())
+}
+
+/// Gather a script's top-level statements, in order, into `fun main()`.
+pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
+    if !file
+        .items
+        .iter()
+        .any(|d| matches!(d.kind, DeclKind::Stmt(_)))
+    {
+        return Ok(());
+    }
+    let mut stmts = Vec::new();
+    let mut items = Vec::with_capacity(file.items.len());
+    for d in std::mem::take(&mut file.items) {
+        match d.kind {
+            DeclKind::Stmt(s) => stmts.push(s),
+            _ => items.push(d),
+        }
+    }
+    let first = stmts[0].span.clone();
+    if items
+        .iter()
+        .any(|d| matches!(&d.kind, DeclKind::Function(f) if f.name == "main"))
+    {
+        return Err(err(
+            "a file with top-level statements cannot also define `fun main`; move the statements into `main`, or drop `main`",
+            &first,
+        ));
+    }
+    let span = merge(&first, &stmts[stmts.len() - 1].span);
+    items.push(Decl {
+        kind: DeclKind::Function(Function {
+            name: "main".into(),
+            generics: Vec::new(),
+            params: Vec::new(),
+            ret: None,
+            body: FunctionBody::Block(Block {
+                stmts,
+                trailing: None,
+                span: span.clone(),
+            }),
+            span: span.clone(),
+        }),
+        span,
+    });
+    file.items = items;
+    file.script = Some(first);
+    Ok(())
+}
+
+fn merge(a: &Span, b: &Span) -> Span {
+    if a.file == b.file {
+        super::merge_spans(a, b)
+    } else {
+        a.clone()
+    }
+}
+
+/// Lower `for`/`while` ... `else` and the walrus in every declaration.
+pub(super) fn lower_loops_and_walrus(items: &mut [Decl]) -> Result<(), RavenError> {
+    for decl in items.iter_mut() {
+        visit::walk_decl(decl, &mut lower_loop_else, &mut |_| {});
+    }
+    let mut error = None;
+    for decl in items.iter_mut() {
+        visit::walk_decl(
+            decl,
+            &mut |e: &mut Expr| {
+                if let Err(x) = walrus_in_expr(e) {
+                    error.get_or_insert(x);
+                }
+            },
+            &mut |_| {},
+        );
+    }
+    for decl in items.iter_mut() {
+        visit::walk_decl(decl, &mut |_| {}, &mut |b: &mut Block| {
+            if let Err(x) = walrus_in_block(b) {
+                error.get_or_insert(x);
+            }
+        });
+    }
+    if let Some(e) = error {
+        return Err(e);
+    }
+    let mut left = None;
+    for decl in items.iter_mut() {
+        visit::walk_decl(
+            decl,
+            &mut |e: &mut Expr| {
+                if matches!(e.kind, ExprKind::Walrus { .. }) {
+                    left.get_or_insert(e.span.clone());
+                }
+            },
+            &mut |_| {},
+        );
+    }
+    match left {
+        Some(span) => Err(err(
+            "`(name := value)` works in the condition of `if`, `elif` and `while`, and in an expression a statement starts with; bind the value with `let` first",
+            &span,
+        )),
+        None => Ok(()),
+    }
+}
+
+/// `loop-with-else` as
+/// `{ var broke = false; <loop, each break setting broke>; if not broke { else } }`.
+fn lower_loop_else(e: &mut Expr) {
+    if !matches!(e.kind, ExprKind::LoopElse { .. }) {
+        return;
+    }
+    let span = e.span.clone();
+    let ExprKind::LoopElse {
+        mut looped,
+        else_block,
+    } = std::mem::replace(&mut e.kind, ExprKind::Bool(false))
+    else {
+        unreachable!()
+    };
+    let flag = format!("__broke${}", crate::span::next_copy_id());
+    match &mut looped.kind {
+        ExprKind::While { body, .. } | ExprKind::For { body, .. } => mark_breaks(body, &flag),
+        _ => {}
+    }
+    let bool_lit = |b: bool| Expr {
+        kind: ExprKind::Bool(b),
+        span: at(&span),
+    };
+    let check = Expr {
+        kind: ExprKind::If {
+            cond: Box::new(Expr {
+                kind: ExprKind::Unary {
+                    op: UnaryOp::Not,
+                    operand: Box::new(ident(&flag, &span)),
+                },
+                span: at(&span),
+            }),
+            then_branch: else_block,
+            else_branch: None,
+        },
+        span: at(&span),
+    };
+    let looped_span = looped.span.clone();
+    e.kind = ExprKind::Block(Block {
+        stmts: vec![
+            let_stmt(&flag, bool_lit(false), true, &span),
+            Stmt {
+                kind: StmtKind::Expr(*looped),
+                span: looped_span,
+            },
+            Stmt {
+                kind: StmtKind::Expr(check),
+                span: at(&span),
+            },
+        ],
+        trailing: None,
+        span: at(&span),
+    });
+}
+
+/// Make each `break` of this loop (not of a nested loop or closure) set `flag`.
+fn mark_breaks(b: &mut Block, flag: &str) {
+    for s in &mut b.stmts {
+        match &mut s.kind {
+            StmtKind::Break(None) => {
+                let span = s.span.clone();
+                s.kind = StmtKind::Expr(Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![
+                            assign(
+                                ident(flag, &span),
+                                Expr {
+                                    kind: ExprKind::Bool(true),
+                                    span: at(&span),
+                                },
+                                &span,
+                            ),
+                            Stmt {
+                                kind: StmtKind::Break(None),
+                                span: span.clone(),
+                            },
+                        ],
+                        trailing: None,
+                        span: at(&span),
+                    }),
+                    span: at(&span),
+                });
+            }
+            StmtKind::Expr(x) => mark_breaks_expr(x, flag),
+            StmtKind::Let { init: Some(x), .. } => mark_breaks_expr(x, flag),
+            StmtKind::Assign { value, .. } => mark_breaks_expr(value, flag),
+            _ => {}
+        }
+    }
+    if let Some(t) = &mut b.trailing {
+        mark_breaks_expr(t, flag);
+    }
+}
+
+fn mark_breaks_expr(e: &mut Expr, flag: &str) {
+    match &mut e.kind {
+        ExprKind::Block(b) => mark_breaks(b, flag),
+        ExprKind::Paren(x) => mark_breaks_expr(x, flag),
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        }
+        | ExprKind::IfLet {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            mark_breaks(then_branch, flag);
+            if let Some(eb) = else_branch {
+                match &mut **eb {
+                    ElseBranch::Block(b) => mark_breaks(b, flag),
+                    ElseBranch::If(x) => mark_breaks_expr(x, flag),
+                }
+            }
+        }
+        ExprKind::Match { arms, .. } => {
+            for arm in arms {
+                mark_breaks_expr(&mut arm.body, flag);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn has_walrus(e: &mut Expr) -> bool {
+    let mut found = false;
+    visit::expr(e, &mut |x: &mut Expr| {
+        found |= matches!(x.kind, ExprKind::Walrus { .. });
+    });
+    found
+}
+
+/// `while C[n := v] { B }` as `loop { let n = v; if not C[n] { break }; B }`,
+/// and `elif C[n := v]` as `else { let n = v; if C[n] ... }`.
+fn walrus_in_expr(e: &mut Expr) -> Result<(), RavenError> {
+    match &mut e.kind {
+        ExprKind::While { cond, .. } => {
+            if !has_walrus(cond) {
+                return Ok(());
+            }
+            let mut lets = Vec::new();
+            hoist(cond, &mut lets, &mut false)?;
+            let span = e.span.clone();
+            let ExprKind::While { cond, body } =
+                std::mem::replace(&mut e.kind, ExprKind::Bool(false))
+            else {
+                unreachable!()
+            };
+            let exit = Expr {
+                kind: ExprKind::If {
+                    cond: Box::new(Expr {
+                        kind: ExprKind::Unary {
+                            op: UnaryOp::Not,
+                            operand: Box::new(Expr {
+                                span: at(&cond.span),
+                                kind: ExprKind::Paren(cond),
+                            }),
+                        },
+                        span: at(&span),
+                    }),
+                    then_branch: Block {
+                        stmts: vec![Stmt {
+                            kind: StmtKind::Break(None),
+                            span: at(&span),
+                        }],
+                        trailing: None,
+                        span: at(&span),
+                    },
+                    else_branch: None,
+                },
+                span: at(&span),
+            };
+            lets.push(Stmt {
+                kind: StmtKind::Expr(exit),
+                span: at(&span),
+            });
+            let mut stmts = lets;
+            let mut body = body;
+            stmts.append(&mut body.stmts);
+            e.kind = ExprKind::Loop(Block {
+                stmts,
+                trailing: body.trailing,
+                span: body.span,
+            });
+        }
+        ExprKind::If {
+            else_branch: Some(eb),
+            ..
+        } => {
+            if let ElseBranch::If(x) = &mut **eb {
+                if let ExprKind::If { cond, .. } = &mut x.kind {
+                    if has_walrus(cond) {
+                        let mut lets = Vec::new();
+                        hoist(cond, &mut lets, &mut false)?;
+                        let inner = std::mem::replace(
+                            x,
+                            Expr {
+                                kind: ExprKind::Bool(false),
+                                span: x.span.clone(),
+                            },
+                        );
+                        let span = inner.span.clone();
+                        **eb = ElseBranch::Block(Block {
+                            stmts: lets,
+                            trailing: Some(Box::new(inner)),
+                            span: at(&span),
+                        });
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Hoist the walrus in the expression a statement starts with to `let`s
+/// placed just before the statement.
+fn walrus_in_block(b: &mut Block) -> Result<(), RavenError> {
+    let mut out = Vec::with_capacity(b.stmts.len());
+    for mut s in std::mem::take(&mut b.stmts) {
+        let mut lets = Vec::new();
+        let head = match &mut s.kind {
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => Some(e),
+            StmtKind::Let { init: Some(e), .. } => Some(e),
+            StmtKind::LetTuple { init, .. } => Some(init),
+            StmtKind::Assign { value, .. } => Some(value),
+            StmtKind::ChainAssign { value, .. } => Some(value),
+            _ => None,
+        };
+        if let Some(e) = head {
+            if has_walrus(e) {
+                hoist(e, &mut lets, &mut false)?;
+            }
+        }
+        out.append(&mut lets);
+        out.push(s);
+    }
+    b.stmts = out;
+    if let Some(t) = &mut b.trailing {
+        if has_walrus(t) {
+            let mut lets = Vec::new();
+            hoist(t, &mut lets, &mut false)?;
+            b.stmts.append(&mut lets);
+        }
+    }
+    Ok(())
+}
+
+/// Walk `e` in evaluation order and move each `(n := v)` out to `let n = v`.
+/// `effect` is set once code with side effects has run, after which a walrus
+/// would run out of order.
+fn hoist(e: &mut Expr, lets: &mut Vec<Stmt>, effect: &mut bool) -> Result<(), RavenError> {
+    match &mut e.kind {
+        ExprKind::Walrus { .. } => {
+            if *effect {
+                return Err(err(
+                    "this `:=` would run before code to its left; bind the value with `let` on the line before",
+                    &e.span,
+                ));
+            }
+            let span = e.span.clone();
+            let ExprKind::Walrus { name, mut value } =
+                std::mem::replace(&mut e.kind, ExprKind::Bool(false))
+            else {
+                unreachable!()
+            };
+            hoist(&mut value, lets, effect)?;
+            lets.push(let_stmt(&name, *value, true, &span));
+            *e = ident(&name, &span);
+        }
+        ExprKind::Binary {
+            op: BinaryOp::And | BinaryOp::Or,
+            lhs,
+            rhs,
+        } => {
+            hoist(lhs, lets, effect)?;
+            if has_walrus(rhs) {
+                return Err(err(
+                    "a `:=` on the right of `and`/`or` runs only sometimes; bind the value with `let` first",
+                    &rhs.span,
+                ));
+            }
+            *effect |= super::stmt::has_effects(rhs);
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            hoist(lhs, lets, effect)?;
+            hoist(rhs, lets, effect)?;
+        }
+        ExprKind::Unary { operand, .. } => hoist(operand, lets, effect)?,
+        ExprKind::Paren(x) => hoist(x, lets, effect)?,
+        ExprKind::Field { receiver, .. } => hoist(receiver, lets, effect)?,
+        ExprKind::NamedArg { value, .. } => hoist(value, lets, effect)?,
+        ExprKind::Call { callee, args } => {
+            hoist(callee, lets, effect)?;
+            for a in args {
+                hoist(a, lets, effect)?;
+            }
+            *effect = true;
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            hoist(receiver, lets, effect)?;
+            for a in args {
+                hoist(a, lets, effect)?;
+            }
+            *effect = true;
+        }
+        ExprKind::Index { receiver, index } => {
+            hoist(receiver, lets, effect)?;
+            hoist(index, lets, effect)?;
+            *effect = true;
+        }
+        ExprKind::Tuple(items) | ExprKind::Array(items) => {
+            for x in items {
+                hoist(x, lets, effect)?;
+            }
+        }
+        ExprKind::If { cond, .. } => {
+            hoist(cond, lets, effect)?;
+            *effect = true;
+        }
+        _ => *effect |= super::stmt::has_effects(e),
+    }
+    Ok(())
+}
+
+/// Expand `a = b = v` and drop `pass`.
+pub(super) fn chain_assign_and_pass(b: &mut Block) {
+    if !b
+        .stmts
+        .iter()
+        .any(|s| matches!(s.kind, StmtKind::ChainAssign { .. } | StmtKind::Pass))
+    {
+        return;
+    }
+    let mut out = Vec::with_capacity(b.stmts.len() + 2);
+    for s in std::mem::take(&mut b.stmts) {
+        match s.kind {
+            StmtKind::Pass => {}
+            StmtKind::ChainAssign { targets, value } => {
+                let tmp = format!("__chain${}", crate::span::next_copy_id());
+                out.push(let_stmt(&tmp, value, false, &s.span));
+                for t in targets {
+                    let span = t.span.clone();
+                    out.push(assign(t, ident(&tmp, &span), &span));
+                }
+            }
+            _ => out.push(s),
+        }
+    }
+    b.stmts = out;
+}
+
+/// Binds a nested tuple pattern.
+pub(super) type BindTuple = fn(&Pattern, Expr, bool, &mut Vec<Stmt>);
+
+/// `let a, *rest, z = xs` as a length check, then index and slice lets.
+pub(super) fn destructure_list(
+    p: &Pattern,
+    init: Expr,
+    mutable: bool,
+    out: &mut Vec<Stmt>,
+    bind_tuple: BindTuple,
+) {
+    let PatternKind::List {
+        prefix,
+        rest,
+        suffix,
+    } = &p.kind
+    else {
+        return;
+    };
+    let span = p.span.clone();
+    let tmp = format!("__unpack${}", crate::span::next_copy_id());
+    out.push(let_stmt(&tmp, init, false, &span));
+    let n = (prefix.len() + suffix.len()) as i64;
+    out.push(Stmt {
+        kind: StmtKind::Expr(method(
+            ident(&tmp, &span),
+            "__unpack",
+            vec![
+                int(n, &span),
+                Expr {
+                    kind: ExprKind::Bool(rest.is_some()),
+                    span: at(&span),
+                },
+            ],
+            &span,
+        )),
+        span: at(&span),
+    });
+    let len = || method(ident(&tmp, &span), "len", Vec::new(), &span);
+    let from_end = |k: usize| Expr {
+        kind: ExprKind::Binary {
+            op: BinaryOp::Sub,
+            lhs: Box::new(len()),
+            rhs: Box::new(int(k as i64, &span)),
+        },
+        span: at(&span),
+    };
+    let index = |i: Expr| Expr {
+        kind: ExprKind::Index {
+            receiver: Box::new(ident(&tmp, &span)),
+            index: Box::new(i),
+        },
+        span: at(&span),
+    };
+    let bind = |el: &Pattern, value: Expr, out: &mut Vec<Stmt>| match &el.kind {
+        PatternKind::Ident(name) => out.push(Stmt {
+            kind: StmtKind::Let {
+                name: name.clone(),
+                ty: None,
+                init: Some(value),
+                mutable,
+            },
+            span: el.span.clone(),
+        }),
+        PatternKind::Tuple { name: None, .. } => bind_tuple(el, value, mutable, out),
+        PatternKind::List { .. } => destructure_list(el, value, mutable, out, bind_tuple),
+        _ => {}
+    };
+    for (i, el) in prefix.iter().enumerate() {
+        bind(el, index(int(i as i64, &span)), out);
+    }
+    if let Some(r) = rest {
+        let end = if suffix.is_empty() {
+            len()
+        } else {
+            from_end(suffix.len())
+        };
+        let value = method(
+            ident(&tmp, &span),
+            "slice",
+            vec![int(prefix.len() as i64, &span), end],
+            &span,
+        );
+        bind(r, value, out);
+    }
+    for (j, el) in suffix.iter().enumerate() {
+        bind(el, index(from_end(suffix.len() - j)), out);
+    }
+}

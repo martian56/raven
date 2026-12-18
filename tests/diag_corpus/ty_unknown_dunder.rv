@@ -1,0 +1,9 @@
+class P {
+    x: int
+
+    fun __del__(self) {}
+}
+
+fun main() {
+    print(P(1))
+}

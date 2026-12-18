@@ -1,0 +1,176 @@
+// std.textwrap: wrapping and filling paragraphs, and fixing indentation,
+// after Python's textwrap. Widths count characters. See
+// docs/guide/stdlib/textwrap.md.
+
+// Wrapping settings shared by `wrap` and `fill`.
+class TextWrapper {
+    width: int = 70
+    initial_indent: str = ""
+    subsequent_indent: str = ""
+    break_long_words: bool = true
+    max_lines: int = 0
+    placeholder: str = " [...]"
+
+    // The lines of `text`, each at most `width` characters. Runs of
+    // whitespace, line breaks included, count as one space.
+    fun wrap(self, text: str) -> list[str] {
+        var lines: list[str] = []
+        var cur = ""
+        var indent = self.initial_indent
+        for word in text.split_whitespace() {
+            var w = word
+            while true {
+                let avail = self.width - len(indent)
+                let sep = 0 if cur == "" else 1
+                if len(cur) + sep + len(w) <= avail {
+                    cur = w if sep == 0 else cur + " " + w
+                    break
+                }
+                if len(w) > avail and self.break_long_words {
+                    var space = avail - len(cur) - sep
+                    if space < 1 {
+                        if cur != "" {
+                            lines.push(indent + cur)
+                            cur = ""
+                            indent = self.subsequent_indent
+                            continue
+                        }
+                        space = 1
+                    }
+                    let piece = w[0..space]
+                    lines.push(indent + (piece if sep == 0 else cur + " " + piece))
+                    cur = ""
+                    indent = self.subsequent_indent
+                    w = w[space..len(w)]
+                    if w == "" {
+                        break
+                    }
+                    continue
+                }
+                if cur == "" {
+                    cur = w
+                    break
+                }
+                lines.push(indent + cur)
+                cur = ""
+                indent = self.subsequent_indent
+            }
+        }
+        if cur != "" {
+            lines.push(indent + cur)
+        }
+        if self.max_lines > 0 and len(lines) > self.max_lines {
+            return _truncate(lines, self.max_lines, self.width, self.placeholder)
+        }
+        return lines
+    }
+
+    // `wrap` joined with line breaks.
+    fun fill(self, text: str) -> str = "\n".join(self.wrap(text))
+}
+
+// Keep `max_lines` lines and end the last with `placeholder`, dropping
+// words until it fits.
+fun _truncate(lines: list[str], max_lines: int, width: int, placeholder: str) -> list[str] {
+    var kept = lines[0..max_lines]
+    var last = kept[-1]
+    while last != "" and len(last) + len(placeholder) > width {
+        let cut = last.rfind(" ")
+        last = if let Some(at) = cut {
+            last[0..at]
+        } else {
+            ""
+        }
+    }
+    if last.trim() == "" {
+        kept = kept[0..max_lines - 1]
+        if len(kept) > 0 and len(kept[-1]) + len(placeholder) <= width {
+            kept[-1] = kept[-1] + placeholder
+        } else {
+            kept.push(placeholder.trim_start())
+        }
+        return kept
+    }
+    kept[-1] = last + placeholder
+    return kept
+}
+
+// The lines of `text` wrapped to `width` characters.
+fun wrap(
+    text: str,
+    width: int = 70,
+    initial_indent: str = "",
+    subsequent_indent: str = "",
+    break_long_words: bool = true,
+) -> list[str] = TextWrapper(
+    width: width,
+    initial_indent: initial_indent,
+    subsequent_indent: subsequent_indent,
+    break_long_words: break_long_words,
+).wrap(text)
+
+// `text` wrapped to `width` characters, as one string.
+fun fill(
+    text: str,
+    width: int = 70,
+    initial_indent: str = "",
+    subsequent_indent: str = "",
+    break_long_words: bool = true,
+) -> str = "\n".join(wrap(text, width, initial_indent, subsequent_indent, break_long_words))
+
+// `text` on one line of at most `width` characters: whitespace collapses,
+// and words that do not fit are replaced by `placeholder`.
+fun shorten(text: str, width: int, placeholder: str = " [...]") -> str {
+    let flat = " ".join(text.split_whitespace())
+    if len(flat) <= width {
+        return flat
+    }
+    return TextWrapper(width: width, max_lines: 1, placeholder: placeholder).wrap(flat)[0]
+}
+
+fun _leading_ws(line: str) -> str {
+    var k = 0
+    let n = __str_len(line)
+    while k < n and (__str_byte_at(line, k) == 32 or __str_byte_at(line, k) == 9) {
+        k += 1
+    }
+    return __str_substring(line, 0, k)
+}
+
+// Remove the whitespace that every non-blank line of `text` starts with.
+// Lines holding only whitespace become empty.
+fun dedent(text: str) -> str {
+    let lines = text.split("\n")
+    var common: Option[str] = None
+    for line in lines {
+        if line.trim() == "" {
+            continue
+        }
+        let ws = _leading_ws(line)
+        common = match common {
+            case None { Some(ws) }
+            case Some(c) {
+                var k = 0
+                while k < __str_len(c) and k < __str_len(ws) and __str_byte_at(c, k) == __str_byte_at(ws, k) {
+                    k += 1
+                }
+                Some(__str_substring(c, 0, k))
+            }
+        }
+    }
+    let cut = __str_len(common or "")
+    var out: list[str] = []
+    for line in lines {
+        out.push("") if line.trim() == "" else out.push(__str_substring(line, cut, __str_len(line)))
+    }
+    return "\n".join(out)
+}
+
+// `prefix` added to the start of every line of `text` that is not blank.
+fun indent(text: str, prefix: str) -> str {
+    var out: list[str] = []
+    for line in text.split("\n") {
+        out.push(line if line.trim() == "" else prefix + line)
+    }
+    return "\n".join(out)
+}

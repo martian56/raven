@@ -1,0 +1,17 @@
+// A script: top-level statements run in order, with no `fun main`.
+from std.math import sqrt
+
+let xs = [3.0, 4.0]
+print(sqrt(xs[0] * xs[0] + xs[1] * xs[1]))
+var total = 0.0
+for x in xs {
+    total += x
+}
+print(total)
+
+fun double(v: float) -> float = v * 2.0
+
+print(double(total))
+if total > 5.0 {
+    print("big")
+}

@@ -1,0 +1,57 @@
+// Python forms: xs[a:b] slices, t[0] on tuples, keyword class patterns,
+// builtins passed as values, del, and tuples as sequences.
+
+class Point {
+    x: int
+    y: int
+}
+
+fun noisy() -> (int, str) {
+    print("called")
+    return 1, "a"
+}
+
+fun main() {
+    print(len(noisy()))
+    match Point(4, 5) {
+        case Point(
+            x: 4,
+            y: y,
+        ) { print("y is ${y}") }
+        case _ {}
+    }
+    let xs = [1, 2, 3, 4]
+    print(xs[1:3], xs[:2], xs[2:], xs[:], xs[-2:])
+    let p = (1, "a")
+    print(p[0], p[1], p[-1])
+    for q in [Point(0, 3), Point(1, 1), Point(2, 5)] {
+        match q {
+            case Point(x: 0, y: y) { print("on the y axis at ${y}") }
+            case Point { x, y } if x == y { print("diagonal") }
+            case _ { print("elsewhere") }
+        }
+    }
+    let line = "3 1 2"
+    let nums = list(map(int, line.split()))
+    print(nums)
+    let words = ["ccc", "a", "bb"]
+    print(sorted(words, key: len))
+    print(", ".join(map(str, nums)))
+    print(max(words, key: str.upper))
+    var ys = [1, 2, 3, 4, 5]
+    del ys[0]
+    del ys[1:3]
+    var d = {"a": 1, "b": 2}
+    del d["a"]
+    print(ys, d)
+    let t = (1, 2, 3)
+    print(len(t), 2 in t, 7 in t, list(t))
+    for name in ("a", "b") {
+        print(name)
+    }
+    if ".png" in (".png", ".jpg") {
+        print("image")
+    }
+    var i = 2
+    print(t[i])
+}

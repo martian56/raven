@@ -1,0 +1,65 @@
+// Supertraits: a trait that builds on others, bounds that imply them, and
+// trait objects that convert to their first supertrait.
+
+trait Named {
+    fun name(self) -> str
+}
+
+trait Greeter: Named {
+    fun greet(self) -> str = "hi ${self.name()}"
+}
+
+trait Loud: Greeter {
+    fun shout(self) -> str = self.greet().upper()
+}
+
+class Person: Greeter {
+    n: str
+
+    fun name(self) -> str = self.n
+}
+
+class Robot: Loud {
+    id: int
+
+    fun name(self) -> str = "unit ${self.id}"
+
+    fun greet(self) -> str = "beep, ${self.name()}"
+}
+
+trait Shape: ToString {
+    fun area(self) -> float
+}
+
+class Sq: Shape {
+    s: float
+
+    fun area(self) -> float = self.s * self.s
+}
+
+fun names[T: Named](xs: list[T]) -> str {
+    var out = []
+    for x in xs {
+        out.push(x.name())
+    }
+    return out.join(", ")
+}
+
+fun welcome[T: Greeter](x: T) -> str = x.greet() + " / " + names([x])
+
+fun show(n: Named) -> str = "named " + n.name()
+
+fun main() {
+    let p = Person("ann")
+    print(p.greet())
+    print(welcome(p))
+    let g: Greeter = Robot(7)
+    print(g.greet(), g.name())
+    print(show(g))
+    let l: Loud = Robot(9)
+    print(l.shout())
+    print(show(l))
+    let s: Shape = Sq(2.0)
+    print(s, s.area())
+    print(names([Person("a"), Person("b")]))
+}

@@ -24,7 +24,7 @@ fn make_source_repo(dir: &Path) -> String {
     .unwrap();
     std::fs::write(
         dir.join("src").join("lib.rv"),
-        "fun answer() -> Int { 42 }\n",
+        "fun answer() -> int { 42 }\n",
     )
     .unwrap();
     git(dir, &["add", "."]);
@@ -75,6 +75,43 @@ fn clone_from_lands_in_cache_and_drops_git() {
         ".git is removed to keep the cache lean"
     );
 
+    cleanup(&root);
+}
+
+#[test]
+fn clone_commit_fetches_one_exact_commit() {
+    let root = workdir();
+    let src = root.join("src-repo");
+    std::fs::create_dir_all(&src).unwrap();
+    let url = make_source_repo(&src);
+    let head = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&src)
+        .output()
+        .expect("rev-parse");
+    let sha = String::from_utf8_lossy(&head.stdout).trim().to_string();
+
+    let dest = root.join("cache").join(format!("dep@main~{}", sha));
+    pkg::clone_commit(&url, &sha, &dest).expect("fetch the commit");
+    assert!(dest.join("src").join("lib.rv").is_file());
+    assert!(!dest.join(".git").exists());
+
+    let bad = pkg::clone_commit(&url, "main", &root.join("cache").join("bad"));
+    assert!(matches!(bad, Err(PkgError::InvalidRef { .. })));
+
+    cleanup(&root);
+}
+
+#[test]
+fn clone_from_refuses_an_option_shaped_ref() {
+    let root = workdir();
+    let err = pkg::clone_from(
+        "https://example.invalid/x",
+        "--upload-pack=touch pwned",
+        &root.join("dest"),
+    )
+    .unwrap_err();
+    assert!(matches!(err, PkgError::InvalidRef { .. }), "got {:?}", err);
     cleanup(&root);
 }
 

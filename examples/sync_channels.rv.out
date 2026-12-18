@@ -1,0 +1,15 @@
+sum of squares: 55
+closed: true recv_opt: None
+first: true second: false
+send_timeout on full: false
+try_recv: Some("a") then None
+hello world
+job 1: build
+job 2: test
+poll on idle: -1
+send fired: true timeout fired: false
+received 99
+timer fired: true
+recv_timeout: None
+drain closed: Some(7)
+after close: None ok=false

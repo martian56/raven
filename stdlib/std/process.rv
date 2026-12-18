@@ -1,4 +1,4 @@
-// std/process: spawn subprocesses over the raven-runtime C ABI, backed by
+// std.process: spawn subprocesses over the raven-runtime C ABI, backed by
 // std::process::Command. Two modes share one registry-id scheme:
 //
 // - `run` waits: the child runs to completion in one runtime call that
@@ -15,66 +15,110 @@
 // through the runtime's thread-local last-error slot, tagged with kind
 // "process".
 //
-// A `List` cannot cross the FFI, so the args are joined into one String
+// A `list` cannot cross the FFI, so the args are joined into one str
 // with a single NUL byte (`\0`) between elements and split back in the
 // runtime. Program args effectively never contain NUL, so this is
 // unambiguous; an arg containing a NUL byte is not supported. An empty arg
-// list is the empty String. See docs/v2/specs/std-process.md.
+// `list` is the empty str. See docs/guide/stdlib/process.md.
 
-import std/error
-import std/string
-import std/sync { sleep_millis }
+import std.error
+import std.string
+from std.sync import sleep_millis
 
-struct Output {
-    code: Int,
-    stdout: String,
-    stderr: String,
+class Output {
+    code: int
+    stdout: str
+    stderr: str
 }
 
 extern "C" {
-    fun raven_process_last_error() -> String
-    fun raven_process_run(program: String, args_nul_joined: String, stdin_data: String) -> Int
-    fun raven_process_exit_code(id: Int) -> Int
-    fun raven_process_stdout(id: Int) -> String
-    fun raven_process_stderr(id: Int) -> String
-    fun raven_process_free(id: Int)
-    fun raven_process_spawn(program: String, args_nul_joined: String) -> Int
-    fun raven_process_read_stdout(id: Int) -> String
-    fun raven_process_read_stderr(id: Int) -> String
-    fun raven_process_write_stdin(id: Int, data: String) -> Int
-    fun raven_process_close_stdin(id: Int) -> Int
-    fun raven_process_poll(id: Int) -> Int
-    fun raven_process_kill(id: Int) -> Int
-    fun raven_process_spawn_free(id: Int)
+    fun raven_process_last_error() -> str
+    fun raven_process_run(program: str, args_nul_joined: str, stdin_data: str) -> int
+    fun raven_process_run_in(dir: str, program: str, args_nul_joined: str, stdin_data: str) -> int
+    fun raven_process_spawn_in(dir: str, program: str, args_nul_joined: str) -> int
+    fun raven_fs_is_dir(path: str) -> bool
+    fun raven_process_exit_code(id: int) -> int
+    fun raven_process_stdout(id: int) -> str
+    fun raven_process_stderr(id: int) -> str
+    fun raven_process_free(id: int)
+    fun raven_process_spawn(program: str, args_nul_joined: str) -> int
+    fun raven_process_read_stdout(id: int) -> str
+    fun raven_process_read_stderr(id: int) -> str
+    fun raven_process_write_stdin(id: int, data: str) -> int
+    fun raven_process_close_stdin(id: int) -> int
+    fun raven_process_poll(id: int) -> int
+    fun raven_process_kill(id: int) -> int
+    fun raven_child_owner(id: int) -> str
+    fun raven_handle_free(owner: str)
+    fun raven_process_run_opts(dir: str, program: str, args: str, stdin_data: str, env: str, clear_env: bool, timeout_ms: int, shell: bool) -> int
+    fun raven_process_timed_out(id: int) -> bool
+    fun raven_process_spawn_opts(dir: str, program: str, args: str, env: str, clear_env: bool, shell: bool) -> int
+    fun raven_process_pid(id: int) -> int
+    fun raven_process_read_line(id: int, which: int) -> str
+    fun raven_process_read_some(id: int, which: int, n: int) -> str
+    fun raven_process_at_eof(id: int, which: int) -> bool
+    fun raven_time_monotonic_nanos() -> int
 }
 
 // A child started with `start`, still possibly running. Output streams in:
 // read_stdout and read_stderr drain whatever arrived since the last read,
 // write_stdin feeds its stdin and close_stdin sends EOF, poll and running
 // report status without blocking, wait blocks until exit, and kill stops it.
-// Call free when done with the handle; freeing does not kill a running child.
-struct Child {
-    id: Int,
+// The handle is released when the Child is collected, or earlier with free;
+// freeing does not kill a running child.
+class Child {
+    id: int
+    _owner: str
 }
 
 impl Child {
     // Whatever the child wrote to stdout since the last read, "" when
-    // nothing new has arrived.
-    fun read_stdout(self) -> String {
+    // nothing new has arrived. Does not wait; see `read_line` and `read`.
+    fun read_stdout(self) -> str {
         return raven_process_read_stdout(self.id)
     }
 
     // Whatever the child wrote to stderr since the last read.
-    fun read_stderr(self) -> String {
+    fun read_stderr(self) -> str {
         return raven_process_read_stderr(self.id)
     }
+
+    // The next line of the child's stdout without its line ending, waiting
+    // for it; None once stdout has ended. Other goroutines keep running
+    // while this one waits.
+    fun read_line(self) -> Option[str] = _strip_line(raven_process_read_line(self.id, 0))
+
+    // `read_line` for stderr.
+    fun read_stderr_line(self) -> Option[str] = _strip_line(raven_process_read_line(self.id, 1))
+
+    // Up to `n` bytes of stdout, waiting until at least one arrives; "" once
+    // stdout has ended (or at once when `n` is 0).
+    fun read(self, n: int = 65536) -> str = raven_process_read_some(self.id, 0, n)
+
+    // Every remaining line of stdout, read until it ends.
+    fun lines(self) -> list[str] {
+        let out: list[str] = []
+        while true {
+            match self.read_line() {
+                case Some(line) { out.push(line) }
+                case None { break }
+            }
+        }
+        return out
+    }
+
+    // True once stdout has ended and all of it was read, which tells an
+    // empty `read_stdout` at the end apart from one that found nothing yet.
+    fun stdout_eof(self) -> bool = raven_process_at_eof(self.id, 0)
+
+    fun stderr_eof(self) -> bool = raven_process_at_eof(self.id, 1)
 
     // Write `data` to the child's stdin, returning true when every byte was
     // written. False means the stdin was already closed, the child had
     // exited (a broken pipe), or the handle is unknown. The bytes are
     // flushed, so a line the child is waiting on arrives without delay. A
-    // String is a byte buffer, so binary data passes through unchanged.
-    fun write_stdin(self, data: String) -> Bool {
+    // `str` is a byte buffer, so binary data passes through unchanged.
+    fun write_stdin(self, data: str) -> bool {
         return raven_process_write_stdin(self.id, data) >= 0
     }
 
@@ -88,7 +132,7 @@ impl Child {
 
     // The exit code once the child has exited, None while it runs. A child
     // terminated by a signal with no code reports -1.
-    fun poll(self) -> Option<Int> {
+    fun poll(self) -> Option[int] {
         let c = raven_process_poll(self.id)
         if c == 0 - 2 {
             return None
@@ -96,70 +140,99 @@ impl Child {
         return Some(c)
     }
 
-    fun running(self) -> Bool {
+    fun running(self) -> bool {
         return raven_process_poll(self.id) == 0 - 2
     }
 
     // Block until the child exits and return its code. Polls with a short
     // sleep, so other goroutines keep running.
-    fun wait(self) -> Int {
-        let done = false
-        let code = 0 - 1
-        while !done {
+    fun wait(self) -> int {
+        var done = false
+        var code = 0 - 1
+        while not done {
             match self.poll() {
-                Some(c) -> {
+                case Some(c) {
                     code = c
                     done = true
-                },
-                None -> {
-                    sleep_millis(5)
-                },
+                }
+                case None { sleep_millis(5) }
             }
         }
         return code
     }
 
+    // The operating system's process id, or -1 once the handle is freed.
+    fun pid(self) -> int = raven_process_pid(self.id)
+
+    // Wait up to `ms` milliseconds for the child to exit. Its code, or None
+    // when it is still running.
+    fun wait_timeout(self, ms: int) -> Option[int] {
+        let start = raven_time_monotonic_nanos()
+        while (raven_time_monotonic_nanos() - start) div 1000000 < ms {
+            match self.poll() {
+                case Some(c) { return Some(c) }
+                case None { sleep_millis(5) }
+            }
+        }
+        return self.poll()
+    }
+
     // Stop the child. True when the kill was delivered or it had already
     // exited.
-    fun kill(self) -> Bool {
+    fun kill(self) -> bool {
         return raven_process_kill(self.id) == 1
     }
 
-    // Drop the runtime entry for this child. Does not kill a running child;
-    // the runtime still reaps it when it exits.
+    // Drop the runtime entry for this child now instead of when the Child is
+    // collected. Does not kill a running child; the runtime still reaps it
+    // when it exits. Calling it again does nothing.
     fun free(self) {
-        raven_process_spawn_free(self.id)
+        raven_handle_free(self._owner)
     }
 }
 
 // Start `program` with `args` without waiting for it. Output accumulates as
 // the child runs; drain it incrementally with read_stdout/read_stderr. On a
 // spawn failure returns Err tagged with kind "process".
-fun start(program: String, args: List<String>) -> Result<Child, Error> {
-    validate_args(args)?
-    let id = raven_process_spawn(program, join_args(args))
+fun start(program: str, args: list[str]) -> Result[Child, Error] {
+    _validate_args(args)?
+    let id = raven_process_spawn(program, _join_args(args))
     if id == 0 {
-        return Err(Error { kind: "process", message: raven_process_last_error() })
+        return Err(Error(kind: "process", message: raven_process_last_error()))
     }
-    return Ok(Child { id })
+    return Ok(Child(id: id, _owner: raven_child_owner(id)))
 }
 
 impl Output {
     // Whether the child exited with code 0.
-    fun success(self) -> Bool {
+    fun success(self) -> bool {
         return self.code == 0
+    }
+
+    // This output when the code is 0, otherwise an Err of kind "process"
+    // with the code and stderr, like Python's `check=True`.
+    fun check(self) -> Result[Output, Error] {
+        if self.code == 0 {
+            return Ok(self)
+        }
+        var msg = "exited with code ${self.code}"
+        let err = self.stderr.trim()
+        if err.length() > 0 {
+            msg = msg + ": " + err
+        }
+        return Err(Error(kind: "process", message: msg))
     }
 }
 
-// Join `args` into one String, NUL-prefixing each element, the encoding the
+// Join `args` into one str, NUL-prefixing each element, the encoding the
 // runtime splits back into the child's argument list. An empty list yields the
-// empty String (zero args); a one-element list `[""]` yields a single NUL, so a
+// empty str (zero args); a one-element list `[""]` yields a single NUL, so a
 // lone empty argument is distinguishable from no arguments. An arg must not
 // contain NUL.
-fun join_args(args: List<String>) -> String {
-    let out = ""
+fun _join_args(args: list[str]) -> str {
+    var out = ""
     let nul = __str_from_byte(0)
-    let i = 0
+    var i = 0
     let n = args.len()
     while i < n {
         out = out.concat(nul).concat(args[i])
@@ -168,26 +241,26 @@ fun join_args(args: List<String>) -> String {
     return out
 }
 
-fun validate_args(args: List<String>) -> Result<Bool, Error> {
+fun _validate_args(args: list[str]) -> Result[Unit, Error] {
     let nul = __str_from_byte(0)
-    let i = 0
+    var i = 0
     let n = args.len()
     while i < n {
         if args[i].contains(nul) {
-            return Err(Error { kind: "process", message: "process argument contains NUL byte" })
+            return Err(Error(kind: "process", message: "process argument contains NUL byte"))
         }
         i = i + 1
     }
-    return Ok(true)
+    return Ok(())
 }
 
 // Pull the finished child `id` into an Output and free the registry entry.
-fun collect(id: Int) -> Output {
-    let out = Output {
+fun _collect(id: int) -> Output {
+    var out = Output(
         code: raven_process_exit_code(id),
         stdout: raven_process_stdout(id),
         stderr: raven_process_stderr(id),
-    }
+    )
     raven_process_free(id)
     return out
 }
@@ -196,22 +269,212 @@ fun collect(id: Int) -> Output {
 // returns Ok(Output) with the captured code, stdout, and stderr; a non-zero
 // exit is still Ok. On a spawn failure returns Err tagged with kind
 // "process".
-fun run(program: String, args: List<String>) -> Result<Output, Error> {
-    validate_args(args)?
-    let id = raven_process_run(program, join_args(args), "")
+fun run(program: str, args: list[str]) -> Result[Output, Error] {
+    _validate_args(args)?
+    let id = raven_process_run(program, _join_args(args), "")
     if id == 0 {
-        return Err(Error { kind: "process", message: raven_process_last_error() })
+        return Err(Error(kind: "process", message: raven_process_last_error()))
     }
-    return Ok(collect(id))
+    return Ok(_collect(id))
 }
 
 // Like `run`, but feeds `input` to the child's stdin (which is then
 // closed).
-fun run_with_input(program: String, args: List<String>, input: String) -> Result<Output, Error> {
-    validate_args(args)?
-    let id = raven_process_run(program, join_args(args), input)
+fun run_with_input(program: str, args: list[str], input: str) -> Result[Output, Error] {
+    _validate_args(args)?
+    let id = raven_process_run(program, _join_args(args), input)
     if id == 0 {
-        return Err(Error { kind: "process", message: raven_process_last_error() })
+        return Err(Error(kind: "process", message: raven_process_last_error()))
     }
-    return Ok(collect(id))
+    return Ok(_collect(id))
+}
+
+// Like `run`, with the child started in directory `dir`.
+fun run_in(dir: str, program: str, args: list[str]) -> Result[Output, Error] {
+    _validate_args(args)?
+    if dir != "" and not __process_dir_exists(dir) {
+        return Err(Error(kind: "process", message: "no such directory: ${dir}"))
+    }
+    let id = raven_process_run_in(dir, program, _join_args(args), "")
+    if id == 0 {
+        return Err(Error(kind: "process", message: raven_process_last_error()))
+    }
+    return Ok(_collect(id))
+}
+
+// Like `start`, with the child started in directory `dir`.
+fun start_in(dir: str, program: str, args: list[str]) -> Result[Child, Error] {
+    _validate_args(args)?
+    if dir != "" and not __process_dir_exists(dir) {
+        return Err(Error(kind: "process", message: "no such directory: ${dir}"))
+    }
+    let id = raven_process_spawn_in(dir, program, _join_args(args))
+    if id == 0 {
+        return Err(Error(kind: "process", message: raven_process_last_error()))
+    }
+    return Ok(Child(id: id, _owner: raven_child_owner(id)))
+}
+
+fun __process_dir_exists(dir: str) -> bool = raven_fs_is_dir(dir)
+
+// A program to run, set up step by step like Python's subprocess.run
+// arguments: `Command.new("git").args(["status"]).cwd("repo").run()`.
+class Command {
+    program: str
+    argv: list[str]
+    dir: str
+    env_items: list[str]
+    clear: bool
+    timeout: int
+    stdin_data: str
+    use_shell: bool
+}
+
+impl Command {
+    fun new(program: str) -> Command {
+        let empty: list[str] = []
+        let env: list[str] = []
+        return Command(
+            program: program,
+            argv: empty,
+            dir: "",
+            env_items: env,
+            clear: false,
+            timeout: 0,
+            stdin_data: "",
+            use_shell: false,
+        )
+    }
+
+    // A command line run by the shell: `sh -c` on Unix, `cmd /C` on Windows.
+    fun shell(line: str) -> Command {
+        let c = Command.new(line)
+        c.use_shell = true
+        return c
+    }
+
+    fun arg(self, a: str) -> Command {
+        self.argv.push(a)
+        return self
+    }
+
+    fun args(self, items: list[str]) -> Command {
+        for a in items {
+            self.argv.push(a)
+        }
+        return self
+    }
+
+    // Run in directory `dir`.
+    fun cwd(self, dir: str) -> Command {
+        self.dir = dir
+        return self
+    }
+
+    // Set an environment variable for the child.
+    fun env(self, name: str, value: str) -> Command {
+        self.env_items.push("${name}=${value}")
+        return self
+    }
+
+    fun envs(self, vars: dict[str, str]) -> Command {
+        for (k, v) in vars.items() {
+            self.env_items.push("${k}=${v}")
+        }
+        return self
+    }
+
+    // Leave `name` out of the child's environment.
+    fun env_remove(self, name: str) -> Command {
+        self.env_items.push(name)
+        return self
+    }
+
+    // Start the child with only the variables set through `env`.
+    fun env_clear(self) -> Command {
+        self.clear = true
+        self.env_items.clear()
+        return self
+    }
+
+    // Kill the child and fail with kind "timeout" after `ms` milliseconds.
+    fun timeout_ms(self, ms: int) -> Command {
+        self.timeout = ms
+        return self
+    }
+
+    // Feed `data` to the child's stdin, then close it.
+    fun input(self, data: str) -> Command {
+        self.stdin_data = data
+        return self
+    }
+
+    fun _check(self) -> Result[Unit, Error] {
+        _validate_args(self.argv)?
+        _validate_args(self.env_items)?
+        for item in self.env_items {
+            if item.starts_with("=") or item == "" {
+                return Err(Error(kind: "process", message: "empty environment variable name"))
+            }
+        }
+        return Ok(())
+    }
+
+    // Run to completion and capture the output. A non-zero exit is still Ok;
+    // call `check()` on the output to turn it into an Err.
+    fun run(self) -> Result[Output, Error] {
+        self._check()?
+        let id = raven_process_run_opts(
+            self.dir,
+            self.program,
+            _join_args(self.argv),
+            self.stdin_data,
+            _join_args(self.env_items),
+            self.clear,
+            self.timeout,
+            self.use_shell,
+        )
+        if id == 0 {
+            return Err(Error(kind: "process", message: raven_process_last_error()))
+        }
+        if raven_process_timed_out(id) {
+            raven_process_free(id)
+            return Err(Error(kind: "timeout", message: "${self.program} timed out after ${self.timeout} ms"))
+        }
+        return Ok(_collect(id))
+    }
+
+    // Start without waiting, like `start`.
+    fun start(self) -> Result[Child, Error] {
+        self._check()?
+        let id = raven_process_spawn_opts(
+            self.dir,
+            self.program,
+            _join_args(self.argv),
+            _join_args(self.env_items),
+            self.clear,
+            self.use_shell,
+        )
+        if id == 0 {
+            return Err(Error(kind: "process", message: raven_process_last_error()))
+        }
+        return Ok(Child(id: id, _owner: raven_child_owner(id)))
+    }
+}
+
+// Run `line` through the shell (`sh -c` or `cmd /C`) and capture its output.
+fun shell(line: str) -> Result[Output, Error] = Command.shell(line).run()
+
+fun _strip_line(raw: str) -> Option[str] {
+    if raw == "" {
+        return None
+    }
+    var end = __str_len(raw)
+    if __str_byte_at(raw, end - 1) == 10 {
+        end -= 1
+        if end > 0 and __str_byte_at(raw, end - 1) == 13 {
+            end -= 1
+        }
+    }
+    return Some(__str_substring(raw, 0, end))
 }

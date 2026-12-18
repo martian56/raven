@@ -1,0 +1,160 @@
+// A type's own method and a trait method with the same name: direct calls
+// run the type's own, calls through the trait run the trait's.
+from std.io import StringBuilder, Writer
+
+trait Named {
+    fun name(self) -> str
+}
+
+trait Greeter: Named {
+    fun greet(self) -> str = "hi " + self.name()
+}
+
+class Counter {
+    n: int
+}
+
+impl Counter {
+    fun write(self, s: str) -> Counter {
+        self.n += 1
+        return self
+    }
+
+    fun name(self) -> int = self.n
+}
+
+impl Writer for Counter {
+    fun write(self, data: str) -> Result[int, Error] {
+        self.write(data)
+        return Ok(len(data))
+    }
+
+    fun flush(self) -> Result[Unit, Error] = Ok(())
+}
+
+impl Named for Counter {
+    fun name(self) -> str = "counter"
+}
+
+impl Greeter for Counter {}
+
+class Box[T] {
+    v: T
+}
+
+impl[T] Box[T] {
+    fun name(self) -> int = 7
+}
+
+impl Named for Box[int] {
+    fun name(self) -> str = "box of ${self.v}"
+}
+
+trait Labeled {
+    fun label(self) -> str
+    fun shout(self) -> str = self.label() + "!"
+}
+
+trait Loud: Labeled {
+    fun twice(self) -> str = self.label() + " " + self.label()
+}
+
+class Tagged {}
+
+impl Tagged {
+    fun label(self) -> int = 1
+}
+
+impl Labeled for Tagged {
+    fun label(self) -> str = "tagged"
+}
+
+impl Loud for Tagged {}
+
+trait Maker {
+    fun make() -> int
+}
+
+class Cell[T] {
+    v: T
+}
+
+impl Cell[int] {
+    fun make(self) -> int = self.v
+}
+
+impl Maker for Cell[str] {
+    fun make() -> int = 5
+}
+
+trait Relay {
+    fun m(self) -> int
+    fun relay(self, other: Plain) -> int = other.m() * 10 + self.m() + (self).m() * 100
+}
+
+class Plain {}
+
+impl Plain {
+    fun m(self) -> int = 1
+}
+
+impl Relay for Plain {
+    fun m(self) -> int = 2
+}
+
+trait Same {
+    fun pick() -> int
+}
+
+class Pair[A, B] {
+    a: A
+    b: B
+}
+
+impl Pair[int, str] {
+    fun pick() -> int = 1
+}
+
+impl[T] Same for Pair[T, T] {
+    fun pick() -> int = 2
+}
+
+fun write_all[W: Writer](w: W, parts: list[str]) -> int {
+    var total = 0
+    for p in parts {
+        total += w.write(p).unwrap()
+    }
+    return total
+}
+
+fun through(w: Writer, s: str) -> int = w.write(s).unwrap()
+
+fun label[N: Named](x: N) -> str = x.name()
+
+fun main() {
+    let c = Counter(0)
+    c.write("a").write("b")
+    print(c.n)
+    print(write_all(c, ["xy", "z"]), c.n)
+    print(through(c, "four"), c.n)
+    print(c.name(), label(c), c.greet())
+    let g: Greeter = c
+    print(g.greet(), g.name())
+
+    let b = Box(3)
+    print(b.name(), label(b))
+    let n: Named = b
+    print(n.name())
+
+    let sb = StringBuilder.new()
+    sb.write("a").write_line("b")
+    print(write_all(sb, ["c", "d"]), through(sb, "e"))
+    print(sb.to_string())
+
+    let t = Tagged()
+    print(t.label(), t.shout(), t.twice())
+
+    print(Cell(3).make(), Cell[str].make())
+    print(Plain().relay(Plain()))
+    print(Pair[int, str].pick(), Pair[int, int].pick())
+}

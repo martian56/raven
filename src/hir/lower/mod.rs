@@ -34,6 +34,14 @@ pub fn lower_file(typed: &TypedFile<'_>) -> Result<HirProgram, RavenError> {
     let cx = LowerCtx::new(typed.resolved, &typed.env, typed);
     let mut items = Vec::new();
     for decl in &typed.file.items {
+        if crate::resolve::derive::is_implicit_span(&decl.span)
+            && typed
+                .env
+                .skipped_implicit
+                .contains(&crate::tycheck::env::span_key(&decl.span))
+        {
+            continue;
+        }
         if let Some(item) = lower_decl(decl, &cx)? {
             items.push(item);
         }
@@ -106,6 +114,10 @@ pub(crate) struct LowerCtx<'a> {
     pub env: &'a TypeEnv,
     pub typed: &'a TypedFile<'a>,
     next_temp: RefCell<u32>,
+    str_iter_bundled: std::cell::OnceCell<bool>,
+    /// Top-level functions named like a C function a module declares. They
+    /// get a different symbol so the two do not collide.
+    clashing_fns: std::collections::HashSet<String>,
 }
 
 impl<'a> LowerCtx<'a> {
@@ -114,12 +126,65 @@ impl<'a> LowerCtx<'a> {
         env: &'a TypeEnv,
         typed: &'a TypedFile<'a>,
     ) -> Self {
+        let mut externs = std::collections::HashSet::new();
+        for decl in &resolved.file.items {
+            if let crate::ast::DeclKind::Extern(ext) = &decl.kind {
+                externs.extend(ext.items.iter().map(|f| f.name.as_str()));
+            }
+        }
+        let clashing_fns = resolved
+            .file
+            .items
+            .iter()
+            .filter_map(|d| match &d.kind {
+                crate::ast::DeclKind::Function(f) if externs.contains(f.name.as_str()) => {
+                    Some(f.name.clone())
+                }
+                _ => None,
+            })
+            .collect();
         Self {
             resolved,
             env,
             typed,
             next_temp: RefCell::new(0),
+            str_iter_bundled: std::cell::OnceCell::new(),
+            clashing_fns,
         }
+    }
+
+    /// The symbol a top-level function lowers under.
+    pub(crate) fn fn_symbol(&self, name: &str) -> String {
+        if self.clashing_fns.contains(name) {
+            format!("__rv.{name}")
+        } else {
+            name.to_string()
+        }
+    }
+
+    /// Whether `str.iter` is the bundled one, so a `for` over a string may
+    /// walk byte offsets instead of calling it. A program can define its own.
+    pub(crate) fn str_iter_bundled(&self) -> bool {
+        *self.str_iter_bundled.get_or_init(|| {
+            self.resolved.file.items.iter().all(|d| match &d.kind {
+                crate::ast::DeclKind::Impl(i) if i.for_type.is_none() => {
+                    let on_str = i
+                        .trait_or_type
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.name == "str" || s.name == "String");
+                    !on_str
+                        || i.items.iter().all(|f| {
+                            f.name != "iter"
+                                || f.span
+                                    .file
+                                    .to_str()
+                                    .is_some_and(|p| p.starts_with("<bundled>"))
+                        })
+                }
+                _ => true,
+            })
+        })
     }
 
     /// Allocate a fresh local name, prefixed with `__hir`. The names
@@ -176,11 +241,28 @@ impl<'a> LowerCtx<'a> {
             Binding::Function(decl_id) => {
                 let decl = self.resolved.file.items.get(decl_id.0)?;
                 if let crate::ast::DeclKind::Function(f) = &decl.kind {
-                    Some(f.name.clone())
+                    Some(self.fn_symbol(&f.name))
                 } else {
                     None
                 }
             }
+            _ => None,
+        }
+    }
+
+    /// The C name of the `extern` function an identifier at `span` binds
+    /// to, which differs from the source spelling after `import f as g`.
+    pub(crate) fn extern_name_at(&self, span: &Span) -> Option<String> {
+        use crate::resolve::Binding;
+        let Binding::Extern {
+            decl_id,
+            item_index,
+        } = self.resolved.map.lookup(span)?
+        else {
+            return None;
+        };
+        match &self.resolved.file.items.get(decl_id.0)?.kind {
+            crate::ast::DeclKind::Extern(ext) => Some(ext.items.get(*item_index)?.name.clone()),
             _ => None,
         }
     }
@@ -202,7 +284,8 @@ impl<'a> LowerCtx<'a> {
 fn lower_decl(decl: &Decl, cx: &LowerCtx<'_>) -> Result<Option<HirItem>, RavenError> {
     match &decl.kind {
         DeclKind::Function(f) => {
-            let lowered = lower_function(f, None, &[], None, cx)?;
+            let mut lowered = lower_function(f, None, &[], None, cx)?;
+            lowered.name = cx.fn_symbol(&lowered.name);
             Ok(Some(HirItem {
                 span: decl.span.clone(),
                 kind: HirItemKind::Function(lowered),
@@ -297,15 +380,17 @@ fn lower_decl(decl: &Decl, cx: &LowerCtx<'_>) -> Result<Option<HirItem>, RavenEr
             } else {
                 None
             };
+            let impl_idx = trait_name
+                .as_ref()
+                .filter(|_| cx.env.has_shadowed())
+                .and_then(|_| cx.env.impl_at(&i.span));
             let mut methods = Vec::with_capacity(i.items.len());
             for m in &i.items {
-                methods.push(lower_function(
-                    m,
-                    Some(&self_ty),
-                    &i.generics,
-                    Some(&i.span),
-                    cx,
-                )?);
+                let mut f = lower_function(m, Some(&self_ty), &i.generics, Some(&i.span), cx)?;
+                if let Some(alt) = impl_idx.and_then(|idx| cx.env.impl_method_name(idx, &m.name)) {
+                    f.name = alt;
+                }
+                methods.push(f);
             }
             Ok(Some(HirItem {
                 span: decl.span.clone(),
@@ -377,7 +462,7 @@ fn lower_decl(decl: &Decl, cx: &LowerCtx<'_>) -> Result<Option<HirItem>, RavenEr
         })),
         // Macros are expanded before the compiler parses; only the formatter
         // produces this node, so it lowers to nothing.
-        DeclKind::Macro(_) => Ok(None),
+        DeclKind::Macro(_) | DeclKind::MacroCall(_) | DeclKind::Stmt(_) => Ok(None),
         DeclKind::Extern(ext) => {
             // Resolve each foreign signature's parameter and return types
             // so codegen can declare the symbol with its C ABI shape.
