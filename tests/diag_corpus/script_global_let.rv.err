@@ -1,0 +1,7 @@
+error: cannot assign to `limit`: it is declared with `let`
+  ┌─ script_global_let.rv:4:5
+  │
+4 │     limit = 10
+  │     ^^^^^
+  │
+  help: declare it with `var limit` to reassign it

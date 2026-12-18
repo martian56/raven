@@ -705,8 +705,11 @@ The `else` block of a `let ... else` must leave (`return`, `break`,
 
 The file you run or build may hold statements at the top level instead of a
 `fun main()`. They run in order, as in Python, and functions and classes can
-sit between them. Top-level `let` and `var` stay module variables, so the
-functions see them too.
+sit between them. Functions and classes see the script's top-level `let` and
+`var` variables, whatever the initializer: the type comes from the value, and
+the variable is set when its line runs. Names bound by unpacking
+(`let q, r = divmod(17, 5)`) work the same way. Call a function that reads one
+only after that line has run.
 
 ```rust
 from std.math import sqrt
@@ -717,6 +720,21 @@ print(sqrt(xs[0] * xs[0] + xs[1] * xs[1]))
 fun double(v: float) -> float = v * 2.0
 
 print(double(xs[1]))
+```
+
+```rust
+let words = "red green blue".split(" ")
+let q, r = divmod(17, 5)
+var calls = 0
+
+fun describe() -> str {
+    calls += 1
+    return "${len(words)} words, ${q} r ${r}"
+}
+
+print(describe())
+words.push("black")
+print(describe(), calls)
 ```
 
 A file with both top-level statements and a `fun main` is an error, and so

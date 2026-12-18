@@ -151,6 +151,7 @@ impl Parser {
             items,
             span: merge_spans(&start_span, &end_span),
             script: None,
+            script_inits: Vec::new(),
         })
     }
 
@@ -209,6 +210,7 @@ impl Parser {
             items,
             span: merge_spans(&start_span, &end_span),
             script: None,
+            script_inits: Vec::new(),
         };
         (file, errors)
     }

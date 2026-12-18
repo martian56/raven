@@ -1,0 +1,32 @@
+// A script's top-level variables are visible to the functions and classes
+// declared in it, whatever their initializer, and are set in order with the
+// statements around them.
+
+let words = "red green blue".split(" ")
+let (q, r) = (17 div 5, 17 % 5)
+let first, *rest = [10, 20, 30]
+var seen = len(words)
+let local_only = seen * 2
+
+fun describe() -> str {
+    return "${words[1]} q=${q} r=${r} first=${first} rest=${rest} seen=${seen}"
+}
+
+fun remember(word: str) {
+    words.push(word)
+    seen += 1
+}
+
+class Palette {
+    name: str
+
+    fun summary(self) -> str = "${self.name}: ${", ".join(words)}"
+}
+
+print(describe())
+remember("black")
+print(Palette(name: "colors").summary())
+for i in range(3) {
+    seen += i
+}
+print(describe(), local_only)

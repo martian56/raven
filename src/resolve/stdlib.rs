@@ -756,6 +756,7 @@ pub fn expand_with_stdlib_ctx(
             items: combined_items,
             span: user.span.clone(),
             script: user.script.clone(),
+            script_inits: user.script_inits.clone(),
         },
         def_sites,
     ))
