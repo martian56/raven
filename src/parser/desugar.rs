@@ -287,11 +287,10 @@ fn class_consts(decl: &mut Decl) -> Vec<Decl> {
     let consts = std::mem::take(&mut s.consts);
     let names: Vec<String> = consts.iter().map(|c| c.name.clone()).collect();
     for f in &mut s.methods {
-        let locals = crate::resolve::sugar::local_names(f);
-        visit::exprs_in_fn(f, &mut |e: &mut Expr| {
+        super::scopes::exprs_in_fn(f, &mut |e: &mut Expr, locals| {
             let span = e.span.clone();
             match &mut e.kind {
-                ExprKind::Ident { name, .. } if names.contains(name) && !locals.contains(name) => {
+                ExprKind::Ident { name, .. } if names.contains(name) && !locals.bound(name) => {
                     *name = format!("{class}.{name}");
                 }
                 ExprKind::Field { receiver, name }

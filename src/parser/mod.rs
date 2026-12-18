@@ -33,6 +33,7 @@ mod generators;
 pub(crate) mod nested;
 mod pattern;
 mod scoped;
+mod scopes;
 mod stmt;
 mod tailrec;
 mod ty;

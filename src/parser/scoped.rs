@@ -29,7 +29,6 @@ pub(super) fn lower(items: &mut [Decl]) -> Result<bool, RavenError> {
     let own_panic = declares_panic(items);
     let mut used = false;
     for decl in items.iter_mut() {
-        OWN_PANIC.with(|p| p.set(own_panic || binds_panic(decl)));
         let mut found = false;
         crate::ast::visit::walk_decl(decl, &mut |_| {}, &mut |b: &mut Block| {
             found |= b.stmts.iter().any(|s| {
@@ -43,6 +42,13 @@ pub(super) fn lower(items: &mut [Decl]) -> Result<bool, RavenError> {
             continue;
         }
         used = true;
+        BUILTIN_PANICS.with(|p| {
+            let mut p = p.borrow_mut();
+            p.clear();
+            if !own_panic {
+                each_fn(decl, &mut |f| builtin_panics(f, &mut p));
+            }
+        });
         let mut each = |f: &mut Function| lower_fn(f);
         match &mut decl.kind {
             DeclKind::Function(f) => each(f)?,
@@ -529,6 +535,10 @@ fn lower_with(items: Vec<WithItem>, body: Block, span: &Span) -> Result<Stmt, Ra
 const FAILED: i64 = 1;
 const BROKE: i64 = 2;
 const CONTINUED: i64 = 3;
+/// A `break` or `continue` in the cleanup run in front of a `return` in the
+/// body: it cancels the return, and the cleanup has already run.
+const CLEANUP_BROKE: i64 = 4;
+const CLEANUP_CONTINUED: i64 = 5;
 
 fn lower_try(
     mut body: Block,
@@ -552,6 +562,8 @@ fn lower_try(
     let mut fails = false;
     let mut broke = false;
     let mut continued = false;
+    let mut cleanup_broke = false;
+    let mut cleanup_continued = false;
     let leave = |code: i64, span: &Span| -> Vec<Stmt> {
         vec![
             assign(&flag, int(code, span), span),
@@ -571,7 +583,13 @@ fn lower_try(
                     }
                     None => None,
                 };
-                stmts.extend(cleanup());
+                stmts.extend(route_jumps(
+                    cleanup(),
+                    &flag,
+                    &mut cleanup_broke,
+                    &mut cleanup_continued,
+                    &span,
+                ));
                 stmts.push(simple(StmtKind::Return(ret), &span));
                 stmts
             }
@@ -677,14 +695,28 @@ fn lower_try(
         ));
     }
     if let Some(f) = finally {
-        stmts.extend(f.stmts);
+        let mut tail = f.stmts;
         if let Some(t) = f.trailing {
-            stmts.push(expr_stmt(*t));
+            tail.push(expr_stmt(*t));
+        }
+        if cleanup_broke || cleanup_continued {
+            let ran = |code| equals(ident(&flag, span), int(code, span), BinaryOp::Ne, span);
+            let cond = equals(
+                ran(CLEANUP_BROKE),
+                ran(CLEANUP_CONTINUED),
+                BinaryOp::And,
+                span,
+            );
+            stmts.push(if_then(cond, tail, span));
+        } else {
+            stmts.extend(tail);
         }
     }
     for (used, code, jump) in [
         (broke, BROKE, StmtKind::Break(None)),
         (continued, CONTINUED, StmtKind::Continue),
+        (cleanup_broke, CLEANUP_BROKE, StmtKind::Break(None)),
+        (cleanup_continued, CLEANUP_CONTINUED, StmtKind::Continue),
     ] {
         if used {
             stmts.push(if_then(
@@ -694,7 +726,7 @@ fn lower_try(
             ));
         }
     }
-    if diverges && !broke && !continued {
+    if diverges && !broke && !continued && !cleanup_broke && !cleanup_continued {
         // Never reached; a loop with no `break` has no name a program could
         // redefine.
         stmts.push(expr_stmt(Expr {
@@ -705,14 +737,53 @@ fn lower_try(
     Ok(expr_stmt(block_expr(stmts, None, span)))
 }
 
+/// The cleanup copied in front of a `return` inside the one-pass loop. A
+/// `break` or `continue` in it is aimed at the loop around the `try`, so it
+/// records which in the flag and leaves the one-pass loop instead.
+fn route_jumps(
+    stmts: Vec<Stmt>,
+    flag: &str,
+    broke: &mut bool,
+    continued: &mut bool,
+    span: &Span,
+) -> Vec<Stmt> {
+    let mut b = block(stmts, None, span);
+    walk_jumps(&mut b, 0, &mut |s, depth| {
+        let code = match s.kind {
+            StmtKind::Break(None) if depth == 0 => {
+                *broke = true;
+                CLEANUP_BROKE
+            }
+            StmtKind::Continue if depth == 0 => {
+                *continued = true;
+                CLEANUP_CONTINUED
+            }
+            _ => return false,
+        };
+        let at = s.span.clone();
+        *s = expr_stmt(block_expr(
+            vec![
+                assign(flag, int(code, &at), &at),
+                simple(StmtKind::Break(None), &at),
+            ],
+            None,
+            &at,
+        ));
+        true
+    });
+    b.stmts
+}
+
 /// Whether a block always leaves through `return`, `raise` or the builtin
 /// `panic`.
 fn ends_diverging(b: &Block) -> bool {
-    let panics = |e: &Expr| {
-        let e = unparen(e);
-        !OWN_PANIC.with(|p| p.get())
-            && matches!(&e.kind, ExprKind::Call { callee, .. }
-                if matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "panic"))
+    let panics = |e: &Expr| match &unparen(e).kind {
+        ExprKind::Call { callee, .. } => {
+            matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "panic")
+                && BUILTIN_PANICS
+                    .with(|p| p.borrow().contains(&(callee.span.start, callee.span.end)))
+        }
+        _ => false,
     };
     let leaves = |e: &Expr| {
         panics(e)
@@ -780,9 +851,10 @@ fn else_diverges(e: &crate::ast::ElseBranch) -> bool {
 }
 
 thread_local! {
-    /// Whether `panic` is the program's own in the declaration being lowered,
-    /// and so may return.
-    static OWN_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The spans of the `panic` calls in the declaration being lowered that
+    /// call the builtin, which never returns. A program may bind its own.
+    static BUILTIN_PANICS: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
 fn declares_panic(items: &[Decl]) -> bool {
@@ -795,83 +867,26 @@ fn declares_panic(items: &[Decl]) -> bool {
     })
 }
 
-/// Whether anything in `d` binds the name `panic`: a parameter, a local, a
-/// pattern, a handler or a nested function. Conservative on purpose: it only
-/// turns the divergence marker off.
-fn binds_panic(d: &Decl) -> bool {
-    let mut d = d.clone();
-    let mut found = false;
-    let names = |p: &Pattern, found: &mut bool| {
-        let mut out = Vec::new();
-        super::desugar::pattern_bindings(p, &mut out);
-        *found |= out.iter().any(|n| n == "panic");
-    };
-    let params = |f: &Function| f.params.iter().any(|p| p.name == "panic");
-    found |= match &d.kind {
-        DeclKind::Function(f) => params(f),
-        DeclKind::Impl(i) => i.items.iter().any(params),
-        DeclKind::Struct(s) => s.methods.iter().any(params),
-        DeclKind::Trait(t) => t.members.iter().any(params),
-        _ => false,
-    };
-    let in_exprs = std::cell::Cell::new(false);
-    crate::ast::visit::walk_decl(
-        &mut d,
-        &mut |e: &mut Expr| {
-            let mut hit = false;
-            match &e.kind {
-                ExprKind::Lambda { params, .. } => hit = params.iter().any(|p| p.name == "panic"),
-                ExprKind::For { pattern, .. }
-                | ExprKind::IfLet { pattern, .. }
-                | ExprKind::WhileLet { pattern, .. } => names(pattern, &mut hit),
-                ExprKind::Walrus { name, .. } => hit = name == "panic",
-                ExprKind::Comprehension { clauses, .. } => {
-                    for c in clauses {
-                        if let crate::ast::CompClause::For { pattern, .. } = c {
-                            names(pattern, &mut hit);
-                        }
-                    }
-                }
-                ExprKind::Match { arms, .. } => {
-                    for a in arms {
-                        names(&a.pattern, &mut hit);
-                    }
-                }
-                _ => {}
+fn each_fn(decl: &mut Decl, f: &mut dyn FnMut(&mut Function)) {
+    match &mut decl.kind {
+        DeclKind::Function(x) => f(x),
+        DeclKind::Impl(i) => i.items.iter_mut().for_each(f),
+        DeclKind::Trait(t) => t.members.iter_mut().for_each(f),
+        DeclKind::Struct(s) => s.methods.iter_mut().for_each(f),
+        _ => {}
+    }
+}
+
+fn builtin_panics(f: &mut Function, out: &mut std::collections::HashSet<(usize, usize)>) {
+    super::scopes::exprs_in_fn(f, &mut |e, locals| {
+        if let ExprKind::Call { callee, .. } = &e.kind {
+            if matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "panic")
+                && !locals.bound("panic")
+            {
+                out.insert((callee.span.start, callee.span.end));
             }
-            if hit {
-                in_exprs.set(true);
-            }
-        },
-        &mut |b: &mut Block| {
-            for st in &b.stmts {
-                let hit = match &st.kind {
-                    StmtKind::Let { name, .. } => name == "panic",
-                    StmtKind::Fun(f) => f.name == "panic" || params(f),
-                    StmtKind::LetTuple { pattern, .. } | StmtKind::LetElse { pattern, .. } => {
-                        let mut h = false;
-                        names(pattern, &mut h);
-                        h
-                    }
-                    StmtKind::With { items, .. } => {
-                        items.iter().any(|i| i.name.as_deref() == Some("panic"))
-                    }
-                    StmtKind::Try { handlers, .. } => {
-                        let mut h = false;
-                        for x in handlers {
-                            names(&x.pattern, &mut h);
-                        }
-                        h
-                    }
-                    _ => false,
-                };
-                if hit {
-                    in_exprs.set(true);
-                }
-            }
-        },
-    );
-    found || in_exprs.get()
+        }
+    });
 }
 
 /// One `except` clause as a `match` arm on the error. The cleanup runs in

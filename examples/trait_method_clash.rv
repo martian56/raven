@@ -1,0 +1,45 @@
+trait A {
+    fun m(self) -> int
+}
+
+trait B {
+    fun m(self) -> int
+}
+
+class C {}
+
+impl A for C {
+    fun m(self) -> int = 1
+}
+
+impl B for C {
+    fun m(self) -> int = 2
+}
+
+fun via_a(x: A) -> int = x.m()
+fun via_b(x: B) -> int = x.m()
+
+fun bound_a[T: A](x: T) -> int = x.m()
+fun bound_b[T: B](x: T) -> int = x.m()
+
+fun main() {
+    print(via_a(C()), via_b(C()))
+    print(bound_a(C()), bound_b(C()))
+    print(say(E()), E().hi())
+}
+
+trait Base {
+    fun hi(self) -> str = "base"
+}
+
+trait Sub: Base {
+    fun more(self) -> str = "more"
+}
+
+class E {}
+
+impl Base for E {}
+
+impl Sub for E {}
+
+fun say[T: Sub](x: T) -> str = x.hi() + " " + x.more()

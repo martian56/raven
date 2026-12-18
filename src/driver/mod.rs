@@ -78,6 +78,54 @@ fn print_warnings(warnings: &[crate::error::Warning], input: &Path, source: &str
     }
 }
 
+/// Nothing reads `rv.toml` without a package context, so a `github.com/...`
+/// import cannot resolve. Say so on the import line instead of in the errors
+/// about the names it would have brought in.
+fn package_imports(
+    file: &crate::ast::File,
+    input: &Path,
+    source: &str,
+    ctx: Option<&PackageContext>,
+) -> Result<(), DriverError> {
+    use crate::ast::{DeclKind, ImportSource};
+    if ctx.is_some() {
+        return Ok(());
+    }
+    for d in &file.items {
+        let DeclKind::Import(i) = &d.kind else {
+            continue;
+        };
+        let ImportSource::Quoted(path) = &i.source else {
+            continue;
+        };
+        if crate::resolve::GithubPath::parse(path).is_none() {
+            continue;
+        }
+        let manifest = std::path::absolute(input).ok().and_then(|p| {
+            p.ancestors()
+                .skip(1)
+                .map(|d| d.join("rv.toml"))
+                .find(|m| m.is_file())
+        });
+        let hint = match manifest {
+            Some(m) => format!(
+                "this file belongs to the package in `{}`; use `rvpm run` or `rvpm build` there, which install its dependencies",
+                m.display()
+            ),
+            None => "`raven` compiles one file and does not install packages; make a package with `rvpm new`, add the dependency with `rvpm add`, then use `rvpm run` or `rvpm build`".to_string(),
+        };
+        let e = crate::error::RavenError::resolve(
+            crate::error::ResolveError::Other(format!(
+                "cannot import `{path}`: `raven run`, `raven build` and `raven check` do not read rv.toml"
+            )),
+            i.span.clone(),
+        )
+        .with_hint(hint);
+        return Err(frontend_diag(e, input, source));
+    }
+    Ok(())
+}
+
 /// Render a single front-end error into a [`DriverError::Diagnostic`].
 fn frontend_diag(e: crate::error::RavenError, input: &Path, source: &str) -> DriverError {
     DriverError::Diagnostic(render_one(&e, input, source))
@@ -205,6 +253,7 @@ pub fn check(source: &str, input: &Path, ctx: Option<&PackageContext>) -> Result
             .map_err(|e| frontend_diag(e, input, source))?;
     let (file, interp_def_sites) = parse_with_macros_all(&tokens, macro_table)
         .map_err(|es| frontend_diags(es, input, source))?;
+    package_imports(&file, input, source, ctx)?;
     let (file, module_def_sites) =
         expand_with_stdlib_ctx(&file, ctx).map_err(|e| frontend_diag(e, input, source))?;
     // Merge the entry file's macro def-sites with those a macro expanded inside a
@@ -255,6 +304,7 @@ pub fn lower_to_mir(
             .map_err(|e| frontend_diag(e, input, source))?;
     let (file, interp_def_sites) = parse_with_macros_all(&tokens, macro_table)
         .map_err(|es| frontend_diags(es, input, source))?;
+    package_imports(&file, input, source, ctx)?;
     t.mark("lex+parse");
     let (file, module_def_sites) =
         expand_with_stdlib_ctx(&file, ctx).map_err(|e| frontend_diag(e, input, source))?;

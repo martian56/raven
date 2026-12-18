@@ -454,3 +454,29 @@ fn log_file_handler_reports_failed_writes() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn raven_check_points_a_package_import_at_rvpm() {
+    let dir = workdir();
+    let project = dir.join("app");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("rv.toml"), APP).unwrap();
+    std::fs::write(
+        project.join("src/main.rv"),
+        "from \"github.com/acme/db\" import Db, connect\n\nfun main() {\n    let d: Db = connect(text: \"x\")\n    print(d)\n}\n",
+    )
+    .unwrap();
+    let out = raven(&project, &["check", "src/main.rv"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("cannot import `github.com/acme/db`"),
+        "{}",
+        text(&out)
+    );
+    assert!(err.contains("rvpm run"), "{}", text(&out));
+    assert!(err.contains("rv.toml"), "{}", text(&out));
+    assert!(!err.contains("`Db`"), "{}", text(&out));
+    assert_eq!(err.matches("error").count(), 1, "{}", text(&out));
+    let _ = std::fs::remove_dir_all(&dir);
+}

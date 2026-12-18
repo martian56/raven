@@ -456,7 +456,70 @@ impl TypeEnv {
                     }
                 }
             }
+            self.trait_clashes(&mut out);
             out
+        })
+    }
+
+    /// Two impls of unrelated traits on one type that both define `m`: all
+    /// but one get their own symbol. The one kept is a core trait's, which
+    /// the compiler calls by its plain name, or else the first.
+    fn trait_clashes(&self, out: &mut HashSet<(usize, String)>) {
+        let mut by_method: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, imp) in self.impls.iter().enumerate() {
+            if imp.trait_name.is_some() {
+                for m in imp.methods.keys() {
+                    by_method.entry(m).or_default().push(i);
+                }
+            }
+        }
+        let supers: HashMap<&str, &Vec<String>> = self
+            .traits
+            .values()
+            .map(|t| (t.name.as_str(), &t.supers))
+            .collect();
+        let related = |a: &str, b: &str| {
+            a == b
+                || supers.get(a).is_some_and(|s| s.iter().any(|x| x == b))
+                || supers.get(b).is_some_and(|s| s.iter().any(|x| x == a))
+        };
+        for (m, impls) in by_method {
+            let first = self.impls[impls[0]].trait_name.as_deref();
+            if impls
+                .iter()
+                .all(|&i| self.impls[i].trait_name.as_deref() == first)
+            {
+                continue;
+            }
+            for (k, &i) in impls.iter().enumerate() {
+                for &j in &impls[k + 1..] {
+                    let (a, b) = (&self.impls[i], &self.impls[j]);
+                    let (ta, tb) = (
+                        a.trait_name.as_deref().unwrap_or_default(),
+                        b.trait_name.as_deref().unwrap_or_default(),
+                    );
+                    if related(ta, tb) || !types_overlap(&a.self_ty, &b.self_ty) {
+                        continue;
+                    }
+                    let renamed = match (self.is_core_trait(ta), self.is_core_trait(tb)) {
+                        (true, true) => continue,
+                        (false, true) => i,
+                        _ => j,
+                    };
+                    out.insert((renamed, m.to_string()));
+                }
+            }
+        }
+    }
+
+    fn is_core_trait(&self, name: &str) -> bool {
+        self.traits.values().any(|s| {
+            s.name == name
+                && s.span
+                    .file
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .ends_with("std/core.rv")
         })
     }
 
@@ -482,15 +545,7 @@ impl TypeEnv {
         self.impl_method_name(idx, method)?;
         let imp = &self.impls[idx];
         let t = imp.trait_name.as_deref().unwrap_or_default();
-        let core = self.traits.values().any(|s| {
-            s.name == t
-                && s.span
-                    .file
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .ends_with("std/core.rv")
-        });
-        if core {
+        if self.is_core_trait(t) {
             return Some(format!(
                 "the compiler calls `{method}` of `{t}` itself (to print, compare, hash, or iterate), so it cannot pick between the two"
             ));
