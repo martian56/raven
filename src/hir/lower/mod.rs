@@ -43,7 +43,21 @@ pub fn lower_file(typed: &TypedFile<'_>) -> Result<HirProgram, RavenError> {
             continue;
         }
         if let Some(item) = lower_decl(decl, &cx)? {
+            let flag = match &item.kind {
+                HirItemKind::Let {
+                    name, init: None, ..
+                } => Some(HirItem {
+                    span: item.span.clone(),
+                    kind: HirItemKind::Let {
+                        name: expr::global_set_flag_name(name),
+                        ty: Ty::Bool,
+                        init: None,
+                    },
+                }),
+                _ => None,
+            };
             items.push(item);
+            items.extend(flag);
         }
     }
     // Synthesize the global initializer function from the module-level

@@ -500,3 +500,44 @@ fn raven_check_points_a_package_import_at_rvpm() {
     assert!(err.contains("store.rv"), "{}", text(&out));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reading_an_unset_global_panics_with_its_name() {
+    let dir = workdir();
+    std::fs::write(
+        dir.join("early.rv"),
+        "fun show() {\n    print(xs[0])\n}\n\nfun make() -> list[int] = [1, 2]\n\nshow()\nlet xs = make()\n",
+    )
+    .unwrap();
+    let out = raven(&dir, &["run", "early.rv"]);
+    assert_eq!(out.status.code(), Some(101), "{}", text(&out));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("raven panic: `xs` was read before it was set\n  at early.rv:2 in show\n"),
+        "{}",
+        text(&out)
+    );
+
+    std::fs::write(
+        dir.join("typed.rv"),
+        "var total: int\n\nfun bump() {\n    total += 1\n}\n\nfun main() {\n    bump()\n}\n",
+    )
+    .unwrap();
+    let out = raven(&dir, &["run", "typed.rv"]);
+    assert_eq!(out.status.code(), Some(101), "{}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("`total` was read before it was set"),
+        "{}",
+        text(&out)
+    );
+
+    std::fs::write(
+        dir.join("late.rv"),
+        "fun show() {\n    print(xs[0], n)\n}\n\nfun make() -> list[int] = [1, 2]\n\nlet xs = make()\nvar n = len(xs)\nn += 1\nshow()\n",
+    )
+    .unwrap();
+    let out = raven(&dir, &["run", "late.rv"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1 3");
+    let _ = std::fs::remove_dir_all(&dir);
+}

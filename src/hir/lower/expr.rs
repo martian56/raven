@@ -335,7 +335,7 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
             // A reference to a mutable module-level `let` reads its global
             // data slot.
             if let Some(global) = module_global_name(&expr.span, cx) {
-                return Ok(make_expr(HirExprKind::GlobalGet(global), ty, span));
+                return Ok(global_read(global, &expr.span, ty, cx));
             }
             // A reference to a module-level `const` inlines its folded
             // constant value (`60 * 60` becomes the literal `3600`).
@@ -2729,26 +2729,31 @@ pub(crate) fn lower_compound_assign(
             // to a `Global` target the same way a plain read and write do;
             // otherwise the load resolved to a missing local and came back as
             // a Unit value.
-            let (load_kind, store) = match module_global_name(&target.span, cx) {
+            let (load, store) = match module_global_name(&target.span, cx) {
                 Some(global) => (
-                    HirExprKind::GlobalGet(global.clone()),
+                    global_read(global.clone(), &target.span, target_ty.clone(), cx),
                     HirAssignTarget::Global { name: global },
                 ),
                 None => (
-                    target_kind_for_name(&target.kind, &name),
+                    make_expr(
+                        target_kind_for_name(&target.kind, &name),
+                        target_ty.clone(),
+                        target.span.clone(),
+                    ),
                     HirAssignTarget::Ident {
                         name,
                         span: target.span.clone(),
                     },
                 ),
             };
-            let load = make_expr(load_kind, target_ty.clone(), target.span.clone());
             let combined = make_expr(
                 combine_compound(op, method, load, value_lowered),
                 target_ty,
                 span.clone(),
             );
-            Ok(vec![assign_stmt(store, combined, span.clone())])
+            let mut out = vec![assign_stmt(store, combined, span.clone())];
+            out.extend(global_set_flag(&target.span, cx));
+            Ok(out)
         }
         ExprKind::Field { receiver, name } => {
             // obj.field op= v  ->  let __recv = obj; __recv.field = __recv.field op v
@@ -3207,6 +3212,111 @@ fn module_global_name(span: &Span, cx: &LowerCtx<'_>) -> Option<String> {
         return None;
     };
     Some(global_symbol(&l.name))
+}
+
+/// A module `let` with no initializer, set by a later assignment: a script
+/// variable or `let x: T`. Reading one before it is set is a runtime error.
+/// Returns the global's name and the name of its "has been set" flag.
+fn unset_global(span: &Span, cx: &LowerCtx<'_>) -> Option<(String, String)> {
+    use crate::ast::DeclKind;
+    use crate::resolve::Binding;
+    let Binding::Static(id) = cx.resolved.map.lookup(span)? else {
+        return None;
+    };
+    match &cx.resolved.file.items.get(id.0)?.kind {
+        DeclKind::Let(l) if l.init.is_none() => {
+            Some((l.name.clone(), global_set_flag_name(&l.name)))
+        }
+        _ => None,
+    }
+}
+
+/// The flag global that records whether the global `name` has been set.
+pub(crate) fn global_set_flag_name(name: &str) -> String {
+    format!("{name}.set")
+}
+
+/// Read a module global, checking first that an unset one has been set.
+fn global_read(global: String, span: &Span, ty: Ty, cx: &LowerCtx<'_>) -> HirExpr {
+    let load = make_expr(HirExprKind::GlobalGet(global), ty.clone(), span.clone());
+    let Some((name, flag)) = unset_global(span, cx) else {
+        return load;
+    };
+    let shown = name.rsplit('.').next().unwrap_or(&name);
+    let unset = make_expr(
+        HirExprKind::Unary {
+            op: HirUnaryOp::Not,
+            operand: Box::new(make_expr(
+                HirExprKind::GlobalGet(global_symbol(&flag)),
+                Ty::Bool,
+                span.clone(),
+            )),
+        },
+        Ty::Bool,
+        span.clone(),
+    );
+    let panic = make_expr(
+        HirExprKind::Call {
+            callee: Box::new(make_expr(
+                HirExprKind::Ident("__panic".into()),
+                Ty::Function {
+                    params: vec![Ty::Str],
+                    ret: Box::new(Ty::Unit),
+                },
+                span.clone(),
+            )),
+            args: vec![make_expr(
+                HirExprKind::Str(format!("`{shown}` was read before it was set")),
+                Ty::Str,
+                span.clone(),
+            )],
+            type_args: Vec::new(),
+        },
+        Ty::Unit,
+        span.clone(),
+    );
+    let check = make_expr(
+        HirExprKind::If {
+            cond: Box::new(unset),
+            then_block: HirBlock {
+                stmts: vec![HirStmt {
+                    kind: HirStmtKind::Expr(panic),
+                    span: span.clone(),
+                }],
+                tail: None,
+                ty: Ty::Unit,
+                span: span.clone(),
+            },
+            else_block: None,
+        },
+        Ty::Unit,
+        span.clone(),
+    );
+    make_expr(
+        HirExprKind::Block(HirBlock {
+            stmts: vec![HirStmt {
+                kind: HirStmtKind::Expr(check),
+                span: span.clone(),
+            }],
+            tail: Some(Box::new(load)),
+            ty: ty.clone(),
+            span: span.clone(),
+        }),
+        ty,
+        span.clone(),
+    )
+}
+
+/// After an assignment to an unset-able global, mark it set.
+pub(crate) fn global_set_flag(span: &Span, cx: &LowerCtx<'_>) -> Option<HirStmt> {
+    let (_, flag) = unset_global(span, cx)?;
+    Some(assign_stmt(
+        HirAssignTarget::Global {
+            name: global_symbol(&flag),
+        },
+        make_expr(HirExprKind::Bool(true), Ty::Bool, span.clone()),
+        span.clone(),
+    ))
 }
 
 /// The link-time symbol name of a module-level global named `name`. Prefixed
