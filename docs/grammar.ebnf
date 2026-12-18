@@ -26,20 +26,15 @@ File = { Separator } , { TopItem , { Separator } } ;
 
 Separator = Newline | ";" ;
 
-TopItem = { ItemAttribute , { Separator } } , ( Class | Enum )
-        | [ "pub" ] , Function
-        | Trait
-        | Impl
-        | Extern
-        | Import
-        | FromImport
-        | ModuleBinding
+TopItem = { ItemAttribute , { Separator } } , [ "pub" ] , ( Class | Enum )
+        | [ "pub" ] , ( Function | Trait | Impl | Extern | Import | FromImport | ModuleBinding )
         | MacroDef
         | MacroCall
         | Stmt ;
 
 (* "pub" is accepted with a warning and has no effect: a name is public
-   unless it starts with "_". *)
+   unless it starts with "_". It is read as a prefix only when "(" or "="
+   does not follow, so a variable named pub still works. *)
 
 (* @repr(C) applies to a class only. *)
 ItemAttribute = "@" , "derive" , "(" , [ Identifier , { "," , Identifier } , [ "," ] ] , ")"
@@ -56,20 +51,25 @@ ModuleBinding = ( "let" | "var" ) , Identifier , [ ":" , Type ] , [ "=" , Expr ]
 
 (* ---------- Functions ---------- *)
 
-Function = "fun" , Identifier , [ GenericParams ] , "(" , [ ParamList ] , ")" ,
-           [ "->" , Type ] , FunctionBody ;
+Function = FunctionSignature , FunctionBody ;
 
-(* "= expr" is a one line body. A body may be left out only in a trait, or
-   in a class where it declares an abstract method. *)
+FunctionSignature = "fun" , Identifier , [ GenericParams ] , "(" , [ ParamList ] , ")" ,
+                    [ "->" , Type ] ;
+
+(* "= expr" is a one line body. *)
 FunctionBody = Block
              | "=" , Expr ;
+
+(* A trait member, or a class method, may leave out its body: in a trait it
+   is a required method, in a class an abstract one. *)
+MaybeAbstractFunction = FunctionSignature , [ FunctionBody ] ;
 
 (* "self" comes first and takes no type. After a bare "*", or after
    "*name", the remaining parameters are keyword only. "*name: T" collects
    extra positional arguments as list[T] and "**name: T" collects extra
    named arguments as dict[str, T]; "**name" must be last, and neither
    takes a default. *)
-ParamList = "self" , [ "," , [ Params ] ]
+ParamList = "self" , [ "," , Params ]
           | Params ;
 
 Params = Param , { "," , Param } , [ "," ] ;
@@ -108,7 +108,8 @@ ClassConstant = Identifier , "=" , Expr
 (* A method without "self" is static. A method without a body is abstract.
    "__init__" is rejected: the constructor sets fields directly, and
    "fun init(self)" runs after it. *)
-Method = [ "@" , "staticmethod" , { Separator } ] , Function ;
+Method = MaybeAbstractFunction
+       | "@" , "staticmethod" , { Separator } , Function ;
 
 (* Properties: "get name(self) -> T" reads "obj.name" and
    "set name(self, v: T)" handles "obj.name = v". The Python decorators
@@ -144,7 +145,7 @@ NamedField = Identifier , ":" , Type ;
    default method. *)
 Trait = "trait" , Identifier , [ GenericParams ] ,
         [ ":" , TypePath , { ( "+" | "," ) , TypePath } ] ,
-        "{" , { Separator } , { Function , { Separator } } , "}" ;
+        "{" , { Separator } , { MaybeAbstractFunction , { Separator } } , "}" ;
 
 Impl = "impl" , [ GenericParams ] , TypePath , [ "for" , TypePath ] ,
        "{" , { Separator } , { Function , { Separator } } , "}" ;
@@ -223,11 +224,11 @@ Type = PrimaryType , [ "?" ] ;
 PrimaryType = TypePath
             | "dyn" , TypePath
             | "(" , ")"
-            | "(" , Type , ")"
+            | "(" , Type , [ "," ] , ")"
             | TupleType
             | "fun" , "(" , [ Type , { "," , Type } , [ "," ] ] , ")" , "->" , Type ;
 
-(* Two to six element types. *)
+(* Two to six element types. "(T,)" is just T. *)
 TupleType = "(" , Type , "," , Type , { "," , Type } , [ "," ] , ")" ;
 
 TypePath = TypeSegment , { "." , TypeSegment } ;
@@ -274,11 +275,13 @@ LetStmt = ( "let" | "var" ) , LetBody ;
 LetBody = Identifier , [ ":" , Type ] , "=" , Expr
         | UnpackTarget , "," , [ UnpackTarget , { "," , UnpackTarget } ] , "=" , ExprList
         | "*" , Identifier , { "," , UnpackTarget } , "=" , ExprList
-        | Pattern , "=" , ExprList
+        | ( TuplePattern | ListPattern ) , "=" , ExprList
         | Pattern , "=" , Expr , "else" , Block ;
 
 UnpackTarget = Pattern
              | "*" , Identifier ;
+
+TuplePattern = "(" , [ Pattern , "," , [ Pattern , { "," , Pattern } , [ "," ] ] ] , ")" ;
 
 (* A chain "a = b = value" evaluates the value once and stores it in each
    target. A place is a name, "self", or a field or index of a place, or a
@@ -292,7 +295,8 @@ TargetList = Place , { "," , Place } ;
 
 Place = Identifier
       | "self"
-      | Postfix , ( "." , Identifier | Index )
+      | Place , ( "." , Identifier | Index )
+      | Postfix , "(" , [ ArgList ] , ")" , "." , Identifier
       | "(" , Place , ")" ;
 
 AugAssignOp = "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
@@ -312,13 +316,16 @@ SpawnStmt = "spawn" , ( Block | Expr ) ;
 (* Calls enter() before the body and exit(failed) on every way out. *)
 WithStmt = "with" , WithItem , { "," , WithItem } , Block ;
 
+(* In a with item an unparenthesized "as" names the resource and is never
+   a cast; write "with (r as T) { ... }" to cast. *)
 WithItem = Expr , [ "as" , Identifier ] ;
 
 (* "except" with no pattern catches everything. A string names an error
    kind. Otherwise the pattern is matched against the error value, with an
    optional guard. Nothing unwinds: this lowers to ordinary control flow
    over Result values. *)
-TryStmt = "try" , Block , { ExceptClause } , [ "finally" , Block ] ;
+TryStmt = "try" , Block , ExceptClause , { ExceptClause } , [ "finally" , Block ]
+        | "try" , Block , "finally" , Block ;
 
 ExceptClause = "except" , [ StringLit , [ "as" , Identifier ]
                           | Pattern , [ "if" , Expr ] ] , Block ;
@@ -332,8 +339,9 @@ YieldStmt = "yield" , ( Expr | "from" , Expr ) ;
 
 AssertStmt = "assert" , Expr , [ "," , Expr ] ;
 
-(* Removes an item: "del xs[i]", "del d[key]", or a slice "del xs[a:b]". *)
-DelStmt = "del" , Postfix ;
+(* Removes an item: "del xs[i]", "del d[key]", or a slice "del xs[a:b]" or
+   "del xs[a..b]". A stepped slice cannot be deleted. *)
+DelStmt = "del" , Postfix , "[" , ( Expr | [ Expr ] , ":" , [ Expr ] ) , "]" ;
 
 
 (* ---------- Expressions ---------- *)
@@ -359,8 +367,10 @@ DelStmt = "del" , Postfix ;
 Expr = Lambda
      | Disjunction , [ "if" , Disjunction , "else" , Expr ] ;
 
-(* "x => e", "(a, b: int) => e", "(n: int) -> int => { ... }". A block body
-   must end in an explicit return to give a value. *)
+(* "x => e", "(a, b: int) => e", "(n: int) -> int => { ... }". A "{" right
+   after "=>" always opens a block body, never a dict or set; wrap a
+   collection in parentheses. A block body must end in an explicit return to
+   give a value. *)
 Lambda = LambdaHead , [ "->" , Type ] , "=>" , ( Block | Expr ) ;
 
 LambdaHead = Identifier
@@ -392,11 +402,12 @@ BitAnd = Shift , { "&" , Shift } ;
 
 Shift = RangeExpr , { ( "<<" | ">>" ) , RangeExpr } ;
 
-(* "..b" starts at 0. "a.." runs to the end and is allowed only directly
-   before "]", ")" or ",", as in "xs[2..]". *)
+(* "..b" starts at 0. "a.." and ".." run to the end and are allowed only
+   directly before "]", ")" or ",", as in "xs[2..]" and "xs[..]". "..="
+   always needs an end. *)
 RangeExpr = Additive , [ ( ".." | "..=" ) , Additive ]
           | ( ".." | "..=" ) , Additive
-          | Additive , ".." ;
+          | [ Additive ] , ".." ;
 
 Additive = Multiplicative , { ( "+" | "-" ) , Multiplicative } ;
 
@@ -416,7 +427,7 @@ Postfix = Primary , { Suffix } ;
 (* "t.0" reads a tuple element. Explicit type arguments on a method are
    written before the call: "xs.collect[int]()". "?" returns early with the
    Err or None. A "." or "?" may start the next line to continue a chain. *)
-Suffix = "." , Identifier , [ TypeArgs ] , [ "(" , [ ArgList ] , ")" ]
+Suffix = "." , Identifier , [ [ TypeArgs ] , "(" , [ ArgList ] , ")" ]
        | "." , IntLit
        | "(" , [ ArgList ] , ")"
        | Index
@@ -431,7 +442,8 @@ Index = "[" , Expr , "]"
 
 (* Named arguments use ":" ("name=value" is rejected). "*xs" spreads a list
    into positional arguments, "**d" a dict into named ones, and "..base"
-   copies the remaining fields from another value of the class. A generator
+   copies the remaining fields from another value of the class. A leading
+   ".." is always the spread; write "f((..5))" to pass a range. A generator
    expression may be the only argument without its own parentheses. *)
 ArgList = Arg , { "," , Arg } , [ "," ]
         | Expr , CompClauses ;
@@ -455,12 +467,12 @@ Primary = Literal
         | LoopExpr
         | WhileExpr
         | ForExpr
-        | "spawn" , ( Block | Expr ) ;
+        | "spawn" , ( Block | Postfix ) ;
 
 (* "[T]" after a name is read as type arguments only when it names a type
    (a builtin type name or a PascalCase name) and a "(", "." or "{"
    follows; otherwise it is an index. A "spawn" expression takes a block or
-   a call and gives a Task handle. *)
+   a call (the Postfix must end in a call) and gives a Task handle. *)
 
 (* "()" is the empty tuple. "(x := v)" (written with ":=", lexed as ":" and
    "=") binds x and gives v; it is allowed in
@@ -486,6 +498,10 @@ BraceExpr = "{" , "}"
           | "{" , Expr , { "," , Expr } , [ "," ] , "}"
           | "{" , Expr , CompClauses , "}"
           | Block ;
+
+(* "{ x }" is a one element set, not a block whose value is x. A brace is a
+   block only when its contents are not one of the forms above, for example
+   when it starts with a statement keyword or holds several lines. *)
 
 DictEntry = Expr , ":" , Expr ;
 
@@ -537,8 +553,10 @@ SinglePattern = "_"
               | "(" , [ Pattern , { "," , Pattern } , [ "," ] ] , ")"
               | ListPattern
               | PatternPath , "(" , [ Pattern , { "," , Pattern } , [ "," ] ] , ")"
-              | PatternPath , "(" , FieldPattern , { "," , FieldPattern } , [ "," ] , ")"
-              | PatternPath , "{" , [ FieldPattern , { ( "," | Newline ) , FieldPattern } , [ "," ] ] , "}"
+              | PatternPath , "(" , NamedFieldPattern , { "," , NamedFieldPattern } , [ "," ] , ")"
+              | PatternPath , "{" , { Separator } ,
+                [ FieldPattern , { ( "," , { Separator } | Newline , { Separator } ) , FieldPattern } ,
+                  [ "," ] , { Separator } ] , "}"
               | PatternPath ;
 
 PatternPath = Identifier , { "." , Identifier } ;
@@ -558,6 +576,8 @@ ListPatternItem = Pattern
 (* In "case Point { x }" the braces are a field pattern only when another
    "{" or an "if" follows them; otherwise "{" opens the arm body. *)
 FieldPattern = Identifier , [ ":" , Pattern ] ;
+
+NamedFieldPattern = Identifier , ":" , Pattern ;
 
 
 (* ---------- Lexical structure ---------- *)
@@ -601,12 +621,15 @@ SoftKeyword = "var" | "class" | "and" | "or" | "not" | "is" | "div" | "elif"
 Literal = IntLit | FloatLit | "true" | "false" | StringLit | BlockStringLit
         | CharLit | CStringLit ;
 
-(* "_" may separate digits. A hex or binary literal is a 64 bit pattern, so
-   0xFFFFFFFFFFFFFFFF is -1. A letter right after a number is an error. *)
+(* "_" may separate digits. A decimal literal must fit in a signed 64 bit
+   int: 9223372036854775808 is accepted only right after a unary "-" (as an
+   expression or a literal pattern), where it spells the minimum value. A
+   hex or binary literal is a 64 bit pattern, so 0xFFFFFFFFFFFFFFFF is -1. A
+   letter right after a number is an error. *)
 IntLit = DecDigits
-       | ( "0x" | "0X" ) , HexDigit , { HexDigit | "_" }
-       | ( "0b" | "0B" ) , BinDigit , { BinDigit | "_" }
-       | ( "0o" | "0O" ) , OctDigit , { OctDigit | "_" } ;
+       | ( "0x" | "0X" ) , { "_" } , HexDigit , { HexDigit | "_" }
+       | ( "0b" | "0B" ) , { "_" } , BinDigit , { BinDigit | "_" }
+       | ( "0o" | "0O" ) , { "_" } , OctDigit , { OctDigit | "_" } ;
 
 DecDigits = Digit , { Digit | "_" } ;
 
@@ -621,10 +644,13 @@ OctDigit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" ;
 FloatLit = DecDigits , "." , DecDigits , [ Exponent ]
          | DecDigits , Exponent ;
 
-Exponent = ( "e" | "E" ) , [ "+" | "-" ] , DecDigits ;
+Exponent = ( "e" | "E" ) , [ "+" | "-" ] , { "_" } , DecDigits ;
 
-(* Every string interpolates; there are no f, r, or b prefixes, and adjacent
-   literals do not join. A string cannot span lines. *)
+(* A string expression interpolates; there are no f, r, or b prefixes, and
+   adjacent literals do not join. A string cannot span lines. Where a
+   StringLit is not an expression (a pattern, an import path, an extern
+   ABI), "${...}" is plain text. An unescaped "${" always starts an
+   interpolation, so "${}" is an error and "\${}" is literal text. *)
 StringLit = '"' , { Interpolation | EscapeSequence | ? any character except '"', "\", and a line break ? } , '"' ;
 
 (* "${x=}" writes the source text "x=" before the value, "!r" formats the
@@ -633,7 +659,9 @@ Interpolation = "${" , Expr , [ "=" ] , [ "!r" | "!s" ] , [ ":" , FormatSpec ] ,
 
 (* Python's format mini language, read at compile time. *)
 FormatSpec = [ [ FillChar ] , Align ] , [ "+" | "-" | " " ] , [ "#" ] , [ "0" ] ,
-             [ DecDigits ] , [ "," | "_" ] , [ "." , DecDigits ] , [ FormatType ] ;
+             [ Digits ] , [ "," | "_" ] , [ "." , Digits ] , [ FormatType ] ;
+
+Digits = Digit , { Digit } ;
 
 FillChar = ? any character ? ;
 
