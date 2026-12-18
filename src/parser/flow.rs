@@ -229,6 +229,25 @@ pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
         }
     }
     let Some(first) = stmts.first().map(|s| s.span.clone()) else {
+        // A REPL input whose bindings all stay before the script still
+        // needs an entry, which runs their initializers.
+        if repl.is_some() {
+            items.push(Decl {
+                kind: DeclKind::Function(Function {
+                    name: "main".into(),
+                    generics: Vec::new(),
+                    params: Vec::new(),
+                    ret: None,
+                    body: FunctionBody::Block(Block {
+                        stmts: Vec::new(),
+                        trailing: None,
+                        span: file.span.clone(),
+                    }),
+                    span: file.span.clone(),
+                }),
+                span: file.span.clone(),
+            });
+        }
         file.items = items;
         return Ok(());
     };

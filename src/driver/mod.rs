@@ -297,6 +297,8 @@ pub fn lower_repl(
 }
 
 /// `ty` written as source, or `None` for a type a declaration cannot name.
+/// A type from another module keeps its module-qualified name, which the
+/// caller spells the way the program imported it.
 pub fn source_type(ty: &crate::tycheck::Ty) -> Option<String> {
     use crate::tycheck::Ty;
     let list = |args: &[Ty]| -> Option<String> {
@@ -319,8 +321,8 @@ pub fn source_type(ty: &crate::tycheck::Ty) -> Option<String> {
                 n if n.starts_with("Tuple") && n[5..].parse::<usize>() == Ok(args.len()) => {
                     format!("({})", list(args)?)
                 }
-                n if args.is_empty() => n.to_string(),
-                n => format!("{n}[{}]", list(args)?),
+                _ if args.is_empty() => name.clone(),
+                _ => format!("{name}[{}]", list(args)?),
             }
         }
         Ty::Option(t) => format!("Option[{}]", source_type(t)?),

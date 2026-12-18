@@ -261,3 +261,23 @@ fn a_panic_in_an_initializer_does_not_end_the_session() {
     );
     assert!(stdout(&out).ends_with("after\n"), "{}", report(&out));
 }
+
+#[test]
+fn an_input_with_only_early_bindings_runs_their_initializers() {
+    let out = repl(
+        "var seed: int = 5; class C {\n    let VALUE: int = seed\n}\nseed\nC.VALUE\nseed = 7\nseed\n",
+    );
+    assert_eq!(stdout(&out), "5\n5\n7\n", "{}", report(&out));
+}
+
+#[test]
+fn an_alias_never_captures_a_local_type_of_the_same_name() {
+    let dir = workdir("alias-local");
+    std::fs::write(dir.join("shapes.rv"), "class Point {\n    x: int\n}\n").unwrap();
+    let out = repl_in(
+        &dir,
+        "from \"./shapes\" import Point as Pt\nclass Point {\n    x: str\n}\nlet p = Pt(x: 1)\nlet q = Point(x: \"s\")\np.x + 1\nq.x\n",
+    );
+    assert_eq!(stdout(&out), "2\n\"s\"\n", "{}", report(&out));
+    let _ = std::fs::remove_dir_all(&dir);
+}

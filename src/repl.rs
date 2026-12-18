@@ -452,10 +452,14 @@ impl Session {
             for (sym, cell) in run.fresh.drain() {
                 let owner = run.rebound.get(&sym);
                 let set = owner.is_none_or(|name| {
-                    run.flags.get(name).is_some_and(|f| {
-                        // SAFETY: the flag slot is boxed and alive.
-                        (unsafe { *(*f as *const u64) } & 0xff) != 0
-                    })
+                    // A binding that keeps its initializer has no flag; the
+                    // initializer ran unless the input panicked.
+                    let early = vars.iter().any(|v| &v.name == name && v.initialized_early);
+                    (early && !panicked)
+                        || run.flags.get(name).is_some_and(|f| {
+                            // SAFETY: the flag slot is boxed and alive.
+                            (unsafe { *(*f as *const u64) } & 0xff) != 0
+                        })
                 });
                 if set {
                     if let Some(old) = self.cells.insert(sym, cell) {
@@ -492,7 +496,7 @@ impl Session {
             if !set {
                 continue;
             }
-            let Some(ty) = v.ty.map(|t| self.local_names(&t, &shape)) else {
+            let Some(ty) = v.ty.map(|t| self.local_names(&t)) else {
                 eprintln!(
                     "note: `{}` is not kept for later inputs: its type cannot be written down",
                     v.name
@@ -605,32 +609,29 @@ impl Session {
         })
     }
 
-    /// `ty` with each imported name renamed by `as` spelled by its local
-    /// name.
-    fn local_names(&self, ty: &str, shape: &Shape) -> String {
-        let local: HashSet<&str> = self
-            .defs
-            .iter()
-            .chain(shape.defs.iter())
-            .filter(|d| d.is_type)
-            .filter_map(|d| d.name.as_deref())
-            .collect();
+    /// `ty` as the program can spell it: a module-qualified name by its
+    /// own name, or by the local name it was imported under with `as`.
+    /// Names of the session's own types are not qualified, so an alias
+    /// never captures them.
+    fn local_names(&self, ty: &str) -> String {
         let mut out = String::with_capacity(ty.len());
         let mut word = String::new();
-        for c in ty.chars().chain(std::iter::once(' ')) {
-            if c.is_alphanumeric() || c == '_' {
-                word.push(c);
-                continue;
+        let flush = |word: &mut String, out: &mut String| {
+            match word.rsplit_once('.') {
+                Some((_, bare)) => out.push_str(self.aliases.get(bare).map_or(bare, |a| a)),
+                None => out.push_str(word),
             }
-            let alias = self
-                .aliases
-                .get(&word)
-                .filter(|_| !local.contains(word.as_str()));
-            out.push_str(alias.map_or(&word, |a| a));
             word.clear();
-            out.push(c);
+        };
+        for c in ty.chars() {
+            if c.is_alphanumeric() || c == '_' || c == '.' {
+                word.push(c);
+            } else {
+                flush(&mut word, &mut out);
+                out.push(c);
+            }
         }
-        out.pop();
+        flush(&mut word, &mut out);
         out
     }
 

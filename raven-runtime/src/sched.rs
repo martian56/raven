@@ -1841,7 +1841,6 @@ static SIGNAL_HANDLER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// Set by the REPL: a stop request nobody subscribed to interrupts the
 /// running input instead of ending the process.
 static REPL_INTERRUPTS: AtomicBool = AtomicBool::new(false);
-static INTERRUPT_PENDING: AtomicBool = AtomicBool::new(false);
 /// The panic guard of the REPL input that is running, or 0.
 static INPUT_GUARD: AtomicI64 = AtomicI64::new(0);
 static INPUT_PANICKED: AtomicBool = AtomicBool::new(false);
@@ -1855,7 +1854,6 @@ fn deliver_stop_request() {
         .clone();
     if subs.is_empty() {
         if REPL_INTERRUPTS.load(Ordering::SeqCst) && INPUT_GUARD.load(Ordering::SeqCst) != 0 {
-            INTERRUPT_PENDING.store(true, Ordering::SeqCst);
             crate::stw::RAVEN_GC_STOP_PENDING
                 .fetch_or(crate::stw::STOP_INTERRUPT, Ordering::SeqCst);
             return;
@@ -1876,8 +1874,10 @@ pub extern "C" fn raven_repl_interrupts() -> bool {
     raven_signal_install()
 }
 
+/// A pending interrupt is the poll flag's interrupt bit, so the two can
+/// never disagree.
 fn interrupt_pending() -> bool {
-    INTERRUPT_PENDING.load(Ordering::Relaxed)
+    crate::stw::RAVEN_GC_STOP_PENDING.load(Ordering::Relaxed) & crate::stw::STOP_INTERRUPT != 0
 }
 
 /// The REPL's input starts running under panic guard `guard`; a Ctrl+C
@@ -1902,11 +1902,11 @@ pub extern "C" fn raven_repl_input_panicked() -> bool {
     INPUT_PANICKED.load(Ordering::SeqCst)
 }
 
-/// Forget a pending interrupt. The poll bit goes first, so a Ctrl+C that
-/// lands in between sets both again.
+/// Forget a pending interrupt; returns whether there was one.
 fn clear_interrupt() -> bool {
-    crate::stw::RAVEN_GC_STOP_PENDING.fetch_and(!crate::stw::STOP_INTERRUPT, Ordering::SeqCst);
-    INTERRUPT_PENDING.swap(false, Ordering::SeqCst)
+    crate::stw::RAVEN_GC_STOP_PENDING.fetch_and(!crate::stw::STOP_INTERRUPT, Ordering::SeqCst)
+        & crate::stw::STOP_INTERRUPT
+        != 0
 }
 
 /// At a compiled-code safepoint: when a Ctrl+C is pending and this goroutine
