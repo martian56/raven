@@ -219,13 +219,33 @@ impl<'a> Printer<'a> {
             .any(|l| l == "@dataclass")
     }
 
+    /// The source from `span` on. A `${...}` fragment is parsed on its own,
+    /// so its spans count from the fragment's start, recorded in its file
+    /// name as `<interp:start:index>`.
+    fn src_from(&self, span: &crate::span::Span) -> &str {
+        let file = span.file.to_string_lossy();
+        let base: usize = file
+            .split("<interp:")
+            .skip(1)
+            .filter_map(|rest| rest.split(':').next()?.parse::<usize>().ok())
+            .sum();
+        self.src_at(base + span.start)
+    }
+
     /// Whether a tuple or list pattern at `span` was written without its
-    /// brackets, as in `let a, b = ...` and `for i, x in ...`.
+    /// brackets, as in `let a, b = ...` and `for i, x in ...`. In
+    /// `for (a, b), c in` the bracket belongs to the first element.
     fn bare_pattern(&self, p: &Pattern) -> bool {
-        matches!(
-            p.kind,
-            PatternKind::Tuple { name: None, .. } | PatternKind::List { .. }
-        ) && !self.src_at(p.span.start).starts_with(['(', '['])
+        let first = match &p.kind {
+            PatternKind::Tuple {
+                name: None,
+                elements,
+            } => elements.first(),
+            PatternKind::List { prefix, rest, .. } => prefix.first().or(rest.as_deref()),
+            _ => return false,
+        };
+        !self.src_from(&p.span).starts_with(['(', '['])
+            || first.is_some_and(|f| f.span.start == p.span.start)
     }
 
     /// A pattern, without its outer brackets when the source left them out.

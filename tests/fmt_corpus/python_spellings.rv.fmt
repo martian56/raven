@@ -27,6 +27,8 @@ fun main() {
     }
     let firsts = [i for i, x in enumerate(rest)]
     let kept = [i for (i, x) in enumerate(rest) if x > 0]
+    let nested = [p for (p, q), r in [((1, 2), 3)]]
+    print("${[i for i, x in enumerate(rest)]} ${[i for (i, x) in enumerate(rest)]}")
     if a > 1 {
         print(a)
     } elif b > 1 {
