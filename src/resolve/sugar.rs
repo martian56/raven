@@ -697,9 +697,22 @@ fn local_bindings(
 
 fn type_class_name(t: &crate::ast::Type) -> Option<String> {
     match &t.kind {
-        crate::ast::TypeKind::Path(p) if p.segments.len() == 1 => Some(p.segments[0].name.clone()),
+        // `dict` and the other builtins are never a class, even when a
+        // stdlib class shares the canonical name (`std.collections.Map`).
+        crate::ast::TypeKind::Path(p)
+            if p.segments.len() == 1 && !is_builtin_type(&p.segments[0].name) =>
+        {
+            Some(p.segments[0].name.clone())
+        }
         _ => None,
     }
+}
+
+fn is_builtin_type(name: &str) -> bool {
+    matches!(
+        name,
+        "Int" | "Float" | "Bool" | "String" | "Char" | "List" | "Map" | "Set"
+    )
 }
 
 /// The name called in `Name(...)` or built by `Name { ... }`.

@@ -1706,7 +1706,7 @@ impl Printer<'_> {
                     match clause {
                         crate::ast::CompClause::For { pattern, iter } => {
                             out.push_str(" for ");
-                            out.push_str(&render_pattern(pattern));
+                            out.push_str(&self.render_pattern_as_written(pattern));
                             out.push_str(" in ");
                             out.push_str(&self.expr_at(iter, base, col));
                         }

@@ -1,0 +1,10 @@
+// golden:skip
+// Helper for derive_json_imported.rv.
+@derive(ToJson, FromJson)
+class Req {
+    title: str
+}
+
+class Task {
+    id: int
+}

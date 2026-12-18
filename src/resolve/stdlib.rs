@@ -348,22 +348,7 @@ pub fn expand_with_stdlib_ctx(
     wanted.insert("error".to_string());
     collect_std_module_imports(user, &mut wanted);
 
-    // `@derive(Debug)` synthesizes an `impl Debug`, whose trait lives in
-    // `std/fmt`. Force-merge that module so the generated impl resolves even
-    // when the user wrote no `import std/fmt` line, mirroring how the prelude
-    // is always present.
-    if super::derive::needs_fmt_module(user) {
-        wanted.insert("fmt".to_string());
-    }
-
-    // `@derive(ToJson)`/`@derive(FromJson)` synthesize impls that reference
-    // the `JsonValue` tree and the JSON traits in `std/json`. Force-merge
-    // that module (it transitively pulls in `std/error` and
-    // `std/collections`) so the generated impls resolve even when the user
-    // wrote no `import std/json` line.
-    if super::derive::needs_json_module(user) {
-        wanted.insert("json".to_string());
-    }
+    wanted_by_derives(user, &mut wanted);
 
     // Load every local `./`/`../` module reachable from the user file,
     // transitively, before computing the bundled set: a local module may
@@ -383,6 +368,7 @@ pub fn expand_with_stdlib_ctx(
     check_local_import_selectors(user, &local_modules, &mut loader)?;
     for module_file in &local_modules {
         collect_std_module_imports(module_file, &mut wanted);
+        wanted_by_derives(module_file, &mut wanted);
     }
 
     // Load every external (`github.com/...`) package source reachable from
@@ -397,6 +383,7 @@ pub fn expand_with_stdlib_ctx(
     }
     for ext in &external_modules {
         collect_std_module_imports(&ext.file, &mut wanted);
+        wanted_by_derives(&ext.file, &mut wanted);
     }
 
     // Follow each bundled module's own `std/...` imports to a fixed point.
@@ -1136,6 +1123,18 @@ fn check_package_import_selectors(
 /// once and the back edge is ignored, mirroring the bundled set's fixed
 /// point behavior. A missing file is left for the import resolution pass
 /// to report with a precise span; this function only loads what it can.
+/// `@derive(Debug)` needs `std/fmt` and `@derive(ToJson)`/`@derive(FromJson)`
+/// need `std/json`, whichever module of the program the derive is in and
+/// whether or not anything imports them.
+fn wanted_by_derives(file: &File, wanted: &mut BTreeSet<String>) {
+    if super::derive::needs_fmt_module(file) {
+        wanted.insert("fmt".to_string());
+    }
+    if super::derive::needs_json_module(file) {
+        wanted.insert("json".to_string());
+    }
+}
+
 fn load_local_modules(
     user: &File,
     loader: &mut dyn SourceLoader,

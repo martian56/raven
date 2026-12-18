@@ -25,6 +25,8 @@ fun main() {
     for i, x in enumerate(rest) {
         print(i, x)
     }
+    let firsts = [i for i, x in enumerate(rest)]
+    let kept = [i for (i, x) in enumerate(rest) if x > 0]
     if a > 1 {
         print(a)
     } elif b > 1 {
