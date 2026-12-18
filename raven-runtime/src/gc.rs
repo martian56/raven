@@ -1693,7 +1693,18 @@ fn collect_as(kind: Kind) {
     CURRENT_EPOCH.with(|e| e.set(epoch));
     let promoted = mark(young);
     let marked = started.map(|_| std::time::Instant::now());
-    let live = sweep(young);
+    // Sweeping during allocation saves pause time when most young objects
+    // died. When many survived, their pages yield few free slots, and
+    // sweeping them in parallel now costs less than one thread doing it
+    // later.
+    let sweep_as = if !young {
+        Sweep::Full
+    } else if promoted.saturating_mul(4) > ALLOCATED.load(Ordering::Relaxed) {
+        Sweep::Young
+    } else {
+        Sweep::Lazy
+    };
+    let live = sweep(sweep_as);
     clear_remembered();
     if young {
         PROMOTED.fetch_add(promoted, Ordering::Relaxed);
@@ -1703,10 +1714,7 @@ fn collect_as(kind: Kind) {
         LIVE_AFTER_FULL.store(live, Ordering::Relaxed);
     }
     free_retired();
-    // With young collections the budget stays at the floor: a young
-    // collection costs about what survives it, not the size of the heap.
-    let budget = if generational() { 0 } else { live };
-    LIVE_AFTER_GC.store(budget, Ordering::Relaxed);
+    LIVE_AFTER_GC.store(LIVE_AFTER_FULL.load(Ordering::Relaxed), Ordering::Relaxed);
     ALLOCATED.store(0, Ordering::Relaxed);
     ALLOC.with(|a| {
         a.pending.set(0);
@@ -2445,7 +2453,7 @@ fn parallel_mark(epoch: u32, masks: &Masks, work: Work, count: bool) -> usize {
 /// are implicitly unmarked then.
 /// Sweep this thread's heap, the heaps of exited threads, and every other
 /// registered heap. Returns the live bytes left across all of them.
-fn sweep(young: bool) -> usize {
+fn sweep(sweep_as: Sweep) -> usize {
     let epoch = CURRENT_EPOCH.with(|e| e.get());
     let heaps = lock(&HEAPS);
     adopt_orphans();
@@ -2460,7 +2468,7 @@ fn sweep(young: bool) -> usize {
         // outside its heap, and none can unregister while `heaps` is held.
         return all
             .iter()
-            .map(|h| unsafe { sweep_heap(&*h.0, epoch, young) })
+            .map(|h| unsafe { sweep_heap(&*h.0, epoch, sweep_as) })
             .sum();
     }
     // Heaps are disjoint, so helpers sweep them in parallel, each claiming the
@@ -2474,7 +2482,7 @@ fn sweep(young: bool) -> usize {
             let i = next.fetch_add(1, Ordering::Relaxed);
             let Some(h) = all.get(i) else { break live };
             // SAFETY: as above; each heap is claimed by exactly one thread.
-            live += unsafe { sweep_heap(&*h.0, epoch, young) };
+            live += unsafe { sweep_heap(&*h.0, epoch, sweep_as) };
         }
     };
     std::thread::scope(|scope| {
@@ -2496,13 +2504,12 @@ fn sweep(young: bool) -> usize {
 /// # Safety
 ///
 /// No other thread may touch `a` for the duration of the call.
-unsafe fn sweep_heap(a: &AllocState, epoch: u32, young: bool) -> usize {
+unsafe fn sweep_heap(a: &AllocState, epoch: u32, sweep_as: Sweep) -> usize {
     // Only a heap whose thread a collection stops can be swept while that
     // thread allocates.
-    let sweep = match (young, a.registered.get()) {
-        (false, _) => Sweep::Full,
-        (true, false) => Sweep::Young,
-        (true, true) => Sweep::Lazy,
+    let sweep = match sweep_as {
+        Sweep::Lazy if !a.registered.get() => Sweep::Young,
+        other => other,
     };
     let mut pages = a.pages.borrow_mut();
     let (freed_bytes, freed, mut kept_buffers) = pages.sweep(epoch, sweep);

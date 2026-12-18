@@ -90,8 +90,10 @@ fn young_collections_keep_old_objects_and_sweep_pages_on_allocation() {
         }
         raven_gc_collect();
         for round in 0..5 {
-            for _ in 0..20_000 {
-                push(list, raven_string_new(40));
+            for i in 0..120_000 {
+                if i % 6 == 0 {
+                    push(list, raven_string_new(40));
+                }
                 let _garbage = raven_string_new(40);
             }
             raven_gc_collect_young();

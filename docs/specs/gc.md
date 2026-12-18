@@ -177,10 +177,12 @@ is young. A young collection keeps that epoch instead of taking a new one:
 2. **Sweep.** Each page with free slots keeps its own free list, and
    allocation starts one page's list at a time, marking the page touched.
    Pages that were not touched since the last sweep hold no young object and
-   are skipped. For a heap whose thread runs compiled Raven, the touched
-   pages are not swept in the pause either: they are set aside, and
-   allocation sweeps one when it needs slots, before it starts any other
-   page. Nothing is allocated in a set-aside page until it is swept, and the
+   are skipped. When the collection promoted less than a quarter of the
+   bytes allocated since the last one, the touched pages of a heap whose
+   thread runs compiled Raven are not swept in the pause either: they are
+   set aside, and allocation sweeps one when it needs slots, before it
+   starts any other page. (When more survived, those pages hold few free
+   slots, and sweeping them in parallel in the pause is cheaper.) Nothing is allocated in a set-aside page until it is swept, and the
    sweep uses the epoch of the latest collection, which a later young
    collection keeps and a full one renews, so a page can wait across
    collections. The pause sweeps only each size class's bump page, the pages
@@ -195,16 +197,16 @@ Old objects that die are only reclaimed by a full collection. The collector
 counts the bytes young collections promote (object bodies and their buffers),
 and an automatic collection is full once that exceeds the live bytes the last
 full collection left, or the shared floor, whichever is larger. So the old
-generation stays within about twice its live size. Every collection runs once
-the bytes allocated since the last one pass the shared floor (the per-core
-floor times the core count); a young collection's cost follows what survives
-it, so the budget no longer grows with the live heap.
+generation stays within about twice its live size. Collections run as often
+as before: once the bytes allocated since the last one pass the live bytes of
+the last full collection or the shared floor, whichever is larger. A young
+collection's pause follows what survives it, not the size of the heap.
 
 `raven_gc_collect` always runs a full collection, and `raven_gc_collect_young`
 a young one (full if there has been none yet); tests use them to place
 collections exactly. A collection triggered by a thread that does not run
 compiled Raven is always full. `RAVEN_GC_GENERATIONAL=0` makes every automatic
-collection full, with the old budget of the live bytes.
+collection full.
 
 ## Shadow-stack root ABI
 
