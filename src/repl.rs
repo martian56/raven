@@ -35,6 +35,8 @@ extern "C" {
     fun raven_panic_guard_message(id: int) -> str
     fun raven_panic_guard_free(id: int)
     fun raven_io_eprint(s: str)
+    fun raven_repl_input_begin(guard: int)
+    fun raven_repl_input_end(panicked: bool)
 }
 
 fun __repl_show[T: ToString](value: T) {
@@ -48,6 +50,7 @@ fun __repl_entry() {
     let wg = raven_waitgroup_new()
     raven_waitgroup_add(wg, 1)
     let guard = raven_panic_guard_new(wg)
+    raven_repl_input_begin(guard)
     spawn {
         raven_panic_guard_arm(guard)
         main()
@@ -55,6 +58,7 @@ fun __repl_entry() {
     }
     raven_waitgroup_wait(wg)
     raven_waitgroup_free(wg)
+    raven_repl_input_end(raven_panic_guard_panicked(guard))
     if raven_panic_guard_panicked(guard) {
         let message = raven_panic_guard_message(guard)
         if message == "KeyboardInterrupt" {
@@ -73,6 +77,7 @@ struct Runtime {
     push_root: unsafe extern "C" fn(*mut *mut u8),
     flush: unsafe extern "C" fn(),
     interrupts: unsafe extern "C" fn() -> bool,
+    input_panicked: unsafe extern "C" fn() -> bool,
 }
 
 impl Runtime {
@@ -93,8 +98,8 @@ impl Runtime {
             }
             format!("load {}: {why}", path.display())
         })?;
-        // SAFETY: both symbols are `extern "C"` functions with these types.
-        let (push_root, flush, interrupts) = unsafe {
+        // SAFETY: the symbols are `extern "C"` functions with these types.
+        let (push_root, flush, interrupts, input_panicked) = unsafe {
             let push = *lib
                 .get::<unsafe extern "C" fn(*mut *mut u8)>(b"raven_gc_push_root")
                 .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -104,13 +109,17 @@ impl Runtime {
             let interrupts = *lib
                 .get::<unsafe extern "C" fn() -> bool>(b"raven_repl_interrupts")
                 .map_err(|e| format!("{}: {e}", path.display()))?;
-            (push, flush, interrupts)
+            let panicked = *lib
+                .get::<unsafe extern "C" fn() -> bool>(b"raven_repl_input_panicked")
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            (push, flush, interrupts, panicked)
         };
         Ok(Runtime {
             lib: Arc::new(lib),
             push_root,
             flush,
             interrupts,
+            input_panicked,
         })
     }
 }
@@ -179,17 +188,14 @@ fn dylib_name() -> &'static str {
     }
 }
 
+/// `RAVEN_RUNTIME_DYLIB`, or the library installed or built next to the
+/// compiler. Never one found through the working directory: loading it
+/// runs its code.
 fn locate_runtime_dylib() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("RAVEN_RUNTIME_DYLIB") {
         return Some(PathBuf::from(p));
     }
-    if let Some(p) = std::env::var_os("RAVEN_RUNTIME_LIB") {
-        let p = PathBuf::from(p).with_file_name(dylib_name());
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    driver::runtime_paths_named(dylib_name())
+    driver::runtime_paths_near_exe(dylib_name())
         .into_iter()
         .find(|p| p.is_file())
 }
@@ -227,6 +233,18 @@ struct Shape {
 
 /// A slot holding one global's value. Boxed so the address is stable.
 type Cell = Box<u64>;
+
+/// A program compiled for one input, with the slots it brings.
+struct Compiled {
+    main: *const u8,
+    /// New slots by symbol: for globals seen for the first time, and for
+    /// the variables the input rebinds.
+    fresh: HashMap<String, Cell>,
+    /// The rebound variable each of those slots belongs to.
+    rebound: HashMap<String, String>,
+    /// The address of each bound variable's "set" flag.
+    flags: HashMap<String, usize>,
+}
 
 struct Session {
     runtime: Runtime,
@@ -280,9 +298,15 @@ impl Session {
         }
     }
 
-    /// Build the program for `input`, leaving out what it replaces. Also
-    /// returns the line of each variable declaration it adds.
-    fn program(&self, input: &str, shape: &Shape) -> (String, Vec<(usize, String)>) {
+    /// Build the program for `input`, leaving out what it replaces and
+    /// the variables in `dropped`. Also returns the line of each variable
+    /// declaration it adds.
+    fn program(
+        &self,
+        input: &str,
+        shape: &Shape,
+        dropped: &HashSet<String>,
+    ) -> (String, Vec<(usize, String)>) {
         let replaced: HashSet<&str> = shape.defs.iter().map(|d| d.key.as_str()).collect();
         let names: HashSet<&str> = shape
             .defs
@@ -302,7 +326,7 @@ impl Session {
         }
         let mut lines = Vec::new();
         for v in self.live_vars(shape) {
-            if names.contains(v.name.as_str()) {
+            if names.contains(v.name.as_str()) || dropped.contains(&v.name) {
                 continue;
             }
             lines.push((src.lines().count() + 1, v.name.clone()));
@@ -333,32 +357,36 @@ impl Session {
             .filter(move |v| !words(&v.ty).any(|w| types.contains(w)))
     }
 
-    /// Compile and run one complete input.
+    /// Compile and run one complete input. The session changes only once
+    /// the input has compiled, so a rejected input leaves it as it was.
     fn eval(&mut self, input: &str) -> Result<(), String> {
         let started = Instant::now();
-        let shape = match shape_of(input) {
-            Some(s) => s,
-            None => Shape {
-                defs: Vec::new(),
-                binds: Vec::new(),
-                runs: true,
-                defines_main: false,
-                lets: HashMap::new(),
-                aliases: Vec::new(),
-            },
-        };
+        let shape = shape_of(input).unwrap_or(Shape {
+            defs: Vec::new(),
+            binds: Vec::new(),
+            runs: true,
+            defines_main: false,
+            lets: HashMap::new(),
+            aliases: Vec::new(),
+        });
         if shape.defines_main {
             return Err(
                 "the REPL runs your statements as `main`, so it cannot define `fun main`".into(),
             );
         }
+        // A rebound name starts over: its initializer runs again.
+        let mut initialized = self.initialized.clone();
+        for name in &shape.binds {
+            initialized.remove(&global_symbol(name));
+        }
         let path = Path::new(INPUT_NAME);
         let mut echo = true;
+        let mut dropped = HashSet::new();
         let (mir, vars, initializes) = loop {
-            let (source, var_lines) = self.program(input, &shape);
+            let (source, var_lines) = self.program(input, &shape, &dropped);
             let mut lowering = ReplLowering {
                 echo,
-                initialized: &self.initialized,
+                initialized: &initialized,
                 vars: Vec::new(),
                 initializes: Vec::new(),
             };
@@ -369,103 +397,75 @@ impl Session {
                 Err(e) => {
                     let e = render(e);
                     // A kept variable whose type cannot be named here would
-                    // break every later input: drop it and try again.
+                    // break every later input: leave it out and try again.
                     let bad = error_lines(&e);
-                    let stale: Vec<String> = var_lines
-                        .into_iter()
-                        .filter(|(l, _)| bad.contains(l))
-                        .map(|(_, n)| n)
-                        .collect();
-                    if stale.is_empty() {
+                    let before = dropped.len();
+                    dropped.extend(
+                        var_lines
+                            .into_iter()
+                            .filter(|(l, _)| bad.contains(l))
+                            .map(|(_, n)| n),
+                    );
+                    if dropped.len() == before {
                         return Err(e);
                     }
-                    for name in &stale {
-                        eprintln!("note: `{name}` was dropped: its type cannot be named here");
-                    }
-                    self.vars.retain(|v| !stale.contains(&v.name));
                     echo = true;
                 }
             }
         };
         let lowered = started.elapsed();
-        self.retire_types(&shape);
-        self.aliases.extend(shape.aliases.iter().cloned());
-        let Some(mir) = mir else {
-            self.commit_defs(shape.defs);
-            return Ok(());
-        };
+        let changed = self.changed_types(&shape);
+        let mut descriptors = self.descriptors.clone();
+        descriptors.retain(|k, _| !changed.iter().any(|t| k.contains(t.as_str())));
 
-        // Slots: a rebound variable gets fresh ones unless its type is
-        // unchanged, so stored closures of earlier inputs stay sound.
-        for name in &shape.binds {
-            let new_ty = vars
-                .iter()
-                .find(|v| &v.name == name)
-                .and_then(|v| v.ty.clone());
-            let keep = self
-                .vars
-                .iter()
-                .any(|v| &v.name == name && Some(&v.ty) == new_ty.as_ref());
-            if !keep {
-                for sym in [global_symbol(name), flag_symbol(name)] {
-                    if let Some(old) = self.cells.remove(&sym) {
-                        self.retired.push(old);
-                    }
-                }
+        let program = match mir {
+            Some(mir) => {
+                let run = self.compile(&mir, &shape, &vars, descriptors)?;
+                Some((run, mir))
             }
-        }
-        let mut external = HashSet::new();
-        for g in &mir.globals {
-            external.insert(g.name.clone());
-            if !self.cells.contains_key(&g.name) {
-                let mut cell: Cell = Box::new(0);
-                if crate::codegen::layout::is_gc_pointer(&g.ty) {
-                    // SAFETY: the slot is boxed and never freed, and holds
-                    // null until the program stores a pointer.
-                    unsafe { (self.runtime.push_root)(&mut *cell as *mut u64 as *mut *mut u8) };
-                }
-                self.cells.insert(g.name.clone(), cell);
-            }
-        }
-        let addrs: HashMap<String, usize> = self
-            .cells
-            .iter()
-            .map(|(k, v)| (k.clone(), &**v as *const u64 as usize))
-            .collect();
-        let lib = self.runtime.lib.clone();
-        let lookup = Box::new(move |name: &str| -> Option<*const u8> {
-            if let Some(a) = addrs.get(name) {
-                return Some(*a as *const u8);
-            }
-            // SAFETY: only the symbol's address is read.
-            unsafe { lib.get::<*const u8>(name.as_bytes()) }
-                .ok()
-                .map(|s| *s)
-        });
-        let jit = crate::codegen::compile_jit(
-            &mir,
-            JitGlobals { external },
-            self.descriptors.clone(),
-            self.next_type_id,
-            lookup,
-        )
-        .map_err(|e| format!("raven: {e}"))?;
-        self.descriptors = jit.descriptors;
-        self.next_type_id = jit.next_type_id;
-        let main = jit.main;
-        self.programs.push(jit.module);
+            None => None,
+        };
         let compiled = started.elapsed();
 
-        // SAFETY: `main` is the program's `int main(void)` entry shim, and
-        // the interrupt switch is a plain runtime call.
-        let entry: extern "C" fn() -> i32 = unsafe {
-            (self.runtime.interrupts)();
-            std::mem::transmute(main)
-        };
-        entry();
-        // SAFETY: plain runtime call.
-        unsafe { (self.runtime.flush)() };
-        self.initialized.extend(initializes);
+        for name in &dropped {
+            eprintln!("note: `{name}` was dropped: its type cannot be named here");
+        }
+        self.vars.retain(|v| !dropped.contains(&v.name));
+        self.retire_types(&changed);
+        self.aliases.extend(shape.aliases.iter().cloned());
+
+        if let Some((mut run, _)) = program {
+            // SAFETY: `main` is the program's `int main(void)` entry shim, and
+            // the runtime calls take no arguments.
+            let panicked = unsafe {
+                let entry: extern "C" fn() -> i32 = std::mem::transmute(run.main);
+                (self.runtime.interrupts)();
+                entry();
+                (self.runtime.flush)();
+                (self.runtime.input_panicked)()
+            };
+            if !panicked {
+                initialized.extend(initializes);
+                self.initialized = initialized;
+            }
+            // A rebound variable moves to its new slots only once it is set.
+            for (sym, cell) in run.fresh.drain() {
+                let owner = run.rebound.get(&sym);
+                let set = owner.is_none_or(|name| {
+                    run.flags.get(name).is_some_and(|f| {
+                        // SAFETY: the flag slot is boxed and alive.
+                        (unsafe { *(*f as *const u64) } & 0xff) != 0
+                    })
+                });
+                if set {
+                    if let Some(old) = self.cells.insert(sym, cell) {
+                        self.retired.push(old);
+                    }
+                } else {
+                    self.retired.push(cell);
+                }
+            }
+        }
 
         for v in vars {
             if !shape.binds.contains(&v.name) {
@@ -473,7 +473,7 @@ impl Session {
             }
             if v.initialized_early {
                 // Kept as written, since a constant reads its initializer;
-                // the initializer itself does not run again.
+                // it runs once, from the program that first has it.
                 if let Some(text) = shape.lets.get(&v.name) {
                     self.vars.retain(|o| o.name != v.name);
                     self.commit_defs(vec![Def {
@@ -492,7 +492,7 @@ impl Session {
             if !set {
                 continue;
             }
-            let Some(ty) = v.ty.map(|t| self.local_names(&t)) else {
+            let Some(ty) = v.ty.map(|t| self.local_names(&t, &shape)) else {
                 eprintln!(
                     "note: `{}` is not kept for later inputs: its type cannot be written down",
                     v.name
@@ -519,9 +519,102 @@ impl Session {
         Ok(())
     }
 
+    /// Compile `mir` into memory against the session's slots. A variable
+    /// the input rebinds gets fresh slots unless its type is unchanged, so
+    /// code and closures of earlier inputs keep theirs.
+    fn compile(
+        &mut self,
+        mir: &crate::mir::MirProgram,
+        shape: &Shape,
+        vars: &[driver::ReplVar],
+        descriptors: BTreeMap<String, StructDescriptor>,
+    ) -> Result<Compiled, String> {
+        let mut rebound: HashMap<String, String> = HashMap::new();
+        for name in &shape.binds {
+            let new_ty = vars
+                .iter()
+                .find(|v| &v.name == name)
+                .and_then(|v| v.ty.clone());
+            let keep = self
+                .vars
+                .iter()
+                .any(|v| &v.name == name && Some(&v.ty) == new_ty.as_ref());
+            if !keep {
+                rebound.insert(global_symbol(name), name.clone());
+                rebound.insert(flag_symbol(name), name.clone());
+            }
+        }
+        let mut external = HashSet::new();
+        let mut fresh: HashMap<String, Cell> = HashMap::new();
+        for g in &mir.globals {
+            external.insert(g.name.clone());
+            if rebound.contains_key(&g.name) || !self.cells.contains_key(&g.name) {
+                let mut cell: Cell = Box::new(0);
+                if crate::codegen::layout::is_gc_pointer(&g.ty) {
+                    // SAFETY: the slot is boxed and never freed, and holds
+                    // null until the program stores a pointer.
+                    unsafe { (self.runtime.push_root)(&mut *cell as *mut u64 as *mut *mut u8) };
+                }
+                fresh.insert(g.name.clone(), cell);
+            }
+        }
+        let addr = |c: &Cell| &**c as *const u64 as usize;
+        let mut addrs: HashMap<String, usize> = self
+            .cells
+            .iter()
+            .map(|(k, v)| (k.clone(), addr(v)))
+            .collect();
+        addrs.extend(fresh.iter().map(|(k, v)| (k.clone(), addr(v))));
+        let flags: HashMap<String, usize> = shape
+            .binds
+            .iter()
+            .filter_map(|n| addrs.get(&flag_symbol(n)).map(|a| (n.clone(), *a)))
+            .collect();
+        let lib = self.runtime.lib.clone();
+        let lookup = Box::new(move |name: &str| -> Option<*const u8> {
+            if let Some(a) = addrs.get(name) {
+                return Some(*a as *const u8);
+            }
+            // SAFETY: only the symbol's address is read.
+            unsafe { lib.get::<*const u8>(name.as_bytes()) }
+                .ok()
+                .map(|s| *s)
+        });
+        let jit = match crate::codegen::compile_jit(
+            mir,
+            JitGlobals { external },
+            descriptors,
+            self.next_type_id,
+            lookup,
+        ) {
+            Ok(j) => j,
+            Err(e) => {
+                // Rooted slots are never freed.
+                self.retired.extend(fresh.into_values());
+                return Err(format!("raven: {e}"));
+            }
+        };
+        self.descriptors = jit.descriptors;
+        self.next_type_id = jit.next_type_id;
+        self.programs.push(jit.module);
+        Ok(Compiled {
+            main: jit.main,
+            fresh,
+            rebound,
+            flags,
+        })
+    }
+
     /// `ty` with each imported name renamed by `as` spelled by its local
     /// name.
-    fn local_names(&self, ty: &str) -> String {
+    fn local_names(&self, ty: &str, shape: &Shape) -> String {
+        let local: HashSet<&str> = self
+            .defs
+            .iter()
+            .chain(shape.defs.iter())
+            .filter(|d| d.is_type)
+            .filter_map(|d| d.name.as_deref())
+            .collect();
         let mut out = String::with_capacity(ty.len());
         let mut word = String::new();
         for c in ty.chars().chain(std::iter::once(' ')) {
@@ -529,7 +622,11 @@ impl Session {
                 word.push(c);
                 continue;
             }
-            out.push_str(self.aliases.get(&word).map_or(&word, |a| a));
+            let alias = self
+                .aliases
+                .get(&word)
+                .filter(|_| !local.contains(word.as_str()));
+            out.push_str(alias.map_or(&word, |a| a));
             word.clear();
             out.push(c);
         }
@@ -539,8 +636,7 @@ impl Session {
 
     /// Forget what a redefined type invalidates: variables of it, and its
     /// type ids, so new values get new ones.
-    fn retire_types(&mut self, shape: &Shape) {
-        let types = self.changed_types(shape);
+    fn retire_types(&mut self, types: &HashSet<String>) {
         if types.is_empty() {
             return;
         }

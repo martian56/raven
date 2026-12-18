@@ -362,10 +362,51 @@ fn repl_vars(typed: &crate::tycheck::TypedFile<'_>, input: &Path) -> Vec<ReplVar
 }
 
 /// Drop the initializers of globals an earlier REPL input already ran,
-/// recording the ones that remain.
+/// recording the ones that remain, and run those from `main`, inside the
+/// REPL's panic guard, rather than before it.
 fn skip_initialized(hir: &mut crate::hir::HirProgram, repl: &mut ReplLowering<'_>) {
-    use crate::hir::{HirAssignTarget, HirItemKind, HirStmtKind};
+    use crate::hir::{HirAssignTarget, HirExpr, HirExprKind, HirItemKind, HirStmt, HirStmtKind};
+    use crate::tycheck::Ty;
     repl.initializes.clear();
+    let has_init = hir.items.iter().any(
+        |i| matches!(&i.kind, HirItemKind::Function(f) if f.name == crate::hir::GLOBALS_INIT_FN),
+    );
+    for item in &mut hir.items {
+        let HirItemKind::Function(f) = &mut item.kind else {
+            continue;
+        };
+        if f.name != "main" || !has_init {
+            continue;
+        }
+        let Some(body) = &mut f.body else {
+            continue;
+        };
+        let span = body.span.clone();
+        let unit_fn = Ty::Function {
+            params: Vec::new(),
+            ret: Box::new(Ty::Unit),
+        };
+        let call = HirExpr {
+            kind: HirExprKind::Call {
+                callee: Box::new(HirExpr {
+                    kind: HirExprKind::FnRef(crate::hir::GLOBALS_INIT_FN.to_string()),
+                    ty: unit_fn,
+                    span: span.clone(),
+                }),
+                args: Vec::new(),
+                type_args: Vec::new(),
+            },
+            ty: Ty::Unit,
+            span: span.clone(),
+        };
+        body.stmts.insert(
+            0,
+            HirStmt {
+                kind: HirStmtKind::Expr(call),
+                span,
+            },
+        );
+    }
     for item in &mut hir.items {
         let HirItemKind::Function(f) = &mut item.kind else {
             continue;
@@ -644,7 +685,24 @@ fn candidate_runtime_paths() -> Vec<PathBuf> {
     runtime_paths_named(lib_name)
 }
 
-pub fn runtime_paths_named(lib_name: &str) -> Vec<PathBuf> {
+fn runtime_paths_named(lib_name: &str) -> Vec<PathBuf> {
+    let mut out = runtime_paths_near_exe(lib_name);
+    if let Ok(cwd) = std::env::current_dir() {
+        for sub in [
+            "target/debug",
+            "target/release",
+            "target\\debug",
+            "target\\release",
+        ] {
+            out.push(cwd.join(sub).join(lib_name));
+        }
+    }
+    out
+}
+
+/// Where an install or a build puts `lib_name` relative to the compiler:
+/// next to it, in `deps/` or the parent directory, or in `../lib/raven/`.
+pub fn runtime_paths_near_exe(lib_name: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         for dir in exe.parent().into_iter().flat_map(|d| {
@@ -662,16 +720,6 @@ pub fn runtime_paths_named(lib_name: &str) -> Vec<PathBuf> {
         // /usr/lib/raven.
         if let Some(prefix) = exe.parent().and_then(|d| d.parent()) {
             out.push(prefix.join("lib").join("raven").join(lib_name));
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        for sub in [
-            "target/debug",
-            "target/release",
-            "target\\debug",
-            "target\\release",
-        ] {
-            out.push(cwd.join(sub).join(lib_name));
         }
     }
     out

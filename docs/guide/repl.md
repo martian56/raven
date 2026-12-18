@@ -53,8 +53,8 @@ inside a `"""` block string or a `/* */` comment.
 
 A compile error is reported with the usual diagnostic, pointing into the
 input, and the input has no effect. A panic prints its message and ends
-that input only; variables keep the values they had, and the session goes
-on:
+that input only, and the session goes on. What the input did before the
+panic stays done: an assignment that ran keeps its new value.
 
 ```text
 >>> let xs = [1, 2]
@@ -71,7 +71,8 @@ to `.raven_history` in your home directory. Ctrl-C at the prompt discards
 the current input. Ctrl-C while an input runs stops it with
 `KeyboardInterrupt` at its next loop iteration; a call blocked in I/O or
 `sleep` finishes first. Ctrl-D on an empty line, `exit()`, or `quit()`
-ends the session.
+ends the session, and so does a termination request (SIGTERM, or Ctrl-C
+while no input runs).
 
 ## How it works
 
@@ -82,7 +83,9 @@ declaration for each variable bound so far. Cranelift compiles that
 program into memory, and it runs inside the REPL process against the
 runtime, which the REPL loads as a shared library
 (`raven_runtime.dll` on Windows, `libraven_runtime.so` on Linux, installed
-next to the static runtime). On Linux the REPL first restarts itself with
+next to the static runtime). It is looked for next to the `raven` binary
+and in `../lib/raven/`, never in the working directory; set
+`RAVEN_RUNTIME_DYLIB` to use another file. On Linux the REPL first restarts itself with
 the library in `LD_PRELOAD`, because glibc can give the thread-local
 storage the runtime's allocator uses only to a library loaded at startup;
 programs the session starts do not inherit it.

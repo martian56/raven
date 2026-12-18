@@ -1842,6 +1842,9 @@ static SIGNAL_HANDLER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// running input instead of ending the process.
 static REPL_INTERRUPTS: AtomicBool = AtomicBool::new(false);
 static INTERRUPT_PENDING: AtomicBool = AtomicBool::new(false);
+/// The panic guard of the REPL input that is running, or 0.
+static INPUT_GUARD: AtomicI64 = AtomicI64::new(0);
+static INPUT_PANICKED: AtomicBool = AtomicBool::new(false);
 
 /// Hand a stop request to every subscription, or end the process with code
 /// 130 when there is none.
@@ -1851,7 +1854,7 @@ fn deliver_stop_request() {
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     if subs.is_empty() {
-        if REPL_INTERRUPTS.load(Ordering::SeqCst) {
+        if REPL_INTERRUPTS.load(Ordering::SeqCst) && INPUT_GUARD.load(Ordering::SeqCst) != 0 {
             INTERRUPT_PENDING.store(true, Ordering::SeqCst);
             crate::stw::RAVEN_GC_STOP_PENDING
                 .fetch_or(crate::stw::STOP_INTERRUPT, Ordering::SeqCst);
@@ -1864,7 +1867,7 @@ fn deliver_stop_request() {
     }
 }
 
-/// Make Ctrl+C interrupt the REPL's input (see `interrupt_requested`), and
+/// Make Ctrl+C interrupt the REPL's input (see `take_interrupt`), and
 /// forget an earlier one. Returns false if the handler cannot be set.
 #[no_mangle]
 pub extern "C" fn raven_repl_interrupts() -> bool {
@@ -1877,6 +1880,28 @@ fn interrupt_pending() -> bool {
     INTERRUPT_PENDING.load(Ordering::Relaxed)
 }
 
+/// The REPL's input starts running under panic guard `guard`; a Ctrl+C
+/// now interrupts it instead of ending the process.
+#[no_mangle]
+pub extern "C" fn raven_repl_input_begin(guard: i64) {
+    INPUT_PANICKED.store(false, Ordering::SeqCst);
+    INPUT_GUARD.store(guard, Ordering::SeqCst);
+}
+
+/// The REPL's input finished, after a panic or not.
+#[no_mangle]
+pub extern "C" fn raven_repl_input_end(panicked: bool) {
+    INPUT_GUARD.store(0, Ordering::SeqCst);
+    INPUT_PANICKED.store(panicked, Ordering::SeqCst);
+    clear_interrupt();
+}
+
+/// Whether the last REPL input panicked.
+#[no_mangle]
+pub extern "C" fn raven_repl_input_panicked() -> bool {
+    INPUT_PANICKED.load(Ordering::SeqCst)
+}
+
 /// Forget a pending interrupt. The poll bit goes first, so a Ctrl+C that
 /// lands in between sets both again.
 fn clear_interrupt() -> bool {
@@ -1885,18 +1910,20 @@ fn clear_interrupt() -> bool {
 }
 
 /// At a compiled-code safepoint: when a Ctrl+C is pending and this goroutine
-/// is the REPL's guarded input, end it with a panic.
+/// is the REPL's input, end it with a panic.
 pub(crate) fn take_interrupt() {
     if !interrupt_pending() || !on_goroutine() {
         return;
     }
     let me = CURRENT_GOROUTINE.with(|c| c.get());
-    let guarded = with_sched(|sched| {
-        sched
-            .goroutines
-            .get(&me)
-            .is_some_and(|g| g.panic_guard != 0)
-    });
+    let input = INPUT_GUARD.load(Ordering::SeqCst);
+    let guarded = input != 0
+        && with_sched(|sched| {
+            sched
+                .goroutines
+                .get(&me)
+                .is_some_and(|g| g.panic_guard == input)
+        });
     if guarded && clear_interrupt() {
         crate::fatal("KeyboardInterrupt");
     }

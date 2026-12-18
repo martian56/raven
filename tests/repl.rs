@@ -242,3 +242,22 @@ fn a_type_imported_under_another_name_persists() {
     assert_eq!(stdout(&out), "1\n[Point { x: 1 }]\n", "{}", report(&out));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rebinding_replaces_the_value() {
+    let out = repl(
+        "let seed = 5\nlet seed = 6\nseed\nlet e = 1\nclass C {\n    let V: int = e\n}\nlet e = 2\nC.V + e\n",
+    );
+    assert_eq!(stdout(&out), "6\n4\n", "{}", report(&out));
+}
+
+#[test]
+fn a_panic_in_an_initializer_does_not_end_the_session() {
+    let out = repl("let boom = [1][3]\nclass C {\n    let V: int = boom\n}\nprint(\"after\")\n");
+    assert!(
+        stderr(&out).contains("raven panic: list index out of bounds"),
+        "{}",
+        report(&out)
+    );
+    assert!(stdout(&out).ends_with("after\n"), "{}", report(&out));
+}

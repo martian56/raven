@@ -1622,10 +1622,12 @@ impl ModuleCx {
             .iter()
             .map(|d| self.module.declare_data_in_func(*d, &mut ctx.func))
             .collect();
+        // The REPL calls the initializers from its guarded `main` instead.
         let init_ref = self
             .functions
             .get(crate::hir::GLOBALS_INIT_FN)
             .copied()
+            .filter(|_| self.jit.is_none())
             .map(|id| self.module.declare_func_in_func(id, &mut ctx.func));
         let mut builder_ctx = FunctionBuilderContext::new();
         {
