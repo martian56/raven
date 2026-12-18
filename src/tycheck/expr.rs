@@ -423,7 +423,7 @@ fn check_function_with(
         } else if ty.has_var() {
             let decl = &resolved.file.items[id.0];
             let name = match &decl.kind {
-                DeclKind::Let(l) => l.name.as_str(),
+                DeclKind::Let(l) => l.name.rsplit('.').next().unwrap_or(&l.name),
                 _ => "",
             };
             cx.push_error(RavenError::ty(

@@ -707,7 +707,8 @@ The file you run or build may hold statements at the top level instead of a
 `fun main()`. They run in order, as in Python, and functions and classes can
 sit between them. Functions and classes see the script's top-level `let` and
 `var` variables, whatever the initializer: the type comes from the value, and
-the variable is set when its line runs. Names bound by unpacking
+the variable is set when its line runs (one with a written type is set before
+the script starts, as in any module). Names bound by unpacking
 (`let q, r = divmod(17, 5)`) work the same way. Call a function that reads one
 only after that line has run.
 

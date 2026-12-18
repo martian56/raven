@@ -9,7 +9,7 @@ use crate::ast::{
 };
 use crate::error::{ParseError, RavenError};
 use crate::span::Span;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 fn at(s: &Span) -> Span {
     s.in_copy(crate::span::next_copy_id())
@@ -80,20 +80,40 @@ pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
     {
         return Ok(());
     }
-    // A top-level binding a function, class or other item reads becomes a
-    // module variable, initialized in order with the statements around it.
-    // The rest stay locals of the script body.
+    // A top-level binding with no written type that a function or method
+    // reads becomes a module variable, initialized in order with the
+    // statements around it. One that a constant reads (evaluated before the
+    // script runs) or that is bound twice keeps its old form, and the rest
+    // stay locals of the script body.
     let mut used = HashSet::new();
+    let mut early = HashSet::new();
+    let mut bound: HashMap<String, usize> = HashMap::new();
     for d in &mut file.items {
-        if matches!(d.kind, DeclKind::Stmt(_) | DeclKind::Let(_)) {
-            continue;
-        }
-        visit::exprs_in_decl(d, &mut |e| {
-            if let ExprKind::Ident { name, .. } = &e.kind {
-                used.insert(name.clone());
+        match &mut d.kind {
+            DeclKind::Stmt(Stmt {
+                kind: StmtKind::LetTuple { pattern, .. },
+                ..
+            }) => {
+                let mut names = Vec::new();
+                pattern_names(pattern, &mut names);
+                for n in names {
+                    *bound.entry(n).or_default() += 1;
+                }
             }
-        });
+            DeclKind::Stmt(_) => {}
+            DeclKind::Let(l) => {
+                *bound.entry(l.name.clone()).or_default() += 1;
+                if !promotable(l) {
+                    scan_item(d, &mut used, &mut early);
+                }
+            }
+            _ => scan_item(d, &mut used, &mut early),
+        }
     }
+    let promote: HashSet<String> = used
+        .into_iter()
+        .filter(|n| !early.contains(n) && bound.get(n) == Some(&1))
+        .collect();
     let mut stmts = Vec::new();
     let mut items = Vec::with_capacity(file.items.len());
     let mut inits = Vec::new();
@@ -105,7 +125,7 @@ pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
                     pattern, mutable, ..
                 } = &mut s.kind
                 {
-                    rename_used(pattern, &used, &mut globals);
+                    rename_used(pattern, &promote, &mut globals);
                     for (name, _, span) in &globals {
                         items.push(global(name, None, *mutable, span));
                     }
@@ -117,11 +137,9 @@ pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
                     stmts.push(assign(target, ident(&temp, &span), &span));
                 }
             }
-            // A literal initializer keeps the module `let` as it is: set
-            // before the script runs and inlined where it is a constant.
-            DeclKind::Let(mut l) if l.init.as_ref().is_some_and(|e| !is_literal(e)) => {
-                let init = l.init.take().expect("checked above");
-                if used.contains(&l.name) {
+            DeclKind::Let(mut l) if promotable(&l) && !early.contains(&l.name) => {
+                let init = l.init.take().expect("promotable has an initializer");
+                if promote.contains(&l.name) {
                     let target = ident(&l.name, &l.span);
                     inits.push(target.span.clone());
                     stmts.push(assign(target, init, &d.span));
@@ -176,6 +194,83 @@ pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
     file.script = Some(first);
     file.script_inits = inits;
     Ok(())
+}
+
+/// A module `let` with no written type and a non-literal initializer, which
+/// a module variable cannot type on its own. A literal or annotated one keeps
+/// its old form: set before the script runs, and inlined where constant.
+fn promotable(l: &crate::ast::LetDecl) -> bool {
+    l.ty.is_none() && l.init.as_ref().is_some_and(|e| !is_literal(e))
+}
+
+/// Record the names `d` reads: from function and method bodies into `used`,
+/// and from initializers evaluated before the script runs into `early`.
+fn scan_item(d: &mut Decl, used: &mut HashSet<String>, early: &mut HashSet<String>) {
+    match &mut d.kind {
+        DeclKind::Const(c) => return visit::expr(&mut c.value, &mut record(early)),
+        DeclKind::Let(l) => {
+            if let Some(init) = &mut l.init {
+                visit::expr(init, &mut record(early));
+            }
+            return;
+        }
+        DeclKind::Struct(s) => {
+            for c in &mut s.consts {
+                visit::expr(&mut c.value, &mut record(early));
+            }
+            for n in &mut s.nested {
+                scan_item(n, used, early);
+            }
+        }
+        DeclKind::Enum(e) => {
+            for m in &mut e.methods {
+                visit::exprs_in_fn(m, &mut record(used));
+            }
+            return;
+        }
+        _ => {}
+    }
+    visit::exprs_in_decl(d, &mut record(used));
+}
+
+fn record(set: &mut HashSet<String>) -> impl FnMut(&mut Expr) + '_ {
+    |e: &mut Expr| {
+        if let ExprKind::Ident { name, .. } = &e.kind {
+            set.insert(name.clone());
+        }
+    }
+}
+
+fn pattern_names(p: &Pattern, out: &mut Vec<String>) {
+    match &p.kind {
+        PatternKind::Ident(n) => out.push(n.clone()),
+        PatternKind::As { pattern, name, .. } => {
+            out.push(name.clone());
+            pattern_names(pattern, out);
+        }
+        PatternKind::Tuple { elements, .. } => elements.iter().for_each(|e| pattern_names(e, out)),
+        PatternKind::List {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            prefix
+                .iter()
+                .chain(suffix.iter())
+                .chain(rest.as_deref())
+                .for_each(|e| pattern_names(e, out));
+        }
+        PatternKind::Struct { fields, .. } => {
+            for f in fields {
+                match &f.pattern {
+                    Some(inner) => pattern_names(inner, out),
+                    None => out.push(f.name.clone()),
+                }
+            }
+        }
+        PatternKind::Or(alts) => alts.iter().for_each(|a| pattern_names(a, out)),
+        _ => {}
+    }
 }
 
 fn is_literal(e: &Expr) -> bool {

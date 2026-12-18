@@ -23,8 +23,25 @@ class Palette {
     fun summary(self) -> str = "${self.name}: ${", ".join(words)}"
 }
 
+enum Shade {
+    Light,
+    Dark,
+
+    fun pick(self) -> str {
+        match self {
+            case Light {
+                return words[0]
+            }
+            case Dark {
+                return words[len(words) - 1]
+            }
+        }
+    }
+}
+
 print(describe())
 remember("black")
+print(Shade.Light.pick(), Shade.Dark.pick())
 print(Palette(name: "colors").summary())
 for i in range(3) {
     seen += i
