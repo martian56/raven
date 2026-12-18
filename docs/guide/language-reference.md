@@ -1167,6 +1167,10 @@ may name the variant with or without the enum. `match` must cover every case,
 and a capitalized name in a pattern must be a variant, so a typo is an error
 instead of a silent catch-all.
 
+A `match` on numbers or strings whose arms are literals jumps straight to the
+arm (a jump table, or one hash lookup for strings), so a generated table with
+thousands of arms stays fast to compile and to run.
+
 Methods can follow the variants in the enum body:
 
 ```rust

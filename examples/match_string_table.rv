@@ -1,0 +1,35 @@
+fun kind(word: str) -> str {
+    match word {
+        case "if" { return "keyword" }
+        case "else" { return "keyword" }
+        case "while" { return "loop" }
+        case "for" { return "loop" }
+        case "" { return "empty" }
+        case "naïve" { return "accented" }
+        case "a:b" { return "colon" }
+        case "3:x" { return "digits" }
+        case other { return "name " + other }
+    }
+}
+
+fun code(op: str) -> int {
+    let n = match op {
+        case "add" { 1 }
+        case "sub" { 2 }
+        case "mul" { 3 }
+        case "div" { 4 }
+        case "mod" { 5 }
+        case "pow" { 6 }
+        case "and" { 7 }
+        case "or" { 8 }
+        case _ { 0 }
+    }
+    return n
+}
+
+fun main() {
+    for w in ["if", "else", "for", "", "naïve", "naive", "a:b", "3:x", "x"] {
+        print(kind(w))
+    }
+    print(code("mul"), code("or"), code("xor"))
+}

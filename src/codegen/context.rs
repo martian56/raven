@@ -933,6 +933,7 @@ impl ModuleCx {
         // raven_string_cmp(String ptr, String ptr) -> i64 (Int: -1/0/1)
         sig = self.make_sig(&[ptr, ptr], &[i64t]);
         self.declare_runtime(intrinsics::RUNTIME_STRING_CMP, &sig)?;
+        self.declare_runtime(intrinsics::RUNTIME_STRING_MATCH, &sig)?;
 
         // raven_int_to_string(i64) -> String ptr
         sig = self.make_sig(&[i64t], &[ptr]);
