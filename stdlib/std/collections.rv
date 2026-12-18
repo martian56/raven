@@ -456,6 +456,13 @@ impl[K: Eq + Hash, V] dict[K, V] {
         return self.vals[self.slots[slot]]
     }
 
+    // `del d[k]`.
+    fun __delitem(self, k: K) {
+        if not self.remove(k) {
+            panic("key not found in dict")
+        }
+    }
+
     // `d[k] = v`.
     fun set_index(self, k: K, v: V) {
         self.set(k, v)

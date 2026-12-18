@@ -1,5 +1,0 @@
-error: a `[a:b]` slice is Python; in Raven write `xs[a..b]`, or add a step: `xs[a:b:k]`
-  ┌─ py_colon_slice.rv:3:17
-  │
-3 │     print(xs[1:2])
-  │                 ^

@@ -1471,6 +1471,25 @@ impl<'a, 'b> Checker<'a, 'b> {
                         return;
                     }
                 }
+                if let ExprKind::Index { receiver, .. } = &target.kind {
+                    let t = self
+                        .types
+                        .lookup(&receiver.span)
+                        .map(|t| self.infer.resolve(t));
+                    if let Some(Ty::Struct { name, args, .. }) = t.as_ref().map(|t| t.strip_self())
+                    {
+                        if tuple_arity(name) == Some(args.len()) {
+                            self.push_error(
+                                RavenError::ty(
+                                    TypeError::Custom("cannot assign to an item of a tuple".into()),
+                                    target.span.clone(),
+                                )
+                                .with_hint("build a new tuple, or use a list"),
+                            );
+                            return;
+                        }
+                    }
+                }
                 let class_receiver = match &target.kind {
                     ExprKind::Index { receiver, .. } => self
                         .types
@@ -3775,9 +3794,24 @@ impl<'a, 'b> Checker<'a, 'b> {
                 );
                 return Ok(*ret);
             }
+            // `len(t)` on any tuple is its item count.
+            if let Ty::Struct {
+                name: tn,
+                args: targs,
+                ..
+            } = &recv_stripped
+            {
+                if name == "len" && args.is_empty() && tuple_arity(tn) == Some(targs.len()) {
+                    self.types.members.insert(
+                        UseKey::from_span(span),
+                        super::Member::TupleLen(targs.len() as i64),
+                    );
+                    return Ok(Ty::Int);
+                }
+            }
             // The builtins over a string, set or dict work on its items.
             if generics.is_empty() {
-                let items_only = matches!(name, "to_list" | "__items");
+                let items_only = matches!(name, "to_list" | "__items" | "iter");
                 let found =
                     via_list(&recv_stripped, name).filter(|_| !items_only || args.is_empty());
                 if let Some((convert, elem)) = found {
@@ -4895,6 +4929,62 @@ impl<'a, 'b> Checker<'a, 'b> {
     ) -> Result<Ty, RavenError> {
         let recv = self.check_expr(receiver)?;
         let rt = self.infer.resolve(&recv);
+        // `t[0]` and `t[-1]` on a tuple read the item at that position.
+        if let Ty::Struct { name, args, .. } = rt.strip_self() {
+            let arity = name
+                .strip_prefix("Tuple")
+                .and_then(|n| n.parse::<usize>().ok());
+            let literal = match &index.kind {
+                ExprKind::Int(i) => Some(*i),
+                ExprKind::Unary {
+                    op: crate::ast::UnaryOp::Neg,
+                    operand,
+                } => match operand.kind {
+                    ExprKind::Int(i) => Some(-i),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let (Some(n), Some(i)) = (arity.filter(|&n| n == args.len()), literal) {
+                let at = if i < 0 { i + n as i64 } else { i };
+                if at < 0 || at >= n as i64 {
+                    return Err(RavenError::ty(
+                        TypeError::Custom(format!(
+                            "index {i} is out of range for a tuple of {n} items"
+                        )),
+                        index.span.clone(),
+                    ));
+                }
+                self.record(&index.span, Ty::Int);
+                self.types.members.insert(
+                    UseKey::from_span(span),
+                    super::Member::TupleItem(format!("_{at}")),
+                );
+                return Ok(args[at as usize].clone());
+            }
+            let same = args
+                .iter()
+                .all(|a| self.infer.resolve(a) == self.infer.resolve(&args[0]));
+            if arity.is_some() && same {
+                let idx = self.check_expr(index)?;
+                self.unify(&Ty::Int, &idx, &index.span)?;
+                self.types.members.insert(
+                    UseKey::from_span(span),
+                    super::Member::ViaList {
+                        convert: "__fields".into(),
+                        elem: args[0].clone(),
+                    },
+                );
+                return Ok(args[0].clone());
+            }
+            if arity.is_some() && !same {
+                return Err(RavenError::ty(
+                    TypeError::Custom(format!("cannot index into `{}` with a computed position", rt)),
+                    index.span.clone(),
+                )
+                .with_hint("a tuple's items can have different types, so the position must be a number written out, like `t[0]`"));
+            }
+        }
         // `s[i]` on a `str` is the `index` method from std.string, which
         // counts characters.
         if matches!(
@@ -5893,17 +5983,7 @@ fn structural_match(decl: &Ty, concrete: &Ty, out: &mut HashMap<ParamId, Ty>) ->
 /// For a builtin's method on a string, set or dict that only lists have:
 /// the method that lists the items, and their type.
 fn via_list(recv: &Ty, method: &str) -> Option<(&'static str, Ty)> {
-    let (convert, elem) = match recv {
-        Ty::Str => ("to_list", Ty::Str),
-        Ty::Struct { name, args, .. } if name == "Set" && args.len() == 1 => {
-            ("to_list", args[0].clone())
-        }
-        Ty::Struct { name, args, .. } if name == "Map" && args.len() == 2 => {
-            ("keys", args[0].clone())
-        }
-        _ => return None,
-    };
-    matches!(
+    let builtin = matches!(
         method,
         "sorted"
             | "min"
@@ -5922,8 +6002,30 @@ fn via_list(recv: &Ty, method: &str) -> Option<(&'static str, Ty)> {
             | "filter"
             | "to_list"
             | "__items"
-    )
-    .then_some((convert, elem))
+    );
+    match recv {
+        Ty::Str if builtin => Some(("to_list", Ty::Str)),
+        Ty::Struct { name, args, .. } if name == "Set" && args.len() == 1 && builtin => {
+            Some(("to_list", args[0].clone()))
+        }
+        Ty::Struct { name, args, .. } if name == "Map" && args.len() == 2 && builtin => {
+            Some(("keys", args[0].clone()))
+        }
+        // A tuple whose items share one type is also a sequence.
+        Ty::Struct { name, args, .. }
+            if tuple_arity(name) == Some(args.len())
+                && args.iter().all(|a| a == &args[0])
+                && (builtin || matches!(method, "iter" | "contains")) =>
+        {
+            Some(("__fields", args[0].clone()))
+        }
+        _ => None,
+    }
+}
+
+/// The item count of a tuple class name (`Tuple3` is 3).
+fn tuple_arity(name: &str) -> Option<usize> {
+    name.strip_prefix("Tuple")?.parse().ok()
 }
 
 /// The element count of a tuple-destructuring temporary (`__tuple$<id>$<n>`,

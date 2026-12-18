@@ -118,21 +118,30 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
         }))
         .collect();
     let comprehensions = super::seen().comprehensions;
+    let mut rewrite = |e: &mut Expr, values: &std::collections::HashSet<String>| {
+        index_not_type_args(e, values);
+        empty_collection_call(e, values);
+        if comprehensions && super::comprehension::fuse(e, values) {
+            return;
+        }
+        builtin_values(e, values);
+        if let Some(err) = builtin_call(e, values) {
+            error.get_or_insert(err);
+        }
+        uses_builtins |= needs_builtins_module(e) || (!bundled && python_method(e));
+    };
     for decl in &mut items {
+        if let DeclKind::Let(crate::ast::LetDecl {
+            init: Some(init), ..
+        }) = &mut decl.kind
+        {
+            visit::expr(init, &mut |e: &mut Expr| rewrite(e, &module_values));
+            continue;
+        }
         let mut each = |f: &mut crate::ast::Function| {
             let mut values = crate::resolve::sugar::local_names(f);
             values.extend(module_values.iter().cloned());
-            visit::exprs_in_fn(f, &mut |e: &mut Expr| {
-                index_not_type_args(e, &values);
-                empty_collection_call(e, &values);
-                if comprehensions && super::comprehension::fuse(e, &values) {
-                    return;
-                }
-                if let Some(err) = builtin_call(e, &values) {
-                    error.get_or_insert(err);
-                }
-                uses_builtins |= needs_builtins_module(e) || (!bundled && python_method(e));
-            });
+            visit::exprs_in_fn(f, &mut |e: &mut Expr| rewrite(e, &values));
         };
         match &mut decl.kind {
             DeclKind::Function(f) => each(f),
@@ -2138,6 +2147,79 @@ fn builtin_forms(name: &str) -> &'static str {
         "input" => "input(), input(prompt)",
         "str" | "int" | "float" | "bool" | "list" => "a conversion of one value",
         _ => "a call with one argument",
+    }
+}
+
+/// A builtin passed as an argument, `map(int, parts)` or `key: len`, as the
+/// lambda `x => int(x)`; `str.lower` as `x => x.lower()`.
+fn builtin_values(e: &mut Expr, values: &std::collections::HashSet<String>) {
+    let args = match &mut e.kind {
+        ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => args,
+        _ => return,
+    };
+    for a in args.iter_mut() {
+        let slot = match &mut a.kind {
+            ExprKind::NamedArg { value, .. } => &mut **value,
+            _ => a,
+        };
+        let span = slot.span.clone();
+        let at = || span.in_copy(crate::span::next_copy_id());
+        let param = format!("__arg${}", crate::span::next_copy_id());
+        let body = match &slot.kind {
+            ExprKind::Ident { name, generics }
+                if generics.is_empty()
+                    && !values.contains(name)
+                    && matches!(
+                        name.as_str(),
+                        "len"
+                            | "str"
+                            | "int"
+                            | "float"
+                            | "bool"
+                            | "abs"
+                            | "repr"
+                            | "hash"
+                            | "ord"
+                            | "chr"
+                            | "round"
+                            | "sorted"
+                            | "list"
+                            | "set"
+                            | "sum"
+                            | "min"
+                            | "max"
+                            | "reversed"
+                    ) =>
+            {
+                let mut c = call(name, vec![ident(&param, &at())], &at());
+                if builtin_call(&mut c, values).is_some() {
+                    continue;
+                }
+                c
+            }
+            ExprKind::Field { receiver, name }
+                if matches!(&receiver.kind, ExprKind::Ident { name: t, generics }
+                    if generics.is_empty()
+                        && !values.contains(t)
+                        && matches!(t.as_str(), "str" | "int" | "float" | "list" | "dict" | "set")) =>
+            {
+                method(ident(&param, &at()), name, Vec::new(), &at())
+            }
+            _ => continue,
+        };
+        *slot = Expr {
+            kind: ExprKind::Lambda {
+                params: vec![crate::ast::LambdaParam {
+                    name: param,
+                    ty: None,
+                    span: at(),
+                }],
+                ret: None,
+                body: crate::ast::LambdaBody::Expr(Box::new(body)),
+                params_inferred: false,
+            },
+            span,
+        };
     }
 }
 

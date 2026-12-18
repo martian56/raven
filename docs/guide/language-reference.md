@@ -157,7 +157,7 @@ fun divmod(a: int, b: int) -> (int, int) {
 
 let (q, r) = divmod(17, 5)
 let pair = ("ada", 36)
-print(pair.0, pair.1)
+print(pair.0, pair.1, pair[0], pair[-1])
 var a = 1
 var b = 2
 (a, b) = (b, a)
@@ -189,6 +189,12 @@ fun main() {
     print(x, y) // 5 5
 }
 ```
+
+`t[0]` and `t[-1]` read an item as `t.0` does; the position must be written
+out, since the items may have different types. `len(t)` works on any tuple,
+and a tuple whose items all have one type is also a sequence: `for x in t`,
+`x in t`, `list(t)` and `t[i]` with a computed `i`, so
+`if ext in (".png", ".jpg")` reads as in Python.
 
 Tuples compare, hash, order, and print by their items, so they work as dict
 keys and sort naturally. `()` is the unit value. A tuple of two to six items
@@ -598,7 +604,7 @@ let label = "big" if n > 100 else "small"
 `for (i, x) in ...`; `raven fmt` writes the long forms, and also writes
 `let a, b = ...` as `let (a, b) = ...` and `let a, *rest = ...` as
 `let [a, *rest] = ...`. Python spellings Raven does not take (`True`,
-`f"..."`, `xs[a:b]`) are errors that name the Raven form.
+`f"..."`, `lambda`) are errors that name the Raven form.
 
 Loops:
 
@@ -1183,8 +1189,8 @@ fun main() {
 ```
 
 Patterns: literals, ranges (`1..=9`), `_`, bindings, variants with payloads,
-tuples (`case (0, y) { ... }`), class fields (`case Point { x, y } { ... }`),
-and guards (`case n if n > 0 { ... }`). Patterns nest to any depth, and the
+tuples (`case (0, y) { ... }`), class fields (`case Point { x, y } { ... }`,
+or Python's keyword form `case Point(x: 0, y: y) { ... }`), and guards (`case n if n > 0 { ... }`). Patterns nest to any depth, and the
 exhaustiveness check looks inside them:
 
 ```rust
@@ -1238,12 +1244,14 @@ let empty_set: set[str] = set()
 ```
 
 `xs[-1]` is the last item (any negative index counts from the end, so
-`xs[-k]` and `xs[i][-1] = v` work too) and `xs[1..3]` a slice. Python's
-stepped slices work on lists and strings: `xs[::2]` takes every other item
-and `xs[::-1]` or `s[::-1]` reverses, with `xs[a:b:k]` and any part left out
-(a slice without a step is written `xs[a..b]`). `xs[a..b] = ys` replaces a
-range with `ys`, whose length may differ, so `xs[1..3] = []` deletes two
-items. `xs + ys` joins two lists
+`xs[-k]` and `xs[i][-1] = v` work too) and `xs[1:3]` (or `xs[1..3]`) a
+slice, with either bound left out as in Python (`xs[:2]`, `xs[2:]`,
+`xs[-2:]`). Stepped slices work on lists and strings: `xs[::2]` takes every
+other item and `xs[::-1]` or `s[::-1]` reverses, with `xs[a:b:k]` and any part
+left out. `xs[a:b] = ys` replaces a range with `ys`, whose length may differ,
+so `xs[1:3] = []` deletes two items. `del xs[i]` removes one item, `del
+xs[a:b]` a range, and `del d[k]` a dict entry (panicking on a missing key, as
+`d[k]` does). `xs + ys` joins two lists
 and `[0] * n` repeats one. `d[k]` reads a dict (and panics on a missing key;
 `d.get(k)` returns an `Option`), and `d[k] = v` and `d[k] += 1` write it.
 `for k in d` visits a dict's keys, as in Python; `for k, v in d.items()`
@@ -1288,7 +1296,10 @@ Python's builtins work on these types: `len`, `sum`, `min`, `max`, `sorted`,
 with the usual extras such as `key:`, `reverse:`, `start`, and `round(x, n)`.
 Each is an ordinary method or prelude call underneath (`len(x)` is
 `x.len()`), so a file can still define its own function by one of these
-names. `sorted`, `min`, `max`, `sum`, `reversed`, `enumerate`, `zip` and
+names. A builtin passed as a value is the function it names:
+`list(map(int, "3 1 2".split()))`, `sorted(words, key: len)`, and
+`max(words, key: str.lower)` (a method of a built-in type, called on each
+item). `sorted`, `min`, `max`, `sum`, `reversed`, `enumerate`, `zip` and
 `list` also take a set, a dict (its keys), a string (its characters), or any
 iterator, and `enumerate` yields `(index, item)` tuples for each of them.
 The [std.core page](stdlib/core.md#builtin-functions) lists every form.

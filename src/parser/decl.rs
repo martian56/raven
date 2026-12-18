@@ -78,7 +78,15 @@ impl Parser {
         if self.peek_word("from") {
             return self.parse_from_import();
         }
-        if self.peek_word("var") && matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) {
+        if self.peek_word("var")
+            && matches!(
+                self.peek_kind_at(1),
+                TokenKind::Identifier(_)
+                    | TokenKind::LParen
+                    | TokenKind::LBracket
+                    | TokenKind::Star
+            )
+        {
             return self.parse_let_decl();
         }
         match self.peek_kind() {
@@ -1017,6 +1025,19 @@ impl Parser {
 
     fn parse_let_decl(&mut self) -> ParseResult<Decl> {
         let immutable = matches!(self.peek_kind(), TokenKind::Let);
+        // `let q, r = ...` and `let (a, b) = ...` at the top of a script are
+        // statements of the script, like the code around them.
+        if matches!(
+            self.peek_kind_at(1),
+            TokenKind::Star | TokenKind::LParen | TokenKind::LBracket
+        ) || (matches!(self.peek_kind_at(1), TokenKind::Identifier(_)) && self.comma_before_eq())
+        {
+            let stmt = self.parse_let_stmt(!immutable)?;
+            return Ok(Decl {
+                span: stmt.span.clone(),
+                kind: DeclKind::Stmt(stmt),
+            });
+        }
         let start = self.advance().span; // let
         let (name, _) = self.expect_ident("identifier")?;
         let ty = if self.eat(&TokenKind::Colon) {

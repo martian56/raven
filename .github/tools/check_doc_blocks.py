@@ -7,7 +7,8 @@ A block that defines `fun main` at the top level is checked as written.
 Otherwise its top-level declarations (imports, `fun`, `struct`, `enum`,
 `impl`, attributes, ...) stay at module level and every other top-level line
 is moved into a generated `fun main() { }`, so a snippet of bare statements
-checks too. Top-level `let` and `var` lines go into that main first; if the
+checks too. A block with a top-level `print` and no `fun main` is a script,
+so it is also checked as written. Top-level `let` and `var` lines go into that main first; if the
 block fails that way they are tried again as module globals.
 
 To skip a block that cannot stand alone (a signature listing, a fragment that
@@ -92,7 +93,27 @@ def wrap(code, globals_ok):
     return "\n".join(out) + "\n"
 
 
+SCRIPT_STMT = re.compile(r"^print\(")
+
+
+def is_script(code):
+    """A block with top-level `print` and no `fun main` reads as a script."""
+    lines = code.splitlines()
+    return not any(MAIN.match(l) for l in lines) and any(SCRIPT_STMT.match(l) for l in lines)
+
+
 def check(raven, workdir, md, line, code):
+    if is_script(code):
+        path = Path(workdir) / f"{md.stem}_{line}_script.rv"
+        path.write_text(code, encoding="utf-8")
+        proc = subprocess.run(
+            [raven, "check", str(path)], capture_output=True, text=True, cwd=workdir
+        )
+        if proc.returncode != 0:
+            return (
+                f"{md.relative_to(ROOT)}:{line}: block does not check as a script:\n"
+                f"{code}\n{proc.stdout + proc.stderr}"
+            )
     variants = [wrap(code, False)]
     if any(GLOBAL.match(l) for l in code.splitlines()):
         variants.append(wrap(code, True))

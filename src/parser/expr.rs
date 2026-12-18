@@ -729,42 +729,27 @@ impl Parser {
     }
 
     /// The rest of `xs[a:b:k]` after `a` (or after `[` when `a` is left out).
-    /// Without a step this is Python's `xs[a:b]`, which Raven spells `xs[a..b]`.
+    /// Without a step, `xs[a:b]` is the slice `xs[a..b]`.
     fn parse_step_slice(&mut self, receiver: Expr, start: Option<Expr>) -> ParseResult<Expr> {
-        let no_step = |p: &Self| {
-            if start.is_some() {
-                p.python_form(
-                    "a `[a:b]` slice",
-                    "write `xs[a..b]`, or add a step: `xs[a:b:k]`",
-                )
-            } else {
-                p.python_form(
-                    "a `[:b]` slice",
-                    "write `xs[..b]`, or add a step: `xs[:b:k]`",
-                )
-            }
-        };
         let end = if self.eat(&TokenKind::ColonColon) {
             None
         } else {
             self.advance();
             self.skip_newlines();
-            let end = if matches!(self.peek_kind(), TokenKind::Colon) {
+            let end = if matches!(self.peek_kind(), TokenKind::Colon | TokenKind::RBracket) {
                 None
-            } else if matches!(self.peek_kind(), TokenKind::RBracket) {
-                return Err(no_step(self));
             } else {
                 Some(self.parse_expr()?)
             };
             self.skip_newlines();
             if !self.eat(&TokenKind::Colon) {
-                return Err(no_step(self));
+                return self.plain_slice(receiver, start, end);
             }
             end
         };
         self.skip_newlines();
         if matches!(self.peek_kind(), TokenKind::RBracket) {
-            return Err(no_step(self));
+            return self.plain_slice(receiver, start, end);
         }
         let step = self.parse_expr()?;
         self.skip_newlines();
@@ -776,6 +761,38 @@ impl Parser {
                 start: start.map(Box::new),
                 end: end.map(Box::new),
                 step: Box::new(step),
+            },
+            span,
+        })
+    }
+
+    /// `xs[a:b]` (the `]` still to come) as the range slice `xs[a..b]`.
+    fn plain_slice(
+        &mut self,
+        receiver: Expr,
+        start: Option<Expr>,
+        end: Option<Expr>,
+    ) -> ParseResult<Expr> {
+        let rb = self.expect(&TokenKind::RBracket, "`]`")?;
+        let at = |n: i64| Expr {
+            kind: ExprKind::Int(n),
+            span: rb.span.in_copy(crate::span::next_copy_id()),
+        };
+        let start = start.unwrap_or_else(|| at(0));
+        let end = end.unwrap_or_else(|| at(i64::MAX));
+        let range_span = merge_spans(&start.span, &end.span);
+        let span = merge_spans(&receiver.span, &rb.span);
+        Ok(Expr {
+            kind: ExprKind::Index {
+                receiver: Box::new(receiver),
+                index: Box::new(Expr {
+                    kind: ExprKind::Range {
+                        start: Box::new(start),
+                        end: Box::new(end),
+                        inclusive: false,
+                    },
+                    span: range_span,
+                }),
             },
             span,
         })

@@ -1,0 +1,9 @@
+// A script unpacks at the top level as a function body does.
+
+let (q, r) = (17 div 5, 17 % 5)
+let a, b = divmod(17, 5)
+let first, *rest = [1, 2, 3]
+let k, v = "x=1".split("=")
+var m, n = 1, 2
+m += 10
+print(q, r, a, b, first, rest, k, v, m, n)

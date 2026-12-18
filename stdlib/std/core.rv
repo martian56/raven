@@ -547,8 +547,16 @@ impl[T] list[T] {
 
     // Remove and return the item at `i` (Python's `pop(i)`). Panics when
     // `i` is out of range.
+    // `del xs[i]`.
+    fun __delitem(self, i: int) {
+        let _ = self.remove_at(i)
+    }
+
     fun remove_at(self, i: int) -> T {
         let at = i + self.len() if i < 0 else i
+        if at < 0 or at >= self.len() {
+            panic("list index out of bounds")
+        }
         let x = self[at]
         var j = at
         while j < self.len() - 1 {
@@ -1445,6 +1453,7 @@ impl[A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord] Ord for (A, B, C, D, E, F) 
         return self.5.compare(other.5)
     }
 }
+
 
 // `x as int`, `x as float`: numeric conversions. A float converted to int truncates
 // toward zero and panics when it is NaN, infinite, or out of range; a bool is 1 or 0.
