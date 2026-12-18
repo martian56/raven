@@ -234,18 +234,35 @@ impl<'a> Printer<'a> {
 
     /// Whether a tuple or list pattern at `span` was written without its
     /// brackets, as in `let a, b = ...` and `for i, x in ...`. In
-    /// `for (a, b), c in` the bracket belongs to the first element.
+    /// `for (a, b), c in` the bracket belongs to the first element. A
+    /// fragment's start can be off by the escapes before it, so the source
+    /// must also begin with the first element for the brackets to go.
     fn bare_pattern(&self, p: &Pattern) -> bool {
-        let first = match &p.kind {
+        let (first, count) = match &p.kind {
             PatternKind::Tuple {
                 name: None,
                 elements,
-            } => elements.first(),
-            PatternKind::List { prefix, rest, .. } => prefix.first().or(rest.as_deref()),
+            } => (elements.first(), elements.len()),
+            PatternKind::List {
+                prefix,
+                rest,
+                suffix,
+            } => (
+                prefix.first().or(rest.as_deref()),
+                prefix.len() + suffix.len() + usize::from(rest.is_some()),
+            ),
             _ => return false,
         };
-        !self.src_from(&p.span).starts_with(['(', '['])
-            || first.is_some_and(|f| f.span.start == p.span.start)
+        let Some(first) = first.filter(|_| count > 1) else {
+            return false;
+        };
+        if first.span.start == p.span.start {
+            return true;
+        }
+        let src = self.src_from(&p.span);
+        let head = render_pattern(first);
+        !src.starts_with(['(', '['])
+            && (src.starts_with('*') || head.chars().next().is_some_and(|c| src.starts_with(c)))
     }
 
     /// A pattern, without its outer brackets when the source left them out.

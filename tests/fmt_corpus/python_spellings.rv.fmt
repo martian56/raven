@@ -29,6 +29,7 @@ fun main() {
     let kept = [i for (i, x) in enumerate(rest) if x > 0]
     let nested = [p for (p, q), r in [((1, 2), 3)]]
     print("${[i for i, x in enumerate(rest)]} ${[i for (i, x) in enumerate(rest)]}")
+    print("\t${[x for [x] in [[1]]]} ${[1 for [] in [[0]]]} ${[i for (i, x) in enumerate(rest)]}")
     if a > 1 {
         print(a)
     } elif b > 1 {
