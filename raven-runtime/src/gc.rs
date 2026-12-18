@@ -1211,9 +1211,10 @@ pub extern "C" fn raven_enum_register(type_id: u32, variant: u32, mask: u64) {
 /// `(type_id, variant)` (variant 0 for a struct). Index `w` of the value holds
 /// the word for slots `64 * w` to `64 * w + 63`; index 0 is unused because the
 /// first word lives in the ordinary descriptor.
-fn wide_descriptors() -> &'static std::sync::RwLock<HashMap<(u32, u32), Vec<u64>>> {
-    static WIDE: std::sync::OnceLock<std::sync::RwLock<HashMap<(u32, u32), Vec<u64>>>> =
-        std::sync::OnceLock::new();
+type WideDescriptors = std::sync::RwLock<HashMap<(u32, u32), Vec<u64>>>;
+
+fn wide_descriptors() -> &'static WideDescriptors {
+    static WIDE: std::sync::OnceLock<WideDescriptors> = std::sync::OnceLock::new();
     WIDE.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
 }
 

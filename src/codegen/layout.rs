@@ -157,6 +157,6 @@ mod tests {
         tys[64] = MirType::Str;
         tys[129] = MirType::Str;
         assert_eq!(wide_pointer_words(&tys, 0), vec![1, 1 << 1]);
-        assert_eq!(wide_pointer_words(&tys, 1), vec![1 << 1, 1 << 2]);
+        assert_eq!(wide_pointer_words(&tys, 1), vec![0b11, 1 << 2]);
     }
 }
