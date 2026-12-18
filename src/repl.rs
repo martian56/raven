@@ -87,6 +87,10 @@ impl Runtime {
         // platform's own initialization.
         let lib = unsafe { libloading::Library::new(&path) }.map_err(|e| {
             let why = std::error::Error::source(&e).map_or(e.to_string(), |s| s.to_string());
+            #[cfg(target_os = "linux")]
+            if why.contains("static TLS") {
+                preload_and_restart(&path);
+            }
             format!("load {}: {why}", path.display())
         })?;
         // SAFETY: both symbols are `extern "C"` functions with these types.
@@ -108,6 +112,62 @@ impl Runtime {
             flush,
             interrupts,
         })
+    }
+}
+
+/// Set while the REPL runs with the runtime preloaded: an `x` followed by
+/// the caller's own `LD_PRELOAD`.
+#[cfg(target_os = "linux")]
+const PRELOAD_ENV: &str = "RAVEN_REPL_PRELOAD";
+
+#[cfg(target_os = "linux")]
+static RESTARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The runtime's allocator uses initial-exec thread-locals, which glibc can
+/// only place in a library loaded at startup. Start this program again with
+/// the runtime in `LD_PRELOAD`; returns only if that fails.
+#[cfg(target_os = "linux")]
+fn preload_and_restart(lib: &Path) {
+    use std::os::unix::process::CommandExt;
+    if RESTARTED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let old = std::env::var_os("LD_PRELOAD").unwrap_or_default();
+    let mut preload = lib.as_os_str().to_os_string();
+    if !old.is_empty() {
+        preload.push(":");
+        preload.push(&old);
+    }
+    let mut mark = std::ffi::OsString::from("x");
+    mark.push(&old);
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let _ = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env("LD_PRELOAD", preload)
+        .env(PRELOAD_ENV, mark)
+        .exec();
+}
+
+/// Undo `preload_and_restart`'s environment, so programs the session
+/// starts do not inherit the runtime.
+#[cfg(target_os = "linux")]
+fn restore_preload() {
+    use std::os::unix::ffi::OsStringExt;
+    let Some(mark) = std::env::var_os(PRELOAD_ENV) else {
+        return;
+    };
+    RESTARTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    std::env::remove_var(PRELOAD_ENV);
+    let mut old = mark.into_vec();
+    if !old.is_empty() {
+        old.remove(0);
+    }
+    if old.is_empty() {
+        std::env::remove_var("LD_PRELOAD");
+    } else {
+        std::env::set_var("LD_PRELOAD", std::ffi::OsString::from_vec(old));
     }
 }
 
@@ -621,6 +681,8 @@ pub fn wanted() -> bool {
 /// Run the REPL until end of input or `exit()`. Returns the exit code.
 pub fn run() -> u8 {
     let interactive = std::io::stdin().is_terminal();
+    #[cfg(target_os = "linux")]
+    restore_preload();
     let runtime = match Runtime::load() {
         Ok(r) => r,
         Err(e) => {
