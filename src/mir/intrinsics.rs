@@ -33,6 +33,11 @@ pub const STR_EQ: &str = "__raven_str_eq";
 /// `< <= > >=` operators compare the result against `0`.
 pub const STR_CMP: &str = "__raven_str_cmp";
 
+/// The index of a `String` among the keys of a string `match`, or `-1`.
+/// The second operand is the table: each key as its byte length in decimal,
+/// a `:`, and its bytes. Lowers to `raven_string_match`.
+pub const STR_MATCH: &str = "__raven_str_match";
+
 /// Render an `Int` as a heap `String`. Lowers to `raven_int_to_string`.
 pub const INT_TO_STRING: &str = "__raven_int_to_string";
 
