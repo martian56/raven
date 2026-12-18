@@ -246,21 +246,41 @@ static PROMOTED: AtomicUsize = AtomicUsize::new(0);
 /// Live bytes the last full collection left.
 static LIVE_AFTER_FULL: AtomicUsize = AtomicUsize::new(0);
 
+/// Bytes allocated since the last full collection.
+static SINCE_FULL: AtomicUsize = AtomicUsize::new(0);
+/// A full collection runs at the latest once this many times the old
+/// generation's size has been allocated since the last one.
+const FULL_EVERY: usize = 16;
+/// Set by a program whose code runs the write barrier. Code from a compiler
+/// without it must only see full collections.
+static YOUNG_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called by the program entry the compiler emits: its stores run the write
+/// barrier, so automatic collections may be young.
+#[no_mangle]
+pub extern "C" fn raven_gc_enable_young() {
+    YOUNG_ENABLED.store(true, Ordering::Relaxed);
+}
+
 /// Whether automatic collections may be young ones. `RAVEN_GC_GENERATIONAL=0`
 /// makes every collection full.
 fn generational() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("RAVEN_GC_GENERATIONAL").is_none_or(|v| v != "0"))
+    YOUNG_ENABLED.load(Ordering::Relaxed)
+        && *ON.get_or_init(|| std::env::var_os("RAVEN_GC_GENERATIONAL").is_none_or(|v| v != "0"))
 }
 
 /// Take every remembered-set log. Runs with the world stopped.
 fn take_remembered() -> Vec<*mut ObjectHeader> {
+    // Lock order as in `AllocState::drop`, so an exiting thread's log is in
+    // its heap or in `REMEMBERED` when they are read, never in between.
+    let heaps = lock(&HEAPS);
     let mut all: Vec<*mut ObjectHeader> = lock(&REMEMBERED).drain(..).map(|p| p.0).collect();
     let own = ALLOC.with(|a| {
         all.append(&mut a.remembered.borrow_mut());
         a as *const AllocState
     });
-    for h in lock(&HEAPS).iter().filter(|h| h.0 != own) {
+    for h in heaps.iter().filter(|h| h.0 != own) {
         // SAFETY: the world is stopped, so the owning thread is not logging.
         all.append(unsafe { &mut (*h.0).remembered.borrow_mut() });
     }
@@ -1675,10 +1695,14 @@ fn collect_as(kind: Kind) {
             Kind::Full => false,
             Kind::Young => true,
             Kind::Auto => {
+                // Old objects that die are only found by a full collection,
+                // so one also runs after enough allocation even when little
+                // is promoted.
+                let old = shared_floor().max(LIVE_AFTER_FULL.load(Ordering::Relaxed));
                 was_running
                     && generational()
-                    && PROMOTED.load(Ordering::Relaxed)
-                        < shared_floor().max(LIVE_AFTER_FULL.load(Ordering::Relaxed))
+                    && PROMOTED.load(Ordering::Relaxed) < old
+                    && SINCE_FULL.load(Ordering::Relaxed) < old.saturating_mul(FULL_EVERY)
             }
         };
     // A full collection takes a fresh epoch: survivors from the previous cycle
@@ -1708,9 +1732,11 @@ fn collect_as(kind: Kind) {
     clear_remembered();
     if young {
         PROMOTED.fetch_add(promoted, Ordering::Relaxed);
+        SINCE_FULL.fetch_add(ALLOCATED.load(Ordering::Relaxed), Ordering::Relaxed);
     } else {
         OLD_EPOCH.store(epoch, Ordering::Relaxed);
         PROMOTED.store(0, Ordering::Relaxed);
+        SINCE_FULL.store(0, Ordering::Relaxed);
         LIVE_AFTER_FULL.store(live, Ordering::Relaxed);
     }
     free_retired();

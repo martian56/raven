@@ -77,7 +77,8 @@ page is swept by one thread into a page-local free list, and the lists are
 joined afterwards.
 
 `RAVEN_GC_TRACE=1` prints each collection's pause, its mark share, the longest
-pause so far, and the live heap on stderr, and at exit a summary: the number of
+pause so far, and either the live heap (a full collection) or the bytes it
+promoted (a young collection) on stderr, and at exit a summary: the number of
 collections, their total, and the median, p99 and longest pause.
 `RAVEN_GC_TRACE=summary` prints only the summary.
 
@@ -159,9 +160,10 @@ large objects the heaps still hold, so a clean run does not rule out a
 dangling pointer into a page or large object already returned to the
 allocator.
 
-Roots need no barrier: shadow stacks, globals, defer frames, parked goroutines,
-buffered channel values and pinned objects are scanned in full by every
-collection.
+Roots need no barrier: shadow stacks, globals, defer frames, parked goroutines
+and pinned objects are scanned in full by every collection. A buffered channel
+keeps its values in a Raven list, so sending into an old channel goes through
+the list's barrier like any other store.
 
 ### Young and full collections
 
@@ -197,7 +199,9 @@ Old objects that die are only reclaimed by a full collection. The collector
 counts the bytes young collections promote (object bodies and their buffers),
 and an automatic collection is full once that exceeds the live bytes the last
 full collection left, or the shared floor, whichever is larger. So the old
-generation stays within about twice its live size. Collections run as often
+generation stays within about twice its live size. Old objects can also die
+without anything new being promoted, so a full collection also runs once 16
+times that size has been allocated since the last one. Collections run as often
 as before: once the bytes allocated since the last one pass the live bytes of
 the last full collection or the shared floor, whichever is larger. A young
 collection's pause follows what survives it, not the size of the heap.
@@ -205,7 +209,10 @@ collection's pause follows what survives it, not the size of the heap.
 `raven_gc_collect` always runs a full collection, and `raven_gc_collect_young`
 a young one (full if there has been none yet); tests use them to place
 collections exactly. A collection triggered by a thread that does not run
-compiled Raven is always full. `RAVEN_GC_GENERATIONAL=0` makes every automatic
+compiled Raven is always full, and automatic young collections only start
+once the program entry calls `raven_gc_enable_young`, which the compiler
+emits together with the barriers: code built by a compiler without the
+barrier, linked against this runtime, only ever sees full collections. `RAVEN_GC_GENERATIONAL=0` makes every automatic
 collection full.
 
 ## Shadow-stack root ABI

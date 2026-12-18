@@ -98,7 +98,7 @@ Studio debugger show machine code without Raven source lines.
 | --- | --- | --- |
 | `RAVEN_BACKTRACE=1` | your program | Print the Raven call stack on a panic. |
 | `RAVEN_GC_THRESHOLD=<bytes>` | your program | The heap size that triggers a collection (16 MiB by default). A small value such as `1` collects at almost every allocation, which makes a memory bug in FFI code show up quickly. |
-| `RAVEN_GC_TRACE=1` | your program | Print each garbage collection's pause time and live heap size on stderr, and a pause summary (count, total, p50, p99, max) at exit. `RAVEN_GC_TRACE=summary` prints only the summary. |
+| `RAVEN_GC_TRACE=1` | your program | Print each garbage collection's pause time on stderr, with the live heap size after a full collection or the bytes promoted by a young one, and a pause summary (count, total, p50, p99, max) at exit. `RAVEN_GC_TRACE=summary` prints only the summary. |
 | `RAVEN_GC_GENERATIONAL=0` | your program | Turn off young collections, so every collection traces the whole heap. |
 | `RAVEN_GC_VERIFY=1` | your program | Check the collector's write-barrier invariant before every collection and abort if it is broken. Slow; meant for testing the runtime and compiler. |
 | `RAVEN_TIMINGS=1` | the compiler | Print how long each compiler phase and the link took. |

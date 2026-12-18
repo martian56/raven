@@ -100,6 +100,7 @@ fun main() {
     age()
 
     let parked = channel_buffered[str](8)
+    age()
     for i in range(8) {
         parked.send(fresh("parked", i))
     }

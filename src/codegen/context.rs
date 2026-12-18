@@ -843,6 +843,7 @@ impl ModuleCx {
         self.declare_runtime(intrinsics::RUNTIME_GC_ENTER_RUNNING, &sig)?;
         self.declare_runtime(intrinsics::RUNTIME_GC_EXIT_RUNNING, &sig)?;
         self.declare_runtime(intrinsics::RUNTIME_GC_SAFEPOINT, &sig)?;
+        self.declare_runtime(intrinsics::RUNTIME_GC_ENABLE_YOUNG, &sig)?;
         self.define_safepoint_thunk()?;
 
         // raven_defer_enter_frame()
@@ -1534,6 +1535,9 @@ impl ModuleCx {
         let enter_running_ref = self
             .runtime_id(intrinsics::RUNTIME_GC_ENTER_RUNNING)
             .map(|id| self.module.declare_func_in_func(id, &mut ctx.func));
+        let enable_young_ref = self
+            .runtime_id(intrinsics::RUNTIME_GC_ENABLE_YOUNG)
+            .map(|id| self.module.declare_func_in_func(id, &mut ctx.func));
         let exit_running_ref = self
             .runtime_id(intrinsics::RUNTIME_GC_EXIT_RUNNING)
             .map(|id| self.module.declare_func_in_func(id, &mut ctx.func));
@@ -1566,6 +1570,9 @@ impl ModuleCx {
             // so a parallel collection must wait for it to reach a safepoint.
             if let Some(enter) = enter_running_ref {
                 builder.ins().call(enter, &[]);
+            }
+            if let Some(enable) = enable_young_ref {
+                builder.ins().call(enable, &[]);
             }
             // Register every struct and enum descriptor with the
             // collector before running the program, so any value the
