@@ -1,5 +1,7 @@
 class C {
     K: int = 1
+
+    fun get(self) -> int = Self.K
 }
 
 print(C.K)

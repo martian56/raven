@@ -713,7 +713,8 @@ the script starts, as in any module). Names bound by unpacking
 only after that line has run: reading it earlier stops the program with
 an error that names the variable, like Python's `NameError`. The same goes
 for a module `let x: T` or `var x: T` with no initializer that is read before
-anything sets it.
+anything sets it. A variable whose initializer is a literal (`var n = 1`) is
+set before the script starts, so an early read sees that value.
 
 ```rust
 from std.math import sqrt

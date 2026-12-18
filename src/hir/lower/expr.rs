@@ -1696,7 +1696,7 @@ fn lower_try(
     let in_main = cx.typed.types.is_try_panic(span);
     let panic_with = |message: HirExpr| {
         let callee = make_expr(
-            HirExprKind::Ident("__panic".into()),
+            HirExprKind::FnRef("__panic".into()),
             Ty::Function {
                 params: vec![Ty::Str],
                 ret: Box::new(Ty::Unit),
@@ -2310,7 +2310,7 @@ fn lower_counter_for(
             let panic = make_expr(
                 HirExprKind::Call {
                     callee: Box::new(make_expr(
-                        HirExprKind::Ident("__panic".into()),
+                        HirExprKind::FnRef("__panic".into()),
                         Ty::Function {
                             params: vec![Ty::Str],
                             ret: Box::new(Ty::Unit),
@@ -3258,7 +3258,7 @@ fn global_read(global: String, span: &Span, ty: Ty, cx: &LowerCtx<'_>) -> HirExp
     let panic = make_expr(
         HirExprKind::Call {
             callee: Box::new(make_expr(
-                HirExprKind::Ident("__panic".into()),
+                HirExprKind::FnRef("__panic".into()),
                 Ty::Function {
                     params: vec![Ty::Str],
                     ret: Box::new(Ty::Unit),

@@ -1057,7 +1057,8 @@ fn check_local_import_selectors(
     Ok(())
 }
 
-/// The package counterpart of [`check_local_import_selectors`].
+/// The package counterpart of [`check_local_import_selectors`]: package
+/// imports from any file, and relative imports between a package's files.
 fn check_package_import_selectors(
     user: &File,
     locals: &[File],
@@ -1076,10 +1077,10 @@ fn check_package_import_selectors(
             )
         })
         .collect();
-    let files = std::iter::once(user)
-        .chain(locals)
-        .chain(externals.iter().map(|e| &e.file));
-    for file in files {
+    let files = std::iter::once((user, None))
+        .chain(locals.iter().map(|f| (f, None)))
+        .chain(externals.iter().map(|e| (&e.file, Some(e))));
+    for (file, ext) in files {
         for d in &file.items {
             let DeclKind::Import(i) = &d.kind else {
                 continue;
@@ -1090,11 +1091,17 @@ fn check_package_import_selectors(
             if i.selectors.is_empty() {
                 continue;
             }
-            let Some(gh) = GithubPath::parse(path) else {
-                continue;
+            let src = match (GithubPath::parse(path), ext) {
+                (Some(gh), _) => {
+                    let source = format!("github.com/{}/{}", gh.user, gh.repo);
+                    ctx.external_source_path(&source, &gh.subpath)
+                }
+                (None, Some(e)) if path.starts_with("./") || path.starts_with("../") => {
+                    ctx.external_local_source_path(&e.source, &e.source_path, path)
+                }
+                _ => None,
             };
-            let source = format!("github.com/{}/{}", gh.user, gh.repo);
-            let Some(src) = ctx.external_source_path(&source, &gh.subpath) else {
+            let Some(src) = src else {
                 continue;
             };
             if let Some((module, names)) = by_path.get(src.as_path()) {
