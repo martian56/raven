@@ -538,7 +538,11 @@ fn lower_try(
 ) -> Result<Stmt, RavenError> {
     // When the body and every handler end in `return` or `raise`, so does
     // the whole statement; the checker sees that through a final `panic`.
-    let diverges = ends_diverging(&body) && handlers.iter().all(|h| ends_diverging(&h.body));
+    // A `break` or `continue` in `finally` can leave from inside the copies of
+    // it in front of each `return`.
+    let diverges = ends_diverging(&body)
+        && handlers.iter().all(|h| ends_diverging(&h.body))
+        && !finally.as_ref().is_some_and(finally_jumps);
     let flag = name("try_how");
     let error = name("try_error");
     let cleanup = || finally.as_ref().map(copy_stmts).unwrap_or_default();
@@ -705,13 +709,14 @@ fn lower_try(
 /// `panic`.
 fn ends_diverging(b: &Block) -> bool {
     let panics = |e: &Expr| {
+        let e = unparen(e);
         !OWN_PANIC.with(|p| p.get())
             && matches!(&e.kind, ExprKind::Call { callee, .. }
                 if matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "panic"))
     };
     let leaves = |e: &Expr| {
         panics(e)
-            || match &e.kind {
+            || match &unparen(e).kind {
                 ExprKind::Block(b) => ends_diverging(b),
                 // What a nested `try` that always leaves ends with.
                 ExprKind::Loop(b) => b.stmts.is_empty() && b.trailing.is_none(),
@@ -738,6 +743,26 @@ fn ends_diverging(b: &Block) -> bool {
         Some(StmtKind::Expr(e)) => leaves(e),
         _ => false,
     }
+}
+
+fn unparen(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Paren(inner) => unparen(inner),
+        _ => e,
+    }
+}
+
+/// Whether `b` can leave an enclosing loop with `break` or `continue`.
+fn finally_jumps(b: &Block) -> bool {
+    let mut b = b.clone();
+    let mut found = false;
+    walk_jumps(&mut b, 0, &mut |s, depth| {
+        if depth == 0 && matches!(s.kind, StmtKind::Break(_) | StmtKind::Continue) {
+            found = true;
+        }
+        false
+    });
+    found
 }
 
 fn else_diverges(e: &crate::ast::ElseBranch) -> bool {
@@ -770,16 +795,83 @@ fn declares_panic(items: &[Decl]) -> bool {
     })
 }
 
-/// Whether a function in `d` has a local or parameter named `panic`.
+/// Whether anything in `d` binds the name `panic`: a parameter, a local, a
+/// pattern, a handler or a nested function. Conservative on purpose: it only
+/// turns the divergence marker off.
 fn binds_panic(d: &Decl) -> bool {
-    let local = |f: &Function| crate::resolve::sugar::local_names(f).contains("panic");
-    match &d.kind {
-        DeclKind::Function(f) => local(f),
-        DeclKind::Impl(i) => i.items.iter().any(local),
-        DeclKind::Struct(s) => s.methods.iter().any(local),
-        DeclKind::Trait(t) => t.members.iter().any(local),
+    let mut d = d.clone();
+    let mut found = false;
+    let names = |p: &Pattern, found: &mut bool| {
+        let mut out = Vec::new();
+        super::desugar::pattern_bindings(p, &mut out);
+        *found |= out.iter().any(|n| n == "panic");
+    };
+    let params = |f: &Function| f.params.iter().any(|p| p.name == "panic");
+    found |= match &d.kind {
+        DeclKind::Function(f) => params(f),
+        DeclKind::Impl(i) => i.items.iter().any(params),
+        DeclKind::Struct(s) => s.methods.iter().any(params),
+        DeclKind::Trait(t) => t.members.iter().any(params),
         _ => false,
-    }
+    };
+    let in_exprs = std::cell::Cell::new(false);
+    crate::ast::visit::walk_decl(
+        &mut d,
+        &mut |e: &mut Expr| {
+            let mut hit = false;
+            match &e.kind {
+                ExprKind::Lambda { params, .. } => hit = params.iter().any(|p| p.name == "panic"),
+                ExprKind::For { pattern, .. }
+                | ExprKind::IfLet { pattern, .. }
+                | ExprKind::WhileLet { pattern, .. } => names(pattern, &mut hit),
+                ExprKind::Walrus { name, .. } => hit = name == "panic",
+                ExprKind::Comprehension { clauses, .. } => {
+                    for c in clauses {
+                        if let crate::ast::CompClause::For { pattern, .. } = c {
+                            names(pattern, &mut hit);
+                        }
+                    }
+                }
+                ExprKind::Match { arms, .. } => {
+                    for a in arms {
+                        names(&a.pattern, &mut hit);
+                    }
+                }
+                _ => {}
+            }
+            if hit {
+                in_exprs.set(true);
+            }
+        },
+        &mut |b: &mut Block| {
+            for st in &b.stmts {
+                let hit = match &st.kind {
+                    StmtKind::Let { name, .. } => name == "panic",
+                    StmtKind::Fun(f) => f.name == "panic" || params(f),
+                    StmtKind::LetTuple { pattern, .. } | StmtKind::LetElse { pattern, .. } => {
+                        let mut h = false;
+                        names(pattern, &mut h);
+                        h
+                    }
+                    StmtKind::With { items, .. } => {
+                        items.iter().any(|i| i.name.as_deref() == Some("panic"))
+                    }
+                    StmtKind::Try { handlers, .. } => {
+                        let mut h = false;
+                        for x in handlers {
+                            names(&x.pattern, &mut h);
+                        }
+                        h
+                    }
+                    _ => false,
+                };
+                if hit {
+                    in_exprs.set(true);
+                }
+            }
+        },
+    );
+    found || in_exprs.get()
 }
 
 /// One `except` clause as a `match` arm on the error. The cleanup runs in
