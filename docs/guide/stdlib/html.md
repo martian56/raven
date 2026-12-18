@@ -27,5 +27,5 @@ allows it: numeric references and the legacy names (`&amp`, `&lt`,
 `&eacute`, `&copy`) work without it, and `&notit;` reads as `¬it;`.
 `&#128;` to `&#159;` are the Windows-1252 characters (`&#128;` is `€`).
 `&#0;`, a surrogate, and a number past U+10FFFF become `\u{fffd}`, while
-the other control characters and the noncharacters (`&#1;`, `&#65535;`) are
-dropped, as Python does. Other `&` text is left as it is.
+`&#13;` is a carriage return, and the other control characters and the
+noncharacters (`&#1;`, `&#65535;`) are dropped, as Python does. Other `&` text is left as it is.
