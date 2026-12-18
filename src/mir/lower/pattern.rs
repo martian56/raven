@@ -297,8 +297,9 @@ fn lower_fallback_arm(
     }
 }
 
-/// Dispatch a match with many string arms by binary search, so it costs a
-/// few comparisons instead of one per arm. Returns the block of each arm.
+/// Dispatch a match with many string arms through one lookup of the arm's
+/// index and a switch on it, so it costs a hash and a comparison instead of
+/// one comparison per arm. Returns the block of each arm.
 fn string_dispatch(
     cx: &mut LowerCx<'_>,
     scrut: &MirOperand,
@@ -322,45 +323,39 @@ fn string_dispatch(
             _ => return None,
         }
     }
-    literals.sort();
     let blocks: Vec<MirBlockId> = arms.iter().map(|_| cx.builder.new_block()).collect();
     let miss = rest.map_or(cont, |i| blocks[i]);
-    let mut work = vec![(cx.current, 0, literals.len())];
-    while let Some((at, lo, hi)) = work.pop() {
-        if lo == hi {
-            cx.builder.close_block(at, MirTerminator::Goto(miss));
-            continue;
+    let mut table = String::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut targets = Vec::with_capacity(literals.len());
+    for (text, arm) in literals {
+        if seen.insert(text) {
+            targets.push((targets.len() as i64, blocks[arm]));
+            table.push_str(&text.len().to_string());
+            table.push(':');
+            table.push_str(text);
         }
-        let mid = lo + (hi - lo) / 2;
-        let (text, arm) = literals[mid];
-        let order = cx.builder.fresh_temp("strcmp", MirType::Int);
-        cx.builder.assign(
-            at,
-            order,
-            MirRvalue::Call {
-                callee: super::super::ir::MirFnRef {
-                    mangled: super::super::intrinsics::STR_CMP.into(),
-                    origin: None,
-                },
-                args: vec![
-                    scrut.clone(),
-                    MirOperand::Const(MirConstant::Str(text.to_string())),
-                ],
-            },
-        );
-        let less = cx.builder.new_block();
-        let more = cx.builder.new_block();
-        cx.builder.close_block(
-            at,
-            MirTerminator::SwitchInt {
-                discriminant: MirOperand::Copy(order),
-                targets: vec![(0, blocks[arm]), (-1, less)],
-                otherwise: more,
-            },
-        );
-        work.push((less, lo, mid));
-        work.push((more, mid + 1, hi));
     }
+    let index = cx.builder.fresh_temp("strmatch", MirType::Int);
+    cx.builder.assign(
+        cx.current,
+        index,
+        MirRvalue::Call {
+            callee: super::super::ir::MirFnRef {
+                mangled: super::super::intrinsics::STR_MATCH.into(),
+                origin: None,
+            },
+            args: vec![scrut.clone(), MirOperand::Const(MirConstant::Str(table))],
+        },
+    );
+    cx.builder.close_block(
+        cx.current,
+        MirTerminator::SwitchInt {
+            discriminant: MirOperand::Copy(index),
+            targets,
+            otherwise: miss,
+        },
+    );
     Some(blocks)
 }
 

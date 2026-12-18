@@ -54,13 +54,15 @@ echo "ab: metric $METRIC, $PAIRS run(s) per binary and case"
 RAVEN="$NEW" RAVEN_CORPUS_DIR="$WORK/corpus124" bash "$SCRIPT_DIR/generate.sh" 124 >/dev/null
 "$PY" "$SCRIPT_DIR/gen_cases.py" diamond 10 "$WORK/diamond"
 "$PY" "$SCRIPT_DIR/gen_cases.py" samename 300 "$WORK/samename"
+"$PY" "$SCRIPT_DIR/gen_cases.py" strmatch 3000 "$WORK/strmatch"
 
-NAMES=(corpus62 corpus124 diamond samename)
+NAMES=(corpus62 corpus124 diamond samename strmatch)
 declare -A ENTRY=(
     [corpus62]="$SCRIPT_DIR/corpus/main.rv"
     [corpus124]="$WORK/corpus124/main.rv"
     [diamond]="$WORK/diamond/main.rv"
     [samename]="$WORK/samename/main.rv"
+    [strmatch]="$WORK/strmatch/main.rv"
 )
 
 # The compiler's cost for one build of `entry`.

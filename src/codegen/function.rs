@@ -4084,22 +4084,16 @@ fn lower_switch_int(
         builder.ins().uextend(types::I64, disc)
     };
 
-    // Walk the targets and emit a cascade of `brif` against each value.
-    // The final fall through goes to `otherwise`.
+    // A jump table or a tree of compares, so a match with many arms costs
+    // a few branches. The first target for a value wins.
+    let mut switch = cranelift_frontend::Switch::new();
+    let mut seen = std::collections::HashSet::with_capacity(targets.len());
     for (value, target) in targets {
-        let imm = builder.ins().iconst(types::I64, *value);
-        let cmp = builder.ins().icmp(IntCC::Equal, disc_wide, imm);
-        let target_block = blocks[target.0 as usize];
-        let continue_block = builder.create_block();
-        builder
-            .ins()
-            .brif(cmp, target_block, &[], continue_block, &[]);
-        builder.seal_block(continue_block);
-        builder.switch_to_block(continue_block);
+        if seen.insert(*value) {
+            switch.set_entry(*value as u64 as u128, block(*target));
+        }
     }
-
-    let otherwise_block = blocks[otherwise.0 as usize];
-    builder.ins().jump(otherwise_block, &[]);
+    switch.emit(builder, disc_wide, block(otherwise));
     Ok(())
 }
 

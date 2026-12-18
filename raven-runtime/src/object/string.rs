@@ -432,6 +432,42 @@ pub extern "C" fn raven_string_eq(a: *const String, b: *const String) -> i8 {
     (a_slice == b_slice) as i8
 }
 
+type MatchTable = std::collections::HashMap<Box<[u8]>, i64>;
+
+thread_local! {
+    static MATCH_TABLES: std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<MatchTable>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The index of `s` among the keys of a string `match`, or -1. `table` is a
+/// static string the compiler writes, each key as its byte length in
+/// decimal, a `:`, and its bytes; it is parsed once per thread.
+#[no_mangle]
+pub extern "C" fn raven_string_match(s: *const String, table: *const String) -> i64 {
+    let keys = MATCH_TABLES.with(|t| {
+        t.borrow_mut()
+            .entry(table as usize)
+            .or_insert_with(|| {
+                let raw = string_slice(table);
+                let mut map = MatchTable::new();
+                let mut at = 0;
+                while let Some(colon) = raw[at..].iter().position(|&b| b == b':') {
+                    let len: usize = std::str::from_utf8(&raw[at..at + colon])
+                        .ok()
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(0);
+                    let start = at + colon + 1;
+                    let next = map.len() as i64;
+                    map.entry(raw[start..start + len].into()).or_insert(next);
+                    at = start + len;
+                }
+                std::rc::Rc::new(map)
+            })
+            .clone()
+    });
+    keys.get(string_slice(s)).copied().unwrap_or(-1)
+}
+
 /// Lexicographic byte comparison of two `String` values: negative when
 /// `a < b`, zero when equal, positive when `a > b`. Either pointer may be
 /// null and is treated as the empty string. Backs the `< <= > >=`

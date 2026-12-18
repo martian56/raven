@@ -5,6 +5,8 @@
                                            both modules of the layer below
     gen_cases.py samename CLASSES OUT_DIR  generic classes that all define a
                                            method with the same name
+    gen_cases.py strmatch ARMS OUT_DIR     one match on a string with ARMS
+                                           literal arms
 """
 import os
 import sys
@@ -36,10 +38,20 @@ def samename(n, d):
         f.write("\n".join(out))
 
 
+def strmatch(n, d):
+    arms = "".join(f'        case "s{i}" {{ return {i} }}\n' for i in range(n))
+    with open(f"{d}/main.rv", "w", newline="\n") as f:
+        f.write(
+            "fun cls(x: str) -> int {\n    match x {\n" + arms
+            + "        case _ { return -1 }\n    }\n}\n\n"
+            + 'fun main() {\n    print(cls("s1500"))\n}\n'
+        )
+
+
 def main():
     kind, n, d = sys.argv[1], int(sys.argv[2]), sys.argv[3]
     os.makedirs(d, exist_ok=True)
-    {"diamond": diamond, "samename": samename}[kind](n, d)
+    {"diamond": diamond, "samename": samename, "strmatch": strmatch}[kind](n, d)
 
 
 main()
