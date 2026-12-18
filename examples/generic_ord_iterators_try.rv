@@ -113,7 +113,43 @@ fun unpacked_panic() {
     print("still here")
 }
 
+fun break_in_finally() {
+    var n = 0
+    loop {
+        try {
+            return
+        } finally {
+            n += 1
+            if n == 1 {
+                break
+            }
+        }
+    }
+}
+
+fun parenthesized(s: str) -> int {
+    try {
+        return parse(s)?
+    } except e {
+        (panic("bad"))
+    }
+}
+
+class Limits {
+    LIMIT = 7
+
+    fun value(self) -> int {
+        if let Some(LIMIT) = "".find("x") {
+            return 0
+        }
+        return LIMIT
+    }
+}
+
 fun main() {
+    break_in_finally()
+    print("returned")
+    print(parenthesized("5"), Limits().value())
     unpacked_panic()
     print(nested(1), nested(2))
     print(cell(1) == cell(1), cell(1) == cell(2), cell(5))
