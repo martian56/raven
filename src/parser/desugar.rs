@@ -899,7 +899,8 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
             receiver,
             name: called_alias(&name),
         },
-        // `", ".join(s)` takes a set, a dict or a string like a list.
+        // `", ".join(s)` takes a set, a dict or a string like a list, written as a
+        // literal or held in a variable.
         ExprKind::MethodCall {
             receiver,
             name,
@@ -908,7 +909,12 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
         } if name == "join"
             && matches!(&receiver.kind, ExprKind::Str(_))
             && matches!(args.as_slice(), [a] if matches!(a.kind,
-                ExprKind::Ident { .. } | ExprKind::Field { .. } | ExprKind::SetLit(_))) =>
+                ExprKind::Ident { .. }
+                    | ExprKind::Field { .. }
+                    | ExprKind::SetLit(_)
+                    | ExprKind::MapLit(_)
+                    | ExprKind::Str(_)
+                    | ExprKind::InterpolatedString(_))) =>
         {
             let arg = args.pop().expect("one argument");
             let at = arg.span.in_copy(crate::span::next_copy_id());

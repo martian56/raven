@@ -1,0 +1,132 @@
+// std.calendar: leap years, weekdays and month grids, after Python's
+// calendar module. Weeks start on Monday, weekday 0. See
+// docs/guide/stdlib/calendar.md.
+
+let MONDAY = 0
+let TUESDAY = 1
+let WEDNESDAY = 2
+let THURSDAY = 3
+let FRIDAY = 4
+let SATURDAY = 5
+let SUNDAY = 6
+
+// Month names by number; index 0 is the empty string, as in Python.
+let month_name = ["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+let month_abbr = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+// Day names by weekday, Monday first.
+let day_name = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+let day_abbr = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+// Whether `year` is a leap year in the Gregorian calendar.
+fun isleap(year: int) -> bool {
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+}
+
+// The number of leap years in `y1` up to, not including, `y2`.
+fun leapdays(y1: int, y2: int) -> int {
+    let a = y1 - 1
+    let b = y2 - 1
+    return (b div 4 - a div 4) - (b div 100 - a div 100) + (b div 400 - a div 400)
+}
+
+fun _check_month(month: int) {
+    if month < 1 or month > 12 {
+        panic("bad month number ${month}; must be 1-12")
+    }
+}
+
+fun _days_in(year: int, month: int) -> int {
+    let days = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if month == 2 and isleap(year) {
+        return 29
+    }
+    return days[month]
+}
+
+// The weekday of a date, 0 for Monday through 6 for Sunday.
+fun weekday(year: int, month: int, day: int) -> int {
+    _check_month(month)
+    // Days since 0001-01-01, a Monday, in the proleptic Gregorian calendar.
+    let y = year - 1
+    var n = y * 365 + y div 4 - y div 100 + y div 400
+    for m in range(1, month) {
+        n += _days_in(year, m)
+    }
+    n += day - 1
+    return n % 7
+}
+
+// The weekday of the first day of the month and the number of days in it.
+fun monthrange(year: int, month: int) -> (int, int) {
+    _check_month(month)
+    return (weekday(year, month, 1), _days_in(year, month))
+}
+
+// The month as a list of weeks, Monday first; days outside the month are 0.
+fun monthcalendar(year: int, month: int) -> list[list[int]] {
+    let (first, days) = monthrange(year, month)
+    let weeks: list[list[int]] = []
+    var week: list[int] = []
+    for _ in range(first) {
+        week.append(0)
+    }
+    for d in range(1, days + 1) {
+        week.append(d)
+        if len(week) == 7 {
+            weeks.append(week)
+            week = []
+        }
+    }
+    if len(week) > 0 {
+        while len(week) < 7 {
+            week.append(0)
+        }
+        weeks.append(week)
+    }
+    return weeks
+}
+
+// `s` centered in `width` the way Python's `str.center` does it.
+fun _center(s: str, width: int) -> str {
+    let marg = width - len(s)
+    if marg <= 0 {
+        return s
+    }
+    let left = marg div 2 + (marg & width & 1)
+    return " " * left + s + " " * (marg - left)
+}
+
+fun _rstrip(s: str) -> str {
+    var n = __str_len(s)
+    while n > 0 and __str_byte_at(s, n - 1) == 32 {
+        n -= 1
+    }
+    return __str_substring(s, 0, n)
+}
+
+// The month as text, as Python's `calendar.month`: a centered title, the
+// weekday header, then one line per week. Each day takes `w` columns (at
+// least 2), and `l` is the number of lines per week.
+fun month(theyear: int, themonth: int, w: int = 0, l: int = 0) -> str {
+    let width = max(2, w)
+    let lines = max(1, l)
+    let gap = "\n" * lines
+    var s = _rstrip(_center("${month_name[themonth]} ${theyear}", 7 * (width + 1) - 1))
+    s += gap
+    let names = if width >= 9 { day_name } else { day_abbr }
+    let heads = [_center(names[i][0..min(width, len(names[i]))], width) for i in range(7)]
+    s += _rstrip(" ".join(heads))
+    s += gap
+    for week in monthcalendar(theyear, themonth) {
+        let cells = [_center(if d == 0 { "" } else { if d < 10 { " ${d}" } else { "${d}" } }, width) for d in week]
+        s += _rstrip(" ".join(cells))
+        s += gap
+    }
+    return s
+}
+
+// Print `month(theyear, themonth, w, l)` without an extra newline.
+fun prmonth(theyear: int, themonth: int, w: int = 0, l: int = 0) {
+    print(month(theyear, themonth, w, l), end: "")
+}

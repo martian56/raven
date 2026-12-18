@@ -37,31 +37,55 @@ fun escape(s: str, quote: bool = true) -> str {
     return out + __str_substring(s, seg, n)
 }
 
-fun _named(name: str) -> Option[str] {
+// The HTML5 entities that also work without the closing `;`, in code point
+// order from U+00A0.
+let _LATIN1 = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml"
+
+// What `&#128;` to `&#159;` mean: the Windows-1252 characters, as browsers
+// and Python read them.
+let _CP1252 = [8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 141, 381, 143, 144, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 157, 382, 376]
+
+// The code point of an entity that may be written without `;`, or -1.
+fun _legacy(name: str) -> int {
     match name {
-        case "amp" {
-            return Some("&")
+        case "amp" | "AMP" {
+            return 38
         }
-        case "lt" {
-            return Some("<")
+        case "lt" | "LT" {
+            return 60
         }
-        case "gt" {
-            return Some(">")
+        case "gt" | "GT" {
+            return 62
         }
-        case "quot" {
-            return Some("\"")
+        case "quot" | "QUOT" {
+            return 34
         }
+        case "COPY" {
+            return 169
+        }
+        case "REG" {
+            return 174
+        }
+        case _ {
+            let names = _LATIN1.split(" ")
+            for i in range(len(names)) {
+                if names[i] == name {
+                    return 160 + i
+                }
+            }
+            return -1
+        }
+    }
+}
+
+fun _named(name: str) -> Option[str] {
+    let c = _legacy(name)
+    if c >= 0 {
+        return Some(raven_str_from_code_point(c))
+    }
+    match name {
         case "apos" {
             return Some("'")
-        }
-        case "nbsp" {
-            return Some("\u{a0}")
-        }
-        case "copy" {
-            return Some("\u{a9}")
-        }
-        case "reg" {
-            return Some("\u{ae}")
         }
         case "trade" {
             return Some("\u{2122}")
@@ -87,44 +111,11 @@ fun _named(name: str) -> Option[str] {
         case "rdquo" {
             return Some("\u{201d}")
         }
-        case "laquo" {
-            return Some("\u{ab}")
-        }
-        case "raquo" {
-            return Some("\u{bb}")
-        }
-        case "middot" {
-            return Some("\u{b7}")
-        }
         case "bull" {
             return Some("\u{2022}")
         }
-        case "deg" {
-            return Some("\u{b0}")
-        }
-        case "times" {
-            return Some("\u{d7}")
-        }
-        case "divide" {
-            return Some("\u{f7}")
-        }
         case "euro" {
             return Some("\u{20ac}")
-        }
-        case "pound" {
-            return Some("\u{a3}")
-        }
-        case "yen" {
-            return Some("\u{a5}")
-        }
-        case "cent" {
-            return Some("\u{a2}")
-        }
-        case "sect" {
-            return Some("\u{a7}")
-        }
-        case "para" {
-            return Some("\u{b6}")
         }
         case _ {
             return None
@@ -132,33 +123,48 @@ fun _named(name: str) -> Option[str] {
     }
 }
 
-fun _code_point(digits: str, base: int) -> Option[int] {
-    if digits == "" or __str_len(digits) > 8 {
-        return None
+// The text of `&#n;`, as Python's html.unescape reads it.
+fun _charref(n: int) -> str {
+    if n == 0 {
+        return "\u{fffd}"
     }
-    var v = 0
-    for k in range(__str_len(digits)) {
-        let c = __str_byte_at(digits, k)
-        let d = if c >= 48 and c <= 57 {
-            c - 48
-        } else if base == 16 and c >= 97 and c <= 102 {
-            c - 87
-        } else if base == 16 and c >= 65 and c <= 70 {
-            c - 55
-        } else {
-            return None
-        }
-        v = v * base + d
+    if n == 13 {
+        return "\r"
     }
-    if v == 0 or v > 1114111 or (v >= 55296 and v <= 57343) {
-        return Some(65533)
+    if n >= 128 and n <= 159 {
+        return raven_str_from_code_point(_CP1252[n - 128])
     }
-    return Some(v)
+    if n > 1114111 or (n >= 55296 and n <= 57343) {
+        return "\u{fffd}"
+    }
+    if (n >= 1 and n <= 8) or n == 11 or (n >= 14 and n <= 31) or n == 127 or (n >= 64976 and n <= 65007) or n % 65536 == 65534 or n % 65536 == 65535 {
+        return ""
+    }
+    return raven_str_from_code_point(n)
 }
 
-// `s` with character references (`&amp;`, `&#39;`, `&#x27;`) turned back
-// into the characters. Numeric references and the common named ones are
-// read; any other `&` text is left as it is.
+fun _digit(c: int, hex: bool) -> int {
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if hex and c >= 97 and c <= 102 {
+        return c - 87
+    }
+    if hex and c >= 65 and c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+fun _name_byte(c: int) -> bool {
+    return c != 9 and c != 10 and c != 12 and c != 32 and c != 60 and c != 38 and c != 35 and c != 59
+}
+
+// `s` with character references turned back into characters, as Python's
+// `html.unescape`: numeric references (`&#39;`, `&#x27;`) and the HTML
+// entities this module knows, with `;` optional where HTML5 allows it
+// (`&amp`, `&eacute`), and `&#128;` to `&#159;` read as Windows-1252. Any
+// other `&` text is left as it is.
 fun unescape(s: str) -> str {
     if not s.contains("&") {
         return s
@@ -172,30 +178,57 @@ fun unescape(s: str) -> str {
             k += 1
             continue
         }
-        var end = k + 1
-        while end < n and end - k <= 32 and __str_byte_at(s, end) != 59 and __str_byte_at(s, end) != 38 {
-            end += 1
+        var rep = ""
+        var end = -1
+        if k + 1 < n and __str_byte_at(s, k + 1) == 35 {
+            var j = k + 2
+            let hex = j < n and (__str_byte_at(s, j) == 120 or __str_byte_at(s, j) == 88)
+            if hex {
+                j += 1
+            }
+            let start = j
+            var v = 0
+            while j < n and _digit(__str_byte_at(s, j), hex) >= 0 {
+                if v <= 1114111 {
+                    v = v * (if hex { 16 } else { 10 }) + _digit(__str_byte_at(s, j), hex)
+                }
+                j += 1
+            }
+            if j > start {
+                if j < n and __str_byte_at(s, j) == 59 {
+                    j += 1
+                }
+                rep = _charref(v)
+                end = j
+            }
+        } else {
+            var j = k + 1
+            while j < n and j - k <= 32 and _name_byte(__str_byte_at(s, j)) {
+                j += 1
+            }
+            let name = __str_substring(s, k + 1, j)
+            if j < n and __str_byte_at(s, j) == 59 and _named(name).is_some() {
+                rep = _named(name).unwrap()
+                end = j + 1
+            } else {
+                var x = __str_len(name)
+                while x >= 2 and end < 0 {
+                    let c = _legacy(__str_substring(name, 0, x))
+                    if c >= 0 {
+                        rep = raven_str_from_code_point(c)
+                        end = k + 1 + x
+                    }
+                    x -= 1
+                }
+            }
         }
-        if end >= n or __str_byte_at(s, end) != 59 {
+        if end < 0 {
             k += 1
             continue
         }
-        let body = __str_substring(s, k + 1, end)
-        var rep: Option[str] = None
-        if body.starts_with("#x") or body.starts_with("#X") {
-            rep = _code_point(body[2..len(body)], 16).map(c => raven_str_from_code_point(c))
-        } else if body.starts_with("#") {
-            rep = _code_point(body[1..len(body)], 10).map(c => raven_str_from_code_point(c))
-        } else {
-            rep = _named(body)
-        }
-        if let Some(r) = rep {
-            out += __str_substring(s, seg, k) + r
-            seg = end + 1
-            k = end + 1
-        } else {
-            k += 1
-        }
+        out += __str_substring(s, seg, k) + rep
+        seg = end
+        k = end
     }
     return out + __str_substring(s, seg, n)
 }

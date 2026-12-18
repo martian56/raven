@@ -1,0 +1,31 @@
+import std.calendar
+import std.html
+from std.difflib import SequenceMatcher, get_close_matches, unified_diff, ndiff
+from std.pprint import pformat
+
+fun main() {
+    print(SequenceMatcher(list("abcd"), list("bcde")).ratio())
+    print(get_close_matches("appel", ["ape", "apple", "peach", "puppy"]))
+    print(get_close_matches("wheel", ["while", "with", "yield"], n: 1))
+    let d = unified_diff(["one\n", "two\n", "three\n"], ["one\n", "tree\n", "three\n"], fromfile: "a", tofile: "b")
+    print("".join(d), end: "")
+    for op in SequenceMatcher(list("qabxcd"), list("abycdf")).get_opcodes() {
+        print(op)
+    }
+    print(ndiff(["a", "b"], ["a", "c"]))
+    print(len(unified_diff(["x"], ["x"])))
+
+    print(calendar.isleap(2024), calendar.isleap(1900), calendar.leapdays(2000, 2025))
+    print(calendar.monthrange(2024, 2), calendar.day_name[calendar.weekday(2026, 12, 18)])
+    print(calendar.monthcalendar(2023, 10)[0], calendar.month_abbr[10])
+    print(calendar.month(2024, 1), end: "")
+
+    print(pformat(list(range(6)), width: 10))
+    print(pformat({"tags": ["fast", "typed", "compiled"], "n": ["x"]}, width: 24))
+
+    print(html.unescape("&lt;b&gt; &amp &eacute;t&eacute &copy 2026"))
+    print(html.unescape("&#128; &#x93;x&#x94; &#0; &notit; &ampx; &#65"))
+    print(html.unescape("&bogus; & &#; &#xZZ;"))
+
+    print(", ".join({"k": 1, "j": 2}), "-".join("ab"), "/".join({"x"}))
+}

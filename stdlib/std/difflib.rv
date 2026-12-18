@@ -1,0 +1,343 @@
+// std.difflib: compare sequences of strings and describe how they differ,
+// after Python's difflib. See docs/guide/stdlib/difflib.md.
+
+// A run of `size` equal items at `a[a..a + size]` and `b[b..b + size]`.
+class Match {
+    a: int
+    b: int
+    size: int
+}
+
+// Finds the longest matching runs of two lists, as Python's
+// `SequenceMatcher`. Compare strings character by character with
+// `SequenceMatcher(list(a), list(b))`, or lines with two lists of lines.
+// With `autojunk`, an item of `b` that makes up more than 1% of a `b` of
+// 200 or more items is not used to start a match.
+class SequenceMatcher {
+    a: list[str]
+    b: list[str]
+    autojunk: bool = true
+    _b2j: dict[str, list[int]] = {}
+    _ready: bool = false
+
+    fun set_seqs(self, a: list[str], b: list[str]) {
+        self.a = a
+        self.set_seq2(b)
+    }
+
+    fun set_seq1(self, a: list[str]) {
+        self.a = a
+    }
+
+    fun set_seq2(self, b: list[str]) {
+        self.b = b
+        self._ready = false
+    }
+
+    fun _index(self) {
+        if self._ready {
+            return
+        }
+        let b2j: dict[str, list[int]] = {}
+        for j in range(len(self.b)) {
+            b2j.setdefault(self.b[j], []).append(j)
+        }
+        let n = len(self.b)
+        if self.autojunk and n >= 200 {
+            let most = n div 100 + 1
+            let popular: list[str] = []
+            for k in b2j.keys() {
+                if len(b2j[k]) > most {
+                    popular.append(k)
+                }
+            }
+            for k in popular {
+                b2j.pop(k)
+            }
+        }
+        self._b2j = b2j
+        self._ready = true
+    }
+
+    // The longest run of equal items in `a[alo..ahi]` and `b[blo..bhi]`;
+    // the earliest one in `a`, then in `b`, when several are as long.
+    fun find_longest_match(self, alo: int, ahi: int, blo: int, bhi: int) -> Match {
+        self._index()
+        var besti = alo
+        var bestj = blo
+        var bestsize = 0
+        var j2len: dict[int, int] = {}
+        let nothing: list[int] = []
+        for i in range(alo, ahi) {
+            let next: dict[int, int] = {}
+            for j in self._b2j.get(self.a[i]).unwrap_or(nothing) {
+                if j < blo {
+                    continue
+                }
+                if j >= bhi {
+                    break
+                }
+                let k = j2len.get(j - 1).unwrap_or(0) + 1
+                next[j] = k
+                if k > bestsize {
+                    besti = i - k + 1
+                    bestj = j - k + 1
+                    bestsize = k
+                }
+            }
+            j2len = next
+        }
+        while besti > alo and bestj > blo and self.a[besti - 1] == self.b[bestj - 1] {
+            besti -= 1
+            bestj -= 1
+            bestsize += 1
+        }
+        while besti + bestsize < ahi and bestj + bestsize < bhi and self.a[besti + bestsize] == self.b[bestj + bestsize] {
+            bestsize += 1
+        }
+        return Match(besti, bestj, bestsize)
+    }
+
+    // Every matching run in order, ending with `Match(len(a), len(b), 0)`.
+    fun get_matching_blocks(self) -> list[Match] {
+        let la = len(self.a)
+        let lb = len(self.b)
+        let queue: list[(int, int, int, int)] = [(0, la, 0, lb)]
+        let found: list[Match] = []
+        while len(queue) > 0 {
+            let (alo, ahi, blo, bhi) = queue.pop()
+            let m = self.find_longest_match(alo, ahi, blo, bhi)
+            if m.size > 0 {
+                found.append(m)
+                if alo < m.a and blo < m.b {
+                    queue.append((alo, m.a, blo, m.b))
+                }
+                if m.a + m.size < ahi and m.b + m.size < bhi {
+                    queue.append((m.a + m.size, ahi, m.b + m.size, bhi))
+                }
+            }
+        }
+        found.sort(key: m => m.a * (lb + 1) + m.b)
+        let out: list[Match] = []
+        var i1 = 0
+        var j1 = 0
+        var k1 = 0
+        for m in found {
+            if i1 + k1 == m.a and j1 + k1 == m.b {
+                k1 += m.size
+            } else {
+                if k1 > 0 {
+                    out.append(Match(i1, j1, k1))
+                }
+                i1 = m.a
+                j1 = m.b
+                k1 = m.size
+            }
+        }
+        if k1 > 0 {
+            out.append(Match(i1, j1, k1))
+        }
+        out.append(Match(la, lb, 0))
+        return out
+    }
+
+    // How to turn `a` into `b`: `(tag, i1, i2, j1, j2)` steps where `tag` is
+    // `"equal"`, `"replace"`, `"delete"` or `"insert"` for `a[i1..i2]` and
+    // `b[j1..j2]`.
+    fun get_opcodes(self) -> list[(str, int, int, int, int)] {
+        var i = 0
+        var j = 0
+        let out: list[(str, int, int, int, int)] = []
+        for m in self.get_matching_blocks() {
+            var tag = ""
+            if i < m.a and j < m.b {
+                tag = "replace"
+            } else if i < m.a {
+                tag = "delete"
+            } else if j < m.b {
+                tag = "insert"
+            }
+            if tag != "" {
+                out.append((tag, i, m.a, j, m.b))
+            }
+            i = m.a + m.size
+            j = m.b + m.size
+            if m.size > 0 {
+                out.append(("equal", m.a, i, m.b, j))
+            }
+        }
+        return out
+    }
+
+    // The opcodes in groups of changes with up to `n` lines of context.
+    fun get_grouped_opcodes(self, n: int = 3) -> list[list[(str, int, int, int, int)]] {
+        var codes = self.get_opcodes()
+        if len(codes) == 0 {
+            codes = [("equal", 0, 1, 0, 1)]
+        }
+        let (t0, a0, a1, b0, b1) = codes[0]
+        if t0 == "equal" {
+            codes[0] = (t0, max(a0, a1 - n), a1, max(b0, b1 - n), b1)
+        }
+        let last = len(codes) - 1
+        let (t9, c0, c1, d0, d1) = codes[last]
+        if t9 == "equal" {
+            codes[last] = (t9, c0, min(c1, c0 + n), d0, min(d1, d0 + n))
+        }
+        let groups: list[list[(str, int, int, int, int)]] = []
+        var group: list[(str, int, int, int, int)] = []
+        for (tag, i1, i2, j1, j2) in codes {
+            var x1 = i1
+            var y1 = j1
+            if tag == "equal" and i2 - i1 > n + n {
+                group.append((tag, i1, min(i2, i1 + n), j1, min(j2, j1 + n)))
+                groups.append(group)
+                group = []
+                x1 = max(i1, i2 - n)
+                y1 = max(j1, j2 - n)
+            }
+            group.append((tag, x1, i2, y1, j2))
+        }
+        if len(group) > 0 and not (len(group) == 1 and group[0].0 == "equal") {
+            groups.append(group)
+        }
+        return groups
+    }
+
+    // How alike the two are, from 0.0 to 1.0: twice the matched items over
+    // the total.
+    fun ratio(self) -> float {
+        var matched = 0
+        for m in self.get_matching_blocks() {
+            matched += m.size
+        }
+        return _ratio(matched, len(self.a) + len(self.b))
+    }
+
+    // An upper bound on `ratio()` from the items the two share.
+    fun quick_ratio(self) -> float {
+        let avail: dict[str, int] = {}
+        for x in self.b {
+            avail[x] = avail.get(x).unwrap_or(0) + 1
+        }
+        var matched = 0
+        for x in self.a {
+            let left = avail.get(x).unwrap_or(0)
+            if left > 0 {
+                matched += 1
+            }
+            avail[x] = left - 1
+        }
+        return _ratio(matched, len(self.a) + len(self.b))
+    }
+
+    // A looser upper bound on `ratio()` from the lengths alone.
+    fun real_quick_ratio(self) -> float {
+        let la = len(self.a)
+        let lb = len(self.b)
+        return _ratio(min(la, lb), la + lb)
+    }
+}
+
+fun _ratio(matched: int, total: int) -> float {
+    if total == 0 {
+        return 1.0
+    }
+    return 2.0 * float(matched) / float(total)
+}
+
+// The words in `possibilities` most like `word`, best first: at most `n`,
+// each with a `ratio()` of at least `cutoff`.
+fun get_close_matches(word: str, possibilities: list[str], n: int = 3, cutoff: float = 0.6) -> list[str] {
+    let s = SequenceMatcher([], list(word))
+    let scored: list[(float, str)] = []
+    for x in possibilities {
+        s.set_seq1(list(x))
+        if s.real_quick_ratio() >= cutoff and s.quick_ratio() >= cutoff {
+            let r = s.ratio()
+            if r >= cutoff {
+                scored.append((r, x))
+            }
+        }
+    }
+    scored.sort(reverse: true)
+    let out: list[str] = []
+    for k in range(min(n, len(scored))) {
+        out.append(scored[k].1)
+    }
+    return out
+}
+
+fun _unified_range(start: int, stop: int) -> str {
+    var first = start + 1
+    let length = stop - start
+    if length == 1 {
+        return "${first}"
+    }
+    if length == 0 {
+        first -= 1
+    }
+    return "${first},${length}"
+}
+
+// The differences between the lines `a` and `b` in unified diff format,
+// one string per output line, as Python's `unified_diff`. Each line of
+// `a` and `b` is copied as it is, so lines read with their newline give a
+// diff ready to join with "". The header lines end with `lineterm`.
+fun unified_diff(a: list[str], b: list[str], fromfile: str = "", tofile: str = "", fromfiledate: str = "", tofiledate: str = "", n: int = 3, lineterm: str = "\n") -> list[str] {
+    let out: list[str] = []
+    let s = SequenceMatcher(a, b)
+    for group in s.get_grouped_opcodes(n) {
+        if len(out) == 0 {
+            let fromdate = if fromfiledate != "" { "\t" + fromfiledate } else { "" }
+            let todate = if tofiledate != "" { "\t" + tofiledate } else { "" }
+            out.append("--- " + fromfile + fromdate + lineterm)
+            out.append("+++ " + tofile + todate + lineterm)
+        }
+        let first = group[0]
+        let last = group[len(group) - 1]
+        out.append("@@ -" + _unified_range(first.1, last.2) + " +" + _unified_range(first.3, last.4) + " @@" + lineterm)
+        for (tag, i1, i2, j1, j2) in group {
+            if tag == "equal" {
+                for line in a[i1..i2] {
+                    out.append(" " + line)
+                }
+                continue
+            }
+            if tag == "replace" or tag == "delete" {
+                for line in a[i1..i2] {
+                    out.append("-" + line)
+                }
+            }
+            if tag == "replace" or tag == "insert" {
+                for line in b[j1..j2] {
+                    out.append("+" + line)
+                }
+            }
+        }
+    }
+    return out
+}
+
+// The lines of `a` and `b` marked as in Python's `ndiff`, without its `? `
+// hint lines: `"  "` for a line in both, `"- "` for one only in `a`, and
+// `"+ "` for one only in `b`.
+fun ndiff(a: list[str], b: list[str]) -> list[str] {
+    let out: list[str] = []
+    let s = SequenceMatcher(a, b)
+    for (tag, i1, i2, j1, j2) in s.get_opcodes() {
+        if tag == "equal" {
+            for line in a[i1..i2] {
+                out.append("  " + line)
+            }
+            continue
+        }
+        for line in a[i1..i2] {
+            out.append("- " + line)
+        }
+        for line in b[j1..j2] {
+            out.append("+ " + line)
+        }
+    }
+    return out
+}

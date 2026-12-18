@@ -1,0 +1,160 @@
+// std.pprint: the repr of a value, broken over lines when it is too wide,
+// after Python's pprint. See docs/guide/stdlib/pprint.md.
+
+// The end of the quoted text that starts at `k`.
+fun _skip_quote(s: str, k: int) -> int {
+    let q = __str_byte_at(s, k)
+    var j = k + 1
+    let n = __str_len(s)
+    while j < n {
+        let c = __str_byte_at(s, j)
+        if c == 92 {
+            j += 2
+            continue
+        }
+        if c == q {
+            return j + 1
+        }
+        j += 1
+    }
+    return n
+}
+
+// The byte offsets of the top-level `, ` separators in `s`, and of the
+// first top-level `: `, or -1.
+fun _scan(s: str) -> (list[int], int) {
+    let commas: list[int] = []
+    var colon = -1
+    var depth = 0
+    var k = 0
+    let n = __str_len(s)
+    while k < n {
+        let c = __str_byte_at(s, k)
+        if c == 34 or c == 39 {
+            k = _skip_quote(s, k)
+            continue
+        }
+        if c == 40 or c == 91 or c == 123 {
+            depth += 1
+        } else if c == 41 or c == 93 or c == 125 {
+            depth -= 1
+        } else if depth == 0 and k + 1 < n and __str_byte_at(s, k + 1) == 32 {
+            if c == 44 {
+                commas.append(k)
+            } else if c == 58 and colon < 0 {
+                colon = k
+            }
+        }
+        k += 1
+    }
+    return (commas, colon)
+}
+
+// Where the bracket closing `s` opens, when `s` is one bracketed value with
+// an optional name in front (`[...]`, `{...}`, `Point(...)`), or -1.
+fun _opening(s: str) -> int {
+    let n = __str_len(s)
+    if n < 2 {
+        return -1
+    }
+    let last = __str_byte_at(s, n - 1)
+    if last != 41 and last != 93 and last != 125 {
+        return -1
+    }
+    var depth = 0
+    var k = 0
+    while k < n {
+        let c = __str_byte_at(s, k)
+        if c == 34 or c == 39 {
+            k = _skip_quote(s, k)
+            continue
+        }
+        if c == 40 or c == 91 or c == 123 {
+            if depth == 0 and k > 0 {
+                for j in range(k) {
+                    let h = __str_byte_at(s, j)
+                    let word = (h >= 48 and h <= 57) or (h >= 65 and h <= 90) or (h >= 97 and h <= 122) or h == 95 or h == 46
+                    if not word {
+                        return -1
+                    }
+                }
+            }
+            if depth == 0 and k > 0 and __str_byte_at(s, 0) >= 48 and __str_byte_at(s, 0) <= 57 {
+                return -1
+            }
+            if depth == 0 {
+                depth += 1
+                var j = k + 1
+                var d = 1
+                while j < n and d > 0 {
+                    let x = __str_byte_at(s, j)
+                    if x == 34 or x == 39 {
+                        j = _skip_quote(s, j)
+                        continue
+                    }
+                    if x == 40 or x == 91 or x == 123 {
+                        d += 1
+                    } else if x == 41 or x == 93 or x == 125 {
+                        d -= 1
+                    }
+                    j += 1
+                }
+                return if j == n and d == 0 { k } else { -1 }
+            }
+        }
+        k += 1
+    }
+    return -1
+}
+
+// `s` laid out from column `col`, leaving `room` columns at the end for
+// what follows it on its last line.
+fun _layout(s: str, col: int, width: int, room: int) -> str {
+    if col + len(s) + room <= width {
+        return s
+    }
+    let (_, colon) = _scan(s)
+    if colon > 0 {
+        let key = __str_substring(s, 0, colon + 2)
+        let value = __str_substring(s, colon + 2, __str_len(s))
+        return key + _layout(value, col + len(key), width, room)
+    }
+    let open = _opening(s)
+    if open < 0 {
+        return s
+    }
+    let head = __str_substring(s, 0, open + 1)
+    let inner = __str_substring(s, open + 1, __str_len(s) - 1)
+    let close = __str_substring(s, __str_len(s) - 1, __str_len(s))
+    if inner == "" {
+        return s
+    }
+    let (commas, _) = _scan(inner)
+    let items: list[str] = []
+    var start = 0
+    for c in commas {
+        items.append(__str_substring(inner, start, c))
+        start = c + 2
+    }
+    items.append(__str_substring(inner, start, __str_len(inner)))
+    let at = col + len(head)
+    var out = head
+    for i in range(len(items)) {
+        let last = i == len(items) - 1
+        if i > 0 {
+            out += ",\n" + " " * at
+        }
+        out += _layout(items[i], at, width, if last { room + 1 } else { 1 })
+    }
+    return out + close
+}
+
+// The repr of `value`, with each list, dict, set, tuple or object that does
+// not fit in `width` columns broken into one item per line, as Python's
+// `pprint.pformat`.
+fun pformat[T: ToString](value: T, width: int = 80) -> str = _layout(repr(value), 0, width, 0)
+
+// Print `pformat(value, width)`.
+fun pprint[T: ToString](value: T, width: int = 80) {
+    print(pformat(value, width))
+}

@@ -153,6 +153,8 @@ methods as free functions for older code; call the methods.
 | [std.regex](stdlib/regex.md) | regular expressions |
 | [std.textwrap](stdlib/textwrap.md) | wrapping, filling, dedenting, and indenting text |
 | [std.html](stdlib/html.md) | HTML escaping and unescaping |
+| [std.difflib](stdlib/difflib.md) | comparing sequences, unified diffs, close matches |
+| [std.pprint](stdlib/pprint.md) | readable layout of nested values |
 | [std.unicodedata](stdlib/unicodedata.md) | Unicode normal forms (NFC, NFD, NFKC, NFKD) |
 | [std.encoding](stdlib/encoding.md) | hex and base64 |
 
@@ -197,6 +199,7 @@ methods as free functions for older code; call the methods.
 | [std.cli](stdlib/cli.md) | command line parsing, like Python's `argparse` |
 | [std.process](stdlib/process.md) | run external programs, `Command` with env, cwd, and timeout |
 | [std.time](stdlib/time.md) | timestamps and calendar conversions |
+| [std.calendar](stdlib/calendar.md) | leap years, weekdays, month grids and text calendars |
 
 ### Data formats
 
