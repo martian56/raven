@@ -5,7 +5,9 @@
 //!     Compile a single source file to a native executable.
 //!   raven help | --help | -h     Print usage.
 //!   raven version | --version | -V   Print the compiler version.
-//!   raven                        Print usage.
+//!   raven <file.rv> [args...]    Same as `raven run`.
+//!   raven                        Start the REPL, or print usage when stdin
+//!                                is not a terminal.
 //!
 //! The `build` subcommand runs the entire pipeline (lex, parse,
 //! resolve, type check, HIR, MIR) and feeds the resulting `MirProgram`
@@ -52,6 +54,9 @@ fn run() -> ExitCode {
     // `OsString`, preserving the bytes; only the subcommand is matched as text.
     let args: Vec<OsString> = std::env::args_os().collect();
     let Some(first) = args.get(1) else {
+        if raven::repl::wanted() {
+            return ExitCode::from(raven::repl::run());
+        }
         print_usage();
         return ExitCode::SUCCESS;
     };
@@ -91,12 +96,20 @@ fn run() -> ExitCode {
         Some("check") => run_check(&args[2..]),
         Some("run") => run_program(&args[2..]),
         Some("lsp") => run_lsp(&args[2..]),
+        _ if is_source_file(first) => run_program(&args[1..]),
         _ => {
             eprintln!("raven: unknown subcommand '{}'", first.to_string_lossy());
             eprintln!("Run 'raven help' for usage.");
             ExitCode::from(2)
         }
     }
+}
+
+/// Whether a first argument that names no command is a program to run:
+/// a path ending in `.rv`, or an existing file.
+fn is_source_file(arg: &OsStr) -> bool {
+    !is_flag(arg)
+        && (Path::new(arg).extension().is_some_and(|e| e == "rv") || Path::new(arg).is_file())
 }
 
 fn print_version() {
@@ -108,6 +121,8 @@ fn print_usage() {
     println!();
     println!("Usage:");
     println!("  raven <command> [arguments]");
+    println!("  raven <file.rv> [args...]       Same as 'raven run <file.rv> [args...]'");
+    println!("  raven                           Start the interactive REPL");
     println!();
     println!("Commands:");
     println!("  build <file.rv> [-o <output>]   Compile a source file to a native executable");

@@ -139,6 +139,7 @@ pub(crate) fn blocking<R>(f: impl FnOnce() -> R) -> R {
 #[no_mangle]
 pub extern "C" fn raven_gc_safepoint() {
     COORDINATOR.safepoint();
+    crate::sched::take_interrupt();
 }
 
 /// Bracket a shadow-stack mutation (`enter_frame`/`leave_frame`/`push_root`/
@@ -1433,6 +1434,13 @@ fn chain_accessor() -> Option<ChainAccessor> {
 pub extern "C" fn raven_gc_set_chain_accessor(f: ChainAccessor) {
     CHAIN_ACCESSOR.store(f as usize, Ordering::Release);
     with_roots(|ctx| ctx.chain_slot = f());
+}
+
+/// The calling thread's chain head slot, for code that cannot use a
+/// thread-local of its own (the REPL's JIT-compiled code).
+#[no_mangle]
+pub extern "C" fn raven_gc_chain_head_slot() -> *mut *mut FrameRec {
+    with_roots(|ctx| ctx.head_slot())
 }
 
 /// Unregister the most recently registered frame, truncating the shadow

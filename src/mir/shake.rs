@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::ir::{MirFunction, MirProgram, MirRvalue, MirStatement};
 
-const ROOTS: &[&str] = &["__raven_init_globals"];
+const ROOTS: &[&str] = &[crate::hir::GLOBALS_INIT_FN, crate::hir::REPL_ENTRY_FN];
 
 pub fn remove_unreachable(program: &mut MirProgram) {
     let index: HashMap<&str, usize> = program

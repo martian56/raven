@@ -912,6 +912,12 @@ pub extern "C" fn raven_print_str(ptr: *const u8, len: usize) {
     let _ = handle.write_all(bytes);
 }
 
+/// Flush standard output.
+#[no_mangle]
+pub extern "C" fn raven_stdout_flush() {
+    let _ = io::stdout().flush();
+}
+
 /// Write a byte slice to standard output followed by a single `\n`.
 ///
 /// # Safety

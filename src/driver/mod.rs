@@ -259,6 +259,141 @@ pub fn lower_to_mir(
     input: &Path,
     ctx: Option<&PackageContext>,
 ) -> Result<crate::mir::MirProgram, DriverError> {
+    lower_inner(source, input, ctx, None).map(|m| m.expect("a program has a main"))
+}
+
+/// What the REPL asks of one compile, and what it learns from it.
+pub struct ReplLowering<'a> {
+    /// Print the value of each bare expression statement.
+    pub echo: bool,
+    /// Globals an earlier input already initialized; their initializers
+    /// are left out so they run once per session.
+    pub initialized: &'a std::collections::HashSet<String>,
+    /// Out: the module variables the input file declares.
+    pub vars: Vec<ReplVar>,
+    /// Out: the globals whose initializers this program runs.
+    pub initializes: Vec<String>,
+}
+
+/// A module variable of a REPL input.
+pub struct ReplVar {
+    pub name: String,
+    pub mutable: bool,
+    /// Its type in source syntax, when it has one that can be written.
+    pub ty: Option<String>,
+}
+
+/// Compile a REPL program to MIR. Returns `None` when the input has no
+/// statements to run, after checking it.
+pub fn lower_repl(
+    source: &str,
+    input: &Path,
+    repl: &mut ReplLowering<'_>,
+) -> Result<Option<crate::mir::MirProgram>, DriverError> {
+    lower_inner(source, input, None, Some(repl))
+}
+
+/// `ty` written as source, or `None` for a type a declaration cannot name.
+pub fn source_type(ty: &crate::tycheck::Ty) -> Option<String> {
+    use crate::tycheck::Ty;
+    let list = |args: &[Ty]| -> Option<String> {
+        let parts: Option<Vec<String>> = args.iter().map(source_type).collect();
+        Some(parts?.join(", "))
+    };
+    Some(match ty {
+        Ty::Unit => "Unit".into(),
+        Ty::Bool => "bool".into(),
+        Ty::Int => "int".into(),
+        Ty::Float => "float".into(),
+        Ty::Char => "char".into(),
+        Ty::Str => "str".into(),
+        Ty::Any => "Any".into(),
+        Ty::Struct { name, args, .. } | Ty::Enum { name, args, .. } => {
+            let bare = name.rsplit('.').next().unwrap_or(name);
+            match bare {
+                "Map" => format!("dict[{}]", list(args)?),
+                "Set" => format!("set[{}]", list(args)?),
+                n if n.starts_with("Tuple") && n[5..].parse::<usize>() == Ok(args.len()) => {
+                    format!("({})", list(args)?)
+                }
+                n if args.is_empty() => n.to_string(),
+                n => format!("{n}[{}]", list(args)?),
+            }
+        }
+        Ty::Option(t) => format!("Option[{}]", source_type(t)?),
+        Ty::Result(t, e) => format!("Result[{}, {}]", source_type(t)?, source_type(e)?),
+        Ty::List(t) => format!("list[{}]", source_type(t)?),
+        Ty::Function { params, ret } => format!("fun({}) -> {}", list(params)?, source_type(ret)?),
+        Ty::Dyn { name, args, .. } if args.is_empty() => format!("dyn {name}"),
+        Ty::Dyn { name, args, .. } => format!("dyn {name}[{}]", list(args)?),
+        Ty::Ffi(f) => f.to_string(),
+        Ty::SelfTy(_) | Ty::Param(_) | Ty::Var(_) | Ty::Error => return None,
+    })
+}
+
+/// The entry file's module variables, with their checked types.
+fn repl_vars(typed: &crate::tycheck::TypedFile<'_>, input: &Path) -> Vec<ReplVar> {
+    use crate::ast::DeclKind;
+    let mut out = Vec::new();
+    for (i, d) in typed.resolved.file.items.iter().enumerate() {
+        let DeclKind::Let(l) = &d.kind else {
+            continue;
+        };
+        if d.span.file.as_path() != input {
+            continue;
+        }
+        let ty = typed
+            .env
+            .statics
+            .get(&crate::resolve::DeclId(i))
+            .and_then(source_type);
+        out.push(ReplVar {
+            name: l.name.clone(),
+            mutable: l.mutable,
+            ty,
+        });
+    }
+    out
+}
+
+/// Drop the initializers of globals an earlier REPL input already ran,
+/// recording the ones that remain.
+fn skip_initialized(hir: &mut crate::hir::HirProgram, repl: &mut ReplLowering<'_>) {
+    use crate::hir::{HirAssignTarget, HirItemKind, HirStmtKind};
+    repl.initializes.clear();
+    for item in &mut hir.items {
+        let HirItemKind::Function(f) = &mut item.kind else {
+            continue;
+        };
+        if f.name != crate::hir::GLOBALS_INIT_FN {
+            continue;
+        }
+        let Some(body) = &mut f.body else {
+            continue;
+        };
+        body.stmts.retain(|s| match &s.kind {
+            HirStmtKind::Assign {
+                target: HirAssignTarget::Global { name },
+                ..
+            } => {
+                if repl.initialized.contains(name) {
+                    false
+                } else {
+                    repl.initializes.push(name.clone());
+                    true
+                }
+            }
+            _ => true,
+        });
+    }
+}
+
+fn lower_inner(
+    source: &str,
+    input: &Path,
+    ctx: Option<&PackageContext>,
+    mut repl: Option<&mut ReplLowering<'_>>,
+) -> Result<Option<crate::mir::MirProgram>, DriverError> {
     begin_compilation();
     let mut t = PhaseTimer::new();
     let tokens = Lexer::new(source.to_string(), input.to_path_buf())
@@ -270,8 +405,13 @@ pub fn lower_to_mir(
     let (macro_table, tokens, macro_def_sites) =
         crate::resolve::expand_file_macros(&tokens, &mut FsLoader)
             .map_err(|e| frontend_diag(e, input, source))?;
-    let (file, interp_def_sites) = parse_with_macros_all(&tokens, macro_table)
-        .map_err(|es| frontend_diags(es, input, source))?;
+    crate::parser::set_repl_script(
+        repl.as_ref()
+            .map(|r| crate::parser::ReplScript { echo: r.echo }),
+    );
+    let parsed = parse_with_macros_all(&tokens, macro_table);
+    crate::parser::set_repl_script(None);
+    let (file, interp_def_sites) = parsed.map_err(|es| frontend_diags(es, input, source))?;
     package_imports(&file, input, source, ctx)?;
     t.mark("lex+parse");
     let (file, module_def_sites) =
@@ -292,8 +432,22 @@ pub fn lower_to_mir(
         .map_err(|es| frontend_diags(es, input, source))?;
     print_warnings(&typed.warnings, input, source);
     t.mark("typecheck");
-    check_entry_point(&file, input).map_err(|e| frontend_diag(e, input, source))?;
+    if let Some(r) = repl.as_deref_mut() {
+        r.vars = repl_vars(&typed, input);
+        let has_main = file
+            .items
+            .iter()
+            .any(|d| matches!(&d.kind, crate::ast::DeclKind::Function(f) if f.name == "main"));
+        if !has_main {
+            return Ok(None);
+        }
+    } else {
+        check_entry_point(&file, input).map_err(|e| frontend_diag(e, input, source))?;
+    }
     let mut hir = lower_file(&typed).map_err(|e| frontend_diag(e, input, source))?;
+    if let Some(r) = repl.as_deref_mut() {
+        skip_initialized(&mut hir, r);
+    }
     t.mark("hir");
     let mut mir = lower_program(&hir).map_err(|e| frontend_diag(e, input, source))?;
     // A use of an implicit impl that only HIR or MIR introduces points at a
@@ -304,6 +458,9 @@ pub fn lower_to_mir(
         }
         let typed = check_file_all(&resolved).map_err(|es| frontend_diags(es, input, source))?;
         hir = lower_file(&typed).map_err(|e| frontend_diag(e, input, source))?;
+        if let Some(r) = repl {
+            skip_initialized(&mut hir, r);
+        }
         mir = lower_program(&hir).map_err(|e| frontend_diag(e, input, source))?;
     }
     if std::env::var("RAVEN_DUMP_HIR").is_ok() {
@@ -323,7 +480,7 @@ pub fn lower_to_mir(
     if std::env::var("RAVEN_DUMP_MIR").is_ok() {
         eprintln!("{}", crate::mir::pretty::pretty_program(&mir));
     }
-    Ok(mir)
+    Ok(Some(mir))
 }
 
 /// Whether `mir` calls a method of an implicitly derived impl whose body the
@@ -482,7 +639,7 @@ fn candidate_runtime_paths() -> Vec<PathBuf> {
     runtime_paths_named(lib_name)
 }
 
-fn runtime_paths_named(lib_name: &str) -> Vec<PathBuf> {
+pub fn runtime_paths_named(lib_name: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         for dir in exe.parent().into_iter().flat_map(|d| {

@@ -67,17 +67,38 @@ fn assign(target: Expr, value: Expr, span: &Span) -> Stmt {
     }
 }
 
+/// How the REPL compiles an input: every top-level binding becomes a module
+/// variable, so the next input can read it, and with `echo` each bare
+/// expression statement prints its value.
+#[derive(Clone, Copy, Debug)]
+pub struct ReplScript {
+    pub echo: bool,
+}
+
+thread_local! {
+    static REPL_SCRIPT: std::cell::Cell<Option<ReplScript>> = const { std::cell::Cell::new(None) };
+}
+
+/// Parse the next entry file as a REPL input, or (with `None`) normally.
+pub fn set_repl_script(mode: Option<ReplScript>) {
+    REPL_SCRIPT.with(|c| c.set(mode));
+}
+
+/// The REPL's function that prints a bare expression's value.
+pub const REPL_SHOW_FN: &str = "__repl_show";
+
 fn err(msg: &str, span: &Span) -> RavenError {
     RavenError::parse(ParseError::Custom(msg.into()), span.clone())
 }
 
 /// Gather a script's top-level statements, in order, into `fun main()`.
 pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
-    if !file
-        .items
-        .iter()
-        .any(|d| matches!(d.kind, DeclKind::Stmt(_)))
-    {
+    let repl = REPL_SCRIPT.with(|c| c.get());
+    if !file.items.iter().any(|d| match &d.kind {
+        DeclKind::Stmt(_) => true,
+        DeclKind::Let(l) => repl.is_some() && l.init.is_some(),
+        _ => false,
+    }) {
         return Ok(());
     }
     // A top-level binding with no written type that a function or method
@@ -110,10 +131,17 @@ pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
             _ => scan_item(d, &mut used, &mut early),
         }
     }
-    let promote: HashSet<String> = used
-        .into_iter()
-        .filter(|n| !early.contains(n) && bound.get(n) == Some(&1))
-        .collect();
+    let promote: HashSet<String> = if repl.is_some() {
+        bound
+            .iter()
+            .filter(|(n, c)| **c == 1 && !early.contains(*n))
+            .map(|(n, _)| n.clone())
+            .collect()
+    } else {
+        used.into_iter()
+            .filter(|n| !early.contains(n) && bound.get(n) == Some(&1))
+            .collect()
+    };
     let mut stmts = Vec::new();
     let mut items = Vec::with_capacity(file.items.len());
     let mut inits = Vec::new();
@@ -130,6 +158,20 @@ pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
                         items.push(global(name, None, *mutable, span));
                     }
                 }
+                if repl.is_some_and(|r| r.echo) {
+                    if let StmtKind::Expr(e) = s.kind {
+                        let span = e.span.clone();
+                        let callee = ident(REPL_SHOW_FN, &span);
+                        s.kind = StmtKind::Expr(Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(callee),
+                                args: vec![e],
+                            },
+                            span: at(&span),
+                        });
+                        s.span = at(&s.span);
+                    }
+                }
                 stmts.push(s);
                 for (name, temp, span) in globals {
                     let target = ident(&name, &span);
@@ -137,7 +179,10 @@ pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
                     stmts.push(assign(target, ident(&temp, &span), &span));
                 }
             }
-            DeclKind::Let(mut l) if promotable(&l) && !early.contains(&l.name) => {
+            DeclKind::Let(mut l)
+                if (promotable(&l) || (repl.is_some() && l.init.is_some()))
+                    && !early.contains(&l.name) =>
+            {
                 let init = l.init.take().expect("promotable has an initializer");
                 if promote.contains(&l.name) {
                     let target = ident(&l.name, &l.span);

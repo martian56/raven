@@ -42,6 +42,7 @@ assets = [
     ["target/release/rvpm", "usr/bin/", "755"],
     ["target/release/libraven_runtime.a", "usr/lib/raven/", "644"],
     ["target/release/libraven_runtime_musl.a", "usr/lib/raven/", "644"],
+    ["target/release/libraven_runtime.so", "usr/lib/raven/", "644"],
     ["README.md", "usr/share/doc/raven/", "644"],
 ]
 
@@ -54,6 +55,7 @@ assets = [
     { source = "target/release/rvpm", dest = "/usr/bin/rvpm", mode = "755" },
     { source = "target/release/libraven_runtime.a", dest = "/usr/lib/raven/libraven_runtime.a", mode = "644" },
     { source = "target/release/libraven_runtime_musl.a", dest = "/usr/lib/raven/libraven_runtime_musl.a", mode = "644" },
+    { source = "target/release/libraven_runtime.so", dest = "/usr/lib/raven/libraven_runtime.so", mode = "644" },
     { source = "README.md", dest = "/usr/share/doc/raven/README.md", mode = "644", doc = true },
 ]
 
@@ -92,6 +94,11 @@ toml_edit = "0.25"
 sha2 = "0.10"
 # Grows the stack for passes that recurse on expression nesting.
 stacker = "0.1.25"
+# The REPL compiles each input into memory and loads the runtime as a
+# shared library, with line editing and history.
+cranelift-jit = "0.138"
+libloading = "0.9.1"
+rustyline = { version = "19.0.0", default-features = false, features = ["with-file-history"] }
 
 # Every test program links the runtime as a static library. Built without
 # debug info, and optimized, it is about a seventh of the size, and linking the

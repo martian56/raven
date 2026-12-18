@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Runtime support library that compiled Raven programs link against"
 
 [lib]
-crate-type = ["rlib", "staticlib"]
+crate-type = ["rlib", "staticlib", "cdylib"]
 name = "raven_runtime"
 
 [dependencies]

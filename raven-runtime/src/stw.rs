@@ -249,7 +249,7 @@ impl StopTheWorld {
         inner.stopping = false;
         inner.epoch = inner.epoch.wrapping_add(1);
         self.stop_requested.store(false, Ordering::SeqCst);
-        RAVEN_GC_STOP_PENDING.store(0, Ordering::SeqCst);
+        RAVEN_GC_STOP_PENDING.store(crate::sched::interrupt_pending() as u8, Ordering::SeqCst);
         self.cv.notify_all();
     }
 }

@@ -1838,6 +1838,11 @@ pub extern "C" fn raven_timer_stop(chan: i64) -> bool {
 static SIGNAL_SUBS: Mutex<Vec<std::sync::Arc<crate::chan::ChanCore>>> = Mutex::new(Vec::new());
 static SIGNAL_HANDLER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
+/// Set by the REPL: a stop request nobody subscribed to interrupts the
+/// running input instead of ending the process.
+static REPL_INTERRUPTS: AtomicBool = AtomicBool::new(false);
+static INTERRUPT_PENDING: AtomicBool = AtomicBool::new(false);
+
 /// Hand a stop request to every subscription, or end the process with code
 /// 130 when there is none.
 fn deliver_stop_request() {
@@ -1846,10 +1851,47 @@ fn deliver_stop_request() {
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     if subs.is_empty() {
+        if REPL_INTERRUPTS.load(Ordering::SeqCst) {
+            INTERRUPT_PENDING.store(true, Ordering::SeqCst);
+            crate::stw::RAVEN_GC_STOP_PENDING.store(1, Ordering::SeqCst);
+            return;
+        }
         std::process::exit(130);
     }
     for core in subs {
         crate::chan::deliver_core(&core);
+    }
+}
+
+/// Make Ctrl+C interrupt the REPL's input (see `interrupt_requested`), and
+/// forget an earlier one. Returns false if the handler cannot be set.
+#[no_mangle]
+pub extern "C" fn raven_repl_interrupts() -> bool {
+    REPL_INTERRUPTS.store(true, Ordering::SeqCst);
+    INTERRUPT_PENDING.store(false, Ordering::SeqCst);
+    raven_signal_install()
+}
+
+/// Whether a Ctrl+C is waiting to interrupt the REPL's input.
+pub(crate) fn interrupt_pending() -> bool {
+    INTERRUPT_PENDING.load(Ordering::Relaxed)
+}
+
+/// At a compiled-code safepoint: when a Ctrl+C is pending and this goroutine
+/// is the REPL's guarded input, end it with a panic.
+pub(crate) fn take_interrupt() {
+    if !interrupt_pending() || !on_goroutine() {
+        return;
+    }
+    let me = CURRENT_GOROUTINE.with(|c| c.get());
+    let guarded = with_sched(|sched| {
+        sched
+            .goroutines
+            .get(&me)
+            .is_some_and(|g| g.panic_guard != 0)
+    });
+    if guarded && INTERRUPT_PENDING.swap(false, Ordering::SeqCst) {
+        crate::fatal("KeyboardInterrupt");
     }
 }
 
