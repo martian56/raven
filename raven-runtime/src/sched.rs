@@ -1853,7 +1853,8 @@ fn deliver_stop_request() {
     if subs.is_empty() {
         if REPL_INTERRUPTS.load(Ordering::SeqCst) {
             INTERRUPT_PENDING.store(true, Ordering::SeqCst);
-            crate::stw::RAVEN_GC_STOP_PENDING.store(1, Ordering::SeqCst);
+            crate::stw::RAVEN_GC_STOP_PENDING
+                .fetch_or(crate::stw::STOP_INTERRUPT, Ordering::SeqCst);
             return;
         }
         std::process::exit(130);
@@ -1868,13 +1869,19 @@ fn deliver_stop_request() {
 #[no_mangle]
 pub extern "C" fn raven_repl_interrupts() -> bool {
     REPL_INTERRUPTS.store(true, Ordering::SeqCst);
-    INTERRUPT_PENDING.store(false, Ordering::SeqCst);
+    clear_interrupt();
     raven_signal_install()
 }
 
-/// Whether a Ctrl+C is waiting to interrupt the REPL's input.
-pub(crate) fn interrupt_pending() -> bool {
+fn interrupt_pending() -> bool {
     INTERRUPT_PENDING.load(Ordering::Relaxed)
+}
+
+/// Forget a pending interrupt. The poll bit goes first, so a Ctrl+C that
+/// lands in between sets both again.
+fn clear_interrupt() -> bool {
+    crate::stw::RAVEN_GC_STOP_PENDING.fetch_and(!crate::stw::STOP_INTERRUPT, Ordering::SeqCst);
+    INTERRUPT_PENDING.swap(false, Ordering::SeqCst)
 }
 
 /// At a compiled-code safepoint: when a Ctrl+C is pending and this goroutine
@@ -1890,7 +1897,7 @@ pub(crate) fn take_interrupt() {
             .get(&me)
             .is_some_and(|g| g.panic_guard != 0)
     });
-    if guarded && INTERRUPT_PENDING.swap(false, Ordering::SeqCst) {
+    if guarded && clear_interrupt() {
         crate::fatal("KeyboardInterrupt");
     }
 }

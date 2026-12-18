@@ -281,6 +281,9 @@ pub struct ReplVar {
     pub mutable: bool,
     /// Its type in source syntax, when it has one that can be written.
     pub ty: Option<String>,
+    /// It kept its initializer, which runs before the script: a constant
+    /// reads it.
+    pub initialized_early: bool,
 }
 
 /// Compile a REPL program to MIR. Returns `None` when the input has no
@@ -326,6 +329,7 @@ pub fn source_type(ty: &crate::tycheck::Ty) -> Option<String> {
         Ty::Function { params, ret } => format!("fun({}) -> {}", list(params)?, source_type(ret)?),
         Ty::Dyn { name, args, .. } if args.is_empty() => format!("dyn {name}"),
         Ty::Dyn { name, args, .. } => format!("dyn {name}[{}]", list(args)?),
+        Ty::Ffi(crate::tycheck::ty::FfiTy::CPtr(t)) => format!("CPtr[{}]", source_type(t)?),
         Ty::Ffi(f) => f.to_string(),
         Ty::SelfTy(_) | Ty::Param(_) | Ty::Var(_) | Ty::Error => return None,
     })
@@ -351,6 +355,7 @@ fn repl_vars(typed: &crate::tycheck::TypedFile<'_>, input: &Path) -> Vec<ReplVar
             name: l.name.clone(),
             mutable: l.mutable,
             ty,
+            initialized_early: l.init.is_some(),
         });
     }
     out

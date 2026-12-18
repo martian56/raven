@@ -6,7 +6,12 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 fn repl(input: &str) -> Output {
+    repl_in(&std::env::temp_dir(), input)
+}
+
+fn repl_in(dir: &std::path::Path, input: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_raven"))
+        .current_dir(dir)
         .env(raven::repl::FORCE_ENV, "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -203,4 +208,37 @@ fn open_brackets_and_block_strings_continue_the_input() {
     assert!(!is_incomplete("fun f() {\n}"));
     assert!(!is_incomplete("print(\"{\")"));
     assert!(!is_incomplete("1 + 2"));
+}
+
+#[test]
+fn bindings_a_class_constant_reads_persist() {
+    let out = repl(
+        "let seed = 5\nclass C {\n    let VALUE: int = seed\n}\nC.VALUE\nseed + C.VALUE\nvar a = 1\nlet b = a + 1\nclass D {\n    let V: int = b\n}\nD.V + b\n",
+    );
+    assert_eq!(stdout(&out), "5\n10\n4\n", "{}", report(&out));
+}
+
+#[test]
+fn redefining_a_class_drops_values_of_the_old_one() {
+    let out = repl(
+        "class P {\n    x: int\n}\nlet old = P(x: 1)\nclass P {\n    x: str\n}\nlet fresh = P(x: \"s\")\nfresh\n",
+    );
+    assert!(
+        stderr(&out).contains("`old` was dropped"),
+        "{}",
+        report(&out)
+    );
+    assert_eq!(stdout(&out), "P { x: \"s\" }\n", "{}", report(&out));
+}
+
+#[test]
+fn a_type_imported_under_another_name_persists() {
+    let dir = workdir("alias");
+    std::fs::write(dir.join("shapes.rv"), "class Point {\n    x: int\n}\n").unwrap();
+    let out = repl_in(
+        &dir,
+        "from \"./shapes\" import Point as Pt\nlet p = Pt(x: 1)\np.x\nlet ps = [p]\nps\n",
+    );
+    assert_eq!(stdout(&out), "1\n[Point { x: 1 }]\n", "{}", report(&out));
+    let _ = std::fs::remove_dir_all(&dir);
 }

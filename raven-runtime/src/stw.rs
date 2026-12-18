@@ -41,10 +41,13 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
-/// Nonzero while a stop-the-world is requested. Compiled loops read it inline
-/// and call `raven_gc_safepoint` only when it is set.
+/// Nonzero while a stop-the-world is requested ([`STOP_GC`]) or a REPL
+/// interrupt waits ([`STOP_INTERRUPT`]). Compiled loops read it inline and
+/// call `raven_gc_safepoint` only when it is set.
 #[no_mangle]
 pub static RAVEN_GC_STOP_PENDING: AtomicU8 = AtomicU8::new(0);
+pub const STOP_GC: u8 = 1;
+pub const STOP_INTERRUPT: u8 = 2;
 use std::sync::{Condvar, Mutex};
 
 /// Coordinates a stop-the-world pause across mutator threads.
@@ -222,7 +225,7 @@ impl StopTheWorld {
         }
         inner.stopping = true;
         self.stop_requested.store(true, Ordering::SeqCst);
-        RAVEN_GC_STOP_PENDING.store(1, Ordering::SeqCst);
+        RAVEN_GC_STOP_PENDING.fetch_or(STOP_GC, Ordering::SeqCst);
         // Wait until no thread is mutating a shadow stack (unsafe regions
         // drained) and every in-Raven thread has parked at a safepoint. New
         // unsafe entries and safepoint arrivals park rather than proceeding, so
@@ -249,7 +252,7 @@ impl StopTheWorld {
         inner.stopping = false;
         inner.epoch = inner.epoch.wrapping_add(1);
         self.stop_requested.store(false, Ordering::SeqCst);
-        RAVEN_GC_STOP_PENDING.store(crate::sched::interrupt_pending() as u8, Ordering::SeqCst);
+        RAVEN_GC_STOP_PENDING.fetch_and(!STOP_GC, Ordering::SeqCst);
         self.cv.notify_all();
     }
 }

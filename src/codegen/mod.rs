@@ -189,6 +189,7 @@ pub struct JitProgram {
     pub main: *const u8,
     /// Type ids after this program, to seed the next one.
     pub descriptors: std::collections::BTreeMap<String, StructDescriptor>,
+    pub next_type_id: u32,
 }
 
 /// Compile `program` into memory. `lookup` resolves imported symbols
@@ -198,6 +199,7 @@ pub fn compile_jit(
     program: &MirProgram,
     globals: JitGlobals,
     descriptors: std::collections::BTreeMap<String, StructDescriptor>,
+    next_type_id: u32,
     lookup: SymbolLookup,
 ) -> Result<JitProgram, CodegenError> {
     let isa = host_isa()?;
@@ -207,13 +209,15 @@ pub fn compile_jit(
     let module = cranelift_jit::JITModule::new(builder);
     let mut cx = ModuleCx::new(Backend::Jit(Box::new(module)));
     cx.set_jit(globals);
-    cx.seed_descriptors(descriptors);
+    cx.seed_descriptors(descriptors, next_type_id);
     define_program(&mut cx, program)?;
     let descriptors = cx.descriptors().clone();
+    let next_type_id = cx.next_type_id();
     let (module, main) = cx.finish_jit()?;
     Ok(JitProgram {
         module,
         main,
         descriptors,
+        next_type_id,
     })
 }

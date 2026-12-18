@@ -219,6 +219,10 @@ struct Shape {
     binds: Vec<String>,
     runs: bool,
     defines_main: bool,
+    /// The text of each top-level `let`.
+    lets: HashMap<String, String>,
+    /// Imported names bound under another name, as (name, local name).
+    aliases: Vec<(String, String)>,
 }
 
 /// A slot holding one global's value. Boxed so the address is stable.
@@ -235,6 +239,11 @@ struct Session {
     retired: Vec<Cell>,
     initialized: HashSet<String>,
     descriptors: BTreeMap<String, StructDescriptor>,
+    next_type_id: u32,
+    /// Local names of imports renamed with `as`, by imported name. A
+    /// checked type names the imported type, which the program can only
+    /// spell with the local name.
+    aliases: HashMap<String, String>,
     /// Compiled programs, kept because values they built point into them.
     programs: Vec<cranelift_jit::JITModule>,
     timings: bool,
@@ -264,13 +273,16 @@ impl Session {
             retired: Vec::new(),
             initialized: HashSet::new(),
             descriptors: BTreeMap::new(),
+            next_type_id: 0,
+            aliases: HashMap::new(),
             programs: Vec::new(),
             timings: std::env::var_os("RAVEN_TIMINGS").is_some(),
         }
     }
 
-    /// Build the program for `input`, leaving out what it replaces.
-    fn program(&self, input: &str, shape: &Shape) -> String {
+    /// Build the program for `input`, leaving out what it replaces. Also
+    /// returns the line of each variable declaration it adds.
+    fn program(&self, input: &str, shape: &Shape) -> (String, Vec<(usize, String)>) {
         let replaced: HashSet<&str> = shape.defs.iter().map(|d| d.key.as_str()).collect();
         let names: HashSet<&str> = shape
             .defs
@@ -282,22 +294,25 @@ impl Session {
         src.push_str(input);
         src.push('\n');
         for d in &self.defs {
-            if !replaced.contains(d.key.as_str()) {
+            let named = d.name.as_deref().is_some_and(|n| names.contains(n));
+            if !replaced.contains(d.key.as_str()) && !named {
                 src.push_str(&d.text);
                 src.push('\n');
             }
         }
+        let mut lines = Vec::new();
         for v in self.live_vars(shape) {
             if names.contains(v.name.as_str()) {
                 continue;
             }
+            lines.push((src.lines().count() + 1, v.name.clone()));
             let kw = if v.mutable { "var" } else { "let" };
             src.push_str(&format!("{kw} {}: {}\n", v.name, v.ty));
         }
         if shape.runs {
             src.push_str(HELPERS);
         }
-        src
+        (src, lines)
     }
 
     /// Types the input defines differently from before.
@@ -328,6 +343,8 @@ impl Session {
                 binds: Vec::new(),
                 runs: true,
                 defines_main: false,
+                lets: HashMap::new(),
+                aliases: Vec::new(),
             },
         };
         if shape.defines_main {
@@ -338,7 +355,7 @@ impl Session {
         let path = Path::new(INPUT_NAME);
         let mut echo = true;
         let (mir, vars, initializes) = loop {
-            let source = self.program(input, &shape);
+            let (source, var_lines) = self.program(input, &shape);
             let mut lowering = ReplLowering {
                 echo,
                 initialized: &self.initialized,
@@ -349,11 +366,30 @@ impl Session {
                 Ok(mir) => break (mir, lowering.vars, lowering.initializes),
                 // A value with no `repr` (a function, say) does not echo.
                 Err(_) if echo && shape.runs => echo = false,
-                Err(e) => return Err(render(e)),
+                Err(e) => {
+                    let e = render(e);
+                    // A kept variable whose type cannot be named here would
+                    // break every later input: drop it and try again.
+                    let bad = error_lines(&e);
+                    let stale: Vec<String> = var_lines
+                        .into_iter()
+                        .filter(|(l, _)| bad.contains(l))
+                        .map(|(_, n)| n)
+                        .collect();
+                    if stale.is_empty() {
+                        return Err(e);
+                    }
+                    for name in &stale {
+                        eprintln!("note: `{name}` was dropped: its type cannot be named here");
+                    }
+                    self.vars.retain(|v| !stale.contains(&v.name));
+                    echo = true;
+                }
             }
         };
         let lowered = started.elapsed();
         self.retire_types(&shape);
+        self.aliases.extend(shape.aliases.iter().cloned());
         let Some(mir) = mir else {
             self.commit_defs(shape.defs);
             return Ok(());
@@ -410,10 +446,12 @@ impl Session {
             &mir,
             JitGlobals { external },
             self.descriptors.clone(),
+            self.next_type_id,
             lookup,
         )
         .map_err(|e| format!("raven: {e}"))?;
         self.descriptors = jit.descriptors;
+        self.next_type_id = jit.next_type_id;
         let main = jit.main;
         self.programs.push(jit.module);
         let compiled = started.elapsed();
@@ -433,6 +471,20 @@ impl Session {
             if !shape.binds.contains(&v.name) {
                 continue;
             }
+            if v.initialized_early {
+                // Kept as written, since a constant reads its initializer;
+                // the initializer itself does not run again.
+                if let Some(text) = shape.lets.get(&v.name) {
+                    self.vars.retain(|o| o.name != v.name);
+                    self.commit_defs(vec![Def {
+                        key: format!("let {}", v.name),
+                        name: Some(v.name.clone()),
+                        text: text.clone(),
+                        is_type: false,
+                    }]);
+                }
+                continue;
+            }
             let set = self
                 .cells
                 .get(&flag_symbol(&v.name))
@@ -440,7 +492,7 @@ impl Session {
             if !set {
                 continue;
             }
-            let Some(ty) = v.ty else {
+            let Some(ty) = v.ty.map(|t| self.local_names(&t)) else {
                 eprintln!(
                     "note: `{}` is not kept for later inputs: its type cannot be written down",
                     v.name
@@ -448,6 +500,8 @@ impl Session {
                 continue;
             };
             self.vars.retain(|o| o.name != v.name);
+            let early = format!("let {}", v.name);
+            self.defs.retain(|d| d.key != early);
             self.vars.push(Var {
                 name: v.name,
                 mutable: v.mutable,
@@ -463,6 +517,24 @@ impl Session {
             );
         }
         Ok(())
+    }
+
+    /// `ty` with each imported name renamed by `as` spelled by its local
+    /// name.
+    fn local_names(&self, ty: &str) -> String {
+        let mut out = String::with_capacity(ty.len());
+        let mut word = String::new();
+        for c in ty.chars().chain(std::iter::once(' ')) {
+            if c.is_alphanumeric() || c == '_' {
+                word.push(c);
+                continue;
+            }
+            out.push_str(self.aliases.get(&word).map_or(&word, |a| a));
+            word.clear();
+            out.push(c);
+        }
+        out.pop();
+        out
     }
 
     /// Forget what a redefined type invalidates: variables of it, and its
@@ -496,6 +568,19 @@ impl Session {
     }
 }
 
+/// The lines of the input program a rendered diagnostic points at.
+fn error_lines(rendered: &str) -> HashSet<usize> {
+    let marker = format!("{INPUT_NAME}:");
+    rendered
+        .match_indices(&marker)
+        .filter_map(|(i, _)| {
+            let rest = &rendered[i + marker.len()..];
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+        .collect()
+}
+
 fn render(e: DriverError) -> String {
     match e {
         DriverError::Diagnostic(s) => s.trim_end().to_string(),
@@ -515,6 +600,8 @@ fn shape_of(input: &str) -> Option<Shape> {
         binds: Vec::new(),
         runs: false,
         defines_main: false,
+        lets: HashMap::new(),
+        aliases: Vec::new(),
     };
     let mut prev_end = 0;
     for d in &file.items {
@@ -536,7 +623,20 @@ fn shape_of(input: &str) -> Option<Shape> {
             DeclKind::Let(l) => {
                 shape.runs = true;
                 shape.binds.push(l.name.clone());
+                shape.lets.insert(l.name.clone(), text);
                 continue;
+            }
+            DeclKind::Import(i) => {
+                for s in &i.selectors {
+                    if let Some(alias) = &s.alias {
+                        shape.aliases.push((s.name.clone(), alias.clone()));
+                    }
+                }
+                (
+                    text.split_whitespace().collect::<Vec<_>>().join(" "),
+                    None,
+                    false,
+                )
             }
             DeclKind::Function(f) => {
                 if f.name == "main" {
@@ -550,7 +650,7 @@ fn shape_of(input: &str) -> Option<Shape> {
             DeclKind::Const(c) => (format!("const {}", c.name), Some(c.name.clone()), false),
             DeclKind::Macro(m) => (format!("macro {}", m.name), None, false),
             DeclKind::Impl(_) => (format!("impl {}", header(&text)), None, false),
-            DeclKind::Extern(_) | DeclKind::Import(_) | DeclKind::MacroCall(_) => (
+            DeclKind::Extern(_) | DeclKind::MacroCall(_) => (
                 text.split_whitespace().collect::<Vec<_>>().join(" "),
                 None,
                 false,
@@ -583,6 +683,19 @@ fn bind_names(p: &crate::ast::Pattern, out: &mut Vec<String>) {
             .chain(suffix.iter())
             .chain(rest.as_deref())
             .for_each(|e| bind_names(e, out)),
+        PatternKind::Struct { fields, .. } => {
+            for f in fields {
+                match &f.pattern {
+                    Some(inner) => bind_names(inner, out),
+                    None => out.push(f.name.clone()),
+                }
+            }
+        }
+        PatternKind::Or(alts) => {
+            if let Some(first) = alts.first() {
+                bind_names(first, out);
+            }
+        }
         _ => {}
     }
 }

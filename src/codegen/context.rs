@@ -258,19 +258,29 @@ impl ModuleCx {
     }
 
     /// Start type ids from an earlier program's, so a REPL session gives
-    /// a type the same id in every program it compiles.
-    pub fn seed_descriptors(&mut self, descriptors: BTreeMap<String, StructDescriptor>) {
+    /// a type the same id in every program it compiles. New ids start at
+    /// `next_id`, which never goes back: an id dropped for a redefined
+    /// type may still be on old values.
+    pub fn seed_descriptors(
+        &mut self,
+        descriptors: BTreeMap<String, StructDescriptor>,
+        next_id: u32,
+    ) {
         self.next_type_id = descriptors
             .values()
             .map(|d| d.type_id + 1)
             .max()
             .unwrap_or(0)
-            .max(self.next_type_id);
+            .max(next_id);
         self.descriptors = descriptors;
     }
 
     pub fn descriptors(&self) -> &BTreeMap<String, StructDescriptor> {
         &self.descriptors
+    }
+
+    pub fn next_type_id(&self) -> u32 {
+        self.next_type_id
     }
 
     /// Intern `loc` as compiled into the current function.

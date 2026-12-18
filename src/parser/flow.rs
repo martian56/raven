@@ -131,6 +131,27 @@ pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
             _ => scan_item(d, &mut used, &mut early),
         }
     }
+    if repl.is_some() {
+        // What an initializer that stays before the script reads must stay
+        // there too, initialized before it.
+        loop {
+            let mut reads = HashSet::new();
+            for d in &mut file.items {
+                if let DeclKind::Let(l) = &mut d.kind {
+                    if early.contains(&l.name) {
+                        if let Some(init) = &mut l.init {
+                            visit::expr(init, &mut record(&mut reads));
+                        }
+                    }
+                }
+            }
+            let before = early.len();
+            early.extend(reads);
+            if early.len() == before {
+                break;
+            }
+        }
+    }
     let promote: HashSet<String> = if repl.is_some() {
         bound
             .iter()
@@ -208,6 +229,7 @@ pub(super) fn script_main(file: &mut File) -> Result<(), RavenError> {
         }
     }
     let Some(first) = stmts.first().map(|s| s.span.clone()) else {
+        file.items = items;
         return Ok(());
     };
     if items
