@@ -800,8 +800,8 @@ from the function. Each clause is a pattern with an optional guard, like a
 
 `finally { ... }` runs after the `try` and its handler, and before any
 `return`, `break`, or `continue` that leaves them. It runs once on every
-path. As in Python, a `break` or `continue` inside `finally` cancels a
-pending `return`. Outside a `try`, `raise e` is `return Err(e)`.
+path. As in Python, a `break` or `continue` that leaves the `finally` (not
+one that only ends a loop inside it) cancels a pending `return`. Outside a `try`, `raise e` is `return Err(e)`.
 
 ```rust
 fun parse_port(text: str) -> Result[int, Error] {
@@ -1427,7 +1427,8 @@ fun main() {
 
 Two unrelated traits can declare a method with the same name, and one type
 can implement both. A call through either trait runs that trait's method. A
-call on the value itself has to name one, so it is an error unless one trait
+call on the value itself runs the type's own method when it has one;
+otherwise it has to name one of the two, so it is an error unless one trait
 extends the other.
 
 A class that replaces a default can still call it with `super()`:

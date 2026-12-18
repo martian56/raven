@@ -15,6 +15,23 @@ class Box {
         return 0
     }
 
+    fun looped(self) -> int {
+        while (limit := 0) > 0 {
+            pass
+        }
+        return limit
+    }
+
+    fun raised(self) -> Result[int, Error] {
+        raise error("limit ${limit}")
+    }
+
+    fun locals(self) -> int {
+        fun read() -> int = limit()
+        fun limit() -> int = 3
+        return read()
+    }
+
     fun after(self, x: Option[int]) -> int {
         if let Some(limit) = x {
             print(limit)
@@ -36,6 +53,33 @@ fun cancel() -> int {
         }
     }
     return n
+}
+
+fun inner_loop() -> int {
+    var out = 0
+    loop {
+        try {
+            while out >= 0 {
+                return 99
+            }
+            print("never")
+        } finally {
+            out += 1
+            break
+        }
+    }
+    return out
+}
+
+fun valued() -> int {
+    let v = loop {
+        try {
+            return 99
+        } finally {
+            break 7
+        }
+    }
+    return v
 }
 
 fun skip() -> int {
@@ -71,7 +115,9 @@ fun main() {
     print(b.get(Some(3)), b.get(None))
     print(b.walrus())
     print(b.after(Some(4)))
+    print(b.looped(), b.raised().unwrap_err().message, b.locals())
     print(cancel())
+    print(inner_loop(), valued())
     print(skip())
     print(handled(5).unwrap())
 }

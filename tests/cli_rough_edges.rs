@@ -478,5 +478,25 @@ fn raven_check_points_a_package_import_at_rvpm() {
     assert!(err.contains("rv.toml"), "{}", text(&out));
     assert!(!err.contains("`Db`"), "{}", text(&out));
     assert_eq!(err.matches("error").count(), 1, "{}", text(&out));
+
+    std::fs::write(
+        project.join("src/store.rv"),
+        "from \"github.com/acme/db\" import connect\n\nfun open() -> int = connect()\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("src/main.rv"),
+        "from \"./store\" import open\n\nfun main() {\n    print(open())\n}\n",
+    )
+    .unwrap();
+    let out = raven(&project, &["check", "src/main.rv"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("cannot import `github.com/acme/db`"),
+        "{}",
+        text(&out)
+    );
+    assert!(err.contains("store.rv"), "{}", text(&out));
     let _ = std::fs::remove_dir_all(&dir);
 }

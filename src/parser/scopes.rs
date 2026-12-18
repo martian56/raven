@@ -72,8 +72,21 @@ impl Walk<'_> {
 
     fn block(&mut self, b: &mut Block) {
         self.push();
-        for s in &mut b.stmts {
-            self.stmt(s);
+        for i in 0..b.stmts.len() {
+            // Neighboring local functions see each other, as closure
+            // lowering binds a run of them before any body.
+            let starts_run = matches!(b.stmts[i].kind, StmtKind::Fun(_))
+                && (i == 0 || !matches!(b.stmts[i - 1].kind, StmtKind::Fun(_)));
+            if starts_run {
+                for s in b.stmts[i..].iter() {
+                    let StmtKind::Fun(f) = &s.kind else {
+                        break;
+                    };
+                    let name = f.name.clone();
+                    self.bind(&name);
+                }
+            }
+            self.stmt(&mut b.stmts[i]);
         }
         if let Some(t) = &mut b.trailing {
             self.expr(t);
@@ -113,24 +126,20 @@ impl Walk<'_> {
                 self.block(else_block);
                 self.bind_pattern(pattern);
             }
-            StmtKind::Fun(f) => {
-                let name = f.name.clone();
-                self.bind(&name);
-                self.function(f);
-            }
+            StmtKind::Fun(f) => self.function(f),
             StmtKind::With { items, body } => {
+                self.push();
                 for it in items.iter_mut() {
                     self.expr(&mut it.value);
-                }
-                self.push();
-                for it in items.iter() {
                     if let Some(n) = &it.name {
-                        self.bind(n);
+                        let n = n.clone();
+                        self.bind(&n);
                     }
                 }
                 self.block(body);
                 self.pop();
             }
+            StmtKind::Raise(e) => self.expr(e),
             StmtKind::Try {
                 body,
                 handlers,
@@ -159,7 +168,13 @@ impl Walk<'_> {
 
     fn else_branch(&mut self, eb: &mut ElseBranch) {
         match eb {
-            ElseBranch::If(x) => self.expr(x),
+            // An `elif` is lowered into the `else` block, so a walrus in its
+            // condition binds there.
+            ElseBranch::If(x) => {
+                self.push();
+                self.expr(x);
+                self.pop();
+            }
             ElseBranch::Block(b) => self.block(b),
         }
     }
@@ -189,6 +204,24 @@ impl Walk<'_> {
             } => {
                 self.expr(scrutinee);
                 self.scoped_block(&[pattern], body);
+            }
+            ExprKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                self.expr(cond);
+                self.block(then_branch);
+                if let Some(eb) = else_branch {
+                    self.else_branch(eb);
+                }
+            }
+            // A walrus in the condition binds inside the loop.
+            ExprKind::While { cond, body } => {
+                self.push();
+                self.expr(cond);
+                self.block(body);
+                self.pop();
             }
             ExprKind::For {
                 pattern,

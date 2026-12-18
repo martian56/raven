@@ -367,6 +367,45 @@ fn resolve_one_import(
     }
 }
 
+/// The error for the first `github.com/...` import in `file` when nothing
+/// reads `rv.toml` (a plain `raven run`, `build` or `check`), pointing at
+/// rvpm and at the manifest above the file when there is one.
+pub fn unresolvable_package_import(file: &crate::ast::File) -> Option<RavenError> {
+    file.items.iter().find_map(|d| {
+        let DeclKind::Import(i) = &d.kind else {
+            return None;
+        };
+        let ImportSource::Quoted(path) = &i.source else {
+            return None;
+        };
+        GithubPath::parse(path)?;
+        let manifest = std::path::absolute(i.span.file.as_path())
+            .ok()
+            .and_then(|p| {
+                p.ancestors()
+                    .skip(1)
+                    .map(|d| d.join("rv.toml"))
+                    .find(|m| m.is_file())
+            });
+        let hint = match manifest {
+            Some(m) => format!(
+                "this file belongs to the package in `{}`; use `rvpm run` or `rvpm build` there, which install its dependencies",
+                m.display()
+            ),
+            None => "`raven` compiles one file and does not install packages; make a package with `rvpm new`, add the dependency with `rvpm add`, then use `rvpm run` or `rvpm build`".to_string(),
+        };
+        Some(
+            RavenError::resolve(
+                ResolveError::Other(format!(
+                    "cannot import `{path}`: `raven run`, `raven build` and `raven check` do not read rv.toml"
+                )),
+                i.span.clone(),
+            )
+            .with_hint(hint),
+        )
+    })
+}
+
 fn parse_github_path(s: &str) -> Option<ImportTarget> {
     let parts = GithubPath::parse(s)?;
     Some(ImportTarget::ExternalPackage {

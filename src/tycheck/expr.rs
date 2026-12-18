@@ -150,16 +150,26 @@ fn check_decl_body(
                 .and(impl_idx_at);
             for f in &i.items {
                 if let Some(why) = impl_idx.and_then(|idx| env.shadow_conflict(idx, &f.name)) {
+                    let this = trait_name.unwrap_or_default();
+                    let other = impl_idx.and_then(|idx| env.clashing_trait(idx, &f.name));
+                    let (msg, hint) = match other {
+                        Some(other) => (
+                            format!(
+                                "`{self_ty}` gets `{}` from both `{other}` and `{this}`; {why}",
+                                f.name
+                            ),
+                            "rename the method in one of the traits",
+                        ),
+                        None => (
+                            format!(
+                                "`{self_ty}` has its own `{}` and one from `{this}`; {why}",
+                                f.name
+                            ),
+                            "rename the type's own method",
+                        ),
+                    };
                     errors.push(
-                        RavenError::ty(
-                            TypeError::Custom(format!(
-                                "`{self_ty}` has its own `{}` and one from `{}`; {why}",
-                                f.name,
-                                trait_name.unwrap_or_default()
-                            )),
-                            f.span.clone(),
-                        )
-                        .with_hint("rename the type's own method"),
+                        RavenError::ty(TypeError::Custom(msg), f.span.clone()).with_hint(hint),
                     );
                     continue;
                 }

@@ -512,6 +512,27 @@ impl TypeEnv {
         }
     }
 
+    /// For a trait impl renamed because another trait's impl on the same type
+    /// defines `method` too, and no inherent method does: that other trait.
+    pub fn clashing_trait(&self, idx: usize, method: &str) -> Option<&str> {
+        let imp = &self.impls[idx];
+        let inherent = self.impls.iter().any(|o| {
+            o.trait_name.is_none()
+                && o.methods.contains_key(method)
+                && types_overlap(&imp.self_ty, &o.self_ty)
+        });
+        if inherent {
+            return None;
+        }
+        self.impls.iter().find_map(|o| {
+            let t = o.trait_name.as_deref()?;
+            (Some(t) != imp.trait_name.as_deref()
+                && o.methods.contains_key(method)
+                && types_overlap(&imp.self_ty, &o.self_ty))
+            .then_some(t)
+        })
+    }
+
     fn is_core_trait(&self, name: &str) -> bool {
         self.traits.values().any(|s| {
             s.name == name

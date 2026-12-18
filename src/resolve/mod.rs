@@ -29,7 +29,9 @@ use crate::error::RavenError;
 pub use bindings::{
     Binding, DeclId, ImportId, ImportTarget, ResolutionMap, ResolvedImport, UseKey,
 };
-pub use imports::{FsLoader, GithubPath, LoadedSource, SourceLoader, STDLIB_MODULES};
+pub use imports::{
+    unresolvable_package_import, FsLoader, GithubPath, LoadedSource, SourceLoader, STDLIB_MODULES,
+};
 pub use scope::{Scope, ScopeKind, ScopeStack};
 pub use stdlib::{
     expand_file_macros, expand_with_stdlib, expand_with_stdlib_ctx, external_module_key,

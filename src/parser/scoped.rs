@@ -539,6 +539,8 @@ const CONTINUED: i64 = 3;
 /// body: it cancels the return, and the cleanup has already run.
 const CLEANUP_BROKE: i64 = 4;
 const CLEANUP_CONTINUED: i64 = 5;
+/// A `break value` there, with the value kept aside.
+const CLEANUP_BROKE_VALUE: i64 = 6;
 
 fn lower_try(
     mut body: Block,
@@ -564,6 +566,8 @@ fn lower_try(
     let mut continued = false;
     let mut cleanup_broke = false;
     let mut cleanup_continued = false;
+    let mut cleanup_valued = false;
+    let broke_with = name("try_break");
     let leave = |code: i64, span: &Span| -> Vec<Stmt> {
         vec![
             assign(&flag, int(code, span), span),
@@ -585,9 +589,12 @@ fn lower_try(
                 };
                 stmts.extend(route_jumps(
                     cleanup(),
-                    &flag,
-                    &mut cleanup_broke,
-                    &mut cleanup_continued,
+                    (&flag, &broke_with),
+                    [
+                        &mut cleanup_broke,
+                        &mut cleanup_continued,
+                        &mut cleanup_valued,
+                    ],
                     &span,
                 ));
                 stmts.push(simple(StmtKind::Return(ret), &span));
@@ -640,6 +647,9 @@ fn lower_try(
     let mut stmts = vec![let_stmt(&flag, Some(int(0, span)), true, span)];
     if fails {
         stmts.push(let_stmt(&error, None, true, span));
+    }
+    if cleanup_valued {
+        stmts.push(let_stmt(&broke_with, None, true, span));
     }
     let mut once = body.stmts;
     if let Some(t) = body.trailing {
@@ -699,11 +709,16 @@ fn lower_try(
         if let Some(t) = f.trailing {
             tail.push(expr_stmt(*t));
         }
-        if cleanup_broke || cleanup_continued {
+        if cleanup_broke || cleanup_continued || cleanup_valued {
             let ran = |code| equals(ident(&flag, span), int(code, span), BinaryOp::Ne, span);
             let cond = equals(
                 ran(CLEANUP_BROKE),
-                ran(CLEANUP_CONTINUED),
+                equals(
+                    ran(CLEANUP_CONTINUED),
+                    ran(CLEANUP_BROKE_VALUE),
+                    BinaryOp::And,
+                    span,
+                ),
                 BinaryOp::And,
                 span,
             );
@@ -717,6 +732,11 @@ fn lower_try(
         (continued, CONTINUED, StmtKind::Continue),
         (cleanup_broke, CLEANUP_BROKE, StmtKind::Break(None)),
         (cleanup_continued, CLEANUP_CONTINUED, StmtKind::Continue),
+        (
+            cleanup_valued,
+            CLEANUP_BROKE_VALUE,
+            StmtKind::Break(Some(ident(&broke_with, span))),
+        ),
     ] {
         if used {
             stmts.push(if_then(
@@ -726,7 +746,7 @@ fn lower_try(
             ));
         }
     }
-    if diverges && !broke && !continued && !cleanup_broke && !cleanup_continued {
+    if diverges && !broke && !continued && !cleanup_broke && !cleanup_continued && !cleanup_valued {
         // Never reached; a loop with no `break` has no name a program could
         // redefine.
         stmts.push(expr_stmt(Expr {
@@ -739,36 +759,44 @@ fn lower_try(
 
 /// The cleanup copied in front of a `return` inside the one-pass loop. A
 /// `break` or `continue` in it is aimed at the loop around the `try`, so it
-/// records which in the flag and leaves the one-pass loop instead.
+/// records which in the flag (and a break's value in `names.1`) and leaves
+/// the one-pass loop instead. `used` says which of a plain break, a
+/// continue and a break with a value were seen.
 fn route_jumps(
     stmts: Vec<Stmt>,
-    flag: &str,
-    broke: &mut bool,
-    continued: &mut bool,
+    names: (&str, &str),
+    used: [&mut bool; 3],
     span: &Span,
 ) -> Vec<Stmt> {
+    let (flag, value) = names;
+    let [broke, continued, valued] = used;
     let mut b = block(stmts, None, span);
     walk_jumps(&mut b, 0, &mut |s, depth| {
-        let code = match s.kind {
-            StmtKind::Break(None) if depth == 0 => {
+        if depth != 0 {
+            return false;
+        }
+        let at = s.span.clone();
+        let mut out = Vec::new();
+        let code = match &mut s.kind {
+            StmtKind::Break(None) => {
                 *broke = true;
                 CLEANUP_BROKE
             }
-            StmtKind::Continue if depth == 0 => {
+            StmtKind::Continue => {
                 *continued = true;
                 CLEANUP_CONTINUED
             }
+            StmtKind::Break(Some(v)) => {
+                *valued = true;
+                let v = std::mem::replace(v, bool_lit(false, &at));
+                out.push(assign(value, v, &at));
+                CLEANUP_BROKE_VALUE
+            }
             _ => return false,
         };
-        let at = s.span.clone();
-        *s = expr_stmt(block_expr(
-            vec![
-                assign(flag, int(code, &at), &at),
-                simple(StmtKind::Break(None), &at),
-            ],
-            None,
-            &at,
-        ));
+        out.push(assign(flag, int(code, &at), &at));
+        out.push(simple(StmtKind::Break(None), &at));
+        *s = expr_stmt(block_expr(out, None, &at));
         true
     });
     b.stmts
@@ -780,8 +808,7 @@ fn ends_diverging(b: &Block) -> bool {
     let panics = |e: &Expr| match &unparen(e).kind {
         ExprKind::Call { callee, .. } => {
             matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "panic")
-                && BUILTIN_PANICS
-                    .with(|p| p.borrow().contains(&(callee.span.start, callee.span.end)))
+                && BUILTIN_PANICS.with(|p| p.borrow().contains(&panic_key(&callee.span)))
         }
         _ => false,
     };
@@ -853,8 +880,14 @@ fn else_diverges(e: &crate::ast::ElseBranch) -> bool {
 thread_local! {
     /// The spans of the `panic` calls in the declaration being lowered that
     /// call the builtin, which never returns. A program may bind its own.
-    static BUILTIN_PANICS: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> =
+    static BUILTIN_PANICS: std::cell::RefCell<std::collections::HashSet<PanicKey>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+type PanicKey = (std::sync::Arc<std::path::PathBuf>, usize, usize);
+
+fn panic_key(span: &Span) -> PanicKey {
+    (span.file.clone(), span.start, span.end)
 }
 
 fn declares_panic(items: &[Decl]) -> bool {
@@ -877,13 +910,13 @@ fn each_fn(decl: &mut Decl, f: &mut dyn FnMut(&mut Function)) {
     }
 }
 
-fn builtin_panics(f: &mut Function, out: &mut std::collections::HashSet<(usize, usize)>) {
+fn builtin_panics(f: &mut Function, out: &mut std::collections::HashSet<PanicKey>) {
     super::scopes::exprs_in_fn(f, &mut |e, locals| {
         if let ExprKind::Call { callee, .. } = &e.kind {
             if matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "panic")
                 && !locals.bound("panic")
             {
-                out.insert((callee.span.start, callee.span.end));
+                out.insert(panic_key(&callee.span));
             }
         }
     });
@@ -948,7 +981,7 @@ fn propagate(b: &mut Block, flag: &str, depth: usize) -> bool {
     let mut out = Vec::with_capacity(b.stmts.len());
     for mut s in std::mem::take(&mut b.stmts) {
         let mut inner = false;
-        let looping = matches!(&s.kind, StmtKind::Expr(e) if is_loop(e) || matches!(e.kind, ExprKind::LoopElse { .. }));
+        let looping = has_loop(&mut s);
         if !matches!(s.kind, StmtKind::Fun(_)) {
             each_stmt_child(&mut s, &mut |c| match c {
                 Child::Expr(e) => inner |= propagate_expr(e, flag, depth),
@@ -984,6 +1017,37 @@ fn propagate_expr(e: &mut Expr, flag: &str, depth: usize) -> bool {
         });
         any
     })
+}
+
+/// Whether `s` holds a loop outside its nested blocks, as a statement or in
+/// an initializer like `let x = loop { ... }`. An exit that sets the flag
+/// inside it only leaves that loop.
+fn has_loop(s: &mut Stmt) -> bool {
+    fn in_expr(e: &mut Expr) -> bool {
+        if is_loop(e) || matches!(e.kind, ExprKind::LoopElse { .. }) {
+            return true;
+        }
+        if matches!(e.kind, ExprKind::Lambda { .. }) {
+            return false;
+        }
+        let mut found = false;
+        each_child(e, &mut |c| {
+            if let Child::Expr(x) = c {
+                found |= in_expr(x);
+            }
+        });
+        found
+    }
+    if matches!(s.kind, StmtKind::Fun(_)) {
+        return false;
+    }
+    let mut found = false;
+    each_stmt_child(s, &mut |c| {
+        if let Child::Expr(e) = c {
+            found |= in_expr(e);
+        }
+    });
+    found
 }
 
 /// Whether `s` sets the flag somewhere inside: it leaves the `try` body.
