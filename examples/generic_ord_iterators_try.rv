@@ -146,7 +146,30 @@ class Limits {
     }
 }
 
+fun shadowed_panics() {
+    fun inner(panic: fun(int) -> ()) {
+        try {
+            (panic(0))
+        } finally {
+            print("inner cleanup")
+        }
+    }
+    inner(noop)
+    let calls = [
+        () => {
+            try {
+                (panic(1))
+            } finally {
+                print("list cleanup")
+            }
+        } for panic in [noop]
+    ]
+    calls[0]()
+    print("shadowed panics return")
+}
+
 fun main() {
+    shadowed_panics()
     break_in_finally()
     print("returned")
     print(parenthesized("5"), Limits().value())

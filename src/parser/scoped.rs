@@ -825,6 +825,13 @@ fn binds_panic(d: &Decl) -> bool {
                 | ExprKind::IfLet { pattern, .. }
                 | ExprKind::WhileLet { pattern, .. } => names(pattern, &mut hit),
                 ExprKind::Walrus { name, .. } => hit = name == "panic",
+                ExprKind::Comprehension { clauses, .. } => {
+                    for c in clauses {
+                        if let crate::ast::CompClause::For { pattern, .. } = c {
+                            names(pattern, &mut hit);
+                        }
+                    }
+                }
                 ExprKind::Match { arms, .. } => {
                     for a in arms {
                         names(&a.pattern, &mut hit);
@@ -840,7 +847,7 @@ fn binds_panic(d: &Decl) -> bool {
             for st in &b.stmts {
                 let hit = match &st.kind {
                     StmtKind::Let { name, .. } => name == "panic",
-                    StmtKind::Fun(f) => f.name == "panic",
+                    StmtKind::Fun(f) => f.name == "panic" || params(f),
                     StmtKind::LetTuple { pattern, .. } | StmtKind::LetElse { pattern, .. } => {
                         let mut h = false;
                         names(pattern, &mut h);
