@@ -14,10 +14,12 @@
 ("equal", 4, 6, 3, 5)
 ("insert", 6, 6, 5, 6)
 ["  a", "- b", "+ c"]
+["- hello world", "+ hello world!", "- goodbye world", "+ goodbye world!"]
 0
 true false 7
 (3, 29) Friday
 [0, 0, 0, 0, 0, 0, 1] Oct
+3 5
     January 2024
 Mo Tu We Th Fr Sa Su
  1  2  3  4  5  6  7
@@ -31,6 +33,10 @@ Mo Tu We Th Fr Sa Su
  3,
  4,
  5]
+[Point { x: 1,
+         y: 2 },
+ Point { x: 3,
+         y: 4 }]
 {"tags": ["fast",
           "typed",
           "compiled"],
@@ -38,4 +44,4 @@ Mo Tu We Th Fr Sa Su
 <b> & été © 2026
 € “x” � ¬it; &x; A
 &bogus; & &#; &#xZZ;
-k, j a-b x
+k, j a-b x c-d []

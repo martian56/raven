@@ -131,8 +131,9 @@ their docs point to the name to use.
   formatting are the primary time API, like Python's `datetime`. The int
   timestamp functions (`time.now()`, `add_days`, `format_timestamp`) are
   for code that stores Unix seconds.
-- **`min`, `max` and `abs` are builtins.** They work on ints, floats, and
-  anything ordered, as in Python. `math.min`, `math.max`, `math.abs` and
+- **`min`, `max` and `abs` are builtins.** `min` and `max` work on ints,
+  floats, and anything ordered, and `abs` on any value with an `abs()`
+  method, as in Python. `math.min`, `math.max`, `math.abs` and
   `math.clamp` take floats, and their `_int` twins are older spellings;
   `cmp.clamp` is the generic clamp.
 - **Internal helpers start with `_`.** A module function or class whose name

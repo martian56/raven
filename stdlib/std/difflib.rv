@@ -319,24 +319,101 @@ fun unified_diff(a: list[str], b: list[str], fromfile: str = "", tofile: str = "
     return out
 }
 
+fun _dump(tag: str, x: list[str], lo: int, hi: int, out: list[str]) {
+    for k in range(lo, hi) {
+        out.append(tag + x[k])
+    }
+}
+
+fun _plain_replace(a: list[str], alo: int, ahi: int, b: list[str], blo: int, bhi: int, out: list[str]) {
+    if bhi - blo < ahi - alo {
+        _dump("+ ", b, blo, bhi, out)
+        _dump("- ", a, alo, ahi, out)
+    } else {
+        _dump("- ", a, alo, ahi, out)
+        _dump("+ ", b, blo, bhi, out)
+    }
+}
+
+fun _replace_helper(a: list[str], alo: int, ahi: int, b: list[str], blo: int, bhi: int, out: list[str]) {
+    if alo < ahi {
+        if blo < bhi {
+            _fancy_replace(a, alo, ahi, b, blo, bhi, out)
+        } else {
+            _dump("- ", a, alo, ahi, out)
+        }
+    } else if blo < bhi {
+        _dump("+ ", b, blo, bhi, out)
+    }
+}
+
+// A replaced block as Python's `ndiff` writes it: the most similar pair of
+// lines (ratio 0.75 or more) is shown side by side, and the lines around it
+// are handled the same way.
+fun _fancy_replace(a: list[str], alo: int, ahi: int, b: list[str], blo: int, bhi: int, out: list[str]) {
+    var best = 0.74
+    var besti = -1
+    var bestj = -1
+    var eqi = -1
+    var eqj = -1
+    let s = SequenceMatcher([], [])
+    for j in range(blo, bhi) {
+        s.set_seq2(list(b[j]))
+        for i in range(alo, ahi) {
+            if a[i] == b[j] {
+                if eqi < 0 {
+                    eqi = i
+                    eqj = j
+                }
+                continue
+            }
+            s.set_seq1(list(a[i]))
+            if s.real_quick_ratio() > best and s.quick_ratio() > best {
+                let r = s.ratio()
+                if r > best {
+                    best = r
+                    besti = i
+                    bestj = j
+                }
+            }
+        }
+    }
+    var same = false
+    if best < 0.75 {
+        if eqi < 0 {
+            _plain_replace(a, alo, ahi, b, blo, bhi, out)
+            return
+        }
+        besti = eqi
+        bestj = eqj
+        same = true
+    }
+    _replace_helper(a, alo, besti, b, blo, bestj, out)
+    if same {
+        out.append("  " + a[besti])
+    } else {
+        out.append("- " + a[besti])
+        out.append("+ " + b[bestj])
+    }
+    _replace_helper(a, besti + 1, ahi, b, bestj + 1, bhi, out)
+}
+
 // The lines of `a` and `b` marked as in Python's `ndiff`, without its `? `
 // hint lines: `"  "` for a line in both, `"- "` for one only in `a`, and
-// `"+ "` for one only in `b`.
+// `"+ "` for one only in `b`. A changed line sits next to the line it
+// replaced, as in Python.
 fun ndiff(a: list[str], b: list[str]) -> list[str] {
     let out: list[str] = []
     let s = SequenceMatcher(a, b)
     for (tag, i1, i2, j1, j2) in s.get_opcodes() {
         if tag == "equal" {
-            for line in a[i1..i2] {
-                out.append("  " + line)
-            }
-            continue
-        }
-        for line in a[i1..i2] {
-            out.append("- " + line)
-        }
-        for line in b[j1..j2] {
-            out.append("+ " + line)
+            _dump("  ", a, i1, i2, out)
+        } else if tag == "delete" {
+            _dump("- ", a, i1, i2, out)
+        } else if tag == "insert" {
+            _dump("+ ", b, j1, j2, out)
+        } else {
+            _fancy_replace(a, i1, i2, b, j1, j2, out)
         }
     }
     return out

@@ -54,5 +54,7 @@ does not start a match, as in Python.
 
 `unified_diff` copies each line as it is, so lines that keep their newline
 give a diff to join with `""`; the header lines end with `lineterm`.
-`ndiff` leaves out the `? ` hint lines Python adds under similar lines.
+`ndiff` pairs a changed line with the line it replaced, as Python does, but
+leaves out the `? ` hint lines Python adds under them, and compares lines
+without Python's rule that spaces and tabs are junk.
 `get_close_matches` is what a "did you mean" message needs.

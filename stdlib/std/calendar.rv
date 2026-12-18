@@ -47,8 +47,12 @@ fun _days_in(year: int, month: int) -> int {
 // The weekday of a date, 0 for Monday through 6 for Sunday.
 fun weekday(year: int, month: int, day: int) -> int {
     _check_month(month)
-    // Days since 0001-01-01, a Monday, in the proleptic Gregorian calendar.
-    let y = year - 1
+    if day < 1 or day > _days_in(year, month) {
+        panic("day ${day} is out of range for ${year}-${month}")
+    }
+    // Weekdays repeat every 400 years, so a year in 400..799 gives the same
+    // answer without overflow. Days since 0001-01-01, a Monday.
+    let y = year % 400 + 399
     var n = y * 365 + y div 4 - y div 100 + y div 400
     for m in range(1, month) {
         n += _days_in(year, m)

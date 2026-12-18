@@ -73,7 +73,9 @@ fun _opening(s: str) -> int {
             if depth == 0 and k > 0 {
                 for j in range(k) {
                     let h = __str_byte_at(s, j)
-                    let word = (h >= 48 and h <= 57) or (h >= 65 and h <= 90) or (h >= 97 and h <= 122) or h == 95 or h == 46
+                    // A class shows as `Name { field: value }`.
+                    let brace_gap = h == 32 and j == k - 1 and c == 123
+                    let word = (h >= 48 and h <= 57) or (h >= 65 and h <= 90) or (h >= 97 and h <= 122) or h == 95 or h == 46 or brace_gap
                     if not word {
                         return -1
                     }
@@ -123,9 +125,15 @@ fun _layout(s: str, col: int, width: int, room: int) -> str {
     if open < 0 {
         return s
     }
-    let head = __str_substring(s, 0, open + 1)
-    let inner = __str_substring(s, open + 1, __str_len(s) - 1)
-    let close = __str_substring(s, __str_len(s) - 1, __str_len(s))
+    var head = __str_substring(s, 0, open + 1)
+    var inner = __str_substring(s, open + 1, __str_len(s) - 1)
+    var close = __str_substring(s, __str_len(s) - 1, __str_len(s))
+    // `Name { x: 1 }` keeps the spaces inside its braces.
+    if open > 0 and __str_byte_at(s, open) == 123 and inner.starts_with(" ") and inner.ends_with(" ") {
+        head += " "
+        inner = __str_substring(inner, 1, __str_len(inner) - 1)
+        close = " " + close
+    }
     if inner == "" {
         return s
     }
