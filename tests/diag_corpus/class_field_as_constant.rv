@@ -1,0 +1,5 @@
+class C {
+    K: int = 1
+}
+
+print(C.K)

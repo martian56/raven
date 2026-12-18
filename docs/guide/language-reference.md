@@ -891,7 +891,8 @@ A method `fun init(self)` with no other parameters runs right after every
 construction, once the fields are set, so it can check them or fill in
 derived ones. Constants live in the class body as `NAME = value` (or
 `let NAME: T = value`) and are read as `Class.NAME`, or as a bare `NAME`
-inside the class's methods. `Self(...)` builds the class and `Self.f()`
+inside the class's methods. `NAME: T = value` without `let` is a field with
+a default, not a constant, so reading it as `Class.NAME` is an error. `Self(...)` builds the class and `Self.f()`
 calls its static methods.
 
 ```rust
@@ -1808,6 +1809,11 @@ import "github.com/martian56/raven-http" as http
 - A quoted path is a local file (`"./models"`) or a package
   (`"github.com/user/repo"`, resolved through rvpm; see the
   [rvpm guide](rvpm.md)).
+- `from "./models" import User` needs `User` to be declared in `models`
+  itself. A name the module does not declare is an error at the import,
+  including one it only imports from somewhere else (import it from the
+  module that declares it) and a built-in name such as `Error`, which is
+  always in scope anyway.
 - The core prelude (traits, `Option`/`Result`/`list`/`str` methods, `dict` and
   `set`) is always available.
 

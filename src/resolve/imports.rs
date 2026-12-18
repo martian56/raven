@@ -779,6 +779,100 @@ fn unknown_std_selector(segments: &[String], name: &str, span: &Span) -> Option<
     })
 }
 
+/// The names a module declares at the top level, which another file can import.
+pub(super) fn declared_names(file: &File) -> HashSet<&str> {
+    let mut names = HashSet::new();
+    for d in &file.items {
+        match &d.kind {
+            DeclKind::Function(f) => {
+                names.insert(f.name.as_str());
+            }
+            DeclKind::Struct(s) => {
+                names.insert(s.name.as_str());
+            }
+            DeclKind::Trait(t) => {
+                names.insert(t.name.as_str());
+            }
+            DeclKind::Enum(e) => {
+                names.insert(e.name.as_str());
+            }
+            DeclKind::Const(c) => {
+                names.insert(c.name.as_str());
+            }
+            DeclKind::Let(l) => {
+                names.insert(l.name.as_str());
+            }
+            DeclKind::Extern(ext) => names.extend(ext.items.iter().map(|it| it.name.as_str())),
+            _ => {}
+        }
+    }
+    names
+}
+
+/// Check each selector of `import` against `module`, the file it names.
+pub(super) fn check_selectors(
+    import: &Import,
+    path: &str,
+    module: &File,
+    names: &HashSet<&str>,
+    is_macro: &dyn Fn(&str) -> bool,
+) -> Result<(), RavenError> {
+    for sel in &import.selectors {
+        if !names.contains(sel.name.as_str()) && !is_macro(&sel.name) {
+            return Err(unknown_module_selector(
+                path,
+                module,
+                names,
+                &sel.name,
+                &import.span,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The error for `from "./lib" import name` when `lib` does not declare
+/// `name`.
+fn unknown_module_selector(
+    path: &str,
+    module: &File,
+    names: &HashSet<&str>,
+    name: &str,
+    span: &Span,
+) -> RavenError {
+    let err = RavenError::resolve(
+        ResolveError::Other(format!("module `{path}` has no `{name}`")),
+        span.clone(),
+    );
+    let reexported = module.items.iter().find_map(|d| match &d.kind {
+        DeclKind::Import(i) if i.selectors.iter().any(|s| s.local() == name) => {
+            Some(match &i.source {
+                ImportSource::Quoted(p) => p.clone(),
+                ImportSource::Std(segs) => format!("std.{}", segs.join(".")),
+            })
+        }
+        _ => None,
+    });
+    if let Some(from) = reexported {
+        return err.with_hint(format!(
+            "`{path}` only imports `{name}` (from `{from}`); import it from the module that declares it"
+        ));
+    }
+    let builtin = super::stdlib::module_exports("core").is_some_and(|e| e.contains(name))
+        || ["error", "string", "collections"]
+            .iter()
+            .any(|m| super::stdlib::module_type_names(m).contains(name));
+    if builtin {
+        return err.with_hint(format!(
+            "`{name}` is built in and always in scope; remove it from this import"
+        ));
+    }
+    match crate::error::closest_match(name, names.iter().copied()) {
+        Some(m) => err.with_hint(format!("did you mean `{m}`?")),
+        None => err,
+    }
+}
+
 fn invalid_import(span: &Span, msg: &str) -> RavenError {
     RavenError::resolve(
         ResolveError::UnresolvedImport(msg.to_string()),

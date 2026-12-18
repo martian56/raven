@@ -153,6 +153,10 @@ impl MacroTable {
         self.defs.is_empty()
     }
 
+    pub fn contains(&self, name: &str) -> bool {
+        self.defs.contains_key(name)
+    }
+
     /// Add the macros another table holds. A name the file defines itself
     /// keeps the local definition.
     pub fn extend(&mut self, other: &MacroTable) {

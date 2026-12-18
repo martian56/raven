@@ -4798,6 +4798,22 @@ impl<'a, 'b> Checker<'a, 'b> {
                     ret: Box::new(sig.ret),
                 });
             }
+            if let Ty::Struct {
+                id, name: sname, ..
+            } = &type_ref
+            {
+                if let Some((_, fty)) = self.env.structs.get(id).and_then(|s| s.field(name)) {
+                    return Err(RavenError::ty(
+                        TypeError::Custom(format!(
+                            "`{name}` is a field of `{sname}`, so it belongs to each instance and cannot be read as `{sname}.{name}`"
+                        )),
+                        span.clone(),
+                    )
+                    .with_hint(format!(
+                        "for a class constant, declare it with `let`: `let {name}: {fty} = ...`"
+                    )));
+                }
+            }
         }
         let recv = self.check_expr(receiver)?;
         let recv_resolved = self.infer.resolve(&recv);

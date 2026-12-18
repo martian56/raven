@@ -1,0 +1,7 @@
+error: module `./import_names/lib` has no `Error`
+  ┌─ import_prelude_name.rv:1:1
+  │
+1 │ from "./import_names/lib" import Error, fail
+  │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  │
+  help: `Error` is built in and always in scope; remove it from this import

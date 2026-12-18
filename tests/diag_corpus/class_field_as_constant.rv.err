@@ -1,0 +1,7 @@
+error: `K` is a field of `C`, so it belongs to each instance and cannot be read as `C.K`
+  ┌─ class_field_as_constant.rv:5:7
+  │
+5 │ print(C.K)
+  │       ^^^
+  │
+  help: for a class constant, declare it with `let`: `let K: int = ...`

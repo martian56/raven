@@ -1,0 +1,7 @@
+from "./inner" import helper
+
+fun fail() -> Result[int, Error] {
+    return Err(Error(kind: "x", message: "y"))
+}
+
+fun total() -> int = helper() + 1

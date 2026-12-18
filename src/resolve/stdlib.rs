@@ -380,6 +380,7 @@ pub fn expand_with_stdlib_ctx(
             return Err(e);
         }
     }
+    check_local_import_selectors(user, &local_modules, &mut loader)?;
     for module_file in &local_modules {
         collect_std_module_imports(module_file, &mut wanted);
     }
@@ -391,6 +392,9 @@ pub fn expand_with_stdlib_ctx(
         Some(ctx) => load_external_modules(user, &local_modules, ctx)?,
         None => Vec::new(),
     };
+    if let Some(ctx) = ctx {
+        check_package_import_selectors(user, &local_modules, &external_modules, ctx)?;
+    }
     for ext in &external_modules {
         collect_std_module_imports(&ext.file, &mut wanted);
     }
@@ -1006,6 +1010,106 @@ fn merge_module_items(
         }
         combined.push(decl);
     }
+}
+
+/// Report a selector that names nothing its local module declares, at the
+/// import, before a use of the name fails somewhere less clear.
+fn check_local_import_selectors(
+    user: &File,
+    locals: &[File],
+    loader: &mut dyn SourceLoader,
+) -> Result<(), RavenError> {
+    let by_path: HashMap<&Path, (&File, HashSet<&str>)> = locals
+        .iter()
+        .map(|f| {
+            (
+                f.span.file.as_path(),
+                (f, super::imports::declared_names(f)),
+            )
+        })
+        .collect();
+    for file in std::iter::once(user).chain(locals) {
+        for d in &file.items {
+            let DeclKind::Import(i) = &d.kind else {
+                continue;
+            };
+            let ImportSource::Quoted(path) = &i.source else {
+                continue;
+            };
+            if i.selectors.is_empty() || !(path.starts_with("./") || path.starts_with("../")) {
+                continue;
+            }
+            let Some(loaded) = loader.load(&file.span.file, path) else {
+                continue;
+            };
+            if let Some((module, names)) = by_path.get(loaded.canonical_path.as_path()) {
+                let is_macro = |name: &str| {
+                    Lexer::new(loaded.source.clone(), loaded.canonical_path.clone())
+                        .tokenize()
+                        .ok()
+                        .and_then(|t| collect_macro_table(&t).ok())
+                        .is_some_and(|t| t.contains(name))
+                };
+                super::imports::check_selectors(i, path, module, names, &is_macro)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The package counterpart of [`check_local_import_selectors`].
+fn check_package_import_selectors(
+    user: &File,
+    locals: &[File],
+    externals: &[ExternalModule],
+    ctx: &PackageContext,
+) -> Result<(), RavenError> {
+    if externals.is_empty() {
+        return Ok(());
+    }
+    let by_path: HashMap<&Path, (&File, HashSet<&str>)> = externals
+        .iter()
+        .map(|e| {
+            (
+                e.source_path.as_path(),
+                (&e.file, super::imports::declared_names(&e.file)),
+            )
+        })
+        .collect();
+    let files = std::iter::once(user)
+        .chain(locals)
+        .chain(externals.iter().map(|e| &e.file));
+    for file in files {
+        for d in &file.items {
+            let DeclKind::Import(i) = &d.kind else {
+                continue;
+            };
+            let ImportSource::Quoted(path) = &i.source else {
+                continue;
+            };
+            if i.selectors.is_empty() {
+                continue;
+            }
+            let Some(gh) = GithubPath::parse(path) else {
+                continue;
+            };
+            let source = format!("github.com/{}/{}", gh.user, gh.repo);
+            let Some(src) = ctx.external_source_path(&source, &gh.subpath) else {
+                continue;
+            };
+            if let Some((module, names)) = by_path.get(src.as_path()) {
+                let is_macro = |name: &str| {
+                    std::fs::read_to_string(&src)
+                        .ok()
+                        .and_then(|text| Lexer::new(text, src.clone()).tokenize().ok())
+                        .and_then(|t| collect_macro_table(&t).ok())
+                        .is_some_and(|t| t.contains(name))
+                };
+                super::imports::check_selectors(i, path, module, names, &is_macro)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Load every local `./` or `../` module reachable from `user`,
