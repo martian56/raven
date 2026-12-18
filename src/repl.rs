@@ -85,8 +85,10 @@ impl Runtime {
         })?;
         // SAFETY: the runtime library runs no code on load beyond the
         // platform's own initialization.
-        let lib = unsafe { libloading::Library::new(&path) }
-            .map_err(|e| format!("load {}: {e}", path.display()))?;
+        let lib = unsafe { libloading::Library::new(&path) }.map_err(|e| {
+            let why = std::error::Error::source(&e).map_or(e.to_string(), |s| s.to_string());
+            format!("load {}: {why}", path.display())
+        })?;
         // SAFETY: both symbols are `extern "C"` functions with these types.
         let (push_root, flush, interrupts) = unsafe {
             let push = *lib
