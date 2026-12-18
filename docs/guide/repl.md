@@ -82,7 +82,10 @@ declaration for each variable bound so far. Cranelift compiles that
 program into memory, and it runs inside the REPL process against the
 runtime, which the REPL loads as a shared library
 (`raven_runtime.dll` on Windows, `libraven_runtime.so` on Linux, installed
-next to the static runtime).
+next to the static runtime). On Linux the REPL first restarts itself with
+the library in `LD_PRELOAD`, because glibc can give the thread-local
+storage the runtime's allocator uses only to a library loaded at startup;
+programs the session starts do not inherit it.
 
 Variables live in slots the REPL owns and the collector treats as roots.
 The program for an input reads and writes the slots of the variables it
