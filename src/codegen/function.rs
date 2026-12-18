@@ -1560,19 +1560,13 @@ fn lower_struct_create(
     slots: &[LocalSlot],
 ) -> Result<RValue, CodegenError> {
     let ptr = cx.pointer_type();
-    if layout::gc_pointer_beyond_mask(field_tys, 0) {
-        return Err(CodegenError::Unsupported(format!(
-            "struct `{}` has a garbage-collected field beyond the 64th; the GC \
-             descriptor tracks only the first 64 fields",
-            ty.mangle()
-        )));
-    }
     let mask = layout::struct_pointer_mask(field_tys);
     // Merge rather than keep-first so a prior interning of this type with a
     // zero mask (for example a `to_any<T>` box site reached first) cannot
     // drop the struct's real pointer-field bits. Unioning the same mask is
     // idempotent.
     let type_id = cx.merge_descriptor(&ty.mangle(), mask);
+    cx.merge_wide(type_id, 0, &layout::wide_pointer_words(field_tys, 0));
 
     // Allocate the struct first and root it for the duration of field
     // evaluation. A field operand can itself allocate (a String-literal or
@@ -1625,13 +1619,6 @@ fn lower_enum_create(
     slots: &[LocalSlot],
 ) -> Result<RValue, CodegenError> {
     let ptr = cx.pointer_type();
-    if layout::gc_pointer_beyond_mask(payload_tys, 1) {
-        return Err(CodegenError::Unsupported(format!(
-            "enum `{}` has a garbage-collected payload field beyond the 63rd; \
-             the GC descriptor tracks only the first 64 slots",
-            ty.mangle()
-        )));
-    }
     let mask = layout::enum_pointer_mask(payload_tys);
     // The descriptor is per enum type; every variant of one enum shares
     // the same id and the union of payload pointer slots. Mangle the
@@ -1644,6 +1631,11 @@ fn lower_enum_create(
     // payload (a `Float` in one variant) sharing a slot with a pointer payload
     // (a `String` in another) would be traced as a GC pointer.
     cx.record_enum_variant(type_id, variant as u32, mask);
+    cx.merge_wide(
+        type_id,
+        variant as u32,
+        &layout::wide_pointer_words(payload_tys, 1),
+    );
 
     // Allocate the enum value first and root it while the payload is
     // evaluated, for the same reason struct creation does: a payload
@@ -3416,12 +3408,23 @@ fn read_image_into_struct(
     // A nested-struct field slot holds a GC pointer; scalar slots are opaque
     // C words the collector does not follow.
     let mut mask = 0u64;
+    let mut wide: Vec<u64> = Vec::new();
     for (i, f) in layout.fields.iter().enumerate() {
-        if i < 64 && matches!(f.kind, ReprCFieldKind::Nested { .. }) {
+        if !matches!(f.kind, ReprCFieldKind::Nested { .. }) {
+            continue;
+        }
+        if i < 64 {
             mask |= 1u64 << i;
+        } else {
+            let w = i / 64 - 1;
+            if wide.len() <= w {
+                wide.resize(w + 1, 0);
+            }
+            wide[w] |= 1u64 << (i % 64);
         }
     }
     let type_id = cx.merge_descriptor(mangle, mask);
+    cx.merge_wide(type_id, 0, &wide);
     let obj = call_struct_new(cx, builder, layout.fields.len() as i64, type_id, ptr);
     let root = push_temp_root(cx, builder, obj, ptr);
     for (i, f) in layout.fields.iter().enumerate() {

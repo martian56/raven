@@ -73,15 +73,23 @@ pub fn struct_pointer_mask(field_tys: &[MirType]) -> u64 {
     mask
 }
 
-/// Whether any garbage-collected field falls at or beyond bit 64, which the
-/// 64-bit descriptor mask cannot represent, so the collector could not trace it
-/// (the field would be reclaimed while still in use). `base_slot` is 0 for a
-/// struct and 1 for an enum payload (slot 0 holds the discriminant).
-pub fn gc_pointer_beyond_mask(field_tys: &[MirType], base_slot: usize) -> bool {
-    field_tys
-        .iter()
-        .enumerate()
-        .any(|(i, ty)| base_slot + i >= 64 && is_gc_pointer(ty))
+/// The pointer bits for slots 64 and up, one word per 64 slots: element `w`
+/// covers slots `64 * (w + 1)` to `64 * (w + 1) + 63`. Empty when no GC field
+/// sits past slot 63, which is every type of 64 slots or fewer. `base_slot` is
+/// 0 for a struct and 1 for an enum payload (slot 0 holds the discriminant).
+pub fn wide_pointer_words(field_tys: &[MirType], base_slot: usize) -> Vec<u64> {
+    let mut words = Vec::new();
+    for (i, ty) in field_tys.iter().enumerate() {
+        let slot = base_slot + i;
+        if slot >= 64 && is_gc_pointer(ty) {
+            let w = slot / 64 - 1;
+            if words.len() <= w {
+                words.resize(w + 1, 0);
+            }
+            words[w] |= 1u64 << (slot % 64);
+        }
+    }
+    words
 }
 
 /// Build the GC pointer bitmask for an enum value. Slot 0 is the scalar
@@ -138,5 +146,17 @@ mod tests {
         assert_eq!(enum_pointer_mask(&[MirType::Str]), 0b010);
         // Payload [Int] -> no pointer slots.
         assert_eq!(enum_pointer_mask(&[MirType::Int]), 0);
+    }
+
+    #[test]
+    fn wide_words_cover_slots_past_63() {
+        let mut tys = vec![MirType::Int; 130];
+        assert!(wide_pointer_words(&tys, 0).is_empty());
+        tys[63] = MirType::Str;
+        assert!(wide_pointer_words(&tys, 0).is_empty());
+        tys[64] = MirType::Str;
+        tys[129] = MirType::Str;
+        assert_eq!(wide_pointer_words(&tys, 0), vec![1, 1 << 1]);
+        assert_eq!(wide_pointer_words(&tys, 1), vec![1 << 1, 1 << 2]);
     }
 }

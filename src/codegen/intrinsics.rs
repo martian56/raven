@@ -151,6 +151,10 @@ pub const RUNTIME_STRUCT_FIELDS: &str = "raven_struct_fields";
 /// descriptor.
 pub const RUNTIME_STRUCT_REGISTER: &str = "raven_struct_register";
 
+/// Runtime C symbol registering one 64-slot word of pointer bits past slot 63
+/// for a struct (variant 0) or an enum variant wider than 64 slots.
+pub const RUNTIME_GC_REGISTER_WIDE: &str = "raven_gc_register_wide";
+
 /// Runtime C symbol registering one enum variant's GC pointer descriptor, so
 /// the collector can pick the mask by the value's discriminant instead of
 /// tracing the union of every variant's pointers.

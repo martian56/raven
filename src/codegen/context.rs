@@ -113,6 +113,9 @@ pub struct ModuleCx {
     /// of every variant, so a scalar payload sharing a slot with a pointer
     /// payload in another variant is not mistaken for a pointer.
     enum_variants: BTreeMap<u32, BTreeMap<u32, u64>>,
+    /// Pointer bits for slots past 63, keyed by `(type_id, variant)` (variant 0
+    /// for a struct). Only types wider than 64 slots appear here.
+    wide_masks: BTreeMap<(u32, u32), Vec<u64>>,
     /// Counter handing out the next struct descriptor id.
     next_type_id: u32,
     /// Emitted vtables keyed by `<concrete_type>$<trait>`. Each value is
@@ -217,6 +220,7 @@ impl ModuleCx {
             main_entry: None,
             descriptors: BTreeMap::new(),
             enum_variants: BTreeMap::new(),
+            wide_masks: BTreeMap::new(),
             next_type_id: 0,
             vtables: HashMap::new(),
             vtable_counter: 0,
@@ -641,6 +645,21 @@ impl ModuleCx {
             .insert(variant, mask);
     }
 
+    /// Union the pointer bits for slots past 63 into the wide descriptor of
+    /// `(type_id, variant)`. A no-op for a type of 64 slots or fewer.
+    pub fn merge_wide(&mut self, type_id: u32, variant: u32, words: &[u64]) {
+        if words.is_empty() {
+            return;
+        }
+        let entry = self.wide_masks.entry((type_id, variant)).or_default();
+        if entry.len() < words.len() {
+            entry.resize(words.len(), 0);
+        }
+        for (e, w) in entry.iter_mut().zip(words) {
+            *e |= w;
+        }
+    }
+
     /// Borrow the underlying Cranelift module for low level operations.
     pub fn module(&mut self) -> &mut ObjectModule {
         &mut self.module
@@ -802,6 +821,10 @@ impl ModuleCx {
         // raven_enum_register(type_id: u32, variant: u32, ptr_mask: u64)
         sig = self.make_sig(&[i32t, i32t, i64t], &[]);
         self.declare_runtime(intrinsics::RUNTIME_ENUM_REGISTER, &sig)?;
+
+        // raven_gc_register_wide(type_id: u32, variant: u32, word: u32, bits: u64)
+        sig = self.make_sig(&[i32t, i32t, i32t, i64t], &[]);
+        self.declare_runtime(intrinsics::RUNTIME_GC_REGISTER_WIDE, &sig)?;
 
         // raven_gc_set_chain_accessor(f: ptr)
         sig = self.make_sig(&[ptr], &[]);
@@ -1455,6 +1478,23 @@ impl ModuleCx {
         let register_id = self.runtime_id(intrinsics::RUNTIME_STRUCT_REGISTER);
         let register_ref =
             register_id.map(|id| self.module.declare_func_in_func(id, &mut ctx.func));
+        let wide_regs: Vec<(u32, u32, u32, u64)> = self
+            .wide_masks
+            .iter()
+            .flat_map(|(&(tid, variant), words)| {
+                words
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, &bits)| bits != 0)
+                    .map(move |(w, &bits)| (tid, variant, w as u32 + 1, bits))
+            })
+            .collect();
+        let wide_register_ref = if wide_regs.is_empty() {
+            None
+        } else {
+            self.runtime_id(intrinsics::RUNTIME_GC_REGISTER_WIDE)
+                .map(|id| self.module.declare_func_in_func(id, &mut ctx.func))
+        };
         let enum_register_id = self.runtime_id(intrinsics::RUNTIME_ENUM_REGISTER);
         let enum_register_ref =
             enum_register_id.map(|id| self.module.declare_func_in_func(id, &mut ctx.func));
@@ -1544,6 +1584,15 @@ impl ModuleCx {
                     let v = builder.ins().iconst(types::I32, variant as i64);
                     let m = builder.ins().iconst(types::I64, mask as i64);
                     builder.ins().call(ereg, &[id, v, m]);
+                }
+            }
+            if let Some(wreg) = wide_register_ref {
+                for &(tid, variant, word, bits) in &wide_regs {
+                    let id = builder.ins().iconst(types::I32, tid as i64);
+                    let v = builder.ins().iconst(types::I32, variant as i64);
+                    let w = builder.ins().iconst(types::I32, word as i64);
+                    let b = builder.ins().iconst(types::I64, bits as i64);
+                    builder.ins().call(wreg, &[id, v, w, b]);
                 }
             }
             // Register runtime reflection metadata so a boxed value can
