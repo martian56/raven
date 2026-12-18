@@ -77,7 +77,9 @@ Ctrl-C while an input is being compiled) ends it too; while an input
 runs, it stops the input like Ctrl-C. Two cases keep an input running:
 if it subscribed with `std.signal`, the subscription gets the request,
 and if it waits on `std.sync.catch_panic`, that call can catch the
-`KeyboardInterrupt` and return it.
+`KeyboardInterrupt` and return it. When the input runs several guarded
+goroutines at once, one Ctrl-C stops whichever of them reaches a
+safepoint first; press it again for the next.
 
 ## How it works
 
