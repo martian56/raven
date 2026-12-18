@@ -1,11 +1,11 @@
 // Stores of new objects into objects that already survived a collection:
 // class fields, list slots and appends, dict entries, a variable a closure
 // captured, a reflection write, a goroutine's writes, values parked in a
-// channel, and an object only `ffi.keep` holds. Each store is followed by
-// churn and a forced collection before it is read back, so a store that
-// skipped the write barrier would leave a freed object behind.
+// channel, and a pinned (`ffi.keep`) object. Each store is followed by churn
+// and a forced collection before it is read back.
 // tests/codegen_smoke.rs runs this under RAVEN_GC_VERIFY=1 and a tiny
-// RAVEN_GC_THRESHOLD.
+// RAVEN_GC_THRESHOLD; the verifier aborts at the next collection when a
+// store skipped the write barrier.
 from std.ffi import keep, release
 from std.sync import channel_buffered
 

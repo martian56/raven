@@ -299,9 +299,12 @@ pub(crate) unsafe fn write_barrier(obj: *mut u8) {
 /// Drop every remembered-set log. Every collection is a full trace, which
 /// stamps each survivor with `LOG_BIT` again. Runs with the world stopped.
 fn clear_remembered() {
+    // Lock order as in `AllocState::drop`, so an exiting thread cannot move
+    // its log into `REMEMBERED` between the two clears.
+    let heaps = lock(&HEAPS);
     lock(&REMEMBERED).clear();
     ALLOC.with(|a| a.remembered.borrow_mut().clear());
-    for h in lock(&HEAPS).iter() {
+    for h in heaps.iter() {
         // SAFETY: the world is stopped, so the owning thread is not logging.
         unsafe { (*h.0).remembered.borrow_mut().clear() };
     }
@@ -1488,7 +1491,39 @@ fn collect() {
 static GC_TRACE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static GC_TRACE_MAX_US: AtomicUsize = AtomicUsize::new(0);
 
-static GC_PAUSES_US: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// Pause counts in log-linear buckets of microseconds (8 per power of two),
+/// so the summary needs no per-collection history.
+struct PauseStats {
+    count: u64,
+    total_us: u64,
+    max_us: u64,
+    buckets: [u64; 512],
+}
+
+static PAUSES: Mutex<PauseStats> = Mutex::new(PauseStats {
+    count: 0,
+    total_us: 0,
+    max_us: 0,
+    buckets: [0; 512],
+});
+
+fn pause_bucket(us: u64) -> usize {
+    if us < 8 {
+        return us as usize;
+    }
+    let e = 63 - us.leading_zeros() as u64;
+    ((e - 2) * 8 + ((us >> (e - 3)) & 7)) as usize
+}
+
+/// The largest pause a bucket holds.
+fn pause_bucket_top(i: usize) -> u64 {
+    if i < 8 {
+        return i as u64;
+    }
+    let e = (i / 8 + 2) as u64;
+    let low = (8 + (i % 8) as u64) << (e - 3);
+    low + ((1 << (e - 3)) - 1)
+}
 
 extern "C" {
     fn atexit(f: extern "C" fn()) -> std::ffi::c_int;
@@ -1500,27 +1535,40 @@ fn record_pause(us: u64) {
     REGISTER.call_once(|| unsafe {
         atexit(print_pause_summary);
     });
-    lock(&GC_PAUSES_US).push(us);
+    let mut p = lock(&PAUSES);
+    p.count += 1;
+    p.total_us += us;
+    p.max_us = p.max_us.max(us);
+    p.buckets[pause_bucket(us)] += 1;
 }
 
 extern "C" fn print_pause_summary() {
-    let mut p = std::mem::take(&mut *lock(&GC_PAUSES_US));
-    if p.is_empty() {
+    let p = lock(&PAUSES);
+    if p.count == 0 {
         return;
     }
-    p.sort_unstable();
     let ms = |us: u64| us as f64 / 1000.0;
-    let at = |q: f64| p[((p.len() - 1) as f64 * q).round() as usize];
+    let at = |q: f64| {
+        let want = ((p.count - 1) as f64 * q).round() as u64 + 1;
+        let mut seen = 0;
+        for (i, &n) in p.buckets.iter().enumerate() {
+            seen += n;
+            if seen >= want {
+                return pause_bucket_top(i).min(p.max_us);
+            }
+        }
+        p.max_us
+    };
     use std::io::Write;
     // An exit hook cannot unwind, so a failed write is ignored.
     let _ = writeln!(
         std::io::stderr(),
         "gc summary: {} collections, total {:.2} ms, p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms",
-        p.len(),
-        ms(p.iter().sum()),
+        p.count,
+        ms(p.total_us),
         ms(at(0.5)),
         ms(at(0.99)),
-        ms(p[p.len() - 1])
+        ms(p.max_us)
     );
 }
 
@@ -2488,6 +2536,17 @@ mod collector_tests {
                 assert_eq!((*o).gc_bits, 5);
             }
         });
+    }
+
+    #[test]
+    fn pause_buckets_cover_every_duration_in_order() {
+        let mut last = 0;
+        for us in (0..5000u64).chain([1 << 20, 1 << 40, u64::MAX]) {
+            let i = pause_bucket(us);
+            assert!(i < 512 && i >= last, "{us} us in bucket {i}");
+            assert!(pause_bucket_top(i) >= us, "{us} us above its bucket top");
+            last = i;
+        }
     }
 
     #[test]

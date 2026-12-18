@@ -154,7 +154,10 @@ sees both or neither. The invariant a young collection relies on is: an old
 object whose log bit is still set points only at old objects.
 `RAVEN_GC_VERIFY=1` checks it before every collection, walking every heap, and
 aborts with the offending object when a store skipped the barrier (or an old
-object points at a freed slot).
+object points at a freed slot). It only reads pointers into the pages and
+large objects the heaps still hold, so a clean run does not rule out a
+dangling pointer into a page or large object already returned to the
+allocator.
 
 Roots need no barrier: shadow stacks, globals, defer frames, parked goroutines,
 buffered channel values and pinned objects are scanned in full by every
