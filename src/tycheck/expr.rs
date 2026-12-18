@@ -4769,6 +4769,29 @@ impl<'a, 'b> Checker<'a, 'b> {
         ))
     }
 
+    /// `C.K` where `K` is a field of class `C`: a field belongs to each
+    /// instance, so this is an error rather than a read.
+    fn class_field_read(&self, class: &Ty, name: &str, span: &Span) -> Result<(), RavenError> {
+        let Ty::Struct {
+            id, name: sname, ..
+        } = class
+        else {
+            return Ok(());
+        };
+        let Some((_, fty)) = self.env.structs.get(id).and_then(|s| s.field(name)) else {
+            return Ok(());
+        };
+        Err(RavenError::ty(
+            TypeError::Custom(format!(
+                "`{name}` is a field of `{sname}`, so it belongs to each instance and cannot be read as `{sname}.{name}`"
+            )),
+            span.clone(),
+        )
+        .with_hint(format!(
+            "for a class constant, declare it with `let`: `let {name}: {fty} = ...`"
+        )))
+    }
+
     fn check_field(&mut self, receiver: &Expr, name: &str, span: &Span) -> Result<Ty, RavenError> {
         // `EnumName.Variant` constructs a variant. Intercept before
         // checking the receiver as a value: a bare enum name is a type,
@@ -4797,6 +4820,22 @@ impl<'a, 'b> Checker<'a, 'b> {
                     params,
                     ret: Box::new(sig.ret),
                 });
+            }
+            self.class_field_read(&type_ref, name, span)?;
+        } else {
+            let mut inner = receiver;
+            while let ExprKind::Paren(e) = &inner.kind {
+                inner = e;
+            }
+            let class = match &inner.kind {
+                ExprKind::SelfUpper => self.self_ty.clone(),
+                ExprKind::Ident { .. } if !std::ptr::eq(inner, receiver) => {
+                    self.type_ref_receiver(inner)?
+                }
+                _ => None,
+            };
+            if let Some(class) = class {
+                self.class_field_read(&class, name, span)?;
             }
         }
         let recv = self.check_expr(receiver)?;

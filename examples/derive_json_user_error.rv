@@ -1,0 +1,37 @@
+// Derived JSON code uses the stdlib Error and JsonValue even when the
+// program declares or imports its own Error.
+from "./derive_json_user_error_lib" import Error as LibError, fail
+
+class Error {
+    code: int
+}
+
+@derive(ToJson, FromJson)
+class Note {
+    id: str
+    tags: list[str]
+}
+
+@derive(ToJson, FromJson)
+enum Shape {
+    Dot,
+    Box(int),
+}
+
+fun main() {
+    print(Error(code: 7).code)
+    let n = Note(id: "a", tags: ["x"])
+    print(n.to_json())
+    match Note.from_json(JsonValue.Null) {
+        case Ok(note) { print(note.id) }
+        case Err(e) { print(e.message()) }
+    }
+    print(Shape.Box(3).to_json())
+    print(Shape.from_json(Shape.Dot.to_json()).is_ok())
+    match fail() {
+        case Err(e) { print(e.reason) }
+        case Ok(_) { print("ok") }
+    }
+    let le = LibError(reason: "direct")
+    print(le.reason)
+}

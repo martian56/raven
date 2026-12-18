@@ -710,7 +710,11 @@ sit between them. Functions and classes see the script's top-level `let` and
 the variable is set when its line runs (one with a written type is set before
 the script starts, as in any module). Names bound by unpacking
 (`let q, r = divmod(17, 5)`) work the same way. Call a function that reads one
-only after that line has run.
+only after that line has run: reading it earlier stops the program with
+an error that names the variable, like Python's `NameError`. The same goes
+for a module `let x: T` or `var x: T` with no initializer that is read before
+anything sets it. A variable whose initializer is a literal (`var n = 1`) is
+set before the script starts, so an early read sees that value.
 
 ```rust
 from std.math import sqrt
@@ -891,7 +895,8 @@ A method `fun init(self)` with no other parameters runs right after every
 construction, once the fields are set, so it can check them or fill in
 derived ones. Constants live in the class body as `NAME = value` (or
 `let NAME: T = value`) and are read as `Class.NAME`, or as a bare `NAME`
-inside the class's methods. `Self(...)` builds the class and `Self.f()`
+inside the class's methods. `NAME: T = value` without `let` is a field with
+a default, not a constant, so reading it as `Class.NAME` is an error. `Self(...)` builds the class and `Self.f()`
 calls its static methods.
 
 ```rust
@@ -1808,6 +1813,11 @@ import "github.com/martian56/raven-http" as http
 - A quoted path is a local file (`"./models"`) or a package
   (`"github.com/user/repo"`, resolved through rvpm; see the
   [rvpm guide](rvpm.md)).
+- `from "./models" import User` needs `User` to be declared in `models`
+  itself. A name the module does not declare is an error at the import,
+  including one it only imports from somewhere else (import it from the
+  module that declares it) and a built-in name such as `Error`, which is
+  always in scope anyway.
 - The core prelude (traits, `Option`/`Result`/`list`/`str` methods, `dict` and
   `set`) is always available.
 

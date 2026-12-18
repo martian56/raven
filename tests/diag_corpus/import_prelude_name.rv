@@ -1,0 +1,6 @@
+from "./import_names/lib" import Error, fail
+
+fun main() {
+    let e = Error(kind: "a", message: "b")
+    print(e.message(), fail().is_err())
+}

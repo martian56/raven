@@ -1,0 +1,7 @@
+error: module `./import_names/lib` has no `helper`
+  ┌─ import_reexported_name.rv:1:1
+  │
+1 │ from "./import_names/lib" import helper, total
+  │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  │
+  help: `./import_names/lib` only imports `helper` (from `./inner`); import it from the module that declares it

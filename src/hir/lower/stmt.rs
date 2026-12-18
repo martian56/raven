@@ -161,7 +161,9 @@ pub(crate) fn lower_stmt(stmt: &Stmt, cx: &LowerCtx<'_>) -> Result<Vec<HirStmt>,
                 let tgt = lower_assign_target(target, cx)?;
                 let target_ty = cx.ty_at(&target.span);
                 let val = lower_expr(value, &target_ty, cx)?;
-                Ok(vec![build_plain_assign(tgt, val, stmt.span.clone())])
+                let mut out = vec![build_plain_assign(tgt, val, stmt.span.clone())];
+                out.extend(super::expr::global_set_flag(&target.span, cx));
+                Ok(out)
             }
             other => {
                 let hop = compound_to_binop(*other);

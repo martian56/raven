@@ -1,0 +1,7 @@
+error: module `./import_names/lib` has no `fial`
+  ┌─ import_missing_name.rv:1:1
+  │
+1 │ from "./import_names/lib" import fial
+  │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  │
+  help: did you mean `fail`?

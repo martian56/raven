@@ -380,6 +380,7 @@ pub fn expand_with_stdlib_ctx(
             return Err(e);
         }
     }
+    check_local_import_selectors(user, &local_modules, &mut loader)?;
     for module_file in &local_modules {
         collect_std_module_imports(module_file, &mut wanted);
     }
@@ -391,6 +392,9 @@ pub fn expand_with_stdlib_ctx(
         Some(ctx) => load_external_modules(user, &local_modules, ctx)?,
         None => Vec::new(),
     };
+    if let Some(ctx) = ctx {
+        check_package_import_selectors(user, &local_modules, &external_modules, ctx)?;
+    }
     for ext in &external_modules {
         collect_std_module_imports(&ext.file, &mut wanted);
     }
@@ -456,6 +460,7 @@ pub fn expand_with_stdlib_ctx(
         }
     }
 
+    let derive_names = super::derive::std_name_renames(&shadowed, &clash);
     let mut combined_items = Vec::new();
     let bundled_path = PathBuf::from("<bundled>");
     // Implicit derives run over every bundled module at once, so a field
@@ -547,6 +552,7 @@ pub fn expand_with_stdlib_ctx(
         let key = local_module_key(&importing);
         let t0 = std::time::Instant::now();
         let mut rename = shadowed.clone();
+        rename.extend(derive_names.clone());
         rename.extend(import_rename_map(
             &module_file,
             &importing,
@@ -637,6 +643,7 @@ pub fn expand_with_stdlib_ctx(
             super::classbody::check_private_imports(&ext.file.items)?;
             let key = external_module_key(&ext.host, &ext.user, &ext.repo, &ext.source_path);
             let mut rename = shadowed.clone();
+            rename.extend(derive_names.clone());
             rename.extend(std_type_import_renames(&ext.file, &clash));
             rename.extend(external_import_rename_map(
                 &ext.file,
@@ -701,7 +708,8 @@ pub fn expand_with_stdlib_ctx(
         // One label per class, so two subclasses' generated sources do not
         // share spans.
         let label = format!("<derive:inherit:{full}>");
-        let rename = HashMap::from([(s.name.clone(), full)]);
+        let mut rename = derive_names.clone();
+        rename.insert(s.name.clone(), full);
         let mut out = Vec::new();
         needs_json_helpers |= super::derive::expand_derives(&[d], &mut out, &label)?;
         merge_module_items(out, &rename, &mut combined_items);
@@ -725,14 +733,22 @@ pub fn expand_with_stdlib_ctx(
             t_derive.elapsed().as_secs_f64() * 1000.0
         );
     }
-    combined_items.append(&mut derived_impls);
+    if needs_json_helpers {
+        merge_module_items(derived_impls, &derive_names, &mut combined_items);
+    } else {
+        combined_items.append(&mut derived_impls);
+    }
 
     // Emit the shared JSON derive helpers exactly once for the whole program,
     // as bare global free functions the derived `from_json` bodies (in the user
     // and in every merged module) all call by name. Emitting them per module
     // declared them several times in a multi-file project.
     if needs_json_helpers {
-        combined_items.extend(super::derive::json_helper_decls()?);
+        merge_module_items(
+            super::derive::json_helper_decls()?,
+            &derive_names,
+            &mut combined_items,
+        );
     }
 
     let t_sugar = std::time::Instant::now();
@@ -994,6 +1010,113 @@ fn merge_module_items(
         }
         combined.push(decl);
     }
+}
+
+/// Report a selector that names nothing its local module declares, at the
+/// import, before a use of the name fails somewhere less clear.
+fn check_local_import_selectors(
+    user: &File,
+    locals: &[File],
+    loader: &mut dyn SourceLoader,
+) -> Result<(), RavenError> {
+    let by_path: HashMap<&Path, (&File, HashSet<&str>)> = locals
+        .iter()
+        .map(|f| {
+            (
+                f.span.file.as_path(),
+                (f, super::imports::declared_names(f)),
+            )
+        })
+        .collect();
+    for file in std::iter::once(user).chain(locals) {
+        for d in &file.items {
+            let DeclKind::Import(i) = &d.kind else {
+                continue;
+            };
+            let ImportSource::Quoted(path) = &i.source else {
+                continue;
+            };
+            if i.selectors.is_empty() || !(path.starts_with("./") || path.starts_with("../")) {
+                continue;
+            }
+            let Some(loaded) = loader.load(&file.span.file, path) else {
+                continue;
+            };
+            if let Some((module, names)) = by_path.get(loaded.canonical_path.as_path()) {
+                let is_macro = |name: &str| {
+                    Lexer::new(loaded.source.clone(), loaded.canonical_path.clone())
+                        .tokenize()
+                        .ok()
+                        .and_then(|t| collect_macro_table(&t).ok())
+                        .is_some_and(|t| t.contains(name))
+                };
+                super::imports::check_selectors(i, path, module, names, &is_macro)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The package counterpart of [`check_local_import_selectors`]: package
+/// imports from any file, and relative imports between a package's files.
+fn check_package_import_selectors(
+    user: &File,
+    locals: &[File],
+    externals: &[ExternalModule],
+    ctx: &PackageContext,
+) -> Result<(), RavenError> {
+    if externals.is_empty() {
+        return Ok(());
+    }
+    let by_path: HashMap<&Path, (&File, HashSet<&str>)> = externals
+        .iter()
+        .map(|e| {
+            (
+                e.source_path.as_path(),
+                (&e.file, super::imports::declared_names(&e.file)),
+            )
+        })
+        .collect();
+    let files = std::iter::once((user, None))
+        .chain(locals.iter().map(|f| (f, None)))
+        .chain(externals.iter().map(|e| (&e.file, Some(e))));
+    for (file, ext) in files {
+        for d in &file.items {
+            let DeclKind::Import(i) = &d.kind else {
+                continue;
+            };
+            let ImportSource::Quoted(path) = &i.source else {
+                continue;
+            };
+            if i.selectors.is_empty() {
+                continue;
+            }
+            let src = match (GithubPath::parse(path), ext) {
+                (Some(gh), _) => {
+                    let source = format!("github.com/{}/{}", gh.user, gh.repo);
+                    ctx.external_source_path(&source, &gh.subpath)
+                }
+                (None, Some(e)) if path.starts_with("./") || path.starts_with("../") => {
+                    ctx.external_local_source_path(&e.source, &e.source_path, path)
+                }
+                _ => None,
+            };
+            let Some(src) = src else {
+                continue;
+            };
+            if let Some((module, names)) = by_path.get(src.as_path()) {
+                let is_macro = |name: &str| {
+                    std::fs::read_to_string(&src)
+                        .ok()
+                        .and_then(|text| Lexer::new(text, src.clone()).tokenize().ok())
+                        .and_then(|t| collect_macro_table(&t).ok())
+                        .is_some_and(|t| t.contains(name))
+                };
+                super::imports::check_selectors(i, path, module, names, &is_macro)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Load every local `./` or `../` module reachable from `user`,
