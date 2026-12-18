@@ -381,7 +381,8 @@ fun main() {
 
 Both types keep their items in dense lists in insertion order and find them
 through an open-addressed index table, which is rebuilt once it is three
-quarters full. `keys()`, `values()`, `items()`, `entries()`, and `to_list()` follow
+quarters full. A dict of at most eight entries skips the table and scans its
+keys directly. `keys()`, `values()`, `items()`, `entries()`, and `to_list()` follow
 insertion order, as Python's dict does. Removing an item keeps the order of
 the rest: it leaves a hole that iteration skips, and the lists are compacted
 once holes outnumber live items. A removed key that is added again goes to
