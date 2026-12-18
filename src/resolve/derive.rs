@@ -986,23 +986,21 @@ fn is_builtin_spelled(name: &str) -> bool {
 
 fn add_implicit(items: &mut [Decl], trait_name: &str, known: &TraitTable) {
     use std::collections::{HashMap, HashSet};
-    let mut has: HashSet<String> = HashSet::new();
-    if let Some(names) = known.get(trait_name) {
-        let local: HashSet<&str> = items
-            .iter()
-            .filter_map(|d| match &d.kind {
-                DeclKind::Struct(s) => Some(s.name.as_str()),
-                DeclKind::Enum(e) => Some(e.name.as_str()),
-                _ => None,
-            })
-            .collect();
-        has.extend(
-            names
-                .iter()
-                .filter(|n| !local.contains(n.as_str()))
-                .cloned(),
-        );
-    }
+    // Types declared elsewhere are looked up in `known` in place, not
+    // copied: it holds every type merged so far.
+    let local: HashSet<String> = items
+        .iter()
+        .filter_map(|d| match &d.kind {
+            DeclKind::Struct(s) => Some(s.name.clone()),
+            DeclKind::Enum(e) => Some(e.name.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut has = Has {
+        own: HashSet::new(),
+        known: known.get(trait_name),
+        local: &local,
+    };
     let method = match trait_name {
         "Eq" => "equals",
         "Hash" => "hash",
@@ -1064,9 +1062,7 @@ fn add_implicit(items: &mut [Decl], trait_name: &str, known: &TraitTable) {
             _ => {}
         }
     }
-    for name in &has {
-        fields.remove(name);
-    }
+    fields.retain(|name, _| !has.contains(name));
     let mut eligible: HashSet<String> = fields.keys().cloned().collect();
     loop {
         let before = eligible.len();
@@ -1100,12 +1096,30 @@ fn add_implicit(items: &mut [Decl], trait_name: &str, known: &TraitTable) {
     }
 }
 
+/// The types that implement a trait without deriving it here.
+struct Has<'a> {
+    own: std::collections::HashSet<String>,
+    known: Option<&'a std::collections::HashSet<String>>,
+    local: &'a std::collections::HashSet<String>,
+}
+
+impl Has<'_> {
+    fn insert(&mut self, name: String) {
+        self.own.insert(name);
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.own.contains(name)
+            || (self.known.is_some_and(|k| k.contains(name)) && !self.local.contains(name))
+    }
+}
+
 fn type_supports(
     t: &Type,
     trait_name: &str,
     gens: &[String],
     eligible: &std::collections::HashSet<String>,
-    has: &std::collections::HashSet<String>,
+    has: &Has<'_>,
 ) -> bool {
     match &t.kind {
         TypeKind::Optional(inner) => type_supports(inner, trait_name, gens, eligible, has),
