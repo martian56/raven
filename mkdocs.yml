@@ -85,6 +85,7 @@ plugins:
 nav:
   - Home: index.md
   - Getting Started: guide/getting-started.md
+  - The REPL: guide/repl.md
   - Language Reference: guide/language-reference.md
   - Raven for Python developers: guide/python.md
   - Editor setup: guide/editor.md

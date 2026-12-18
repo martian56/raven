@@ -120,6 +120,14 @@ The build runs the full pipeline (lex, parse, resolve, type check, HIR,
 MIR, Cranelift, link). A type or syntax error is reported with the file,
 line, and column, and no binary is produced.
 
+To compile and run in one step, use `raven run hello.rv`, or just
+`raven hello.rv`. Arguments after the file go to the program. A command
+name always wins: `raven check` is the `check` command even when a file
+named `check` exists.
+
+To try code without writing a file, start the REPL by running `raven`
+with no arguments. See [The REPL](repl.md).
+
 ## A managed project with rvpm
 
 For anything past a single file, use `rvpm`, the package manager. It owns

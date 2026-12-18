@@ -101,10 +101,29 @@ In GitHub Actions, [`martian56/setup-raven`](https://github.com/martian56/setup-
 ## Quick Start
 
 ```bash
+# Compile and run a source file (short for `raven run hello.rv`)
+raven hello.rv
+
 # Compile a source file to a native binary
 raven build hello.rv -o hello
 ./hello
 ```
+
+Run `raven` with no arguments to try code interactively:
+
+```text
+$ raven
+>>> let xs = [3, 1, 2]
+>>> sorted(xs)
+[1, 2, 3]
+>>> fun double(n: int) -> int {
+...     return n * 2
+... }
+>>> double(len(xs))
+6
+```
+
+See the [REPL guide](https://martian56.github.io/raven/guide/repl/).
 
 Project workflow with `rvpm`:
 
