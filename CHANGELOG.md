@@ -2,6 +2,57 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.16.0] - 2026-12-18
+
+Code written the Python way now mostly works as written: list unpacking, dunder methods, builtins over any iterable, plain slices and `del`. The standard library follows Python more closely too, and a review pass fixed security and correctness problems across it. Several changes break existing code; the migration notes come first.
+
+### Breaking changes
+
+- `${n:5}` and `${n:5d}` right-align numbers, as in Python. Write `${n:<5}` to keep left alignment.
+- `repr()`, and strings printed inside lists, dicts, tuples and `Option`, escape quotes, backslashes and control characters as Python does, so a string holding a newline or a quote prints unambiguously.
+- `math.floor`, `math.ceil` and `math.trunc` return `int`.
+- `enumerate(it)` on an iterator yields `(int, T)` tuples. The method form `it.enumerate()` still yields `Indexed`.
+- A method named like a Python dunder that Raven does not support (`__del__`, `__ne__`, `__format__`) is a compile error; rename it.
+- Private fields cannot be set from another module through a constructor, and the internal fields of `dict`, `set` and standard library classes are private. Use `len(d)`, `d.keys()`, `d.values()` and `s.to_list()`.
+- `Server.static` no longer serves dotfiles or dot directories such as `/.env` and `/.git`. Pass `dotfiles: true` to `static_with` to serve them.
+- `std.log`: `get_logger(name)` returns one logger per name that follows the root logger, so a later `basicConfig` applies to it. Records also reach the root's handlers unless `propagate = false`, and a handler added to a named logger stays on that logger.
+- `json.stringify` writes whole-number floats as `2.0`, so a float stays a float after a round trip.
+- `std.ini` reports duplicate sections and options and lines without `=`; `strict: false` and `allow_no_value: true` bring back the old behaviour. `std.toml` and `std.xml` reject invalid documents they used to accept, and both stop at 256 levels of nesting.
+- `websocket.send_text` rejects text that is not valid UTF-8, and receiving such text closes the connection with code 1007.
+
+### Language
+
+- Unpacking a list: `a, b = s.split("-")`, `let a, b = xs` and `for a, b in rows`. A length mismatch stops the program with a clear message.
+- Python special methods work: `__str__`, `__repr__`, `__eq__`, `__hash__`, `__len__`, `__iter__`, `__contains__`, `__getitem__`, `__add__` and the other arithmetic and comparison methods.
+- `sorted`, `min`, `max`, `sum`, `reversed`, `enumerate`, `zip` and `str.join` accept dicts, sets, strings and generators as well as lists.
+- Plain slices `xs[a:b]`, `t[0]` on tuples, `del xs[i]` and `del d[k]`, and `len`, `in` and loops over tuples.
+- Builtins as values: `map(int, parts)`, `sorted(words, key: len)`.
+- `<`, `<=`, `>` and `>=` on a generic `T: Ord`, including chains like `lo <= x < hi`.
+- List iterators and every `std.iter` adapter can be passed and returned as `Iterator[T]`.
+- A `try` whose body and handlers all return no longer reports a missing return.
+- Top-level destructuring in scripts: `let a, *rest = xs`.
+- A warning when `//` follows a value on the same line, since `total // 2` is a comment in Raven; integer division is `div`.
+
+### Standard library
+
+- `std.regex` has Python's `re` API: `search`, `sub` with `\1` and `\g<name>`, `findall`, `split`, `Match` objects and flags.
+- `std.random` has module functions: `random`, `randint`, `choice`, `shuffle`, `uniform`, `gauss`, `seed`.
+- New `std.shlex` (`quote`, `split`) and `std.template` (`Template`); `Condition`, `Barrier` and `Event.clear` in `std.sync`; `erf`, `gamma` and more in `std.math`.
+- `process.Child` can read its output line by line with `read_line` and `lines()`, and blocks instead of polling.
+- `std.log` file handlers keep the file open: 50,000 lines went from 8.5 s to 0.4 s.
+
+### Tooling
+
+- `raven fmt` keeps Python spellings (`elif`, `for i, x in`, `@property`) and writes number literals as you wrote them (`0xff`, `1_000_000`).
+- The language server keeps working after a syntax error, finds references from a declaration, and adds rename and signature help. Completion no longer lists internal names.
+- Error messages no longer show the compiler's internal names, and `@staticmethod`, `@classmethod` and `@dataclass` get accurate hints.
+- The VS Code extension runs a package's files with `rvpm run` and its tests with `rvpm test` (extension 3.2.1).
+
+### Fixes
+
+- Deeply nested XML or TOML returns an error instead of crashing the process.
+- `std.toml`, `std.xml` and `std.ini` follow their specifications more closely.
+
 ## [3.15.0] - 2026-12-16
 
 A language server for editors, package search and HTML docs in rvpm, static Linux binaries, an HTTPS server, and faster channels.
