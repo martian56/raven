@@ -1702,7 +1702,10 @@ fn collect_as(kind: Kind) {
                 was_running
                     && generational()
                     && PROMOTED.load(Ordering::Relaxed) < old
-                    && SINCE_FULL.load(Ordering::Relaxed) < old.saturating_mul(FULL_EVERY)
+                    && SINCE_FULL
+                        .load(Ordering::Relaxed)
+                        .saturating_add(ALLOCATED.load(Ordering::Relaxed))
+                        < old.saturating_mul(FULL_EVERY)
             }
         };
     // A full collection takes a fresh epoch: survivors from the previous cycle
