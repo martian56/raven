@@ -7,8 +7,15 @@
 //! released with their `free`/`finish` call.
 
 use crate::object::string::{float_repr, raven_string_from_bytes, string_slice, String};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 const MAX_DEPTH: usize = 256;
+
+/// Object keys up to this length are interned, up to `MAX_KEYS` distinct
+/// ones per document, so a repeated key is stored and built only once.
+const MAX_KEY_LEN: usize = 64;
+const MAX_KEYS: usize = 1024;
 
 pub const TOK_NULL: i64 = 0;
 pub const TOK_TRUE: i64 = 1;
@@ -21,7 +28,8 @@ pub const TOK_OBJECT: i64 = 7;
 
 /// One value on the tape. A string's bytes are `text[a..a + b]`; an array or
 /// object stores its member count in `a` (an object's members are key and
-/// value token pairs); a number keeps its bits in `n`.
+/// value token pairs); a number keeps its bits in `n`. An interned key has
+/// its id plus one in `n`.
 #[derive(Clone, Copy)]
 struct Tok {
     kind: u8,
@@ -36,11 +44,27 @@ pub struct Tape {
     error: std::string::String,
 }
 
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 struct Parser<'a> {
     src: &'a [u8],
     pos: usize,
     depth: usize,
     tape: Tape,
+    keys: HashMap<Box<[u8]>, (u64, u32), BuildHasherDefault<KeyHasher>>,
 }
 
 type PResult<T> = Result<T, std::string::String>;
@@ -112,7 +136,7 @@ impl<'a> Parser<'a> {
                         return Err("expected string key in object".into());
                     }
                     self.pos += 1;
-                    self.string()?;
+                    self.key()?;
                     self.skip_ws();
                     if self.peek() != Some(b':') {
                         return Err("expected : in object".into());
@@ -176,6 +200,35 @@ impl<'a> Parser<'a> {
         }
         let len = self.tape.text.len() - start;
         self.push(TOK_STR, start as u32, len as u32, 0);
+        Ok(())
+    }
+
+    /// An object key: a string whose bytes are shared with every earlier
+    /// copy of the same key.
+    fn key(&mut self) -> PResult<()> {
+        let start = self.tape.text.len();
+        self.string()?;
+        let bytes = &self.tape.text[start..];
+        if bytes.len() > MAX_KEY_LEN {
+            return Ok(());
+        }
+        let seen = self.keys.get(bytes).copied();
+        let (id, at) = match seen {
+            Some(entry) => {
+                self.tape.text.truncate(start);
+                entry
+            }
+            None if self.keys.len() < MAX_KEYS => {
+                let entry = (self.keys.len() as u64, start as u32);
+                self.keys.insert(bytes.into(), entry);
+                entry
+            }
+            None => return Ok(()),
+        };
+        if let Some(t) = self.tape.toks.last_mut() {
+            t.a = at;
+            t.n = id + 1;
+        }
         Ok(())
     }
 
@@ -293,6 +346,7 @@ pub extern "C" fn raven_json_scan(text: *const String) -> i64 {
             text: Vec::with_capacity((src.len() / 2).min(1 << 20)),
             error: std::string::String::new(),
         },
+        keys: HashMap::default(),
     };
     let result = p.value().and_then(|()| {
         p.skip_ws();
@@ -349,6 +403,13 @@ pub extern "C" fn raven_json_int(t: i64, i: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn raven_json_float(t: i64, i: i64) -> f64 {
     f64::from_bits(tok(t, i).n)
+}
+
+/// The intern id of a key token, or -1 when the key was not interned. Ids
+/// count up from 0 in document order.
+#[no_mangle]
+pub extern "C" fn raven_json_key(t: i64, i: i64) -> i64 {
+    tok(t, i).n as i64 - 1
 }
 
 #[no_mangle]
@@ -455,6 +516,18 @@ pub extern "C" fn raven_sb_push_int(h: i64, value: i64) {
     push_int(sb(h), value);
 }
 
+/// A compact object member's lead: a comma unless `first` is nonzero, the
+/// quoted key, and a colon.
+#[no_mangle]
+pub extern "C" fn raven_sb_push_json_key(h: i64, key: *const String, first: i64) {
+    let out = sb(h);
+    if first == 0 {
+        out.push(b',');
+    }
+    push_json_quoted(out, string_slice(key));
+    out.push(b':');
+}
+
 #[no_mangle]
 pub extern "C" fn raven_sb_push_json_quoted(h: i64, s: *const String) {
     push_json_quoted(sb(h), string_slice(s));
@@ -519,6 +592,29 @@ mod tests {
     }
 
     #[test]
+    fn interns_repeated_keys() {
+        let long = "k".repeat(MAX_KEY_LEN + 1);
+        let doc = format!(
+            r#"[{{"a": 1, "b\u0061": 2}}, {{"ba": 3, "a": 4, "{long}": 5}}, {{"{long}": 6}}]"#
+        );
+        let t = raven_json_scan(rs(&doc));
+        assert_eq!(read(raven_json_error(t)), "");
+        let keys = [
+            (2, 0, "a"),
+            (4, 1, "ba"),
+            (7, 1, "ba"),
+            (9, 0, "a"),
+            (11, -1, long.as_str()),
+            (14, -1, long.as_str()),
+        ];
+        for (i, id, text) in keys {
+            assert_eq!(raven_json_key(t, i), id);
+            assert_eq!(read(raven_json_str(t, i)), text);
+        }
+        raven_json_free(t);
+    }
+
+    #[test]
     fn reports_errors() {
         assert_eq!(scan_err("[1,]"), "unexpected byte at offset 3");
         assert_eq!(scan_err("01"), "number has a leading zero");
@@ -546,6 +642,11 @@ mod tests {
         raven_sb_push_json_number(h, 3.0);
         raven_sb_push_json_number(h, 0.1);
         raven_sb_push_json_number(h, f64::NAN);
-        assert_eq!(read(raven_sb_finish(h)), "[\"a\\\"b\\u0001é\"-423.00.1null");
+        raven_sb_push_json_key(h, rs("k"), 1);
+        raven_sb_push_json_key(h, rs("\n"), 0);
+        assert_eq!(
+            read(raven_sb_finish(h)),
+            "[\"a\\\"b\\u0001é\"-423.00.1null\"k\":,\"\\n\":"
+        );
     }
 }

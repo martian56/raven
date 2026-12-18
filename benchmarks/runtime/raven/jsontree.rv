@@ -1,0 +1,15 @@
+from std.json import parse, stringify
+
+fun main() {
+    var parts: list[str] = []
+    for i in range(200000) {
+        parts.append("{\"id\": ${i}, \"name\": \"user${i}\", \"score\": ${i % 100}.5, \"active\": true, \"tags\": [\"a\", \"b${i % 7}\"]}")
+    }
+    let doc = "[" + ",".join(parts) + "]"
+    var total = 0
+    for r in range(3) {
+        let tree = parse(doc).unwrap()
+        total += tree.length() + len(stringify(tree))
+    }
+    print(total)
+}

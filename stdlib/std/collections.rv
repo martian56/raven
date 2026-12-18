@@ -13,8 +13,15 @@
 // order: its hash becomes `_DEAD` and its table slot -2. A live item can
 // hash to `_DEAD` too, so `_live` settles that rare case through the table.
 // The lists are compacted once the holes outnumber the live items.
+//
+// A dict starts without an index table (`_slots` is empty) unless it was
+// sized for more than `_SMALL` entries: a lookup scans `_hashes`, and a
+// removal closes the gap. The table is built when the dict outgrows
+// `_SMALL` and dropped when a rebuild leaves `_SMALL` entries or fewer.
 
 let _DEAD = -7046029254386353131
+
+let _SMALL = 8
 
 // The first slot to probe. Small keys keep their own value, so
 // sequential ints land side by side; larger ones fold in their high bits.
@@ -30,6 +37,11 @@ fun _next(i: int, p: int) -> int {
 // Drop the five hash bits the last step used (a logical shift).
 fun _shift(p: int) -> int {
     return (p >> 5) & 576460752303423487
+}
+
+fun _no_slots() -> list[int] {
+    let slots: list[int] = []
+    return slots
 }
 
 fun _empty_slots(n: int) -> list[int] {
@@ -341,7 +353,7 @@ impl[K: Eq + Hash, V] dict[K, V] {
             _keys: keys_,
             _vals: vals,
             _hashes: hashes,
-            _slots: _empty_slots(8),
+            _slots: _no_slots(),
             _used: 0,
             _count: 0,
         )
@@ -359,7 +371,7 @@ impl[K: Eq + Hash, V] dict[K, V] {
             _keys: keys_,
             _vals: vals,
             _hashes: hashes,
-            _slots: _empty_slots(_table_size(n)),
+            _slots: _no_slots() if n <= _SMALL else _empty_slots(_table_size(n)),
             _used: 0,
             _count: 0,
         )
@@ -374,11 +386,11 @@ impl[K: Eq + Hash, V] dict[K, V] {
     }
 
     fun get_or(self, k: K, default: V) -> V {
-        let slot = self._find(k, k.hash())
-        if slot < 0 {
+        let at = self._pos(k, k.hash())
+        if at < 0 {
             return default
         }
-        return self._vals[self._slots[slot]]
+        return self._vals[at]
     }
 
     // The entries in insertion order.
@@ -401,9 +413,29 @@ impl[K: Eq + Hash, V] dict[K, V] {
         self._keys = keys_
         self._vals = vals
         self._hashes = hashes
-        self._slots = _empty_slots(8)
+        self._slots = _no_slots()
         self._used = 0
         self._count = 0
+    }
+
+    // The position of `k` in the dense lists, or -1.
+    fun _pos(self, k: K, h: int) -> int {
+        if self._slots.len() == 0 {
+            var i = 0
+            let n = self._hashes.len()
+            while i < n {
+                if self._hashes[i] == h and self._keys[i].equals(k) {
+                    return i
+                }
+                i += 1
+            }
+            return -1
+        }
+        let slot = self._find(k, h)
+        if slot < 0 {
+            return -1
+        }
+        return self._slots[slot]
     }
 
     // The table slot holding `k`, or -1.
@@ -432,6 +464,9 @@ impl[K: Eq + Hash, V] dict[K, V] {
 
     // Whether position `i`, whose hash reads `_DEAD`, still holds an entry.
     fun _live(self, i: int) -> bool {
+        if self._slots.len() == 0 {
+            return true
+        }
         let slot = self._find(self._keys[i], _DEAD)
         return slot >= 0 and self._slots[slot] == i
     }
@@ -455,11 +490,11 @@ impl[K: Eq + Hash, V] dict[K, V] {
     // `d[k]`: the value for `k`. Panics when `k` is missing; use `get` for
     // an `Option`.
     fun index(self, k: K) -> V {
-        let slot = self._find(k, k.hash())
-        if slot < 0 {
+        let at = self._pos(k, k.hash())
+        if at < 0 {
             panic("key not found in dict")
         }
-        return self._vals[self._slots[slot]]
+        return self._vals[at]
     }
 
     // `del d[k]`.
@@ -478,20 +513,35 @@ impl[K: Eq + Hash, V] dict[K, V] {
     fun contains(self, k: K) -> bool = self.has(k)
 
     fun has(self, k: K) -> bool {
-        return self._find(k, k.hash()) >= 0
+        return self._pos(k, k.hash()) >= 0
     }
 
     fun get(self, k: K) -> Option[V] {
-        let slot = self._find(k, k.hash())
-        if slot < 0 {
+        let at = self._pos(k, k.hash())
+        if at < 0 {
             return None
         }
-        return Some(self._vals[self._slots[slot]])
+        return Some(self._vals[at])
     }
 
     // Insert `k` with `v`, or overwrite the value if `k` is present.
     fun set(self, k: K, v: V) {
         let h = k.hash()
+        if self._slots.len() == 0 {
+            let at = self._pos(k, h)
+            if at >= 0 {
+                self._vals[at] = v
+                return
+            }
+            self._keys.push(k)
+            self._vals.push(v)
+            self._hashes.push(h)
+            self._count += 1
+            if self._count > _SMALL {
+                self._rebuild()
+            }
+            return
+        }
         let mask = self._slots.len() - 1
         var i = _start(h) & mask
         var p = h
@@ -599,7 +649,19 @@ impl[K: Eq + Hash, V] dict[K, V] {
 
     // Remove `k`; true when it was present.
     fun remove(self, k: K) -> bool {
-        let slot = self._find(k, k.hash())
+        let h = k.hash()
+        if self._slots.len() == 0 {
+            let at = self._pos(k, h)
+            if at < 0 {
+                return false
+            }
+            let _ = self._keys.remove_at(at)
+            let _ = self._vals.remove_at(at)
+            let _ = self._hashes.remove_at(at)
+            self._count -= 1
+            return true
+        }
+        let slot = self._find(k, h)
         if slot < 0 {
             return false
         }
@@ -639,8 +701,13 @@ impl[K: Eq + Hash, V] dict[K, V] {
             self._vals = vals
             self._hashes = hashes
         }
-        self._slots = _index(self._hashes, _table_size(self._count))
-        self._used = self._count
+        if self._count <= _SMALL {
+            self._slots = _no_slots()
+            self._used = 0
+        } else {
+            self._slots = _index(self._hashes, _table_size(self._count))
+            self._used = self._count
+        }
     }
 }
 
