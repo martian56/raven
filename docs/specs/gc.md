@@ -77,15 +77,87 @@ page is swept by one thread into a page-local free list, and the lists are
 joined afterwards.
 
 `RAVEN_GC_TRACE=1` prints each collection's pause, its mark share, the longest
-pause so far, and the live heap on stderr.
+pause so far, and the live heap on stderr, and at exit a summary: the number of
+collections, their total, and the median, p99 and longest pause.
+`RAVEN_GC_TRACE=summary` prints only the summary.
 
 ### Mark epoch
 
-The current mark epoch lives in `ObjectHeader.gc_bits`, the field reserved for
-collector state in `runtime.md`. Epochs are process-wide, monotonically
-allocated non-zero `u32` values, so two worker collections cannot confuse a
-stale mark for their own. Using the existing header field keeps every object
-exactly the size the layout spec pins; the collector adds no per-object words.
+The current mark epoch lives in the low 31 bits of `ObjectHeader.gc_bits`, the
+field reserved for collector state in `runtime.md`. Epochs are process-wide,
+monotonically allocated non-zero values, so two worker collections cannot
+confuse a stale mark for their own. Bit 31 is the log bit of the write barrier
+(see below). Using the existing header field keeps every object exactly the
+size the layout spec pins; the collector adds no per-object words.
+
+## Generational collection
+
+### Why
+
+Every collection used to trace the whole live heap and sweep every page, so
+the pause grows with the live set. The benchmark from issue #1163 keeps 2
+million small objects alive and allocates short-lived ones in a loop. On an
+8-thread Windows laptop each collection then takes 80 to 90 ms (up to about
+200 ms on a noisy run), split about evenly between mark (45 ms, already
+parallel) and sweep (40 ms). Almost none of that work finds anything new: the
+2 million objects are the same at every collection.
+
+Two designs cut that pause, and both need a write barrier in compiled code:
+
+* **Concurrent or incremental marking.** Marking runs alongside the program,
+  and a barrier records stores into objects the marker already scanned. The
+  pause shrinks to the root scan and a final remark, but marking then races
+  with mutators on several OS threads: list buffers are swapped by unlocked
+  pushes, and the marker would read `cap` and `elements` of a list a goroutine
+  is growing. Sweeping would also have to become lazy or concurrent to remove
+  its 40 ms. This is the larger and riskier change.
+* **Generational collection with sticky mark bits.** Objects that survived a
+  collection stay marked and are skipped by the next one; a barrier logs every
+  old object that gets a pointer stored into it. A young collection traces
+  from the roots and the logged objects only, stops at old objects, and sweeps
+  only the pages that can hold young objects. Nothing moves, so it fits the
+  page allocator, the shadow stacks and `ffi.keep` as they are, and all of it
+  still runs with the world stopped, as today.
+
+Raven uses the second. It removes most of both mark and sweep from the common
+pause in programs whose live set is large and stable (caches, in-memory
+models, servers), and a full collection still runs when the old generation
+has grown enough. The same barrier can later drive incremental marking of
+those full collections.
+
+### Write barrier
+
+After compiled code stores a GC pointer into a heap object (a class or enum
+field, a list slot, the inline append fast path, and a struct, enum or
+`repr(C)` image whose fields allocated while it was being filled) it checks bit
+31 of the object's `gc_bits`:
+
+```
+bits = load u32 [obj + 4]
+if bits < 0 (signed): call raven_gc_remember(obj)
+```
+
+Marking sets the bit together with the epoch, so every object a collection
+kept has it. `raven_gc_remember` clears it with an atomic `fetch_and` and, if
+this call cleared it, pushes the object on the calling thread's remembered
+set (a list in its heap state, or a shared list for a thread without a
+registered heap). So an object is logged at most once per collection cycle,
+and a store into a young object (whose `gc_bits` are zero) costs one load and
+one branch. The runtime calls the same check, `gc::write_barrier`, after
+`raven_list_push`, `raven_list_repeat_last` and `set_field` store a pointer.
+A store into an object built after the last safepoint, such as the fields of
+a class written right after its allocation, needs no barrier and gets none.
+
+There is no safepoint between a store and its barrier, so a collection always
+sees both or neither. The invariant a young collection relies on is: an old
+object whose log bit is still set points only at old objects.
+`RAVEN_GC_VERIFY=1` checks it before every collection, walking every heap, and
+aborts with the offending object when a store skipped the barrier (or an old
+object points at a freed slot).
+
+Roots need no barrier: shadow stacks, globals, defer frames, parked goroutines,
+buffered channel values and pinned objects are scanned in full by every
+collection.
 
 ## Shadow-stack root ABI
 
@@ -395,17 +467,13 @@ register with the collector.
 * **Cranelift stack maps.** The shadow stack is the root mechanism;
   stack maps are a later throughput optimisation that would not change
   the object layouts or the sweep logic.
-* **Generational collection.** No nursery, remembered set, or write
-  barrier. Every collection is a full heap trace.
 * **Incremental or concurrent collection.** Marking and sweeping run to
-  completion with the mutator stopped.
+  completion with the mutator stopped. The write barrier described above is
+  the one incremental marking would need.
 * **Moving or compacting collection.** Objects keep their addresses for
   their whole lifetime. The slot-address shadow stack is forward
   compatible with a future moving collector, but the collector never
   relocates an object.
-* **Parallel marking or sweeping.** Raven mutators run across multiple OS
-  threads, but one thread performs each collection cycle after stopping the
-  world.
 
 ## Test coverage
 

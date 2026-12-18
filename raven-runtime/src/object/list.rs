@@ -136,6 +136,12 @@ pub extern "C" fn raven_list_push(l: *mut List, payload: *const u8) {
                 ptr::copy_nonoverlapping(payload, dst, elem_size as usize);
             }
             store_len(l, len + 1);
+            // SAFETY: `l` is a live list.
+            unsafe {
+                if (*l).elements_are_gc_ptrs != 0 {
+                    crate::gc::write_barrier(l as *mut u8);
+                }
+            }
             return;
         }
         let new_cap = if cap == 0 { 4 } else { cap.saturating_mul(2) };
@@ -212,6 +218,9 @@ pub extern "C" fn raven_list_repeat_last(l: *mut List, count: i64) {
             }
         }
         (*l).header.len = len + count;
+        if (*l).elements_are_gc_ptrs != 0 {
+            crate::gc::write_barrier(l as *mut u8);
+        }
     }
 }
 

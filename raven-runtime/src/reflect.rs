@@ -300,7 +300,10 @@ pub extern "C" fn raven_any_set_field(a: *const Box, name: *const RavenString, v
     let word = raven_any_payload(value);
     // SAFETY: field slots are eight bytes each in declaration order, and the
     // struct's heap storage is writable.
-    unsafe { (fields.add(index * 8) as *mut u64).write(word) };
+    unsafe {
+        (fields.add(index * 8) as *mut u64).write(word);
+        crate::gc::write_barrier(struct_ptr as *mut u8);
+    }
 }
 
 #[cfg(test)]

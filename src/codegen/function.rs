@@ -88,6 +88,8 @@ struct LocalSlot {
     byte_list: bool,
     /// The local is a `list[float]`, whose elements load and store as f64.
     float_list: bool,
+    /// The local holds a GC pointer.
+    gc: bool,
     /// Cranelift type, `None` for `Unit` locals.
     ty: Option<CType>,
 }
@@ -197,6 +199,7 @@ impl<'cx, 'func> FunctionLowering<'cx, 'func> {
                 ty,
                 byte_list,
                 float_list,
+                gc: layout::is_gc_pointer(&decl.ty),
             });
         }
 
@@ -543,6 +546,9 @@ fn lower_store_field(
     builder
         .ins()
         .store(MemFlagsData::new(), v, fields, layout::slot_offset(index));
+    if operand_is_gc(value, slots) {
+        emit_write_barrier(cx, builder, base_ptr);
+    }
     Ok(())
 }
 
@@ -639,6 +645,9 @@ fn lower_store_index(
         .imul_imm_s(idx, if byte { 1 } else { ELEMENT_SLOT });
     let addr = builder.ins().iadd(elements, offset);
     builder.ins().store(MemFlagsData::new(), v, addr, 0);
+    if !byte && operand_is_gc(value, slots) {
+        emit_write_barrier(cx, builder, list);
+    }
     Ok(())
 }
 
@@ -1602,6 +1611,10 @@ fn lower_struct_create(
             .store(MemFlagsData::new(), v, base, layout::slot_offset(i));
     }
     let obj = pop_temp_root(cx, builder, root, ptr);
+    // A field's allocation may have run a collection that aged the object.
+    if field_tys.iter().any(layout::is_gc_pointer) {
+        emit_write_barrier(cx, builder, obj);
+    }
     Ok(Some(obj))
 }
 
@@ -1708,6 +1721,9 @@ fn lower_enum_create(
             .store(MemFlagsData::new(), v, base, layout::slot_offset(i + 1));
     }
     let obj = pop_temp_root(cx, builder, root, ptr);
+    if payload_tys.iter().any(layout::is_gc_pointer) {
+        emit_write_barrier(cx, builder, obj);
+    }
     Ok(Some(obj))
 }
 
@@ -2030,6 +2046,9 @@ fn lower_list_method(
             builder
                 .ins()
                 .store(MemFlagsData::trusted(), next, list, LIST_LEN_OFFSET);
+            if layout::is_gc_pointer(_elem_ty) {
+                emit_write_barrier(cx, builder, list);
+            }
             builder.ins().jump(done, &[]);
 
             builder.switch_to_block(slow);
@@ -3478,7 +3497,11 @@ fn read_image_into_struct(
             .ins()
             .store(MemFlagsData::new(), value, base, layout::slot_offset(i));
     }
-    pop_temp_root(cx, builder, root, ptr)
+    let obj = pop_temp_root(cx, builder, root, ptr);
+    if mask != 0 || !wide.is_empty() {
+        emit_write_barrier(cx, builder, obj);
+    }
+    obj
 }
 
 /// Allocate a fresh stack slot for a struct's C image and return
@@ -4174,6 +4197,41 @@ fn operand_is_float_list(op: &MirOperand, slots: &[LocalSlot]) -> bool {
         _ => false,
     }
 }
+
+/// Whether `op` is a GC pointer: a heap local or a string constant.
+fn operand_is_gc(op: &MirOperand, slots: &[LocalSlot]) -> bool {
+    match op {
+        MirOperand::Copy(l) => slots.get(l.0 as usize).is_some_and(|s| s.gc),
+        MirOperand::Const(c) => matches!(c, MirConstant::Str(_)),
+    }
+}
+
+/// The write barrier after storing a GC pointer into `obj`: an object the
+/// last collection stamped still has `LOG_BIT` (bit 31 of `gc_bits`) set, and
+/// the runtime logs it once in the remembered set. See `docs/specs/gc.md`.
+fn emit_write_barrier(cx: &mut ModuleCx, builder: &mut FunctionBuilder<'_>, obj: Value) {
+    let bits = builder
+        .ins()
+        .load(types::I32, MemFlagsData::trusted(), obj, GC_BITS_OFFSET);
+    let logged = builder.ins().icmp_imm_s(IntCC::SignedLessThan, bits, 0);
+    let slow = builder.create_block();
+    let done = builder.create_block();
+    builder.ins().brif(logged, slow, &[], done, &[]);
+    builder.switch_to_block(slow);
+    builder.set_cold_block(slow);
+    builder.seal_block(slow);
+    let id = cx
+        .runtime_id(intrinsics::RUNTIME_GC_REMEMBER)
+        .expect("gc remember declared at module init");
+    let fref = cx.module().declare_func_in_func(id, builder.func);
+    builder.ins().call(fref, &[obj]);
+    builder.ins().jump(done, &[]);
+    builder.switch_to_block(done);
+    builder.seal_block(done);
+}
+
+// Offset of `ObjectHeader.gc_bits` (raven-runtime/src/object.rs).
+const GC_BITS_OFFSET: i32 = 4;
 
 fn operand_is_byte_list(op: &MirOperand, slots: &[LocalSlot]) -> bool {
     match op {

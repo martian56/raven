@@ -1,7 +1,8 @@
 name: Nightly
 
 # The golden suite in ci.yml links the debug runtime. This runs it against the
-# release runtime with a low GC threshold, where optimized-code GC races show up.
+# release runtime with a low GC threshold, where optimized-code GC races show up,
+# and with the remembered-set verifier on, which aborts on a missed write barrier.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -35,6 +36,7 @@ jobs:
       shell: bash
       env:
         RAVEN_GC_THRESHOLD: ${{ inputs.gc_threshold || '4096' }}
+        RAVEN_GC_VERIFY: "1"
         RAVEN_GOLDEN_TIMEOUT_SECS: "120"
       run: |
         if [ "$RUNNER_OS" = Windows ]; then lib=raven_runtime.lib; else lib=libraven_runtime.a; fi
