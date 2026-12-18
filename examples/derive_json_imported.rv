@@ -1,0 +1,21 @@
+// `@derive(ToJson, FromJson)` in an imported module works when no module
+// imports std.json, and a typed dict's get(k, default) and pop(k, default)
+// are not mistaken for a class's one-argument get or pop.
+from "./derive_json_imported_lib" import Req, Task
+
+class Cache {
+    fun get(self, key: str) -> int = 1
+    fun pop(self, key: str) -> int = 2
+}
+
+fun total(d: dict[str, int]) -> int = d.get("a", 0) + d.get("z", 5)
+
+fun main() {
+    print(Task(1).id, Req("hi").title)
+    let counts: dict[str, int] = {"a": 1, "b": 2}
+    print(counts.get("z", 0))
+    print(counts.pop("b", 0))
+    print(counts.pop("b", 9))
+    print(total(counts))
+    print(Cache().get("a"), Cache().pop("a"))
+}

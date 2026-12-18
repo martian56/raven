@@ -219,13 +219,50 @@ impl<'a> Printer<'a> {
             .any(|l| l == "@dataclass")
     }
 
+    /// The source from `span` on. A `${...}` fragment is parsed on its own,
+    /// so its spans count from the fragment's start, recorded in its file
+    /// name as `<interp:start:index>`.
+    fn src_from(&self, span: &crate::span::Span) -> &str {
+        let file = span.file.to_string_lossy();
+        let base: usize = file
+            .split("<interp:")
+            .skip(1)
+            .filter_map(|rest| rest.split(':').next()?.parse::<usize>().ok())
+            .sum();
+        self.src_at(base + span.start)
+    }
+
     /// Whether a tuple or list pattern at `span` was written without its
-    /// brackets, as in `let a, b = ...` and `for i, x in ...`.
+    /// brackets, as in `let a, b = ...` and `for i, x in ...`. In
+    /// `for (a, b), c in` the bracket belongs to the first element. A
+    /// fragment's start can be off by the escapes before it, so the source
+    /// must also begin with the first element for the brackets to go.
     fn bare_pattern(&self, p: &Pattern) -> bool {
-        matches!(
-            p.kind,
-            PatternKind::Tuple { name: None, .. } | PatternKind::List { .. }
-        ) && !self.src_at(p.span.start).starts_with(['(', '['])
+        let (first, count) = match &p.kind {
+            PatternKind::Tuple {
+                name: None,
+                elements,
+            } => (elements.first(), elements.len()),
+            PatternKind::List {
+                prefix,
+                rest,
+                suffix,
+            } => (
+                prefix.first().or(rest.as_deref()),
+                prefix.len() + suffix.len() + usize::from(rest.is_some()),
+            ),
+            _ => return false,
+        };
+        let Some(first) = first.filter(|_| count > 1) else {
+            return false;
+        };
+        if first.span.start == p.span.start {
+            return true;
+        }
+        let src = self.src_from(&p.span);
+        let head = render_pattern(first);
+        !src.starts_with(['(', '['])
+            && (src.starts_with('*') || head.chars().next().is_some_and(|c| src.starts_with(c)))
     }
 
     /// A pattern, without its outer brackets when the source left them out.
@@ -1706,7 +1743,7 @@ impl Printer<'_> {
                     match clause {
                         crate::ast::CompClause::For { pattern, iter } => {
                             out.push_str(" for ");
-                            out.push_str(&render_pattern(pattern));
+                            out.push_str(&self.render_pattern_as_written(pattern));
                             out.push_str(" in ");
                             out.push_str(&self.expr_at(iter, base, col));
                         }
