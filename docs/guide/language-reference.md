@@ -710,7 +710,10 @@ sit between them. Functions and classes see the script's top-level `let` and
 the variable is set when its line runs (one with a written type is set before
 the script starts, as in any module). Names bound by unpacking
 (`let q, r = divmod(17, 5)`) work the same way. Call a function that reads one
-only after that line has run.
+only after that line has run: reading it earlier stops the program with
+an error that names the variable, like Python's `NameError`. The same goes
+for a module `let x: T` or `var x: T` with no initializer that is read before
+anything sets it.
 
 ```rust
 from std.math import sqrt
