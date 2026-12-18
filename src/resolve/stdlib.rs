@@ -369,6 +369,14 @@ pub fn expand_with_stdlib_ctx(
     let mut fs_loader = FsLoader;
     let mut loader = CachingLoader::new(&mut fs_loader);
     let local_modules = load_local_modules(user, &mut loader, &mut def_sites)?;
+    if ctx.is_none() {
+        if let Some(e) = local_modules
+            .iter()
+            .find_map(super::imports::unresolvable_package_import)
+        {
+            return Err(e);
+        }
+    }
     for module_file in &local_modules {
         collect_std_module_imports(module_file, &mut wanted);
     }

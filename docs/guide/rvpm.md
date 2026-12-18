@@ -182,6 +182,11 @@ A bare `github.com/<user>/<repo>` resolves to `lib.rv` at the package
 root. A subpath such as `github.com/acme/greet/util/text` resolves to
 `util/text.rv` within the package.
 
+Only rvpm reads `rv.toml`, so build and run a file that imports a package
+with `rvpm run` or `rvpm build`. `raven run`, `raven build` and
+`raven check` compile one file on its own; on a package import they stop at
+the import line and say so.
+
 Version constraint ranges (semver) are future work. For now the
 constraint string is treated as the literal git ref to fetch, so the
 resolved version equals what you write. `rv.lock` records the commit each

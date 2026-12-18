@@ -104,9 +104,9 @@ fn dotted(e: &Expr) -> Option<String> {
     }
 }
 
-fn rename_expr(e: &mut Expr, scope: &Scope, all: &HashSet<String>, locals: &HashSet<String>) {
+fn rename_expr(e: &mut Expr, scope: &Scope, all: &HashSet<String>, local: &dyn Fn(&str) -> bool) {
     match &mut e.kind {
-        ExprKind::Ident { name, .. } if !locals.contains(name) => {
+        ExprKind::Ident { name, .. } if !local(name) => {
             if let Some(full) = lookup(name, scope, all) {
                 *name = full;
             }
@@ -115,7 +115,7 @@ fn rename_expr(e: &mut Expr, scope: &Scope, all: &HashSet<String>, locals: &Hash
             let Some(name) = dotted(e) else {
                 return;
             };
-            if locals.contains(name.split('.').next().unwrap_or_default()) {
+            if local(name.split('.').next().unwrap_or_default()) {
                 return;
             }
             if let Some(full) = lookup(&name, scope, all) {
@@ -134,7 +134,7 @@ fn rename_expr(e: &mut Expr, scope: &Scope, all: &HashSet<String>, locals: &Hash
             let Some(owner) = dotted(receiver) else {
                 return;
             };
-            if locals.contains(owner.split('.').next().unwrap_or_default()) {
+            if local(owner.split('.').next().unwrap_or_default()) {
                 return;
             }
             if let Some(full) = lookup(&format!("{owner}.{name}"), scope, all) {
@@ -180,14 +180,14 @@ fn rename_fn_in(f: &mut Function, scope: &Scope, all: &HashSet<String>, types: &
     for d in f.params.iter_mut().filter_map(|p| p.default.as_mut()) {
         types.expr(d);
     }
-    let locals = crate::resolve::sugar::local_names(f);
-    visit::exprs_in_fn(f, &mut |e| rename_expr(e, scope, all, &locals));
+    super::scopes::exprs_in_fn(f, &mut |e, locals| {
+        rename_expr(e, scope, all, &|n| locals.bound(n))
+    });
 }
 
 fn rename_value(e: &mut Expr, scope: &Scope, all: &HashSet<String>, types: &Respan<'_>) {
     types.expr(e);
-    let none = HashSet::new();
-    visit::expr(e, &mut |x| rename_expr(x, scope, all, &none));
+    visit::expr(e, &mut |x| rename_expr(x, scope, all, &|_| false));
 }
 
 pub fn rename_in(d: &mut Decl, scope: &Scope, all: &HashSet<String>) {
