@@ -33,7 +33,7 @@ use super::HirProgram;
 pub fn lower_file(typed: &TypedFile<'_>) -> Result<HirProgram, RavenError> {
     let cx = LowerCtx::new(typed.resolved, &typed.env, typed);
     let mut items = Vec::new();
-    for decl in &typed.file.items {
+    for (idx, decl) in typed.file.items.iter().enumerate() {
         if crate::resolve::derive::is_implicit_span(&decl.span)
             && typed
                 .env
@@ -42,7 +42,8 @@ pub fn lower_file(typed: &TypedFile<'_>) -> Result<HirProgram, RavenError> {
         {
             continue;
         }
-        if let Some(item) = lower_decl(decl, &cx)? {
+        let full = typed.resolved.with_bodies(idx)?;
+        if let Some(item) = lower_decl(full.as_deref().unwrap_or(decl), &cx)? {
             let flag = match &item.kind {
                 HirItemKind::Let {
                     name, init: None, ..
@@ -234,7 +235,7 @@ impl<'a> LowerCtx<'a> {
     /// would record a binding here, in which case the call is an ordinary
     /// one.
     pub(crate) fn is_unbound_builtin(&self, span: &Span) -> bool {
-        self.resolved.map.lookup(span).is_none()
+        self.resolved.binding(span).is_none()
     }
 
     /// Resolve an identifier use site to the declared name of the
@@ -251,7 +252,7 @@ impl<'a> LowerCtx<'a> {
     /// keeps the source spelling.
     pub(crate) fn fn_name_at(&self, span: &Span) -> Option<String> {
         use crate::resolve::Binding;
-        match self.resolved.map.lookup(span)? {
+        match self.resolved.binding(span)? {
             Binding::Function(decl_id) => {
                 let decl = self.resolved.file.items.get(decl_id.0)?;
                 if let crate::ast::DeclKind::Function(f) = &decl.kind {
@@ -271,12 +272,12 @@ impl<'a> LowerCtx<'a> {
         let Binding::Extern {
             decl_id,
             item_index,
-        } = self.resolved.map.lookup(span)?
+        } = self.resolved.binding(span)?
         else {
             return None;
         };
         match &self.resolved.file.items.get(decl_id.0)?.kind {
-            crate::ast::DeclKind::Extern(ext) => Some(ext.items.get(*item_index)?.name.clone()),
+            crate::ast::DeclKind::Extern(ext) => Some(ext.items.get(item_index)?.name.clone()),
             _ => None,
         }
     }
@@ -565,7 +566,7 @@ fn lower_function(
     let body = match &f.body {
         FunctionBody::Block(b) => Some(expr::lower_block_to_block(b, &ret, cx)?),
         FunctionBody::Expr(e) => Some(expr::lower_expr_as_block(e, &ret, cx)?),
-        FunctionBody::None => None,
+        FunctionBody::None | FunctionBody::Implicit(_) => None,
     };
     Ok(HirFn {
         name: f.name.clone(),

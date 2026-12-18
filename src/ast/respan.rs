@@ -77,7 +77,7 @@ impl<'a> Respan<'a> {
         match &mut f.body {
             FunctionBody::Block(b) => self.block(b),
             FunctionBody::Expr(e) => self.expr(e),
-            FunctionBody::None => {}
+            FunctionBody::None | FunctionBody::Implicit(_) => {}
         }
     }
 

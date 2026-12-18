@@ -12,8 +12,9 @@ use std::sync::Arc;
 
 use crate::ast::{
     AssignOp, BinaryOp, Block, Decl, DeclKind, Enum, Expr, ExprKind, Function, FunctionBody,
-    GenericParam, Impl, MatchArm, Param, ParamKind, Pattern, PatternKind, Stmt, StmtKind,
-    StrFragment, Struct, Type, TypeKind, TypePath, TypePathSegment, UnaryOp,
+    GenericParam, Impl, ImplicitBody, ImplicitRecipe, ImplicitType, MatchArm, Param, ParamKind,
+    Pattern, PatternKind, Stmt, StmtKind, StrFragment, Struct, Type, TypeKind, TypePath,
+    TypePathSegment, UnaryOp,
 };
 use crate::span::Span;
 
@@ -33,9 +34,56 @@ impl Builder {
         }
     }
 
+    /// A builder whose spans continue from `next`.
+    pub(super) fn resume(label: &str, next: usize) -> Self {
+        Builder {
+            file: Arc::new(PathBuf::from(label)),
+            next,
+        }
+    }
+
     /// Offsets handed out so far.
     pub(super) fn used(&self) -> usize {
         self.next
+    }
+
+    /// The implicit impl of `trait_name` for `ty` with the method's body
+    /// left as a recipe, built by [`Builder::implicit_method`] once needed.
+    pub(super) fn stub_impl(&mut self, ty: &Arc<ImplicitType>, trait_name: &str) -> Decl {
+        let (name, generics) = match &**ty {
+            ImplicitType::Struct(s) => (&s.name, &s.generics),
+            ImplicitType::Enum(e) => (&e.name, &e.generics),
+        };
+        let mut method = match trait_name {
+            "Eq" => {
+                let other = self.self_ty(name, generics);
+                self.method_fn("equals", Some(other), "Bool", Vec::new())
+            }
+            "Hash" => self.method_fn("hash", None, "Int", Vec::new()),
+            _ => self.method_fn("to_string", None, "String", Vec::new()),
+        };
+        method.body = FunctionBody::Implicit(ImplicitBody(Arc::new(ImplicitRecipe {
+            ty: ty.clone(),
+            trait_name: trait_name.to_string(),
+            renames: Vec::new(),
+        })));
+        self.impl_decl(name, generics, trait_name, method)
+    }
+
+    /// The full method a stub's recipe stands for.
+    pub(super) fn implicit_method(&mut self, r: &ImplicitRecipe) -> Function {
+        match &*r.ty {
+            ImplicitType::Struct(s) => match r.trait_name.as_str() {
+                "Eq" => self.struct_eq(s),
+                "Hash" => self.struct_hash(s),
+                _ => self.struct_to_string(s),
+            },
+            ImplicitType::Enum(e) => match r.trait_name.as_str() {
+                "Eq" => self.enum_eq(e),
+                "Hash" => self.enum_hash(e),
+                _ => self.enum_to_string(e),
+            },
+        }
     }
 
     fn sp(&mut self) -> Span {
@@ -306,6 +354,7 @@ impl Builder {
     }
 
     /// The implicit impl of `trait_name` for a struct.
+    #[cfg(test)]
     pub(super) fn struct_impl(&mut self, s: &Struct, trait_name: &str) -> Decl {
         let method = match trait_name {
             "Eq" => self.struct_eq(s),
@@ -437,6 +486,7 @@ impl Builder {
 
     /// The implicit impl of `trait_name` for an enum with no named-field
     /// variants.
+    #[cfg(test)]
     pub(super) fn enum_impl(&mut self, e: &Enum, trait_name: &str) -> Decl {
         let method = match trait_name {
             "Eq" => self.enum_eq(e),

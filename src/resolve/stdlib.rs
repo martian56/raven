@@ -921,6 +921,7 @@ fn merge_module_items(
     rename: &HashMap<String, String>,
     combined: &mut Vec<Decl>,
 ) {
+    let mut shared: Option<std::sync::Arc<HashMap<String, String>>> = None;
     for mut decl in items {
         // A module's own `import ...` declarations are consumed by the
         // expander (the imported module is merged separately); they must
@@ -983,6 +984,10 @@ fn merge_module_items(
                     rewrite_type_path(for_type, rename);
                 }
                 for m in &mut i.items {
+                    if let FunctionBody::Implicit(b) = &mut m.body {
+                        let r = shared.get_or_insert_with(|| std::sync::Arc::new(rename.clone()));
+                        std::sync::Arc::make_mut(&mut b.0).renames.push(r.clone());
+                    }
                     rewrite_fn(m, rename);
                 }
             }
@@ -1926,7 +1931,7 @@ fn rename_without_shadowed(
     }
 }
 
-fn rewrite_fn(f: &mut Function, rename: &HashMap<String, String>) {
+pub(crate) fn rewrite_fn(f: &mut Function, rename: &HashMap<String, String>) {
     rewrite_generics(&mut f.generics, rename);
     for p in &mut f.params {
         rewrite_type(&mut p.ty, rename);
@@ -2164,7 +2169,7 @@ fn rewrite_fn_body_calls(body: &mut FunctionBody, rename: &HashMap<String, Strin
     match body {
         FunctionBody::Block(block) => rewrite_block(block, rename),
         FunctionBody::Expr(expr) => rewrite_expr(expr, rename),
-        FunctionBody::None => {}
+        FunctionBody::None | FunctionBody::Implicit(_) => {}
     }
 }
 

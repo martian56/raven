@@ -20,8 +20,8 @@
 //! and the formatting conventions.
 
 use crate::ast::{
-    Decl, DeclKind, Enum, EnumVariant, File, GenericParam, Struct, Type, TypeKind, TypePath,
-    VariantPayload,
+    Decl, DeclKind, Enum, EnumVariant, File, GenericParam, ImplicitType, Struct, Type, TypeKind,
+    TypePath, VariantPayload,
 };
 use crate::error::{RavenError, ResolveError};
 use crate::lexer::Lexer;
@@ -121,6 +121,7 @@ pub fn expand_derives(
     };
     let mut needs_json_helpers = false;
     for decl in items {
+        let mut recipe_ty: Option<std::sync::Arc<ImplicitType>> = None;
         match &decl.kind {
             DeclKind::Struct(s) if !s.derives.is_empty() => {
                 for trait_name in &s.derives {
@@ -129,7 +130,10 @@ pub fn expand_derives(
                         needs_json_helpers = true;
                     }
                     if direct(&s.name, trait_name, &decl.span) {
-                        built.push(builder.struct_impl(s, trait_name));
+                        let ty = recipe_ty.get_or_insert_with(|| {
+                            std::sync::Arc::new(ImplicitType::Struct(s.clone()))
+                        });
+                        built.push(builder.stub_impl(ty, trait_name));
                         continue;
                     }
                     let out = if is_implicit(&decl.span, trait_name) {
@@ -148,7 +152,10 @@ pub fn expand_derives(
                         needs_json_helpers = true;
                     }
                     if direct(&e.name, trait_name, &decl.span) {
-                        built.push(builder.enum_impl(e, trait_name));
+                        let ty = recipe_ty.get_or_insert_with(|| {
+                            std::sync::Arc::new(ImplicitType::Enum(e.clone()))
+                        });
+                        built.push(builder.stub_impl(ty, trait_name));
                         continue;
                     }
                     let out = if is_implicit(&decl.span, trait_name) {

@@ -688,7 +688,7 @@ impl Printer<'_> {
             }
             FunctionBody::Block(_) => " {",
             FunctionBody::Expr(_) => " =",
-            FunctionBody::None => "",
+            FunctionBody::None | FunctionBody::Implicit(_) => "",
         };
         let col0 = self.indent * self.iw();
         let wrap = f.params.len() > 1
@@ -710,7 +710,7 @@ impl Printer<'_> {
         };
 
         match &f.body {
-            FunctionBody::None => {
+            FunctionBody::None | FunctionBody::Implicit(_) => {
                 self.line(&head);
                 let line = self.line_of(f.span.end);
                 self.take_trailing_comment(line)

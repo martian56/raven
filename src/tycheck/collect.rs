@@ -620,7 +620,7 @@ fn canonical_trait_name(path: &TypePath, resolved: &ResolvedFile<'_>) -> String 
     let Some(head) = path.segments.first() else {
         return fallback();
     };
-    let Some(Binding::Trait(id)) = resolved.map.lookup(&head.span) else {
+    let Some(Binding::Trait(id)) = resolved.binding(&head.span) else {
         return fallback();
     };
     match resolved.file.items.get(id.0).map(|decl| &decl.kind) {
