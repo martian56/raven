@@ -516,6 +516,18 @@ pub extern "C" fn raven_sb_push_int(h: i64, value: i64) {
     push_int(sb(h), value);
 }
 
+/// A compact object member's lead: a comma unless `first` is nonzero, the
+/// quoted key, and a colon.
+#[no_mangle]
+pub extern "C" fn raven_sb_push_json_key(h: i64, key: *const String, first: i64) {
+    let out = sb(h);
+    if first == 0 {
+        out.push(b',');
+    }
+    push_json_quoted(out, string_slice(key));
+    out.push(b':');
+}
+
 #[no_mangle]
 pub extern "C" fn raven_sb_push_json_quoted(h: i64, s: *const String) {
     push_json_quoted(sb(h), string_slice(s));
@@ -630,6 +642,11 @@ mod tests {
         raven_sb_push_json_number(h, 3.0);
         raven_sb_push_json_number(h, 0.1);
         raven_sb_push_json_number(h, f64::NAN);
-        assert_eq!(read(raven_sb_finish(h)), "[\"a\\\"b\\u0001é\"-423.00.1null");
+        raven_sb_push_json_key(h, rs("k"), 1);
+        raven_sb_push_json_key(h, rs("\n"), 0);
+        assert_eq!(
+            read(raven_sb_finish(h)),
+            "[\"a\\\"b\\u0001é\"-423.00.1null\"k\":,\"\\n\":"
+        );
     }
 }

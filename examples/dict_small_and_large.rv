@@ -1,0 +1,54 @@
+// Small dicts (up to eight entries) and large ones behave the same across
+// growth, removal, and shrinking back.
+
+fun show(d: dict[int, str]) {
+    print("${d.len()} ${d.keys()} ${d.get(5)} ${9 in d}")
+}
+
+fun main() {
+    let d: dict[int, str] = {}
+    for i in range(12) {
+        d[i] = "v${i}"
+        if i == 7 or i == 8 or i == 11 {
+            show(d)
+        }
+    }
+    d[3] = "three"
+    print(d[3])
+    for i in range(12) {
+        if i % 3 != 0 {
+            d.remove(i)
+        }
+    }
+    show(d)
+    d[5] = "back"
+    d[1] = "one"
+    show(d)
+    print(d.values())
+
+    let small: dict[str, int] = Map.with_capacity(3)
+    for w in ["a", "b", "a", "c", "b", "d"] {
+        small[w] = small.get(w).unwrap_or(0) + 1
+    }
+    print(small)
+    print(small.pop("a"))
+    print(small.pop("a"))
+    small["e"] = 9
+    print(small)
+    print(small.has("b"))
+    print(small.get_or("zz", -1))
+
+    let wide: dict[str, int] = Map.with_capacity(100)
+    for i in range(20) {
+        wide["k${i}"] = i
+    }
+    for i in range(18) {
+        wide.remove("k${i}")
+    }
+    print(wide)
+    wide["k0"] = 0
+    print(wide)
+    wide.clear()
+    wide["x"] = 1
+    print(wide)
+}

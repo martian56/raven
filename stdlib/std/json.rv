@@ -26,6 +26,7 @@ extern "C" {
     fun raven_sb_push(h: int, s: str)
     fun raven_sb_push_int(h: int, n: int)
     fun raven_sb_push_json_quoted(h: int, s: str)
+    fun raven_sb_push_json_key(h: int, key: str, first: int)
     fun raven_sb_push_json_number(h: int, x: float)
     fun raven_sb_push_spaces(h: int, n: int)
     fun raven_sb_finish(h: int) -> str
@@ -197,13 +198,17 @@ fun _write(h: int, value: JsonValue, indent: int, depth: int) {
             raven_sb_push(h, "{")
             var first = true
             for (k, v) in map.items() {
-                if not first {
-                    raven_sb_push(h, ",")
+                if indent < 0 {
+                    raven_sb_push_json_key(h, k, 1 if first else 0)
+                } else {
+                    if not first {
+                        raven_sb_push(h, ",")
+                    }
+                    _newline(h, indent, depth + 1)
+                    raven_sb_push_json_quoted(h, k)
+                    raven_sb_push(h, ": ")
                 }
                 first = false
-                _newline(h, indent, depth + 1)
-                raven_sb_push_json_quoted(h, k)
-                raven_sb_push(h, ": " if indent >= 0 else ":")
                 _write(h, v, indent, depth + 1)
             }
             _newline(h, indent, depth)

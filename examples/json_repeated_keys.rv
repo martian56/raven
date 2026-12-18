@@ -1,0 +1,27 @@
+// Object keys repeat across a document; parse shares them without changing
+// what each object holds.
+from std.json import parse, stringify
+
+fun main() {
+    let long = "k" * 70
+    let doc = "[{\"a\": 1, \"\\u0062\": 2}, {\"b\": 3, \"a\": 4, \"a\": 5}, {\"${long}\": 6}, {\"${long}\": 7, \"\": 8}]"
+    let v = parse(doc).unwrap()
+    print(stringify(v))
+    print(v.at(1).unwrap().keys())
+    print(v.at(3).unwrap().get(long).unwrap())
+
+    var parts: list[str] = []
+    for i in range(1500) {
+        parts.append("{\"key${i}\": ${i}, \"same\": ${i}}")
+    }
+    let many = parse("[" + ",".join(parts) + "]").unwrap()
+    var total = 0
+    for i in range(1500) {
+        let o = many.at(i).unwrap()
+        total += o.get("key${i}").unwrap().as_int().unwrap() + o.get("same").unwrap().as_int().unwrap()
+        if o.keys() != ["key${i}", "same"] {
+            print("bad keys at ${i}")
+        }
+    }
+    print(total)
+}
