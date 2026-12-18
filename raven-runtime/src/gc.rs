@@ -1511,7 +1511,10 @@ extern "C" fn print_pause_summary() {
     p.sort_unstable();
     let ms = |us: u64| us as f64 / 1000.0;
     let at = |q: f64| p[((p.len() - 1) as f64 * q).round() as usize];
-    eprintln!(
+    use std::io::Write;
+    // An exit hook cannot unwind, so a failed write is ignored.
+    let _ = writeln!(
+        std::io::stderr(),
         "gc summary: {} collections, total {:.2} ms, p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms",
         p.len(),
         ms(p.iter().sum()),
@@ -2252,7 +2255,7 @@ fn verify_objects(
                 let j = &self.pages[i - 1];
                 let start = j.page as usize;
                 if p < j.limit as usize {
-                    return (p - start) % j.size == 0;
+                    return (p - start).is_multiple_of(j.size);
                 }
             }
             self.large.contains(&p)

@@ -119,10 +119,11 @@ Two designs cut that pause, and both need a write barrier in compiled code:
   page allocator, the shadow stacks and `ffi.keep` as they are, and all of it
   still runs with the world stopped, as today.
 
-Raven uses the second. It removes most of both mark and sweep from the common
-pause in programs whose live set is large and stable (caches, in-memory
-models, servers), and a full collection still runs when the old generation
-has grown enough. The same barrier can later drive incremental marking of
+Raven takes the second. The write barrier below comes first, with every
+collection still a full trace; young collections build on it. They remove
+most of both mark and sweep from the common pause in programs whose live set
+is large and stable (caches, in-memory models, servers), and a full
+collection still runs when the old generation has grown enough. The same barrier can later drive incremental marking of
 those full collections.
 
 ### Write barrier

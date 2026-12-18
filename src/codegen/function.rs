@@ -1609,12 +1609,13 @@ fn lower_struct_create(
         builder
             .ins()
             .store(MemFlagsData::new(), v, base, layout::slot_offset(i));
+        // An earlier field's allocation may have run a collection that aged
+        // the object, and a later one may run another.
+        if field_tys.get(i).is_some_and(layout::is_gc_pointer) {
+            emit_write_barrier(cx, builder, obj);
+        }
     }
     let obj = pop_temp_root(cx, builder, root, ptr);
-    // A field's allocation may have run a collection that aged the object.
-    if field_tys.iter().any(layout::is_gc_pointer) {
-        emit_write_barrier(cx, builder, obj);
-    }
     Ok(Some(obj))
 }
 
@@ -1719,11 +1720,11 @@ fn lower_enum_create(
         builder
             .ins()
             .store(MemFlagsData::new(), v, base, layout::slot_offset(i + 1));
+        if payload_tys.get(i).is_some_and(layout::is_gc_pointer) {
+            emit_write_barrier(cx, builder, obj);
+        }
     }
     let obj = pop_temp_root(cx, builder, root, ptr);
-    if payload_tys.iter().any(layout::is_gc_pointer) {
-        emit_write_barrier(cx, builder, obj);
-    }
     Ok(Some(obj))
 }
 
@@ -3496,12 +3497,11 @@ fn read_image_into_struct(
         builder
             .ins()
             .store(MemFlagsData::new(), value, base, layout::slot_offset(i));
+        if matches!(f.kind, ReprCFieldKind::Nested { .. }) {
+            emit_write_barrier(cx, builder, obj);
+        }
     }
-    let obj = pop_temp_root(cx, builder, root, ptr);
-    if mask != 0 || !wide.is_empty() {
-        emit_write_barrier(cx, builder, obj);
-    }
-    obj
+    pop_temp_root(cx, builder, root, ptr)
 }
 
 /// Allocate a fresh stack slot for a struct's C image and return
