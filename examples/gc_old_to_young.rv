@@ -2,7 +2,9 @@
 // class fields, list slots and appends, dict entries, a variable a closure
 // captured, a reflection write, a goroutine's writes, values parked in a
 // channel, and a pinned (`ffi.keep`) object. Each store is followed by churn
-// and a forced collection before it is read back.
+// and a young collection before it is read back; a young collection does not
+// trace old objects the barrier did not log, so a missed barrier frees a live
+// object.
 // tests/codegen_smoke.rs runs this under RAVEN_GC_VERIFY=1 and a tiny
 // RAVEN_GC_THRESHOLD; the verifier aborts at the next collection when a
 // store skipped the write barrier.
@@ -11,6 +13,7 @@ from std.sync import channel_buffered
 
 extern "C" {
     fun raven_gc_collect()
+    fun raven_gc_collect_young()
 }
 
 class Node {
@@ -45,7 +48,7 @@ fun churn(n: int) -> int {
 
 fun age() {
     churn(3000)
-    raven_gc_collect()
+    raven_gc_collect_young()
 }
 
 fun fresh(tag: str, i: int) -> str {
@@ -55,7 +58,7 @@ fun fresh(tag: str, i: int) -> str {
 fun main() {
     let h = Holder("old", [], {}, None)
     let slot = Slot(Shape.Empty)
-    age()
+    raven_gc_collect()
 
     h.label = fresh("label", 1)
     h.child = Some(Node(fresh("child", 2), Some(Node(fresh("grand", 3), None))))

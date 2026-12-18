@@ -163,6 +163,49 @@ Roots need no barrier: shadow stacks, globals, defer frames, parked goroutines,
 buffered channel values and pinned objects are scanned in full by every
 collection.
 
+### Young and full collections
+
+The epoch of the last full collection names the old generation: an object
+whose `gc_bits` hold that epoch survived a collection, and every other object
+is young. A young collection keeps that epoch instead of taking a new one:
+
+1. **Mark.** Every logged object that is old gets its log bit back and is
+   traced, so the young objects stored into it are found. Then the roots are
+   marked as usual. Claiming an object fails when it already carries the
+   epoch, so tracing stops at old objects and only young survivors are
+   stamped. They become old, with the log bit set.
+2. **Sweep.** Each page with free slots keeps its own free list, and
+   allocation starts one page's list at a time, marking the page touched.
+   Pages that were not touched since the last sweep hold no young object and
+   are skipped. For a heap whose thread runs compiled Raven, the touched
+   pages are not swept in the pause either: they are set aside, and
+   allocation sweeps one when it needs slots, before it starts any other
+   page. Nothing is allocated in a set-aside page until it is swept, and the
+   sweep uses the epoch of the latest collection, which a later young
+   collection keeps and a full one renews, so a page can wait across
+   collections. The pause sweeps only each size class's bump page, the pages
+   still set aside from the collection before (so garbage on a thread that
+   stopped allocating is not kept long), and every large object. A young
+   sweep never frees a page; a full sweep visits every page and returns the
+   empty ones. A heap whose thread does not run compiled Raven (a native
+   caller or a test) is not stopped by a collection, so its touched pages are
+   swept in the pause.
+
+Old objects that die are only reclaimed by a full collection. The collector
+counts the bytes young collections promote (object bodies and their buffers),
+and an automatic collection is full once that exceeds the live bytes the last
+full collection left, or the shared floor, whichever is larger. So the old
+generation stays within about twice its live size. Every collection runs once
+the bytes allocated since the last one pass the shared floor (the per-core
+floor times the core count); a young collection's cost follows what survives
+it, so the budget no longer grows with the live heap.
+
+`raven_gc_collect` always runs a full collection, and `raven_gc_collect_young`
+a young one (full if there has been none yet); tests use them to place
+collections exactly. A collection triggered by a thread that does not run
+compiled Raven is always full. `RAVEN_GC_GENERATIONAL=0` makes every automatic
+collection full, with the old budget of the live bytes.
+
 ## Shadow-stack root ABI
 
 Codegen cannot leave live GC pointers only in CPU registers or unmanaged
