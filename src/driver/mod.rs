@@ -317,7 +317,7 @@ pub fn lower_to_mir(
         crate::mir::copyprop::propagate_copies(&mut mir);
     }
     if std::env::var_os("RAVEN_NO_BCE").is_none() {
-        crate::mir::bce::version_loops(&mut mir);
+        crate::mir::bce::version_loops(&mut mir, std::env::var_os("RAVEN_NO_UNROLL").is_none());
     }
     t.mark("mir");
     if std::env::var("RAVEN_DUMP_MIR").is_ok() {

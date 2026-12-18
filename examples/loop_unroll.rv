@@ -1,0 +1,153 @@
+// Small counted loops over a list run their body twice per trip. Every trip
+// count, step, and early stop must still give the plain loop's results.
+
+fun total(xs: list[int], n: int) -> int {
+    var s = 0
+    var i = 0
+    while i < n {
+        s += xs[i]
+        i += 1
+    }
+    return s
+}
+
+fun total_upto(xs: list[int], n: int) -> int {
+    var s = 0
+    var i = 0
+    while i <= n {
+        s += xs[i] * (i + 1)
+        i += 1
+    }
+    return s
+}
+
+fun stepped(xs: list[int], start: int, step: int) -> int {
+    var s = 0
+    var i = start
+    while i < len(xs) {
+        s = s * 3 + xs[i]
+        i += step
+    }
+    return s * 100 + i
+}
+
+fun rev(xs: list[int], lo0: int, hi0: int) {
+    var lo = lo0
+    var hi = hi0
+    while lo < hi {
+        let t = xs[lo]
+        xs[lo] = xs[hi]
+        xs[hi] = t
+        lo += 1
+        hi -= 1
+    }
+}
+
+fun shift(xs: list[int], r: int) {
+    var j = 0
+    while j < r {
+        xs[j] = xs[j + 1]
+        j += 1
+    }
+}
+
+fun fsum(xs: list[float]) -> float {
+    var s = 0.0
+    var i = 0
+    while i < len(xs) {
+        s += 1.0 / (xs[i] + 3.0)
+        i += 1
+    }
+    return s
+}
+
+fun main() {
+    let xs = [3, 1, 4, 1, 5, 9, 2, 6]
+    for n in range(9) {
+        print(n, total(xs, n), stepped(xs, n, 1), stepped(xs, n, 2), stepped(xs, 0, n + 1))
+    }
+    for n in range(8) {
+        print(n, total_upto(xs, n))
+    }
+    for n in range(8) {
+        let ys = [0, 1, 2, 3, 4, 5, 6, 7]
+        rev(ys, 0, n)
+        let zs = [0, 1, 2, 3, 4, 5, 6, 7]
+        shift(zs, n)
+        print(n, ys, zs)
+    }
+    for n in range(6) {
+        var fs: list[float] = []
+        for k in range(n) {
+            fs.append(k.to_float() * 0.7)
+        }
+        print(n, "${fsum(fs):.15}")
+    }
+
+    // The index and every value set in the body keep their final values.
+    var i = 0
+    var last = -1
+    var doubled = 0
+    while i < 7 {
+        last = xs[i]
+        doubled = last * 2
+        i += 1
+    }
+    print(i, last, doubled)
+
+    // Two names for one list: each write is seen by the next read.
+    let a = [1, 1, 1, 1, 1, 1, 1]
+    let b = a
+    var k = 1
+    while k < 7 {
+        a[k] = b[k] + b[k - 1]
+        k += 1
+    }
+    print(a)
+
+    // Loops that must stay checked: a start below zero reads from the end,
+    // an append can move the buffer, a rebinding swaps the list, a break
+    // leaves early, and a huge step would wrap past the end.
+    let ws = [10, 20, 30, 40, 50]
+    var j = -3
+    var neg = 0
+    while j < 3 {
+        neg = neg * 7 + ws[j]
+        j += 1
+    }
+    print(neg)
+    var grow = [1, 2, 3]
+    var g = 0
+    while g < 6 {
+        grow.append(grow[g] + grow[g + 1])
+        g += 1
+    }
+    print(grow)
+    var cur = [1, 2, 3, 4]
+    let other = [5, 6, 7, 8]
+    var c = 0
+    var picked = 0
+    while c < 4 {
+        picked = picked * 10 + cur[c]
+        cur = other
+        c += 1
+    }
+    print(picked)
+    var bsum = 0
+    var bi = 0
+    while bi < 8 {
+        if xs[bi] == 9 {
+            break
+        }
+        bsum += xs[bi]
+        bi += 1
+    }
+    print(bi, bsum)
+    var big = 0
+    var hits = 0
+    while big < 5 {
+        hits += ws[big]
+        big += 4611686018427387904
+    }
+    print(hits, big)
+}

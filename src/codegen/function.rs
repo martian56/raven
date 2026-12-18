@@ -1141,7 +1141,16 @@ fn lower_constant(
             Ok(Some(v))
         }
         MirConstant::Int(n) => Ok(Some(builder.ins().iconst(types::I64, *n))),
-        MirConstant::Float(f) => Ok(Some(builder.ins().f64const(*f))),
+        // Cranelift rebuilds an `f64const` in every block that uses it, two
+        // instructions per loop trip; a bitcast of the bits is hoisted instead.
+        MirConstant::Float(f) => {
+            let bits = builder.ins().iconst(types::I64, f.to_bits() as i64);
+            Ok(Some(builder.ins().bitcast(
+                types::F64,
+                MemFlagsData::new(),
+                bits,
+            )))
+        }
         MirConstant::Char(c) => Ok(Some(builder.ins().iconst(types::I32, *c as i64))),
         MirConstant::Str(s) => {
             // A string constant used as a value (assigned to a local,
