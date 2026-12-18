@@ -275,20 +275,26 @@ LetStmt = ( "let" | "var" ) , LetBody ;
 LetBody = Identifier , [ ":" , Type ] , "=" , Expr
         | UnpackTarget , "," , [ UnpackTarget , { "," , UnpackTarget } ] , "=" , ExprList
         | "*" , Identifier , { "," , UnpackTarget } , "=" , ExprList
-        | ( TuplePattern | ListPattern ) , "=" , ExprList
+        | UnpackPattern , "=" , ExprList
         | Pattern , "=" , Expr , "else" , Block ;
 
 UnpackTarget = Pattern
              | "*" , Identifier ;
 
-TuplePattern = "(" , [ Pattern , "," , [ Pattern , { "," , Pattern } , [ "," ] ] ] , ")" ;
+(* A one element "(p)" or "(p,)" is just p, so "let (x,) = v" is a plain
+   pattern that needs "else", while "let ((a, b),) = v" unpacks. *)
+UnpackPattern = TuplePattern
+              | ListPattern
+              | "(" , UnpackPattern , [ "," ] , ")" ;
+
+TuplePattern = "(" , [ Pattern , "," , Pattern , { "," , Pattern } , [ "," ] ] , ")" ;
 
 (* A chain "a = b = value" evaluates the value once and stores it in each
    target. A place is a name, "self", or a field or index of a place, or a
    field of a call result ("self.doc().lang = x"); several places separated
    by commas unpack a tuple ("a, b = b, a"). An index may be a slice
    ("xs[1:3] = ys"). *)
-AssignStmt = TargetList , "=" , ExprList , { "=" , ExprList }
+AssignStmt = TargetList , "=" , { TargetList , "=" } , ExprList
            | Place , AugAssignOp , Expr ;
 
 TargetList = Place , { "," , Place } ;
@@ -296,8 +302,13 @@ TargetList = Place , { "," , Place } ;
 Place = Identifier
       | "self"
       | Place , ( "." , Identifier | Index )
-      | Postfix , "(" , [ ArgList ] , ")" , "." , Identifier
-      | "(" , Place , ")" ;
+      | CallResult , "." , Identifier
+      | "(" , Place , ")"
+      | "(" , Place , "," , [ Place , { "," , Place } , [ "," ] ] , ")" ;
+
+(* A call result may take a field assignment but not an index one. *)
+CallResult = Postfix , "(" , [ ArgList ] , ")"
+           | "(" , CallResult , ")" ;
 
 AugAssignOp = "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
 
