@@ -319,3 +319,12 @@ fn a_value_boxed_as_a_redefined_class_casts_back() {
     );
     assert_eq!(stdout(&out), "Some(P { x: \"s\" })\n", "{}", report(&out));
 }
+
+#[test]
+fn redefining_a_class_drops_values_of_classes_that_hold_it() {
+    let out = repl(
+        "class P {\n    x: int\n}\nclass Q {\n    p: P\n}\nlet q = Q(p: P(x: 1))\nclass P {\n    x: str\n}\nprint(\"redefined\")\n",
+    );
+    assert!(stderr(&out).contains("`q` was dropped"), "{}", report(&out));
+    assert_eq!(stdout(&out), "redefined\n", "{}", report(&out));
+}

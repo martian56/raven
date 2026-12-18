@@ -72,9 +72,12 @@ to `.raven_history` in your home directory. Ctrl-C at the prompt discards
 the current input. Ctrl-C while an input runs stops it with
 `KeyboardInterrupt` at its next loop iteration; a call blocked in I/O or
 `sleep` finishes first. Ctrl-D on an empty line, `exit()`, or `quit()`
-ends the session. A termination request (SIGTERM, or Ctrl-C while no
-input runs) ends it too; while an input runs, it stops the input like
-Ctrl-C.
+ends the session. A stop request from outside the prompt (SIGTERM, or
+Ctrl-C while an input is being compiled) ends it too; while an input
+runs, it stops the input like Ctrl-C. Two cases keep an input running:
+if it subscribed with `std.signal`, the subscription gets the request,
+and if it waits on `std.sync.catch_panic`, that call can catch the
+`KeyboardInterrupt` and return it.
 
 ## How it works
 

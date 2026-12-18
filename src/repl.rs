@@ -339,14 +339,32 @@ impl Session {
         (src, lines)
     }
 
-    /// Types the input defines differently from before.
+    /// Types the input defines differently from before, and the session's
+    /// types whose definitions mention one of those (a class with a field
+    /// of a redefined class has a new layout too).
     fn changed_types(&self, shape: &Shape) -> HashSet<String> {
-        shape
+        let mut changed: HashSet<String> = shape
             .defs
             .iter()
             .filter(|d| d.is_type && self.defs.iter().any(|o| o.key == d.key && o.text != d.text))
             .filter_map(|d| d.name.clone())
-            .collect()
+            .collect();
+        loop {
+            let more: Vec<String> = self
+                .defs
+                .iter()
+                .filter(|d| d.is_type)
+                .filter_map(|d| d.name.as_ref().map(|n| (n, &d.text)))
+                .filter(|(n, text)| {
+                    !changed.contains(*n) && words(text).any(|w| changed.contains(w))
+                })
+                .map(|(n, _)| n.clone())
+                .collect();
+            if more.is_empty() {
+                return changed;
+            }
+            changed.extend(more);
+        }
     }
 
     /// Variables that survive the input's type redefinitions.

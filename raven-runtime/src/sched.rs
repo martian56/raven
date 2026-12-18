@@ -70,6 +70,9 @@ struct Goroutine {
     /// The panic guard this goroutine runs under (see `raven_panic_guard_arm`),
     /// 0 for none.
     panic_guard: i64,
+    /// The REPL input (its panic guard) this goroutine was started by,
+    /// directly or through other goroutines; 0 outside the REPL.
+    input: i64,
     /// The task handle this goroutine completes (`let t = spawn ...`): a panic
     /// is recorded there and ends only this goroutine.
     task: Option<std::sync::Arc<crate::chan::ChanCore>>,
@@ -323,6 +326,7 @@ impl Scheduler {
                 spawn_root: std::ptr::null_mut(),
                 yielder: std::ptr::null(),
                 panic_guard: 0,
+                input: 0,
                 task: None,
             },
         );
@@ -417,11 +421,16 @@ pub extern "C" fn raven_go_spawn(closure: *mut Closure) {
         body(env_addr as *mut u8);
     });
 
+    let parent = on_goroutine().then(|| CURRENT_GOROUTINE.with(|c| c.get()));
     with_sched(|sched| {
         if !sched.started {
             sched.started = true;
             set_extra_roots_hook(extra_roots);
         }
+        let input = match parent {
+            Some(p) => sched.goroutines.get(&p).map_or(0, |g| g.input),
+            None => INPUT_ID.load(Ordering::Relaxed),
+        };
         let id = sched.next_id;
         sched.next_id += 1;
         sched.goroutines.insert(
@@ -434,6 +443,7 @@ pub extern "C" fn raven_go_spawn(closure: *mut Closure) {
                 spawn_root: closure as *mut u8,
                 yielder: std::ptr::null(),
                 panic_guard: 0,
+                input,
                 task: None,
             },
         );
@@ -1844,6 +1854,8 @@ static REPL_INTERRUPTS: AtomicBool = AtomicBool::new(false);
 /// The panic guard of the REPL input that is running, or 0. Held while an
 /// interrupt is published, so one cannot land after its input ended.
 static INPUT_GUARD: Mutex<i64> = Mutex::new(0);
+/// The same guard, read without the lock when a goroutine is spawned.
+static INPUT_ID: AtomicI64 = AtomicI64::new(0);
 static INPUT_PANICKED: AtomicBool = AtomicBool::new(false);
 
 fn input_guard() -> std::sync::MutexGuard<'static, i64> {
@@ -1895,6 +1907,7 @@ pub extern "C" fn raven_repl_input_begin(guard: i64) {
     INPUT_PANICKED.store(false, Ordering::SeqCst);
     clear_interrupt();
     *input = guard;
+    INPUT_ID.store(guard, Ordering::Relaxed);
 }
 
 /// The REPL's input finished, after a panic or not.
@@ -1902,6 +1915,7 @@ pub extern "C" fn raven_repl_input_begin(guard: i64) {
 pub extern "C" fn raven_repl_input_end(panicked: bool) {
     let mut input = input_guard();
     *input = 0;
+    INPUT_ID.store(0, Ordering::Relaxed);
     clear_interrupt();
     INPUT_PANICKED.store(panicked, Ordering::SeqCst);
 }
@@ -1920,18 +1934,22 @@ fn clear_interrupt() -> bool {
 }
 
 /// At a compiled-code safepoint: when a Ctrl+C is pending, end this
-/// goroutine with a panic if it belongs to the REPL's input: it runs under
-/// the input's panic guard or under one made since (a `catch_panic` the
-/// input is waiting on). Guard ids only grow.
+/// goroutine with a panic if the running REPL input started it (itself, or
+/// a `catch_panic` it waits on) and a panic guard covers it.
 pub(crate) fn take_interrupt() {
     if !interrupt_pending() || !on_goroutine() {
         return;
     }
     let me = CURRENT_GOROUTINE.with(|c| c.get());
-    let guard = with_sched(|sched| sched.goroutines.get(&me).map_or(0, |g| g.panic_guard));
+    let (guard, owner) = with_sched(|sched| {
+        sched
+            .goroutines
+            .get(&me)
+            .map_or((0, 0), |g| (g.panic_guard, g.input))
+    });
     let take = {
         let input = input_guard();
-        *input != 0 && guard >= *input && clear_interrupt()
+        *input != 0 && guard != 0 && owner == *input && clear_interrupt()
     };
     if take {
         crate::fatal("KeyboardInterrupt");
