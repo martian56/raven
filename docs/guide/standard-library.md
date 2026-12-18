@@ -127,6 +127,10 @@ their docs point to the name to use.
   they hold when the collector frees them; their `free()` only releases it
   sooner. Files and sockets do not: call `close()` on each one (or open it in
   a `with`), or it keeps its descriptor until the program exits.
+- **Dates are `DateTime`.** `DateTime.now()`, its fields, arithmetic and
+  formatting are the primary time API, like Python's `datetime`. The int
+  timestamp functions (`time.now()`, `add_days`, `format_timestamp`) are
+  for code that stores Unix seconds.
 - **`min`, `max` and `abs` are builtins.** They work on ints, floats, and
   anything ordered, as in Python. `math.min`, `math.max`, `math.abs` and
   `math.clamp` take floats, and their `_int` twins are older spellings;

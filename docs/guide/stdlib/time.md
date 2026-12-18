@@ -5,7 +5,9 @@ Date and time over the raven-runtime C ABI, backed by `chrono` and
 fields at a fixed offset or in an IANA time zone (see
 [Time zones](#time-zones)). Timestamps are Unix time:
 whole seconds, except `now_millis`, which is milliseconds. The functions are
-brought into scope with a selective import.
+brought into scope with a selective import. For dates and times in a program,
+use `DateTime` ([Datetime classes](#datetime-classes)); the timestamp
+functions are for code that stores Unix seconds.
 
 ```rust
 from std.time import now, format_timestamp
