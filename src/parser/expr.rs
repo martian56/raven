@@ -2329,6 +2329,25 @@ fn split_format_spec(snippet: &str) -> Option<(&str, FormatSpec)> {
     parse_format_spec(spec).map(|s| (value, s))
 }
 
+/// The spec of a `${value:spec}` snippet as written, for the formatter.
+pub(crate) fn snippet_spec(snippet: &str) -> Option<&str> {
+    let colon = snippet.rfind(':')?;
+    split_format_spec(snippet).map(|_| &snippet[colon + 1..])
+}
+
+/// Whether two specs lower to the same formatting calls.
+pub(crate) fn same_format_spec(a: &str, b: &str) -> bool {
+    match (parse_format_spec(a), parse_format_spec(b)) {
+        (Some(x), Some(y)) => {
+            if !x.simple || !y.simple {
+                return x.raw == y.raw;
+            }
+            (x.fill, x.align, x.width, x.precision) == (y.fill, y.align, y.width, y.precision)
+        }
+        _ => false,
+    }
+}
+
 fn parse_format_spec(spec: &str) -> Option<FormatSpec> {
     let chars: Vec<char> = spec.chars().collect();
     let mut i = 0;

@@ -201,6 +201,85 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// The source text from byte `at` on, or "" past the end.
+    fn src_at(&self, at: usize) -> &str {
+        self.src.get(at..).unwrap_or("")
+    }
+
+    /// Whether a tuple or list pattern at `span` was written without its
+    /// brackets, as in `let a, b = ...` and `for i, x in ...`.
+    fn bare_pattern(&self, p: &Pattern) -> bool {
+        matches!(
+            p.kind,
+            PatternKind::Tuple { name: None, .. } | PatternKind::List { .. }
+        ) && !self.src_at(p.span.start).starts_with(['(', '['])
+    }
+
+    /// A pattern, without its outer brackets when the source left them out.
+    fn render_pattern_as_written(&self, p: &Pattern) -> String {
+        let text = render_pattern(p);
+        if self.bare_pattern(p) {
+            text[1..text.len() - 1].to_string()
+        } else {
+            text
+        }
+    }
+
+    /// A tuple written without parentheses (`return a, b`, `a, b = b, a`).
+    fn bare_tuple(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Tuple(items) if items.len() > 1)
+            && !self.src_at(e.span.start).starts_with('(')
+    }
+
+    /// An expression in a statement position where a bare tuple keeps its
+    /// spelling.
+    fn render_stmt_value(&mut self, e: &Expr, col: usize) -> String {
+        if self.bare_tuple(e) {
+            if let ExprKind::Tuple(items) = &e.kind {
+                let abs = self.indent * self.iw() + col;
+                let saved = self.next_comment;
+                let flat = self.expr_list_at(items, abs, 0).join(", ");
+                if self.fits(abs, &flat) {
+                    return flat;
+                }
+                self.next_comment = saved;
+            }
+        }
+        self.render_expr_col(e, col)
+    }
+
+    /// A number literal as written (`0xff`, `1_000`, `1e300`), when the
+    /// source span holds exactly one literal token that `same` accepts.
+    fn source_number_lit(&self, e: &Expr, same: impl Fn(&TokenKind) -> bool) -> Option<String> {
+        if e.span.copy_id() != 0 {
+            return None;
+        }
+        let text = self.src.get(e.span.start..e.span.end)?;
+        if !text.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        let tokens = Lexer::new(text, "<fmt>").tokenize().ok()?;
+        match tokens.as_slice() {
+            [t, eof] if same(&t.kind) && matches!(eof.kind, TokenKind::Eof) => {
+                Some(text.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the source of a multi-line list ends its items with a comma.
+    fn magic_trailing_comma(&self, items: &[Expr], span: &crate::span::Span) -> bool {
+        let Some(last) = items.last() else {
+            return false;
+        };
+        if last.span.copy_id() != 0 || span.copy_id() != 0 || last.span.end > span.end {
+            return false;
+        }
+        let whole = self.src.get(span.start..span.end).unwrap_or("");
+        let tail = self.src.get(last.span.end..span.end).unwrap_or("");
+        whole.contains('\n') && tail.trim_start().starts_with(',')
+    }
+
     /// The number of spaces in one indent level.
     fn iw(&self) -> usize {
         self.indent_unit.len()
@@ -561,6 +640,17 @@ impl Printer<'_> {
             (Some(n), _) => ("get", n),
             (_, Some(n)) => ("set", n),
             _ => ("fun", f.name.as_str()),
+        };
+        // `@property` and `@name.setter` stay decorators when written so.
+        let keyword = if keyword != "fun" && self.src_at(f.span.start).starts_with('@') {
+            if keyword == "get" {
+                self.line(&format!("{prefix}@property"));
+            } else {
+                self.line(&format!("{prefix}@{shown}.setter"));
+            }
+            "fun"
+        } else {
+            keyword
         };
         let open = format!(
             "{}{keyword} {}{}(",
@@ -1116,7 +1206,7 @@ impl Printer<'_> {
             }
             StmtKind::Return(e) => {
                 let text = match e {
-                    Some(e) => format!("return {}", self.render_expr_col(e, "return ".len())),
+                    Some(e) => format!("return {}", self.render_stmt_value(e, "return ".len())),
                     None => "return".to_string(),
                 };
                 self.emit_multiline(&text);
@@ -1252,15 +1342,20 @@ impl Printer<'_> {
                 mutable,
             } => {
                 let kw = if *mutable { "var" } else { "let" };
-                let head = format!("{kw} {} = ", render_pattern(pattern));
-                let init = self.render_expr_col(init, head.len());
+                let head = format!("{kw} {} = ", self.render_pattern_as_written(pattern));
+                let init = self.render_stmt_value(init, head.len());
                 self.emit_multiline(&format!("{head}{init}"));
             }
             StmtKind::Assign { target, op, value } => {
-                let target = self.render_expr_col(target, 0);
+                let bare = self.bare_tuple(target);
+                let target = self.render_stmt_value(target, 0);
                 let op = assign_op(*op);
                 let value_col = self.indent * self.iw() + target.chars().count() + op.len() + 2;
-                let value = self.expr_at(value, 0, value_col);
+                let value = if bare {
+                    self.render_stmt_value(value, value_col - self.indent * self.iw())
+                } else {
+                    self.expr_at(value, 0, value_col)
+                };
                 let text = format!("{} {} {}", target, op, value);
                 self.emit_multiline(&text);
             }
@@ -1395,13 +1490,17 @@ impl Printer<'_> {
                     close
                 )
             }
-            ExprKind::Int(n) => n.to_string(),
-            ExprKind::Float(v) => render_float(*v),
+            ExprKind::Int(n) => self
+                .source_number_lit(e, |k| matches!(k, TokenKind::IntLit(m) if m == n))
+                .unwrap_or_else(|| n.to_string()),
+            ExprKind::Float(v) => self
+                .source_number_lit(e, |k| matches!(k, TokenKind::FloatLit(m) if m == v))
+                .unwrap_or_else(|| render_float(*v)),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Str(s) => self
                 .source_string_lit(e, s)
                 .unwrap_or_else(|| render_string_lit(s)),
-            ExprKind::InterpolatedString(frags) => self.render_interpolated(frags),
+            ExprKind::InterpolatedString(frags) => self.render_interpolated(frags, &e.span),
             ExprKind::BlockStr(s) if self.newline_mark.is_some() => {
                 let mark = self.newline_mark.as_deref().unwrap_or("\n");
                 format!("\"\"\"{}\"\"\"", s.replace('\n', mark))
@@ -1501,6 +1600,11 @@ impl Printer<'_> {
                     s.push_str(" }");
                 }
                 s
+            }
+            // A list written one item per line with a trailing comma stays
+            // that way, as Black keeps it.
+            ExprKind::Array(items) if self.magic_trailing_comma(items, &e.span) => {
+                self.bracketed_multiline("[", "]", items, e.span.end, base)
             }
             ExprKind::Array(items) => {
                 self.delimited("[", "]", items, (e.span.start, e.span.end), base, col)
@@ -1844,7 +1948,7 @@ impl Printer<'_> {
                 iter,
                 body,
             } => {
-                let pat = render_pattern(pattern);
+                let pat = self.render_pattern_as_written(pattern);
                 let icol = col + "for ".len() + pat.chars().count() + " in ".len();
                 let iter = self.expr_at(iter, base, icol);
                 let body = self.render_block(body, base);
@@ -2052,13 +2156,68 @@ impl Printer<'_> {
         self.line_of(start) != self.line_of(end)
     }
 
-    fn render_interpolated(&mut self, frags: &[StrFragment]) -> String {
+    /// The spec written in each `${...}` of the string literal at `span`, in
+    /// order, so `.2f` is not shortened to `.2`.
+    fn source_specs(&self, span: &crate::span::Span) -> Vec<Option<String>> {
+        let Some(text) = self.src.get(span.start..span.end) else {
+            return Vec::new();
+        };
+        if !text.starts_with('"') || text.starts_with("\"\"\"") {
+            return Vec::new();
+        }
+        let b = text.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + 1 < b.len() {
+            if b[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b[i] == b'$' && b[i + 1] == b'{' {
+                let start = i + 2;
+                let mut depth = 1;
+                let mut j = start;
+                while j < b.len() && depth > 0 {
+                    match b[j] {
+                        b'{' => depth += 1,
+                        b'}' => depth -= 1,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                let snippet = text.get(start..j.saturating_sub(1)).unwrap_or("");
+                out.push(crate::parser::snippet_spec(snippet).map(str::to_string));
+                i = j;
+                continue;
+            }
+            i += 1;
+        }
+        out
+    }
+
+    fn render_interpolated(&mut self, frags: &[StrFragment], span: &crate::span::Span) -> String {
+        let written = self.source_specs(span);
+        let exprs = frags
+            .iter()
+            .filter(|f| matches!(f, StrFragment::Expr(_)))
+            .count();
+        let mut k = 0;
         let mut s = String::from("\"");
         for frag in frags {
             match frag {
                 StrFragment::Literal(text) => s.push_str(&escape_str_body(text)),
                 StrFragment::Expr(e) => {
                     let (value, label, conv, spec) = split_decorated(e);
+                    let spec = match (spec, written.get(k)) {
+                        (Some(made), Some(Some(raw)))
+                            if written.len() == exprs
+                                && crate::parser::same_format_spec(raw, &made) =>
+                        {
+                            Some(raw.clone())
+                        }
+                        (spec, _) => spec,
+                    };
+                    k += 1;
                     s.push_str("${");
                     match label {
                         Some(text) => s.push_str(text),
@@ -2133,6 +2292,7 @@ impl Printer<'_> {
         if let Some(eb) = else_branch {
             match eb.as_ref() {
                 ElseBranch::If(e) => {
+                    let elif = self.src_at(e.span.start).starts_with("elif");
                     let e = match &e.kind {
                         ExprKind::If {
                             cond,
@@ -2141,8 +2301,16 @@ impl Printer<'_> {
                         } => self.render_if(cond, then_branch, else_branch, base, col),
                         _ => self.expr_at(e, base, col + "else ".len()),
                     };
-                    s.push_str(" else ");
-                    s.push_str(&e);
+                    match e.strip_prefix("if ") {
+                        Some(rest) if elif => {
+                            s.push_str(" elif ");
+                            s.push_str(rest);
+                        }
+                        _ => {
+                            s.push_str(" else ");
+                            s.push_str(&e);
+                        }
+                    }
                 }
                 ElseBranch::Block(b) => {
                     let b = self.render_block(b, base);

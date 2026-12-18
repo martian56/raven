@@ -36,6 +36,7 @@ mod scoped;
 mod stmt;
 mod tailrec;
 mod ty;
+pub(crate) use expr::{same_format_spec, snippet_spec};
 pub(crate) use ty::canonical_type_name;
 
 #[cfg(test)]
