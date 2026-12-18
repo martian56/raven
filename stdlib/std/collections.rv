@@ -14,8 +14,10 @@
 // hash to `_DEAD` too, so `_live` settles that rare case through the table.
 // The lists are compacted once the holes outnumber the live items.
 //
-// A dict of at most `_SMALL` entries has no index table (`_slots` is
-// empty): a lookup scans `_hashes`, and a removal closes the gap.
+// A dict starts without an index table (`_slots` is empty) unless it was
+// sized for more than `_SMALL` entries: a lookup scans `_hashes`, and a
+// removal closes the gap. The table is built when the dict outgrows
+// `_SMALL` and dropped when a rebuild leaves `_SMALL` entries or fewer.
 
 let _DEAD = -7046029254386353131
 
