@@ -1,146 +1,388 @@
-File = { NewlineOrSemi } , { Item , { NewlineOrSemi } } ;
+(*
+  Raven 3 surface syntax, in ISO style EBNF.
 
-Item = Function
-     | { Attribute } , Struct
-     | { Attribute } , Enum
-     | Trait
-     | Impl
-     | Extern
-     | Import
-     | Const
-     | ModuleLet
-     | MacroDef ;
+  This grammar describes what the parser accepts before desugaring. It is a
+  reading aid, not a generator input: the parser in src/parser (with the
+  lexer in src/lexer) is the authority, and where the two disagree the
+  parser is right and this file has a bug.
 
-Attribute = "@" , "derive" , "(" , Identifier , { "," , Identifier } , [ "," ] , ")"
-          | "@" , "repr" , "(" , "C" , ")" ;
+  Notation: "=" defines, "," joins, "|" separates choices, "{ }" repeats
+  zero or more times, "[ ]" is optional, "( )" groups, "? ?" is prose, and
+  "-" is set difference. Quoted text is a literal token.
 
-Function = "fun" , Identifier , [ GenericParams ] , "(" , [ ParamList ] , ")" , [ "->" , Type ] , FunctionBody ;
+  Words in double quotes that are not in Keyword below are soft keywords:
+  the lexer returns them as identifiers and the parser reads them as
+  keywords only in the position shown, so they stay usable as names.
+*)
 
+
+(* ---------- Files and items ---------- *)
+
+(* A file is a sequence of items. Any statement may also appear at the top
+   level; a file with such statements is a script, and its statements run
+   in order as the body of an implicit "fun main()". A script cannot also
+   declare "fun main". *)
+File = { Separator } , { TopItem , { Separator } } ;
+
+Separator = Newline | ";" ;
+
+TopItem = { ItemAttribute , { Separator } } , ( Class | Enum )
+        | [ "pub" ] , Function
+        | Trait
+        | Impl
+        | Extern
+        | Import
+        | FromImport
+        | ModuleBinding
+        | MacroDef
+        | MacroCall
+        | Stmt ;
+
+(* "pub" is accepted with a warning and has no effect: a name is public
+   unless it starts with "_". *)
+
+(* @repr(C) applies to a class only. *)
+ItemAttribute = "@" , "derive" , "(" , [ Identifier , { "," , Identifier } , [ "," ] ] , ")"
+              | "@" , "repr" , "(" , "C" , ")"
+              | "@" , "dataclass" ;
+
+(* At module level "let" binds an immutable global and "var" a mutable one.
+   A "let" bound to literals and operators over them is a compile time
+   constant. The initializer is optional here (a type is then required)
+   but required inside a function body. "let a, b = ..." and the other
+   unpacking forms at the top level are script statements (LetStmt). *)
+ModuleBinding = ( "let" | "var" ) , Identifier , [ ":" , Type ] , [ "=" , Expr ] ;
+
+
+(* ---------- Functions ---------- *)
+
+Function = "fun" , Identifier , [ GenericParams ] , "(" , [ ParamList ] , ")" ,
+           [ "->" , Type ] , FunctionBody ;
+
+(* "= expr" is a one line body. A body may be left out only in a trait, or
+   in a class where it declares an abstract method. *)
 FunctionBody = Block
              | "=" , Expr ;
 
-ParamList = SelfParam , { "," , Param } , [ "," ]
-          | Param , { "," , Param } , [ "," ] ;
+(* "self" comes first and takes no type. After a bare "*", or after
+   "*name", the remaining parameters are keyword only. "*name: T" collects
+   extra positional arguments as list[T] and "**name: T" collects extra
+   named arguments as dict[str, T]; "**name" must be last, and neither
+   takes a default. *)
+ParamList = "self" , [ "," , [ Params ] ]
+          | Params ;
 
-SelfParam = "self" , [ ":" , Type ] ;
+Params = Param , { "," , Param } , [ "," ] ;
 
-Param = Identifier , ":" , Type ;
+Param = Identifier , ":" , Type , [ "=" , Expr ]
+      | "*"
+      | "*" , Identifier , ":" , Type
+      | "**" , Identifier , ":" , Type ;
 
-GenericParams = "<" , GenericParam , { "," , GenericParam } , [ "," ] , ">" ;
+GenericParams = "[" , GenericParam , { "," , GenericParam } , [ "," ] , "]" ;
 
 GenericParam = Identifier , [ ":" , TypePath , { "+" , TypePath } ] ;
 
-Struct = "struct" , Identifier , [ GenericParams ] , "{" , [ FieldList ] , "}" ;
 
-FieldList = Field , { FieldSep , Field } , [ FieldSep ] ;
+(* ---------- Classes ---------- *)
 
-Field = Identifier , ":" , Type ;
+(* The names after ":" are the base class (at most one) and the traits the
+   class implements, in any order; the resolver tells them apart. *)
+Class = "class" , Identifier , [ GenericParams ] ,
+        [ ":" , TypePath , { "," , TypePath } ] ,
+        "{" , { Separator } , { ClassMember , { Separator } } , "}" ;
 
-FieldSep = "," , [ Newline ]
-         | Newline ;
+ClassMember = [ "pub" ] , ( Field
+                          | ClassConstant
+                          | Method
+                          | Accessor
+                          | NestedType ) ;
 
-Trait = "trait" , Identifier , [ GenericParams ] , "{" , { TraitMember , { NewlineOrSemi } } , "}" ;
+(* A field with a default may be left out of the constructor call. *)
+Field = Identifier , ":" , Type , [ "=" , Expr ] , [ "," ] ;
 
-TraitMember = "fun" , Identifier , [ GenericParams ] , "(" , [ ParamList ] , ")" , [ "->" , Type ] , [ FunctionBody ] ;
+(* A class constant, read as Class.NAME. *)
+ClassConstant = Identifier , "=" , Expr
+              | "let" , Identifier , [ ":" , Type ] , "=" , Expr ;
 
-Impl = "impl" , [ GenericParams ] , TypePath , [ "for" , TypePath ] , "{" , { Function , { NewlineOrSemi } } , "}" ;
+(* A method without "self" is static. A method without a body is abstract.
+   "__init__" is rejected: the constructor sets fields directly, and
+   "fun init(self)" runs after it. *)
+Method = [ "@" , "staticmethod" , { Separator } ] , Function ;
 
-Enum = "enum" , Identifier , [ GenericParams ] , "{" , [ EnumVariant , { FieldSep , EnumVariant } , [ FieldSep ] ] , "}" ;
+(* Properties: "get name(self) -> T" reads "obj.name" and
+   "set name(self, v: T)" handles "obj.name = v". The Python decorators
+   are the same thing. *)
+Accessor = ( "get" | "set" ) , FunctionRest
+         | "@" , "property" , { Separator } , "fun" , FunctionRest
+         | "@" , Identifier , "." , "setter" , { Separator } , "fun" , FunctionRest ;
 
-EnumVariant = Identifier , [ "(" , VariantPayload , ")" ] ;
+FunctionRest = Identifier , [ GenericParams ] , "(" , [ ParamList ] , ")" ,
+               [ "->" , Type ] , FunctionBody ;
 
-VariantPayload = NamedFields
-               | TypeList ;
+(* A nested type is named Outer.Inner, or Inner inside Outer. Only @derive
+   and @repr may precede it here. *)
+NestedType = { ItemAttribute , { Separator } } , ( Class | Enum ) ;
 
-NamedFields = Field , { "," , Field } , [ "," ] ;
 
-TypeList = Type , { "," , Type } , [ "," ] ;
+(* ---------- Enums, traits, impls ---------- *)
 
-Extern = "extern" , StringLit , "{" , { ExternItem , { NewlineOrSemi } } , "}" ;
+(* Variants and methods may be mixed. Variants are separated by "," or a
+   newline. *)
+Enum = "enum" , Identifier , [ GenericParams ] , "{" , { Separator } ,
+       { ( Variant , ( "," | Newline ) | [ "pub" ] , Function ) , { Separator } } ,
+       [ Variant ] , "}" ;
 
-ExternItem = "fun" , Identifier , "(" , [ ExternParams ] , ")" , [ "->" , Type ] ;
+Variant = Identifier , [ "(" , VariantPayload , ")" ] ;
+
+VariantPayload = NamedField , { "," , NamedField } , [ "," ]
+               | [ Type , { "," , Type } , [ "," ] ] ;
+
+NamedField = Identifier , ":" , Type ;
+
+(* Supertraits may be joined with "+" or ",". A member with a body is a
+   default method. *)
+Trait = "trait" , Identifier , [ GenericParams ] ,
+        [ ":" , TypePath , { ( "+" | "," ) , TypePath } ] ,
+        "{" , { Separator } , { Function , { Separator } } , "}" ;
+
+Impl = "impl" , [ GenericParams ] , TypePath , [ "for" , TypePath ] ,
+       "{" , { Separator } , { Function , { Separator } } , "}" ;
+
+
+(* ---------- Foreign functions ---------- *)
+
+(* The string names the ABI, normally "C". A trailing "..." marks a C
+   variadic function. Extern parameters take no defaults. *)
+Extern = "extern" , StringLit , "{" , { Separator } , { ExternFn , { Separator } } , "}" ;
+
+ExternFn = "fun" , Identifier , "(" , [ ExternParams ] , ")" , [ "->" , Type ] ;
 
 ExternParams = "..."
-             | Param , { "," , Param } , [ "," , "..." ] ;
+             | ExternParam , { "," , ExternParam } , [ "," , "..." ] ;
 
-Import = "import" , ImportSource , [ "as" , Identifier ] , [ "{" , ImportSelectors , "}" ] ;
+ExternParam = Identifier , ":" , Type ;
+
+
+(* ---------- Imports ---------- *)
+
+(* A quoted source is a local file ("./models", "../util") or a package
+   ("github.com/owner/repo", with an optional "/sub/module" path). The
+   "std/name" and "import path { names }" forms of Raven 2 are rejected. *)
+Import = "import" , ImportSource , [ "as" , Identifier ] ;
+
+FromImport = "from" , ImportSource , "import" ,
+             ( ImportNames | "(" , ImportNames , [ "," ] , ")" ) ;
 
 ImportSource = StdPath
              | StringLit ;
 
-StdPath = "std" , "/" , Identifier , { "/" , Identifier } ;
+StdPath = "std" , "." , Identifier , { "." , Identifier } ;
 
-ImportSelectors = ImportSelector , { "," , ImportSelector } , [ "," ] ;
+ImportNames = ImportName , { "," , ImportName } ;
 
-ImportSelector = Identifier , [ "as" , Identifier ] ;
+ImportName = Identifier , [ "as" , Identifier ] ;
 
-Const = "const" , Identifier , [ ":" , Type ] , "=" , Expr ;
 
-ModuleLet = "let" , Identifier , ( ":" , Type , [ "=" , Expr ] | "=" , Expr ) ;
+(* ---------- Declarative macros ---------- *)
 
-MacroDef = "macro" , Identifier , "{" , MacroRule , { MacroRuleSep , MacroRule } , [ MacroRuleSep ] , "}" ;
+(* Macros expand before parsing, so a call may stand wherever its expansion
+   would parse. *)
+MacroDef = "macro" , Identifier , "{" , { MacroRuleSep } , { MacroRule , { MacroRuleSep } } , "}" ;
 
 MacroRuleSep = Newline | ";" | "," ;
 
-MacroRule = "(" , { MacroPattern } , ")" , "=>" , "{" , { MacroTemplateElement } , "}" ;
+MacroRule = "(" , { MacroMatcher } , ")" , "=>" , "{" , { MacroTemplate } , "}" ;
 
-MacroPattern = MetaVariable
-             | MacroRepetition
-             | ? any token, with parentheses, brackets, and braces balanced ? ;
+MacroMatcher = "$" , Identifier , ":" , FragmentKind
+             | "$" , "(" , { MacroMatcher } , ")" , [ MacroSeparator ] , ( "*" | "+" )
+             | ? any other token, with parentheses, brackets, and braces balanced ? ;
 
-MetaVariable = "$" , Identifier , ":" , FragmentKind ;
+FragmentKind = "expr" | "ident" | "ty" | "literal" | "pat" | "block" ;
 
-FragmentKind = "expr" | "ty" | "pat" | "literal" | "block" | "ident" ;
+MacroSeparator = ? any single token other than "*" and "+" ? ;
 
-MacroRepetition = "$" , "(" , { MacroPattern } , ")" , [ ? any single separator token ? ] , ( "*" | "+" ) ;
+MacroTemplate = "$" , Identifier
+              | "$" , "(" , { MacroTemplate } , ")" , [ MacroSeparator ] , ( "*" | "+" )
+              | ? any other token, with parentheses, brackets, and braces balanced ? ;
 
-MacroTemplateElement = "$" , Identifier
-                     | "$" , "(" , { MacroTemplateElement } , ")" , [ ? any single separator token ? ] , ( "*" | "+" )
-                     | ? any token, with parentheses, brackets, and braces balanced ? ;
-
-MacroCall = Identifier , "!" , ( "(" , MacroArgs , ")" | "[" , MacroArgs , "]" | "{" , MacroArgs , "}" ) ;
+MacroCall = Identifier , "!" , ( "(" , MacroArgs , ")"
+                               | "[" , MacroArgs , "]"
+                               | "{" , MacroArgs , "}" ) ;
 
 MacroArgs = ? any tokens, with parentheses, brackets, and braces balanced ? ;
 
+
+(* ---------- Types ---------- *)
+
+(* "T?" is Option[T]. The builtin names are int, float, bool, str, char,
+   list, dict, and set; the Raven 2 spellings (Int, String, List, Map, ...)
+   and "Name<T>" are rejected. *)
 Type = PrimaryType , [ "?" ] ;
 
 PrimaryType = TypePath
             | "dyn" , TypePath
             | "(" , ")"
-            | "fun" , "(" , [ TypeList ] , ")" , "->" , Type ;
+            | "(" , Type , ")"
+            | TupleType
+            | "fun" , "(" , [ Type , { "," , Type } , [ "," ] ] , ")" , "->" , Type ;
 
-TypePath = TypePathSegment , { "." , TypePathSegment } ;
+(* Two to six element types. *)
+TupleType = "(" , Type , "," , Type , { "," , Type } , [ "," ] , ")" ;
 
-TypePathSegment = Identifier , [ "<" , TypeArgs , ">" ] ;
+TypePath = TypeSegment , { "." , TypeSegment } ;
 
-TypeArgs = Type , { "," , Type } , [ "," ] ;
+TypeSegment = ( Identifier | "Self" ) , [ TypeArgs ] ;
 
-Block = "{" , { NewlineOrSemi } , { Stmt , { NewlineOrSemi } } , "}" ;
+TypeArgs = "[" , [ Type , { "," , Type } , [ "," ] ] , "]" ;
+
+
+(* ---------- Blocks and statements ---------- *)
+
+(* When the last statement of a block is an expression followed only by
+   newlines before "}", it is the block's value. A ";" after it makes it a
+   plain statement. *)
+Block = "{" , { Separator } , { Stmt , { Separator } } , "}" ;
 
 Stmt = LetStmt
-     | "return" , [ Expr ]
+     | Function
+     | AssignStmt
+     | ReturnStmt
      | "break" , [ Expr ]
      | "continue"
-     | "defer" , Expr
-     | "spawn" , Expr
-     | Assignment
+     | "pass"
+     | DeferStmt
+     | SpawnStmt
+     | WithStmt
+     | TryStmt
+     | RaiseStmt
+     | YieldStmt
+     | AssertStmt
+     | DelStmt
+     | Block
      | Expr ;
 
-LetStmt = ( "let" | "const" ) , Identifier , [ ":" , Type ] , "=" , Expr ;
+(* "let" binds once, "var" may be reassigned.
+   - plain:      let x: int = 1
+   - unpacking:  let a, b = pair      let first, *rest = xs
+                 let (a, b), c = ...  let [x, y] = xs
+   - refutable:  let Some(v) = opt else { return }
+   The else form binds at most one name; it is rewritten to a match.
+   Inside a function, "var" is a keyword only before a name or "(". *)
+LetStmt = ( "let" | "var" ) , LetBody ;
 
-Assignment = LValue , AssignOp , Expr ;
+LetBody = Identifier , [ ":" , Type ] , "=" , Expr
+        | UnpackTarget , "," , [ UnpackTarget , { "," , UnpackTarget } ] , "=" , ExprList
+        | "*" , Identifier , { "," , UnpackTarget } , "=" , ExprList
+        | Pattern , "=" , ExprList
+        | Pattern , "=" , Expr , "else" , Block ;
 
-AssignOp = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
+UnpackTarget = Pattern
+             | "*" , Identifier ;
 
-LValue = Identifier , { "." , Identifier | "[" , Expr , "]" } ;
+(* A chain "a = b = value" evaluates the value once and stores it in each
+   target. A place is a name, "self", or a field or index of a place, or a
+   field of a call result ("self.doc().lang = x"); several places separated
+   by commas unpack a tuple ("a, b = b, a"). An index may be a slice
+   ("xs[1:3] = ys"). *)
+AssignStmt = TargetList , "=" , ExprList , { "=" , ExprList }
+           | Place , AugAssignOp , Expr ;
 
-Expr = LogicalOr ;
+TargetList = Place , { "," , Place } ;
 
-LogicalOr = LogicalAnd , { "||" , LogicalAnd } ;
+Place = Identifier
+      | "self"
+      | Postfix , ( "." , Identifier | Index )
+      | "(" , Place , ")" ;
 
-LogicalAnd = Comparison , { "&&" , Comparison } ;
+AugAssignOp = "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
 
-Comparison = BitOr , [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) , BitOr ] ;
+(* "return a, b" returns the tuple (a, b). *)
+ReturnStmt = "return" , [ ExprList ] ;
+
+ExprList = Expr , { "," , Expr } , [ "," ] ;
+
+(* Runs when the enclosing function returns. *)
+DeferStmt = "defer" , ( Block | Expr ) ;
+
+(* Starts a goroutine. With a call, the arguments are evaluated before the
+   new goroutine starts, as in Go. *)
+SpawnStmt = "spawn" , ( Block | Expr ) ;
+
+(* Calls enter() before the body and exit(failed) on every way out. *)
+WithStmt = "with" , WithItem , { "," , WithItem } , Block ;
+
+WithItem = Expr , [ "as" , Identifier ] ;
+
+(* "except" with no pattern catches everything. A string names an error
+   kind. Otherwise the pattern is matched against the error value, with an
+   optional guard. Nothing unwinds: this lowers to ordinary control flow
+   over Result values. *)
+TryStmt = "try" , Block , { ExceptClause } , [ "finally" , Block ] ;
+
+ExceptClause = "except" , [ StringLit , [ "as" , Identifier ]
+                          | Pattern , [ "if" , Expr ] ] , Block ;
+
+(* Inside "try" the error goes to the handlers; elsewhere "raise e" is
+   "return Err(e)". *)
+RaiseStmt = "raise" , Expr ;
+
+(* A function containing "yield" is a generator. *)
+YieldStmt = "yield" , ( Expr | "from" , Expr ) ;
+
+AssertStmt = "assert" , Expr , [ "," , Expr ] ;
+
+(* Removes an item: "del xs[i]", "del d[key]", or a slice "del xs[a:b]". *)
+DelStmt = "del" , Postfix ;
+
+
+(* ---------- Expressions ---------- *)
+
+(* Precedence, loosest first:
+     lambda, conditional "a if c else b"
+     or
+     and
+     not
+     comparison: chained == != < <= > >=, or one of in, not in, is, is not
+     |
+     ^
+     &
+     << >>
+     .. ..=
+     + -
+     * / % div
+     as
+     unary - ~ &
+     **  (right associative, binds tighter than a unary minus on its left)
+     postfix: call, index, slice, field, method, ?
+   Binary operators are left associative unless noted. *)
+Expr = Lambda
+     | Disjunction , [ "if" , Disjunction , "else" , Expr ] ;
+
+(* "x => e", "(a, b: int) => e", "(n: int) -> int => { ... }". A block body
+   must end in an explicit return to give a value. *)
+Lambda = LambdaHead , [ "->" , Type ] , "=>" , ( Block | Expr ) ;
+
+LambdaHead = Identifier
+           | "(" , [ LambdaParam , { "," , LambdaParam } , [ "," ] ] , ")" ;
+
+LambdaParam = Identifier , [ ":" , Type ] ;
+
+Disjunction = Conjunction , { "or" , Conjunction } ;
+
+Conjunction = Negation , { "and" , Negation } ;
+
+Negation = "not" , Negation
+         | Comparison ;
+
+(* "a < b <= c" is "a < b and b <= c" with b evaluated once. Membership and
+   identity tests do not chain. *)
+Comparison = BitOr , [ MemberOp , BitOr
+                     | CompareOp , BitOr , { CompareOp , BitOr } ] ;
+
+MemberOp = "in" | "not" , "in" | "is" | "is" , "not" ;
+
+CompareOp = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
 
 BitOr = BitXor , { "|" , BitXor } ;
 
@@ -150,95 +392,188 @@ BitAnd = Shift , { "&" , Shift } ;
 
 Shift = RangeExpr , { ( "<<" | ">>" ) , RangeExpr } ;
 
-RangeExpr = Additive , [ ( ".." | "..=" ) , Additive ] ;
+(* "..b" starts at 0. "a.." runs to the end and is allowed only directly
+   before "]", ")" or ",", as in "xs[2..]". *)
+RangeExpr = Additive , [ ( ".." | "..=" ) , Additive ]
+          | ( ".." | "..=" ) , Additive
+          | Additive , ".." ;
 
 Additive = Multiplicative , { ( "+" | "-" ) , Multiplicative } ;
 
-Multiplicative = Unary , { ( "*" | "/" | "%" ) , Unary } ;
+(* "div" is floor division; "/" always gives a float. *)
+Multiplicative = Cast , { ( "*" | "/" | "%" | "div" ) , Cast } ;
 
-Unary = { "-" | "!" | "&" } , Postfix ;
+Cast = Unary , { "as" , Type } ;
+
+(* Unary "&" takes the address of a value for FFI. *)
+Unary = ( "-" | "~" | "&" ) , Unary
+      | Power ;
+
+Power = Postfix , [ "**" , Unary ] ;
 
 Postfix = Primary , { Suffix } ;
 
-Suffix = "." , Identifier , [ "<" , TypeArgs , ">" ] , [ "(" , [ ArgList ] , ")" ]
+(* "t.0" reads a tuple element. Explicit type arguments on a method are
+   written before the call: "xs.collect[int]()". "?" returns early with the
+   Err or None. A "." or "?" may start the next line to continue a chain. *)
+Suffix = "." , Identifier , [ TypeArgs ] , [ "(" , [ ArgList ] , ")" ]
+       | "." , IntLit
        | "(" , [ ArgList ] , ")"
-       | "[" , Expr , "]"
+       | Index
        | "?" ;
 
-ArgList = Expr , { "," , Expr } , [ "," ] ;
+(* "xs[a:b]" is "xs[a..b]"; with a step it is a stepped slice. Any bound
+   may be left out: "xs[::-1]", "xs[1:]". The lexer reads "::" as one
+   token, which the parser accepts as two colons here. *)
+Index = "[" , Expr , "]"
+      | "[" , [ Expr ] , ":" , [ Expr ] , [ ":" , [ Expr ] ] , "]"
+      | "[" , [ Expr ] , "::" , [ Expr ] , "]" ;
+
+(* Named arguments use ":" ("name=value" is rejected). "*xs" spreads a list
+   into positional arguments, "**d" a dict into named ones, and "..base"
+   copies the remaining fields from another value of the class. A generator
+   expression may be the only argument without its own parentheses. *)
+ArgList = Arg , { "," , Arg } , [ "," ]
+        | Expr , CompClauses ;
+
+Arg = Expr
+    | Identifier , ":" , Expr
+    | "*" , Expr
+    | "**" , Expr
+    | ".." , Expr ;
 
 Primary = Literal
+        | Identifier , [ TypeArgs ]
         | MacroCall
-        | Identifier , [ "<" , TypeArgs , ">" ] , [ StructLit ]
         | "self"
-        | "Self" , [ StructLit ]
-        | "(" , Expr , ")"
-        | TupleExpr
-        | ListLit
-        | MapLit
-        | SetLit
-        | Block
+        | "Self"
+        | ParenExpr
+        | ListExpr
+        | BraceExpr
         | IfExpr
         | MatchExpr
         | LoopExpr
         | WhileExpr
         | ForExpr
-        | Lambda ;
+        | "spawn" , ( Block | Expr ) ;
 
-TupleExpr = "(" , Expr , "," , Expr , { "," , Expr } , [ "," ] , ")" ;
+(* "[T]" after a name is read as type arguments only when it names a type
+   (a builtin type name or a PascalCase name) and a "(", "." or "{"
+   follows; otherwise it is an index. A "spawn" expression takes a block or
+   a call and gives a Task handle. *)
 
-ListLit = "[" , [ Expr , { "," , Expr } , [ "," ] ] , "]" ;
+(* "()" is the empty tuple. "(x := v)" (written with ":=", lexed as ":" and
+   "=") binds x and gives v; it is allowed in
+   the condition of if, elif, and while, and in the expression a statement
+   starts with. A tuple has at most six elements. *)
+ParenExpr = "(" , ")"
+          | "(" , Expr , ")"
+          | "(" , Identifier , ":" , "=" , Expr , ")"
+          | "(" , Expr , "," , [ Expr , { "," , Expr } , [ "," ] ] , ")"
+          | "(" , Expr , CompClauses , ")" ;
 
-MapLit = "[" , MapEntry , { "," , MapEntry } , [ "," ] , "]"
-       | "[" , ":" , "]" ;
+(* A list, or a list comprehension. The Raven 2 map forms "[k: v]" and
+   "[:]" are rejected. *)
+ListExpr = "[" , [ Expr , { "," , Expr } , [ "," ] ] , "]"
+         | "[" , Expr , CompClauses , "]" ;
 
-MapEntry = Expr , ":" , Expr ;
+(* "{}" is an empty dict, "{x}" a one element set. A "{" is a dict or set
+   only in expression position; at the start of a statement it opens a
+   block. An empty set is "set()". *)
+BraceExpr = "{" , "}"
+          | "{" , DictEntry , { "," , DictEntry } , [ "," ] , "}"
+          | "{" , Expr , ":" , Expr , CompClauses , "}"
+          | "{" , Expr , { "," , Expr } , [ "," ] , "}"
+          | "{" , Expr , CompClauses , "}"
+          | Block ;
 
-SetLit = "{" , Expr , "," , [ Expr , { "," , Expr } , [ "," ] ] , "}" ;
+DictEntry = Expr , ":" , Expr ;
 
-StructLit = "{" , [ FieldInit , { FieldSep , FieldInit } , [ FieldSep ] ] , "}" ;
+(* Clauses nest left to right: "[x * y for x in xs if x > 0 for y in ys]".
+   The iterables and conditions stop before a conditional expression. *)
+CompClauses = CompFor , { CompFor | "if" , Disjunction } ;
 
-FieldInit = Identifier , [ ":" , Expr ] ;
+CompFor = "for" , ForTarget , "in" , Disjunction ;
 
-IfExpr = "if" , Expr , Block , { "else" , "if" , Expr , Block } , [ "else" , Block ] ;
+(* "elif" is "else if". "if let" matches a pattern. *)
+IfExpr = "if" , Condition , Block , { ( "elif" | "else" , "if" ) , Condition , Block } ,
+         [ "else" , Block ] ;
 
-MatchExpr = "match" , Expr , "{" , [ MatchArm , { FieldSep , MatchArm } , [ FieldSep ] ] , "}" ;
+Condition = Expr
+          | "let" , Pattern , "=" , Expr ;
 
-MatchArm = Pattern , [ "if" , Expr ] , "->" , Expr ;
+MatchExpr = "match" , Expr , "{" , { Separator } , { MatchArm , { Separator } } , "}" ;
+
+MatchArm = "case" , Pattern , [ "if" , Expr ] , Block ;
 
 LoopExpr = "loop" , Block ;
 
-WhileExpr = "while" , Expr , Block ;
+(* The "else" block of a loop runs when the loop ends without "break". *)
+WhileExpr = "while" , Expr , Block , [ "else" , Block ]
+          | "while" , "let" , Pattern , "=" , Expr , Block ;
 
-ForExpr = "for" , Pattern , "in" , Expr , Block ;
+ForExpr = "for" , ForTarget , "in" , Expr , Block , [ "else" , Block ] ;
 
-Lambda = "fun" , "(" , [ LambdaParams ] , ")" , [ "->" , Type ] , FunctionBody
-       | "{" , [ Identifier , { "," , Identifier } , [ "," ] ] , "->" , { NewlineOrSemi } , { Stmt , { NewlineOrSemi } } , "}" ;
+(* "for i, x in ..." is "for (i, x) in ...". *)
+ForTarget = Pattern , { "," , Pattern } ;
 
-LambdaParams = LambdaParam , { "," , LambdaParam } , [ "," ] ;
+(* The condition, scrutinee, and iterable of if, while, for, and match end
+   at the "{" that opens the body. *)
 
-LambdaParam = Identifier , [ ":" , Type ] ;
 
-Pattern = "_"
-        | RangePat
-        | LiteralPat
-        | Identifier , [ "(" , PatternList , ")" | "{" , FieldPatList , "}" ]
-        | "(" , PatternList , ")" ;
+(* ---------- Patterns ---------- *)
 
-RangePat = IntLit , ( ".." | "..=" ) , IntLit ;
+Pattern = OrPattern , [ "as" , Identifier ] ;
 
-LiteralPat = [ "-" ] , ( IntLit | FloatLit )
-           | StringLit | CharLit | "true" | "false" ;
+OrPattern = SinglePattern , { "|" , SinglePattern } ;
 
-PatternList = Pattern , { "," , Pattern } , [ "," ] ;
+(* A lowercase name binds; an uppercase name or a dotted path names an enum
+   variant or a class ("Shape.Circle(r)", "None"). "Point(x: 0, y: py)" and
+   "Point { x, y: py }" match fields by name. *)
+SinglePattern = "_"
+              | LiteralPattern
+              | IntLit , ( ".." | "..=" ) , IntLit
+              | "(" , Pattern , ")"
+              | "(" , [ Pattern , { "," , Pattern } , [ "," ] ] , ")"
+              | ListPattern
+              | PatternPath , "(" , [ Pattern , { "," , Pattern } , [ "," ] ] , ")"
+              | PatternPath , "(" , FieldPattern , { "," , FieldPattern } , [ "," ] , ")"
+              | PatternPath , "{" , [ FieldPattern , { ( "," | Newline ) , FieldPattern } , [ "," ] ] , "}"
+              | PatternPath ;
 
-FieldPatList = FieldPat , { "," , FieldPat } , [ "," ] ;
+PatternPath = Identifier , { "." , Identifier } ;
 
-FieldPat = Identifier , [ ":" , Pattern ] ;
+LiteralPattern = [ "-" ] , ( IntLit | FloatLit )
+               | StringLit
+               | CharLit
+               | "true"
+               | "false" ;
 
-NewlineOrSemi = Newline | ";" ;
+(* At most one "*rest"; "*_" ignores the rest. *)
+ListPattern = "[" , [ ListPatternItem , { "," , ListPatternItem } , [ "," ] ] , "]" ;
 
-Newline = ? end of line ? ;
+ListPatternItem = Pattern
+                | "*" , Identifier ;
+
+(* In "case Point { x }" the braces are a field pattern only when another
+   "{" or an "if" follows them; otherwise "{" opens the arm body. *)
+FieldPattern = Identifier , [ ":" , Pattern ] ;
+
+
+(* ---------- Lexical structure ---------- *)
+
+(* Spaces and tabs separate tokens. A run of line breaks is one Newline
+   token, which ends a statement except where the expression cannot end:
+   inside "(" and "[", after a binary operator, or before a line that
+   starts with a binary operator other than "+" and "-" (inside "(" and "["
+   also "+", "-", "and", "or", "not in", "in", "if", "div"), or with "." or
+   "?". *)
+Newline = ? one or more line breaks (LF, CR, or CRLF) ? ;
+
+LineComment = "//" , ? any characters up to the end of the line ? ;
+
+(* Block comments do not nest. "#" is not a comment. *)
+BlockComment = "/*" , ? any characters up to the first "*/" ? , "*/" ;
 
 Identifier = ( IdentStart , { IdentContinue } ) - Keyword ;
 
@@ -250,55 +585,72 @@ Letter = ? ASCII letter ? ;
 
 Digit = ? ASCII digit ? ;
 
+(* Reserved words. "const" and "struct" are reserved but rejected with a
+   pointer to "let" and "class". *)
 Keyword = "let" | "const" | "fun" | "return" | "if" | "else" | "while" | "for"
         | "loop" | "in" | "break" | "continue" | "match" | "struct" | "trait"
         | "impl" | "enum" | "import" | "as" | "extern" | "defer" | "spawn"
         | "true" | "false" | "self" | "Self" ;
 
-ContextualKeyword = "dyn" | "macro" ;
+(* Soft keywords, special only where the grammar above uses them. *)
+SoftKeyword = "var" | "class" | "and" | "or" | "not" | "is" | "div" | "elif"
+            | "case" | "from" | "pass" | "del" | "assert" | "with" | "try"
+            | "except" | "finally" | "raise" | "yield" | "get" | "set"
+            | "pub" | "dyn" | "macro" | "std" ;
 
-Literal = IntLit | FloatLit | "true" | "false" | StringLit | BlockStringLit | CharLit | CStringLit ;
+Literal = IntLit | FloatLit | "true" | "false" | StringLit | BlockStringLit
+        | CharLit | CStringLit ;
 
+(* "_" may separate digits. A hex or binary literal is a 64 bit pattern, so
+   0xFFFFFFFFFFFFFFFF is -1. A letter right after a number is an error. *)
 IntLit = DecDigits
-       | ( "0x" | "0X" ) , HexDigits
-       | ( "0b" | "0B" ) , BinDigits
-       | ( "0o" | "0O" ) , OctDigits ;
+       | ( "0x" | "0X" ) , HexDigit , { HexDigit | "_" }
+       | ( "0b" | "0B" ) , BinDigit , { BinDigit | "_" }
+       | ( "0o" | "0O" ) , OctDigit , { OctDigit | "_" } ;
 
 DecDigits = Digit , { Digit | "_" } ;
 
-HexDigits = HexDigit , { HexDigit | "_" } ;
-
-BinDigits = ( "0" | "1" ) , { "0" | "1" | "_" } ;
-
-OctDigits = OctDigit , { OctDigit | "_" } ;
-
 HexDigit = ? ASCII hexadecimal digit ? ;
+
+BinDigit = "0" | "1" ;
 
 OctDigit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" ;
 
+(* A "." must be followed by a digit, so "1..5" is a range and "1.abs()" a
+   method call. *)
 FloatLit = DecDigits , "." , DecDigits , [ Exponent ]
          | DecDigits , Exponent ;
 
 Exponent = ( "e" | "E" ) , [ "+" | "-" ] , DecDigits ;
 
-StringLit = '"' , { StringElement } , '"' ;
+(* Every string interpolates; there are no f, r, or b prefixes, and adjacent
+   literals do not join. A string cannot span lines. *)
+StringLit = '"' , { Interpolation | EscapeSequence | ? any character except '"', "\", and a line break ? } , '"' ;
 
-StringElement = Interpolation
-              | EscapeSequence
-              | ? any character except '"' and "\" ? ;
+(* "${x=}" writes the source text "x=" before the value, "!r" formats the
+   repr and "!s" the plain string. "\${" is a literal "${". *)
+Interpolation = "${" , Expr , [ "=" ] , [ "!r" | "!s" ] , [ ":" , FormatSpec ] , "}" ;
 
-Interpolation = "${" , Expr , "}" ;
+(* Python's format mini language, read at compile time. *)
+FormatSpec = [ [ FillChar ] , Align ] , [ "+" | "-" | " " ] , [ "#" ] , [ "0" ] ,
+             [ DecDigits ] , [ "," | "_" ] , [ "." , DecDigits ] , [ FormatType ] ;
 
+FillChar = ? any character ? ;
+
+Align = "<" | ">" | "^" | "=" ;
+
+FormatType = "b" | "c" | "d" | "e" | "E" | "f" | "F" | "g" | "G" | "n" | "o"
+           | "s" | "x" | "X" | "%" ;
+
+(* Triple quoted strings are raw: no escapes and no interpolation. They may
+   span lines. *)
 BlockStringLit = '"""' , ? any characters up to the first '"""' ? , '"""' ;
 
 CharLit = "'" , ( EscapeSequence | ? any character except "'" and "\" ? ) , "'" ;
 
-CStringLit = "c" , '"' , { EscapeSequence | ? any character except '"' and "\" ? } , '"' ;
+(* A NUL terminated string for C. Not interpolated. *)
+CStringLit = 'c"' , { EscapeSequence | ? any character except '"', "\", and a line break ? } , '"' ;
 
 EscapeSequence = "\" , ( "n" | "t" | "r" | "\" | '"' | "'" | "$" | "0" )
                | "\x" , HexDigit , HexDigit
                | "\u{" , ? one to six hexadecimal digits ? , "}" ;
-
-LineComment = "//" , ? any characters up to end of line ? ;
-
-BlockComment = "/*" , ? any characters up to the first "*/" ? , "*/" ;
