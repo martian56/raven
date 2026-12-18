@@ -385,6 +385,7 @@ opaque and only ever passes back through accessors.
 | `raven_struct_new` | `fn(field_count: u32, type_id: u32) -> *mut ObjectHeader` | Allocates a struct (or enum) value with `field_count` zero-filled 8-byte field slots, tagged `TAG_STRUCT`, recording `type_id` in `header.cap`. |
 | `raven_struct_fields` | `fn(s: *const ObjectHeader) -> *mut u8` | Returns a pointer to the first field slot, at `STRUCT_FIELDS_OFFSET` (offset 16). |
 | `raven_struct_register` | `fn(type_id: u32, ptr_mask: u64)` | Registers a struct or enum type's GC pointer descriptor: bit `i` set means field slot `i` holds a traced GC pointer. Called from the program entry shim before any value is built. Lives in the collector; see `docs/specs/gc.md`. |
+| `raven_gc_register_wide` | `fn(type_id: u32, variant: u32, word: u32, bits: u64)` | Registers pointer bits for slots `64 * word` to `64 * word + 63` of a struct (`variant` 0) or enum variant wider than 64 slots. `word` starts at 1: slots 0 to 63 come from `raven_struct_register`, and a call with `word` 0 is ignored. See `docs/specs/gc.md`. |
 
 Each constructor routes its object-body allocation through
 `raven_gc_alloc` so the collector tracks every object, and allocates its

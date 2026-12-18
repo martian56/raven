@@ -281,6 +281,17 @@ given id; enum types union their variants' masks). The descriptors live in a
 process-wide read-mostly map. Registration completes before goroutines start,
 and every worker collection sees the same masks.
 
+`ptr_mask` covers slots 0 to 63. A struct or enum variant with a pointer
+field past slot 63 also gets one call per extra 64-slot word:
+
+```rust
+// variant is 0 for a struct; word >= 1 covers slots 64 * word to 64 * word + 63.
+pub extern "C" fn raven_gc_register_wide(type_id: u32, variant: u32, word: u32, bits: u64);
+```
+
+The collector reads these words only for a value whose `header.len` exceeds
+64, so values of 64 slots or fewer trace exactly as before.
+
 ### Why the layouts carry pointer-kind flags
 
 The collector cannot guess whether an 8-byte slot is a pointer or an

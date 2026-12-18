@@ -1207,6 +1207,34 @@ pub extern "C" fn raven_enum_register(type_id: u32, variant: u32, mask: u64) {
         .insert(variant, mask);
 }
 
+/// Pointer bits for slots 64 and up of types wider than 64 slots, keyed by
+/// `(type_id, variant)` (variant 0 for a struct). Index `w` of the value holds
+/// the word for slots `64 * w` to `64 * w + 63`; index 0 is unused because the
+/// first word lives in the ordinary descriptor.
+type WideDescriptors = std::sync::RwLock<HashMap<(u32, u32), Vec<u64>>>;
+
+fn wide_descriptors() -> &'static WideDescriptors {
+    static WIDE: std::sync::OnceLock<WideDescriptors> = std::sync::OnceLock::new();
+    WIDE.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
+}
+
+/// Register one word of pointer bits (`word >= 1`, covering slots `64 * word`
+/// on) for a struct (`variant` 0) or an enum variant wider than 64 slots. The
+/// back end emits these in the entry shim next to the ordinary descriptors.
+#[no_mangle]
+pub extern "C" fn raven_gc_register_wide(type_id: u32, variant: u32, word: u32, bits: u64) {
+    if word == 0 {
+        return;
+    }
+    let mut map = wide_descriptors().write().unwrap();
+    let words = map.entry((type_id, variant)).or_default();
+    let w = word as usize;
+    if words.len() <= w {
+        words.resize(w + 1, 0);
+    }
+    words[w] |= bits;
+}
+
 /// Number of root slots currently registered. Test and diagnostic aid.
 #[cfg(test)]
 pub(crate) fn root_count() -> usize {
@@ -1401,6 +1429,7 @@ enum Layout {
 struct Masks {
     dense: Vec<Option<Layout>>,
     sparse: HashMap<u32, Layout>,
+    wide: HashMap<(u32, u32), Vec<u64>>,
 }
 
 const DENSE_TYPE_IDS: usize = 1 << 16;
@@ -1410,6 +1439,7 @@ impl Masks {
         let mut m = Masks {
             dense: Vec::new(),
             sparse: HashMap::new(),
+            wide: wide_descriptors().read().unwrap().clone(),
         };
         for (&id, &mask) in struct_descriptors().read().unwrap().iter() {
             m.insert(id, Layout::Struct(mask));
@@ -1442,17 +1472,40 @@ impl Masks {
         }
     }
 
+    fn layout(&self, type_id: u32) -> Option<&Layout> {
+        match self.dense.get(type_id as usize) {
+            Some(l) => l.as_ref(),
+            None => self.sparse.get(&type_id),
+        }
+    }
+
+    /// The pointer words past the first of a value wider than 64 slots, or
+    /// `None` when it has no pointer field past slot 63.
+    ///
+    /// # Safety
+    ///
+    /// `fields` must point at the value's first field slot.
+    unsafe fn wide(&self, type_id: u32, fields: *const u8) -> Option<&[u64]> {
+        if self.wide.is_empty() {
+            return None;
+        }
+        let variant = match self.layout(type_id) {
+            // SAFETY: an enum always has slot 0 (the discriminant).
+            Some(Layout::Enum(_) | Layout::EnumSparse(_)) => unsafe {
+                *(fields as *const usize) as u32
+            },
+            _ => 0,
+        };
+        self.wide.get(&(type_id, variant)).map(|v| v.as_slice())
+    }
+
     /// The pointer mask of a struct value whose fields start at `fields`.
     ///
     /// # Safety
     ///
     /// `fields` must point at the value's first field slot.
     unsafe fn mask(&self, type_id: u32, fields: *const u8) -> u64 {
-        let layout = match self.dense.get(type_id as usize) {
-            Some(l) => l.as_ref(),
-            None => self.sparse.get(&type_id),
-        };
-        match layout {
+        match self.layout(type_id) {
             None => 0,
             Some(Layout::Struct(m)) => *m,
             Some(Layout::Enum(v)) => {
@@ -1683,17 +1736,30 @@ impl<'a, const ATOMIC: bool> Marker<'a, ATOMIC> {
                 // SAFETY: `fields` is this value's first field slot.
                 let mask = unsafe { self.masks.mask(type_id, fields) };
                 if mask != 0 {
-                    // The descriptor mask is 64 bits, so only the first 64 fields
-                    // can be tracked. Cap the loop so a struct with more than 64
-                    // fields does not shift `1u64 << i` past the word width (a panic
-                    // in debug, undefined in release). The compiler rejects a struct
-                    // whose pointer fields would fall beyond slot 63, so a capped
-                    // field here is never a GC pointer.
+                    // The first word covers slots 0 to 63; wider values keep the
+                    // rest in the wide table below.
                     let traced = (field_count as usize).min(64);
                     for i in 0..traced {
                         if mask & (1u64 << i) != 0 {
                             let slot = fields.wrapping_add(i * STRUCT_FIELD_SLOT);
                             self.visit(slot as *const *mut u8);
+                        }
+                    }
+                }
+                if field_count > 64 {
+                    // SAFETY: as above.
+                    if let Some(words) = unsafe { self.masks.wide(type_id, fields) } {
+                        let count = field_count as usize;
+                        for (w, &bits) in words.iter().enumerate().skip(1) {
+                            let mut bits = bits;
+                            while bits != 0 {
+                                let i = w * 64 + bits.trailing_zeros() as usize;
+                                bits &= bits - 1;
+                                if i < count {
+                                    let slot = fields.wrapping_add(i * STRUCT_FIELD_SLOT);
+                                    self.visit(slot as *const *mut u8);
+                                }
+                            }
                         }
                     }
                 }
@@ -2429,6 +2495,40 @@ mod collector_tests {
             // The scalar slot's pointer-looking integer is not traced, but
             // the string in the pointer slot survives transitively.
             assert_eq!(raven_gc_live_objects(), 2);
+            raven_gc_pop_roots(1);
+            raven_gc_collect();
+            assert_eq!(raven_gc_live_objects(), 0);
+        });
+    }
+
+    #[test]
+    fn wide_struct_traces_fields_past_slot_63() {
+        isolated(|| {
+            use crate::object::raven_struct_new;
+            // 130 slots: scalars everywhere except slots 70 and 129, which
+            // hold strings tracked by the wide descriptor words 1 and 2.
+            raven_struct_register(9001, 0);
+            raven_gc_register_wide(9001, 0, 1, 1 << 6);
+            raven_gc_register_wide(9001, 0, 2, 1 << 1);
+            let s = raven_struct_new(130, 9001);
+            let mut slot: *mut u8 = s as *mut u8;
+            raven_gc_push_root(&mut slot as *mut *mut u8);
+            let a = raven_string_new(4);
+            // SAFETY: slot 70 is in bounds of the 130-slot body.
+            unsafe {
+                (crate::object::raven_struct_fields(s) as *mut *mut u8)
+                    .add(70)
+                    .write(a as *mut u8)
+            };
+            let b = raven_string_new(4);
+            // SAFETY: slot 129 is the last slot of the body.
+            unsafe {
+                (crate::object::raven_struct_fields(s) as *mut *mut u8)
+                    .add(129)
+                    .write(b as *mut u8)
+            };
+            raven_gc_collect();
+            assert_eq!(raven_gc_live_objects(), 3);
             raven_gc_pop_roots(1);
             raven_gc_collect();
             assert_eq!(raven_gc_live_objects(), 0);

@@ -1,0 +1,350 @@
+// A class with more than 64 fields whose heap fields sit past the 64th.
+// The GC descriptor spills into extra words for such wide objects; this
+// runs under a low RAVEN_GC_THRESHOLD in codegen_smoke to prove they are traced.
+
+class Inner {
+    label: str
+}
+
+class Wide {
+    f0: int
+    f1: int
+    f2: int
+    f3: int
+    f4: int
+    f5: int
+    f6: int
+    f7: int
+    f8: int
+    f9: int
+    f10: int
+    f11: int
+    f12: int
+    f13: int
+    f14: int
+    f15: int
+    f16: int
+    f17: int
+    f18: int
+    f19: int
+    f20: int
+    f21: int
+    f22: int
+    f23: int
+    f24: int
+    f25: int
+    f26: int
+    f27: int
+    f28: int
+    f29: int
+    f30: int
+    f31: int
+    f32: int
+    f33: int
+    f34: int
+    f35: int
+    f36: int
+    f37: int
+    f38: int
+    f39: int
+    f40: int
+    f41: int
+    f42: int
+    f43: int
+    f44: int
+    f45: int
+    f46: int
+    f47: int
+    f48: int
+    f49: int
+    f50: int
+    f51: int
+    f52: int
+    f53: int
+    f54: int
+    f55: int
+    f56: int
+    f57: int
+    f58: int
+    f59: int
+    f60: int
+    f61: int
+    f62: int
+    f63: int
+    name: str
+    f65: int
+    f66: int
+    f67: int
+    f68: int
+    f69: int
+    tags: list[str]
+    f71: int
+    f72: int
+    f73: int
+    f74: int
+    f75: int
+    f76: int
+    f77: int
+    f78: int
+    f79: int
+    f80: int
+    f81: int
+    f82: int
+    f83: int
+    f84: int
+    f85: int
+    f86: int
+    f87: int
+    f88: int
+    f89: int
+    counts: dict[str, int]
+    f91: int
+    f92: int
+    f93: int
+    f94: int
+    f95: int
+    f96: int
+    f97: int
+    f98: int
+    f99: int
+    f100: int
+    f101: int
+    f102: int
+    f103: int
+    f104: int
+    inner: Inner
+    f106: int
+    f107: int
+    f108: int
+    tail: str
+}
+
+enum Packet {
+    Empty,
+    Full(int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, str, int, int, int, int, str),
+}
+
+class Junk {
+    id: int
+    text: str
+}
+
+fun churn(n: int) -> int {
+    var acc = 0
+    for i in range(n) {
+        let j = Junk(id: i, text: "junk ${i}")
+        acc += j.id + len(j.text)
+    }
+    return acc
+}
+
+fun build(k: int) -> Wide {
+    return Wide(
+        f0: k + 0,
+        f1: k + 1,
+        f2: k + 2,
+        f3: k + 3,
+        f4: k + 4,
+        f5: k + 5,
+        f6: k + 6,
+        f7: k + 7,
+        f8: k + 8,
+        f9: k + 9,
+        f10: k + 10,
+        f11: k + 11,
+        f12: k + 12,
+        f13: k + 13,
+        f14: k + 14,
+        f15: k + 15,
+        f16: k + 16,
+        f17: k + 17,
+        f18: k + 18,
+        f19: k + 19,
+        f20: k + 20,
+        f21: k + 21,
+        f22: k + 22,
+        f23: k + 23,
+        f24: k + 24,
+        f25: k + 25,
+        f26: k + 26,
+        f27: k + 27,
+        f28: k + 28,
+        f29: k + 29,
+        f30: k + 30,
+        f31: k + 31,
+        f32: k + 32,
+        f33: k + 33,
+        f34: k + 34,
+        f35: k + 35,
+        f36: k + 36,
+        f37: k + 37,
+        f38: k + 38,
+        f39: k + 39,
+        f40: k + 40,
+        f41: k + 41,
+        f42: k + 42,
+        f43: k + 43,
+        f44: k + 44,
+        f45: k + 45,
+        f46: k + 46,
+        f47: k + 47,
+        f48: k + 48,
+        f49: k + 49,
+        f50: k + 50,
+        f51: k + 51,
+        f52: k + 52,
+        f53: k + 53,
+        f54: k + 54,
+        f55: k + 55,
+        f56: k + 56,
+        f57: k + 57,
+        f58: k + 58,
+        f59: k + 59,
+        f60: k + 60,
+        f61: k + 61,
+        f62: k + 62,
+        f63: k + 63,
+        name: "name ${k}",
+        f65: k + 65,
+        f66: k + 66,
+        f67: k + 67,
+        f68: k + 68,
+        f69: k + 69,
+        tags: ["a ${k}", "b ${k}"],
+        f71: k + 71,
+        f72: k + 72,
+        f73: k + 73,
+        f74: k + 74,
+        f75: k + 75,
+        f76: k + 76,
+        f77: k + 77,
+        f78: k + 78,
+        f79: k + 79,
+        f80: k + 80,
+        f81: k + 81,
+        f82: k + 82,
+        f83: k + 83,
+        f84: k + 84,
+        f85: k + 85,
+        f86: k + 86,
+        f87: k + 87,
+        f88: k + 88,
+        f89: k + 89,
+        counts: {"seen ${k}": k},
+        f91: k + 91,
+        f92: k + 92,
+        f93: k + 93,
+        f94: k + 94,
+        f95: k + 95,
+        f96: k + 96,
+        f97: k + 97,
+        f98: k + 98,
+        f99: k + 99,
+        f100: k + 100,
+        f101: k + 101,
+        f102: k + 102,
+        f103: k + 103,
+        f104: k + 104,
+        inner: Inner(label: "inner ${k}"),
+        f106: k + 106,
+        f107: k + 107,
+        f108: k + 108,
+        tail: "tail ${k}",
+    )
+}
+
+fun packet(k: int) -> Packet {
+    return Packet.Full(
+        k + 0,
+        k + 1,
+        k + 2,
+        k + 3,
+        k + 4,
+        k + 5,
+        k + 6,
+        k + 7,
+        k + 8,
+        k + 9,
+        k + 10,
+        k + 11,
+        k + 12,
+        k + 13,
+        k + 14,
+        k + 15,
+        k + 16,
+        k + 17,
+        k + 18,
+        k + 19,
+        k + 20,
+        k + 21,
+        k + 22,
+        k + 23,
+        k + 24,
+        k + 25,
+        k + 26,
+        k + 27,
+        k + 28,
+        k + 29,
+        k + 30,
+        k + 31,
+        k + 32,
+        k + 33,
+        k + 34,
+        k + 35,
+        k + 36,
+        k + 37,
+        k + 38,
+        k + 39,
+        k + 40,
+        k + 41,
+        k + 42,
+        k + 43,
+        k + 44,
+        k + 45,
+        k + 46,
+        k + 47,
+        k + 48,
+        k + 49,
+        k + 50,
+        k + 51,
+        k + 52,
+        k + 53,
+        k + 54,
+        k + 55,
+        k + 56,
+        k + 57,
+        k + 58,
+        k + 59,
+        k + 60,
+        k + 61,
+        k + 62,
+        k + 63,
+        "p64 ${k}",
+        k + 65,
+        k + 66,
+        k + 67,
+        k + 68,
+        "p69 ${k}",
+    )
+}
+
+fun main() {
+    let w = build(7)
+    let p = packet(3)
+    let _ = churn(20000)
+    print("${w.f0} ${w.f63} ${w.f65} ${w.f108}")
+    print("${w.name} | ${w.tags[1]} | ${w.counts["seen 7"]} | ${w.inner.label} | ${w.tail}")
+    match p {
+        case Full(a, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, b, _, _, _, _, c) {
+            print("packet ${a} ${b} ${c}")
+        }
+        case Empty { print("empty") }
+    }
+    var total = 0
+    for i in range(200) {
+        let x = build(i)
+        let _ = churn(50)
+        total += len(x.tail) + len(x.inner.label) + x.f108
+    }
+    print("total ${total}")
+}

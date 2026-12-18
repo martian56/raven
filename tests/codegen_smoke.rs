@@ -2189,6 +2189,38 @@ fn ffi_callback_closure_survives_collections() {
 }
 
 #[test]
+fn wide_class_fields_survive_collections() {
+    let Some(runtime) = supported_runtime() else {
+        return;
+    };
+    // Heap fields past the 64th slot are traced through the wide descriptor
+    // words (#891); untraced, they are freed while the object is live.
+    let example = build_example_binary("wide_class.rv", &runtime);
+    let expected = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/wide_class.rv.out"),
+    )
+    .expect("read wide_class baseline")
+    .replace("\r\n", "\n");
+    for threshold in ["1", "4096"] {
+        let output = Command::new(&example.binary)
+            .env("RAVEN_GC_THRESHOLD", threshold)
+            .output()
+            .expect("run wide_class binary");
+        let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        if !output.status.success() || stdout != expected {
+            cleanup(&example.tmp);
+            panic!(
+                "wide_class diverged at RAVEN_GC_THRESHOLD={threshold}: \
+                 status={:?}\n  expected: {expected:?}\n  actual:   {stdout:?}\n  stderr: {stderr}",
+                output.status
+            );
+        }
+    }
+    cleanup(&example.tmp);
+}
+
+#[test]
 fn list_get_rejects_out_of_range_index() {
     let Some(runtime) = supported_runtime() else {
         return;
