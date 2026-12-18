@@ -371,7 +371,7 @@ class ArgumentParser {
         return Ok(v)
     }
 
-    fun _store(self, ns: Namespace, a: Argument, values: list[str]) -> Result[bool, Error] {
+    fun _store(self, ns: Namespace, a: Argument, values: list[str]) -> Result[Unit, Error] {
         for v in values {
             self._check_value(a, v)?
         }
@@ -380,11 +380,11 @@ class ArgumentParser {
         } else {
             ns._values[a.dest] = values
         }
-        return Ok(true)
+        return Ok(())
     }
 
     // Apply an option that takes no value.
-    fun _act(self, ns: Namespace, a: Argument) -> Result[bool, Error] {
+    fun _act(self, ns: Namespace, a: Argument) -> Result[Unit, Error] {
         if a.action == "help" {
             return Err(Error(kind: HELP, message: self.format_help()))
         }
@@ -400,10 +400,10 @@ class ArgumentParser {
         } else {
             return Err(self._usage_error("unknown action ${repr(a.action)}"))
         }
-        return Ok(true)
+        return Ok(())
     }
 
-    fun _parse_into(self, argv: list[str], ns: Namespace) -> Result[bool, Error] {
+    fun _parse_into(self, argv: list[str], ns: Namespace) -> Result[Unit, Error] {
         let seen: set[str] = set()
         var loose: list[str] = []
         // The command comes once the parent's positionals have their minimum,
@@ -517,12 +517,12 @@ class ArgumentParser {
                 return Err(self._usage_error("the following arguments are required: ${s.dest}"))
             }
         }
-        return Ok(true)
+        return Ok(())
     }
 
     // Hand the loose values to the positionals, then check what is missing
     // and fill in defaults.
-    fun _finish(self, loose: list[str], seen: set[str], ns: Namespace) -> Result[bool, Error] {
+    fun _finish(self, loose: list[str], seen: set[str], ns: Namespace) -> Result[Unit, Error] {
         let positionals = [a for a in self._args if a.positional()]
         var at = 0
         var missing: list[str] = []
@@ -580,7 +580,7 @@ class ArgumentParser {
                 ns._values[a.dest] = none
             }
         }
-        return Ok(true)
+        return Ok(())
     }
 }
 

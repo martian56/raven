@@ -55,22 +55,22 @@ class _Parser {
         }
     }
 
-    fun end_line(self) -> Result[bool, Error] {
+    fun end_line(self) -> Result[Unit, Error] {
         self.skip_ws()
         self.skip_comment()
         let c = self.peek()
         if c == -1 {
-            return Ok(true)
+            return Ok(())
         }
         if c == 10 {
             self.i += 1
             self.line += 1
-            return Ok(true)
+            return Ok(())
         }
         if c == 13 and self.at(1) == 10 {
             self.i += 2
             self.line += 1
-            return Ok(true)
+            return Ok(())
         }
         return Err(self.fail("expected the end of the line, found ${repr(__str_from_byte(c))}"))
     }
@@ -694,14 +694,14 @@ fun _insert(
     table: dict[str, JsonValue],
     key: list[str],
     value: JsonValue,
-) -> Result[bool, Error] {
+) -> Result[Unit, Error] {
     let parent = _table(p, table, key[0..len(key) - 1])?
     let last = key[-1]
     if last in parent {
         return Err(p.fail("duplicate key ${repr(".".join(key))}"))
     }
     parent[last] = value
-    return Ok(true)
+    return Ok(())
 }
 
 // A table path as one string, each segment prefixed with its length so no
@@ -716,13 +716,13 @@ fun _path_name(path: list[str]) -> str {
 
 // Fails when one of the first `upto` prefixes of `path` is an inline table
 // or array, which cannot be extended.
-fun _check_open(p: _Parser, closed: set[str], path: list[str], upto: int) -> Result[bool, Error] {
+fun _check_open(p: _Parser, closed: set[str], path: list[str], upto: int) -> Result[Unit, Error] {
     for k in range(1, upto + 1) {
         if _path_name(path[0..k]) in closed {
             return Err(p.fail("${".".join(path[0..k])} is an inline value and cannot be extended"))
         }
     }
-    return Ok(true)
+    return Ok(())
 }
 
 // Parse a TOML document into a `JsonValue.Object`.

@@ -125,11 +125,11 @@ fun upgrade_with(stream: TcpStream, server_name: str, cfg: TlsConfig) -> Result[
 // "localhost", or IP addresses) and its private key to `cert_path` and
 // `key_path` as PEM, for tests and local development. Clients trust it by
 // adding `cert_path` with `TlsConfig.add_ca_file`.
-fun self_signed(names: list[str], cert_path: str, key_path: str) -> Result[bool, Error] {
+fun self_signed(names: list[str], cert_path: str, key_path: str) -> Result[Unit, Error] {
     if raven_tls_self_signed(",".join(names), cert_path, key_path) == 0 {
         return Err(tls_error("self_signed"))
     }
-    return Ok(true)
+    return Ok(())
 }
 
 // Load a PEM certificate chain and private key (PKCS#8, PKCS#1, or SEC1) for
@@ -326,5 +326,5 @@ impl Reader for TlsStream {
 impl Writer for TlsStream {
     fun write(self, data: str) -> Result[int, Error] = self._write(data)
 
-    fun flush(self) -> Result[bool, Error] = Ok(true)
+    fun flush(self) -> Result[Unit, Error] = Ok(())
 }

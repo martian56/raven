@@ -241,7 +241,7 @@ fun _join_args(args: list[str]) -> str {
     return out
 }
 
-fun _validate_args(args: list[str]) -> Result[bool, Error] {
+fun _validate_args(args: list[str]) -> Result[Unit, Error] {
     let nul = __str_from_byte(0)
     var i = 0
     let n = args.len()
@@ -251,7 +251,7 @@ fun _validate_args(args: list[str]) -> Result[bool, Error] {
         }
         i = i + 1
     }
-    return Ok(true)
+    return Ok(())
 }
 
 // Pull the finished child `id` into an Output and free the registry entry.
@@ -409,7 +409,7 @@ impl Command {
         return self
     }
 
-    fun _check(self) -> Result[bool, Error] {
+    fun _check(self) -> Result[Unit, Error] {
         _validate_args(self.argv)?
         _validate_args(self.env_items)?
         for item in self.env_items {
@@ -417,7 +417,7 @@ impl Command {
                 return Err(Error(kind: "process", message: "empty environment variable name"))
             }
         }
-        return Ok(true)
+        return Ok(())
     }
 
     // Run to completion and capture the output. A non-zero exit is still Ok;

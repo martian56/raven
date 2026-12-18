@@ -22,7 +22,7 @@ fun main() {
 | `copyfile(src, dst)` | `Result[str, Error]`: copies the contents and permission bits, returns `dst` |
 | `copy(src, dst)` | like `copyfile`, but a directory `dst` receives a file of the same name; returns the path written |
 | `copytree(src, dst)` | copies a directory tree to `dst`, which must not exist; links are copied as links |
-| `rmtree(path)` | `Result[bool, Error]`: removes a tree; links inside are removed, not followed |
+| `rmtree(path)` | `Result[Unit, Error]`: removes a tree; links inside are removed, not followed |
 | `move(src, dst)` | `Result[str, Error]`: renames, or copies and deletes across volumes; returns the new path |
 | `which(name)` | `Option[str]`: the program's full path on `PATH` (with `PATHEXT` on Windows) |
 | `disk_usage(path)` | `Result[DiskUsage, Error]` with `total`, `used`, and `free` bytes |

@@ -110,6 +110,8 @@ nav:
       - std.regex: guide/stdlib/regex.md
       - std.textwrap: guide/stdlib/textwrap.md
       - std.html: guide/stdlib/html.md
+      - std.difflib: guide/stdlib/difflib.md
+      - std.pprint: guide/stdlib/pprint.md
       - std.unicodedata: guide/stdlib/unicodedata.md
       - std.bytes: guide/stdlib/bytes.md
       - std.compress: guide/stdlib/compress.md
@@ -157,6 +159,7 @@ nav:
       - std.shlex: guide/stdlib/shlex.md
       - std.template: guide/stdlib/template.md
       - std.time: guide/stdlib/time.md
+      - std.calendar: guide/stdlib/calendar.md
     - Networking:
       - std.net: guide/stdlib/net.md
       - std.http: guide/stdlib/http.md

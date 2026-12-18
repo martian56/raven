@@ -40,7 +40,7 @@ fun copytree(src: str, dst: str) -> Result[str, Error] {
 }
 
 // Remove a directory tree. Links inside are removed, not followed.
-fun rmtree(path: str) -> Result[bool, Error] = fs_remove_tree(path)
+fun rmtree(path: str) -> Result[Unit, Error] = fs_remove_tree(path)
 
 // Move a file or directory, falling back to copy and delete across volumes.
 // Returns the destination path.

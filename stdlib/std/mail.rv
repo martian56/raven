@@ -325,12 +325,12 @@ class SmtpClient {
         return c._started(c._starttls(s, server_name, helo))
     }
 
-    fun _greet(self, helo: str) -> Result[bool, Error] {
+    fun _greet(self, helo: str) -> Result[Unit, Error] {
         self._expect(220)?
         return self.ehlo(helo)
     }
 
-    fun _starttls(self, s: TcpStream, server_name: str, helo: str) -> Result[bool, Error] {
+    fun _starttls(self, s: TcpStream, server_name: str, helo: str) -> Result[Unit, Error] {
         self._greet(helo)?
         self.command("STARTTLS", 220)?
         if self._buf != "" {
@@ -344,7 +344,7 @@ class SmtpClient {
     }
 
     // The client once setup succeeded; on failure the connection is closed.
-    fun _started(self, setup: Result[bool, Error]) -> Result[SmtpClient, Error] {
+    fun _started(self, setup: Result[Unit, Error]) -> Result[SmtpClient, Error] {
         match setup {
             case Ok(_) {
                 return Ok(self)
@@ -368,7 +368,7 @@ class SmtpClient {
     }
 
     // Send EHLO and record the server's extensions.
-    fun ehlo(self, helo: str) -> Result[bool, Error] {
+    fun ehlo(self, helo: str) -> Result[Unit, Error] {
         let (_, text) = self.command("EHLO " + helo, 250)?
         let ext: list[str] = []
         let lines = text.split("\n")
@@ -376,7 +376,7 @@ class SmtpClient {
             ext.push(lines[i].strip().to_upper())
         }
         self.extensions = ext
-        return Ok(true)
+        return Ok(())
     }
 
     // Whether the server listed extension `name` (such as "STARTTLS").
@@ -391,7 +391,7 @@ class SmtpClient {
     }
 
     // Log in with AUTH PLAIN, or AUTH LOGIN when that is all the server offers.
-    fun login(self, user: str, password: str) -> Result[bool, Error] {
+    fun login(self, user: str, password: str) -> Result[Unit, Error] {
         var methods = ""
         for e in self.extensions {
             if e.starts_with("AUTH ") or e.starts_with("AUTH=") {
@@ -402,15 +402,15 @@ class SmtpClient {
             self.command("AUTH LOGIN", 334)?
             self.command(base64_encode(user), 334)?
             self.command(base64_encode(password), 235)?
-            return Ok(true)
+            return Ok(())
         }
         self.command("AUTH PLAIN " + base64_encode("\u{0}" + user + "\u{0}" + password), 235)?
-        return Ok(true)
+        return Ok(())
     }
 
     // Send `msg` to all of its To, Cc, and Bcc recipients. Adds Date and
     // Message-ID headers when the message has none.
-    fun send(self, msg: Message) -> Result[bool, Error] {
+    fun send(self, msg: Message) -> Result[Unit, Error] {
         let rcpts = msg.recipients()
         if len(rcpts) == 0 {
             return Err(_mail_error("the message has no recipients"))
@@ -426,7 +426,7 @@ class SmtpClient {
     }
 
     // Send already formatted message text from `sender` to `rcpts`.
-    fun send_raw(self, sender: str, rcpts: list[str], data: str) -> Result[bool, Error] {
+    fun send_raw(self, sender: str, rcpts: list[str], data: str) -> Result[Unit, Error] {
         self.command("MAIL FROM:<" + sender + ">", 250)?
         for r in rcpts {
             let (code, text) = self.command("RCPT TO:<" + r + ">", -1)?
@@ -445,16 +445,16 @@ class SmtpClient {
         }
         self._send(body + ".\r\n")?
         self._expect(250)?
-        return Ok(true)
+        return Ok(())
     }
 
     // End the session.
-    fun quit(self) -> Result[bool, Error] {
+    fun quit(self) -> Result[Unit, Error] {
         let reply = self.command("QUIT", 221)
         self.close()
         match reply {
             case Ok(_) {
-                return Ok(true)
+                return Ok(())
             }
             case Err(e) {
                 return Err(e)
@@ -473,7 +473,7 @@ class SmtpClient {
         return self._expect(expect)
     }
 
-    fun _send(self, data: str) -> Result[bool, Error] {
+    fun _send(self, data: str) -> Result[Unit, Error] {
         var rest = data
         while len(rest) > 0 {
             let n = self._w.write(rest)?
@@ -482,7 +482,7 @@ class SmtpClient {
             }
             rest = rest.byte_slice(n, rest.byte_len())
         }
-        return Ok(true)
+        return Ok(())
     }
 
     fun _line(self) -> Result[str, Error] {

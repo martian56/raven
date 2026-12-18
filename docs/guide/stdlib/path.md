@@ -328,11 +328,11 @@ kind `"io"`:
 | `exists()`, `is_file()`, `is_dir()`, `is_symlink()` | `bool`; a missing path is `false` |
 | `stat()`, `lstat()` | `Result[Metadata, Error]`; `lstat` does not follow a link |
 | `read_text()`, `read_bytes()` | `Result[str, Error]`; a `str` is bytes, so they are the same |
-| `write_text(data)`, `write_bytes(data)`, `append_text(data)` | `Result[bool, Error]` |
+| `write_text(data)`, `write_bytes(data)`, `append_text(data)` | `Result[Unit, Error]` |
 | `iterdir()` | `Result[list[Path], Error]`, the entries of a directory |
 | `glob(pattern)` | `list[Path]` below this directory matching `pattern`, see [std.glob](glob.md) |
 | `rglob(pattern)` | `glob("**/" + pattern)` |
-| `mkdir(parents = false, exist_ok = false)` | `Result[bool, Error]` |
+| `mkdir(parents = false, exist_ok = false)` | `Result[Unit, Error]` |
 | `mkdir_all()` | `mkdir(parents: true, exist_ok: true)` |
 | `touch()` | create the file, or update its modification time |
 | `unlink(missing_ok = false)` | remove a file |

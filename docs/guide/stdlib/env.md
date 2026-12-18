@@ -111,7 +111,7 @@ or `""` when it cannot be read.
 The user's home directory (`HOME`, or `USERPROFILE` on Windows) with
 forward slashes, or `""` when it is not set.
 
-### `set_current_dir(path: str) -> Result[bool, Error]`
+### `set_current_dir(path: str) -> Result[Unit, Error]`
 
 Change the working directory, like Python's `os.chdir`. Programs started
 afterwards inherit it.

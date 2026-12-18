@@ -313,13 +313,13 @@ fun _starts(p: _Parser, s: str) -> bool = p.src.byte_slice(
 ) == s
 
 // Skip past the next `end`, or fail when it never comes.
-fun _skip_past(p: _Parser, end: str, what: str) -> Result[bool, Error] {
+fun _skip_past(p: _Parser, end: str, what: str) -> Result[Unit, Error] {
     let at = raven_str_find(p.src, end, p.pos)
     if at < 0 {
         return Err(_xml_error("unterminated " + what, p.pos))
     }
     p.pos = at + __str_len(end)
-    return Ok(true)
+    return Ok(())
 }
 
 fun _name(p: _Parser) -> Result[str, Error] {
@@ -341,7 +341,7 @@ fun _name(p: _Parser) -> Result[str, Error] {
 }
 
 // Skip the prolog, comments, processing instructions, and a DOCTYPE.
-fun _skip_misc(p: _Parser) -> Result[bool, Error] {
+fun _skip_misc(p: _Parser) -> Result[Unit, Error] {
     while true {
         _skip_ws(p)
         if _starts(p, "<?") {
@@ -363,10 +363,10 @@ fun _skip_misc(p: _Parser) -> Result[bool, Error] {
                 }
             }
         } else {
-            return Ok(true)
+            return Ok(())
         }
     }
-    return Ok(true)
+    return Ok(())
 }
 
 fun _ref_char(raw: str, base: int) -> Option[int] {

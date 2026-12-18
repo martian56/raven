@@ -909,7 +909,8 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
             receiver,
             name: called_alias(&name),
         },
-        // `", ".join(s)` takes a set, a dict or a string like a list.
+        // `", ".join(s)` takes a set, a dict or a string like a list, written as a
+        // literal or held in a variable.
         ExprKind::MethodCall {
             receiver,
             name,
@@ -917,16 +918,27 @@ fn lower_expr_inner(e: &mut Expr, own_sort: bool) {
             mut args,
         } if name == "join"
             && matches!(&receiver.kind, ExprKind::Str(_))
-            && matches!(args.as_slice(), [a] if matches!(a.kind,
-                ExprKind::Ident { .. } | ExprKind::Field { .. } | ExprKind::SetLit(_))) =>
+            && matches!(args.as_slice(), [a] if matches!(unparen(a).kind,
+                ExprKind::Ident { .. }
+                    | ExprKind::Field { .. }
+                    | ExprKind::SetLit(_)
+                    | ExprKind::MapLit(_)
+                    | ExprKind::Str(_)
+                    | ExprKind::BlockStr(_)
+                    | ExprKind::InterpolatedString(_))) =>
         {
             let arg = args.pop().expect("one argument");
-            let at = arg.span.in_copy(crate::span::next_copy_id());
-            ExprKind::MethodCall {
-                receiver,
-                name,
-                generics,
-                args: vec![method(arg, "__items", Vec::new(), &at)],
+            if matches!(&unparen(&arg).kind, ExprKind::MapLit(m) if m.is_empty()) {
+                // Nothing to join, and nothing to infer the dict's types from.
+                ExprKind::Str(String::new())
+            } else {
+                let at = arg.span.in_copy(crate::span::next_copy_id());
+                ExprKind::MethodCall {
+                    receiver,
+                    name,
+                    generics,
+                    args: vec![method(arg, "__items", Vec::new(), &at)],
+                }
             }
         }
         // `s.startswith(("a", "b"))` takes the tuple as a list.
@@ -2594,4 +2606,11 @@ fn empty_collection_call(e: &mut Expr, values: &std::collections::HashSet<String
         "dict" => ExprKind::MapLit(Vec::new()),
         _ => return,
     };
+}
+
+fn unparen(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Paren(inner) => unparen(inner),
+        _ => e,
+    }
 }

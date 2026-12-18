@@ -120,7 +120,7 @@ Like `accept`, but the handshake gives up with an `Err` of kind
 that connects and never finishes the handshake cannot hold a server's
 shutdown.
 
-### `self_signed(names: list[str], cert_path: str, key_path: str) -> Result[bool, Error]`
+### `self_signed(names: list[str], cert_path: str, key_path: str) -> Result[Unit, Error]`
 
 Write a new self-signed certificate for `names` (DNS names such as
 `"localhost"` or IP addresses such as `"127.0.0.1"`) and its private key, both

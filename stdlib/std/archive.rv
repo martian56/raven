@@ -87,17 +87,17 @@ fun _is_root(name: str, is_dir: bool) -> bool {
 }
 
 // Checks a member path before extraction; the root directory entry is allowed.
-fun _check_member(name: str, is_dir: bool) -> Result[bool, Error] {
+fun _check_member(name: str, is_dir: bool) -> Result[Unit, Error] {
     if _is_root(name, is_dir) {
-        return Ok(true)
+        return Ok(())
     }
     safe_path(name)?
-    return Ok(true)
+    return Ok(())
 }
 
-fun _extract_one(dest: str, name: str, is_dir: bool, data: str) -> Result[bool, Error] {
+fun _extract_one(dest: str, name: str, is_dir: bool, data: str) -> Result[Unit, Error] {
     if _is_root(name, is_dir) {
-        return Ok(true)
+        return Ok(())
     }
     let rel = safe_path(name)?
     // A symlink already under `dest` must not carry a write outside it.
@@ -111,14 +111,14 @@ fun _extract_one(dest: str, name: str, is_dir: bool, data: str) -> Result[bool, 
     let target = join(dest, rel)
     if is_dir {
         create_dir_all(target)?
-        return Ok(true)
+        return Ok(())
     }
     let parent = dirname(target)
     if parent != "" {
         create_dir_all(parent)?
     }
     write(target, data)?
-    return Ok(true)
+    return Ok(())
 }
 
 // ----- zip -----
@@ -313,7 +313,7 @@ class ZipWriter {
 
     // Add a file with `data` as its contents, deflated unless that would not
     // make it smaller (or `compress` is false).
-    fun add_file(self, name: str, data: str, compress: bool = true) -> Result[bool, Error] {
+    fun add_file(self, name: str, data: str, compress: bool = true) -> Result[Unit, Error] {
         let clean = safe_path(name)?
         var stored = data
         var method = 0
@@ -334,14 +334,14 @@ class ZipWriter {
                 offset: 0,
             ),
         )
-        return Ok(true)
+        return Ok(())
     }
 
     // Add a directory entry.
-    fun add_dir(self, name: str) -> Result[bool, Error] {
+    fun add_dir(self, name: str) -> Result[Unit, Error] {
         let clean = safe_path(name)?
         self._add(_ZipItem(name: clean + "/", data: "", stored: "", method: 0, crc: 0, offset: 0))
-        return Ok(true)
+        return Ok(())
     }
 
     fun _add(self, item: _ZipItem) {
@@ -374,7 +374,7 @@ class ZipWriter {
     }
 
     // Write the finished archive to `path`.
-    fun save(self, path: str) -> Result[bool, Error] = write(path, self.to_bytes())
+    fun save(self, path: str) -> Result[Unit, Error] = write(path, self.to_bytes())
 }
 
 // ----- tar -----
@@ -623,19 +623,19 @@ class TarWriter {
     }
 
     // Add a file with `data` as its contents.
-    fun add_file(self, name: str, data: str, mode: int = 420) -> Result[bool, Error] {
+    fun add_file(self, name: str, data: str, mode: int = 420) -> Result[Unit, Error] {
         let clean = safe_path(name)?
         let n = __str_len(data)
         self._header(clean, n, "0", mode)
         self._parts.push(data + "\u{0}" * ((512 - n % 512) % 512))
-        return Ok(true)
+        return Ok(())
     }
 
     // Add a directory entry.
-    fun add_dir(self, name: str, mode: int = 493) -> Result[bool, Error] {
+    fun add_dir(self, name: str, mode: int = 493) -> Result[Unit, Error] {
         let clean = safe_path(name)?
         self._header(clean + "/", 0, "5", mode)
-        return Ok(true)
+        return Ok(())
     }
 
     // The finished archive, gzipped when `compress` is true.
@@ -646,7 +646,7 @@ class TarWriter {
 
     // Write the archive to `path`, gzipped when the name ends in `.gz` or
     // `.tgz`.
-    fun save(self, path: str) -> Result[bool, Error] {
+    fun save(self, path: str) -> Result[Unit, Error] {
         let z = path.ends_with(".gz") or path.ends_with(".tgz")
         return write(path, self.to_bytes(z))
     }
