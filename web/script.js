@@ -1,376 +1,293 @@
-// Raven Website JavaScript
-document.addEventListener('DOMContentLoaded', function() {
-    // Load latest release version from GitHub (fallback: existing HTML value)
-    async function setLatestReleaseVersion() {
-        const versionEl = document.getElementById('latest-release-version');
-        if (!versionEl) return;
+(function () {
+    'use strict';
 
-        try {
-            const response = await fetch('https://api.github.com/repos/martian56/raven/releases/latest', {
-                headers: { 'Accept': 'application/vnd.github+json' }
-            });
+    var KEYWORDS = new Set(('and as break case class continue defer del elif else enum except false ' +
+        'finally for from fun if impl import in is let match not or pass raise return self spawn ' +
+        'super trait true try var while with yield None').split(' '));
+    var BUILTIN_TYPES = new Set(['str', 'int', 'float', 'bool', 'list', 'dict', 'set']);
 
-            if (!response.ok) return;
-            const release = await response.json();
-            const tag = release && typeof release.tag_name === 'string' ? release.tag_name.trim() : '';
-            if (tag) {
-                versionEl.textContent = tag;
-            }
-        } catch (_) {
-            // Keep default version text if API call fails.
-        }
+    function esc(text) {
+        return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 
-    setLatestReleaseVersion();
-
-    // Mobile Navigation Toggle
-    const navToggle = document.querySelector('.nav-toggle');
-    const navLinks = document.querySelector('.nav-links');
-    
-    if (navToggle && navLinks) {
-        // Centralize the menu state so the toggle's `aria-expanded`, the active
-        // classes, and the body scroll lock never drift apart.
-        function setMenu(open) {
-            navLinks.classList.toggle('active', open);
-            navToggle.classList.toggle('active', open);
-            navToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-            document.body.style.overflow = open ? 'hidden' : '';
-        }
-
-        function toggleMenu() {
-            setMenu(!navLinks.classList.contains('active'));
-        }
-
-        navToggle.addEventListener('click', toggleMenu);
-
-        // The toggle is a `div` with a button role, so it must respond to the
-        // keyboard like a native button: Enter and Space activate it.
-        navToggle.addEventListener('keydown', function(e) {
-            if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
-                e.preventDefault();
-                toggleMenu();
-            }
-        });
-
-        // Close mobile menu when clicking on a link
-        const mobileNavLinks = navLinks.querySelectorAll('.nav-link');
-        mobileNavLinks.forEach(link => {
-            link.addEventListener('click', function() {
-                setMenu(false);
-            });
-        });
-
-        // Close mobile menu when clicking outside
-        document.addEventListener('click', function(e) {
-            if (!navToggle.contains(e.target) && !navLinks.contains(e.target)) {
-                setMenu(false);
-            }
-        });
-
-        // Close mobile menu on window resize (if screen becomes larger)
-        window.addEventListener('resize', function() {
-            if (window.innerWidth > 768) {
-                setMenu(false);
-            }
-        });
+    function span(kind, text) {
+        return text ? '<span class="tok-' + kind + '">' + esc(text) + '</span>' : '';
     }
 
-    // Smooth Scrolling for Navigation Links
-    const navLinksAll = document.querySelectorAll('.nav-link[href^="#"]');
-    navLinksAll.forEach(link => {
-        link.addEventListener('click', function(e) {
-            e.preventDefault();
-            const targetId = this.getAttribute('href');
-            const targetSection = document.querySelector(targetId);
-            
-            if (targetSection) {
-                const offsetTop = targetSection.offsetTop - 80; // Account for fixed navbar
-                window.scrollTo({
-                    top: offsetTop,
-                    behavior: 'smooth'
-                });
-            }
-        });
-    });
-
-    // Examples Tab Functionality
-    const tabButtons = document.querySelectorAll('.tab-btn');
-    const tabContents = document.querySelectorAll('.tab-content');
-    
-    tabButtons.forEach(button => {
-        button.addEventListener('click', function() {
-            const targetTab = this.getAttribute('data-tab');
-            
-            // Remove active class from all buttons and contents
-            tabButtons.forEach(btn => btn.classList.remove('active'));
-            tabContents.forEach(content => content.classList.remove('active'));
-            
-            // Add active class to clicked button and corresponding content
-            this.classList.add('active');
-            const targetContent = document.getElementById(targetTab);
-            if (targetContent) {
-                targetContent.classList.add('active');
-            }
-        });
-    });
-
-    // Navbar Background on Scroll (optimized version below)
-    const navbar = document.querySelector('.navbar');
-
-    // Animate Elements on Scroll
-    const observerOptions = {
-        threshold: 0.1,
-        rootMargin: '0px 0px -50px 0px'
-    };
-
-    const observer = new IntersectionObserver(function(entries) {
-        entries.forEach(entry => {
-            if (entry.isIntersecting) {
-                entry.target.style.opacity = '1';
-                entry.target.style.transform = 'translateY(0)';
-            }
-        });
-    }, observerOptions);
-
-    // Observe feature cards, download cards, and doc cards
-    const animatedElements = document.querySelectorAll('.feature-card, .download-card, .doc-card');
-    animatedElements.forEach(el => {
-        el.style.opacity = '0';
-        el.style.transform = 'translateY(20px)';
-        el.style.transition = 'opacity 0.6s ease, transform 0.6s ease';
-        observer.observe(el);
-    });
-
-    // Copy Code Functionality
-    const codeBlocks = document.querySelectorAll('.code-example, .install-code');
-    codeBlocks.forEach(block => {
-        const pre = block.querySelector('pre');
-        if (pre) {
-            pre.style.position = 'relative';
-            
-            // Create copy button
-            const copyButton = document.createElement('button');
-            copyButton.innerHTML = '📋';
-            copyButton.style.position = 'absolute';
-            copyButton.style.top = '10px';
-            copyButton.style.right = '10px';
-            copyButton.style.background = 'rgba(255, 255, 255, 0.1)';
-            copyButton.style.border = 'none';
-            copyButton.style.borderRadius = '4px';
-            copyButton.style.padding = '5px 8px';
-            copyButton.style.cursor = 'pointer';
-            copyButton.style.color = 'white';
-            copyButton.style.fontSize = '12px';
-            copyButton.style.opacity = '0.7';
-            copyButton.style.transition = 'opacity 0.3s ease';
-            
-            copyButton.addEventListener('mouseenter', function() {
-                this.style.opacity = '1';
-            });
-            
-            copyButton.addEventListener('mouseleave', function() {
-                this.style.opacity = '0.7';
-            });
-            
-            copyButton.addEventListener('click', function() {
-                const codeEl = pre.querySelector('code');
-                const code = codeEl ? codeEl.textContent : pre.textContent;
-                navigator.clipboard.writeText(code).then(function() {
-                    copyButton.innerHTML = '✅';
-                    setTimeout(function() {
-                        copyButton.innerHTML = '📋';
-                    }, 2000);
-                }).catch(function(err) {
-                    console.error('Failed to copy code: ', err);
-                });
-            });
-            
-            pre.appendChild(copyButton);
+    function stringEnd(src, start) {
+        var i = start + 1;
+        while (i < src.length && src[i] !== '"') {
+            i += src[i] === '\\' ? 2 : 1;
         }
-    });
-
-    // Download Button Functionality
-    const downloadButtons = document.querySelectorAll('.btn[href="#"]');
-    downloadButtons.forEach(button => {
-        button.addEventListener('click', function(e) {
-            e.preventDefault();
-            
-            // Show coming soon message
-            const originalText = this.textContent;
-            this.textContent = 'Coming Soon!';
-            this.style.background = '#10b981';
-            
-            setTimeout(() => {
-                this.textContent = originalText;
-                this.style.background = '';
-            }, 2000);
-        });
-    });
-
-    // Typing Animation for Hero Title
-    const titleMain = document.querySelector('.title-main');
-    if (titleMain) {
-        const text = titleMain.textContent;
-        titleMain.textContent = '';
-        
-        let i = 0;
-        const typeWriter = function() {
-            if (i < text.length) {
-                titleMain.textContent += text.charAt(i);
-                i++;
-                setTimeout(typeWriter, 100);
-            }
-        };
-        
-        // Start typing animation after a short delay
-        setTimeout(typeWriter, 500);
+        return Math.min(i + 1, src.length);
     }
 
-    // Parallax Effect for Hero Section
-    const hero = document.querySelector('.hero');
-    if (hero) {
-        window.addEventListener('scroll', function() {
-            // Parallax is disabled on mobile for performance, so the scroll
-            // listener must also skip it there; otherwise it keeps applying a
-            // transform that the mobile setup cleared. `isMobile` is a hoisted
-            // function declaration, so it is callable here.
-            if (isMobile()) {
-                return;
-            }
-            const scrolled = window.pageYOffset;
-            const rate = scrolled * -0.5;
-            hero.style.transform = `translateY(${rate}px)`;
-        });
-    }
-
-    // Stats Counter Animation
-    const stats = document.querySelectorAll('.stat-number');
-    const statsObserver = new IntersectionObserver(function(entries) {
-        entries.forEach(entry => {
-            if (entry.isIntersecting) {
-                const target = entry.target;
-                const finalValue = target.textContent;
-                
-                if (finalValue.startsWith('v')) {
-                    // Don't animate version number
-                    return;
+    // A string can hold `${...}` with quotes inside it, so strings are scanned
+    // by hand: the interpolated expression is emitted as code, not as string.
+    function highlightString(src, start) {
+        var out = '';
+        var seg = start;
+        var i = start + 1;
+        while (i < src.length && src[i] !== '"') {
+            if (src[i] === '\\') {
+                i += 2;
+            } else if (src[i] === '$' && src[i + 1] === '{') {
+                out += span('str', src.slice(seg, i));
+                var depth = 0;
+                var k = i + 1;
+                while (k < src.length) {
+                    if (src[k] === '"') {
+                        k = stringEnd(src, k);
+                        continue;
+                    }
+                    if (src[k] === '{') depth++;
+                    if (src[k] === '}' && --depth === 0) {
+                        k++;
+                        break;
+                    }
+                    k++;
                 }
-                
-                if (finalValue === '100%') {
-                    animateCounter(target, 0, 100, '%');
-                } else if (finalValue === 'Fast') {
-                    // Don't animate text
-                    return;
-                }
-            }
-        });
-    }, { threshold: 0.5 });
-    
-    stats.forEach(stat => statsObserver.observe(stat));
-    
-    function animateCounter(element, start, end, suffix = '') {
-        const duration = 2000;
-        const startTime = performance.now();
-        
-        function updateCounter(currentTime) {
-            const elapsed = currentTime - startTime;
-            const progress = Math.min(elapsed / duration, 1);
-            
-            const current = Math.floor(start + (end - start) * progress);
-            element.textContent = current + suffix;
-            
-            if (progress < 1) {
-                requestAnimationFrame(updateCounter);
-            }
-        }
-        
-        requestAnimationFrame(updateCounter);
-    }
-
-    // Add hover effects to cards
-    const cards = document.querySelectorAll('.feature-card, .download-card, .doc-card');
-    cards.forEach(card => {
-        card.addEventListener('mouseenter', function() {
-            this.style.transform = 'translateY(-8px) scale(1.02)';
-        });
-        
-        card.addEventListener('mouseleave', function() {
-            this.style.transform = 'translateY(0) scale(1)';
-        });
-    });
-
-    // Mobile-specific optimizations
-    function isMobile() {
-        return window.innerWidth <= 768;
-    }
-    
-    // Optimize animations for mobile
-    if (isMobile()) {
-        // Reduce animation complexity on mobile
-        const animatedElements = document.querySelectorAll('.feature-card, .download-card, .doc-card');
-        animatedElements.forEach(el => {
-            el.style.transition = 'opacity 0.3s ease, transform 0.3s ease';
-        });
-        
-        // Disable parallax on mobile for better performance
-        if (hero) {
-            hero.style.transform = 'none';
-        }
-    }
-    
-    // Touch-friendly interactions
-    const touchElements = document.querySelectorAll('.btn, .tab-btn, .nav-link');
-    touchElements.forEach(element => {
-        element.addEventListener('touchstart', function() {
-            this.style.transform = 'scale(0.98)';
-        });
-        
-        element.addEventListener('touchend', function() {
-            this.style.transform = 'scale(1)';
-        });
-    });
-    
-    // Prevent zoom on double tap for iOS. Only cancel when both taps land on
-    // the same element, so quickly tapping two different controls does not lose
-    // the second tap's default action to a false double-tap.
-    let lastTouchEnd = 0;
-    let lastTouchTarget = null;
-    document.addEventListener('touchend', function(event) {
-        const now = (new Date()).getTime();
-        if (now - lastTouchEnd <= 300 && event.target === lastTouchTarget) {
-            event.preventDefault();
-        }
-        lastTouchEnd = now;
-        lastTouchTarget = event.target;
-    }, false);
-    
-    // Optimize scroll performance on mobile
-    let ticking = false;
-    function updateScrollEffects() {
-        // Navbar background update
-        if (navbar) {
-            if (window.scrollY > 50) {
-                navbar.style.background = 'rgba(255, 255, 255, 0.98)';
-                navbar.style.boxShadow = '0 2px 20px rgba(0, 0, 0, 0.1)';
+                out += span('interp', src.slice(i, k));
+                seg = i = k;
             } else {
-                navbar.style.background = 'rgba(255, 255, 255, 0.95)';
-                navbar.style.boxShadow = 'none';
+                i++;
             }
         }
-        
-        ticking = false;
+        var end = Math.min(i + 1, src.length);
+        return { html: out + span('str', src.slice(seg, end)), end: end };
     }
-    
-    window.addEventListener('scroll', function() {
-        if (!ticking) {
-            requestAnimationFrame(updateScrollEffects);
-            ticking = true;
+
+    function highlightRaven(src) {
+        var out = '';
+        var prev = '';
+        var i = 0;
+        while (i < src.length) {
+            var c = src[i];
+            var m;
+            if (c === '/' && src[i + 1] === '/') {
+                var eol = src.indexOf('\n', i);
+                if (eol < 0) eol = src.length;
+                out += span('com', src.slice(i, eol));
+                i = eol;
+            } else if (c === '"') {
+                var s = highlightString(src, i);
+                out += s.html;
+                i = s.end;
+            } else if ((m = /^[0-9][0-9_]*(?:\.[0-9]+)?/.exec(src.slice(i, i + 32)))) {
+                out += span('num', m[0]);
+                i += m[0].length;
+            } else if ((m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(i, i + 64)))) {
+                var word = m[0];
+                if (KEYWORDS.has(word)) out += span('kw', word);
+                else if (prev === 'fun') out += span('def', word);
+                else if (BUILTIN_TYPES.has(word) || /^[A-Z]/.test(word)) out += span('type', word);
+                else out += esc(word);
+                prev = word;
+                i += word.length;
+            } else {
+                out += esc(c);
+                i++;
+            }
         }
+        return out;
+    }
+
+    function highlightShell(src, isRepl) {
+        return src.split('\n').map(function (line) {
+            var m;
+            if (isRepl && (m = /^(>>> |\.\.\. ?)(.*)$/.exec(line))) {
+                return span('prompt', m[1]) + highlightRaven(m[2]);
+            }
+            if ((m = /^(\$ )(.*)$/.exec(line))) return span('prompt', m[1]) + span('cmd', m[2]);
+            if (!isRepl && line[0] === '#') return span('com', line);
+            return isRepl ? span('out', line) : esc(line);
+        }).join('\n');
+    }
+
+    document.querySelectorAll('code[data-lang]').forEach(function (code) {
+        var lang = code.dataset.lang;
+        var src = code.textContent;
+        code.innerHTML = lang === 'raven' ? highlightRaven(src) : highlightShell(src, lang === 'repl');
     });
 
-    // Console Easter Egg
-    console.log('%c🦅 Welcome to Raven!', 'color: #00d4ff; font-size: 20px; font-weight: bold;');
-    console.log('%cRaven Programming Language', 'color: #1a1a2e; font-size: 14px;');
-    console.log('%cBuilt with Rust • Fast • Safe • Expressive', 'color: #64748b; font-size: 12px;');
-    console.log('%cGitHub: https://github.com/martian56/raven', 'color: #00d4ff; font-size: 12px;');
-});
+    // Pointing at a note, or at its marker in the gutter, lights the line of
+    // code it describes.
+    var codeBody = document.querySelector('.showcase .code-body');
+    if (codeBody) {
+        var band = document.createElement('div');
+        band.className = 'line-band';
+        codeBody.insertBefore(band, codeBody.firstChild);
+        var notes = Array.prototype.slice.call(document.querySelectorAll('.notes li[data-line]'));
+        var marks = Array.prototype.slice.call(codeBody.querySelectorAll('.marks span'));
+        var light = function (index, on) {
+            notes[index].classList.toggle('is-on', on);
+            band.classList.toggle('is-on', on);
+            if (on) band.style.setProperty('--line', notes[index].dataset.line);
+        };
+        notes.forEach(function (note, i) {
+            [note, marks[i]].forEach(function (el) {
+                if (!el) return;
+                el.addEventListener('mouseenter', function () { light(i, true); });
+                el.addEventListener('mouseleave', function () { light(i, false); });
+            });
+        });
+    }
+
+    // The benchmark tables are the only place the numbers live. This marks the
+    // fastest entry in each row and adds a column comparing Raven with the
+    // baseline named in data-baseline.
+    document.querySelectorAll('table.bench').forEach(function (table) {
+        var heads = Array.prototype.slice.call(table.tHead.rows[0].cells);
+        var names = heads.map(function (th) {
+            return th.firstChild ? th.firstChild.textContent.trim() : '';
+        });
+        var subject = 1;
+        var baseline = names.indexOf(table.dataset.baseline);
+        var rows = Array.prototype.slice.call(table.tBodies[0].rows);
+
+        if (baseline > 0) {
+            var th = document.createElement('th');
+            th.scope = 'col';
+            th.className = 'delta';
+            th.textContent = names[subject] + ' vs ' + names[baseline];
+            table.tHead.rows[0].appendChild(th);
+        }
+
+        rows.forEach(function (row) {
+            var cells = Array.prototype.slice.call(row.cells, 1);
+            var values = cells.map(function (td) {
+                return parseFloat(td.textContent);
+            });
+            var min = Math.min.apply(null, values);
+            cells.forEach(function (td, i) {
+                if (values[i] !== min) return;
+                td.classList.add('is-fastest');
+                td.innerHTML = '<span>' + esc(td.textContent.trim()) + '</span><span class="sr-only"> (fastest)</span>';
+            });
+            if (baseline > 0) {
+                var ratio = values[subject - 1] / values[baseline - 1];
+                var percent = Math.round(Math.abs(ratio - 1) * 100);
+                var delta = document.createElement('td');
+                delta.className = 'delta';
+                delta.textContent = percent === 0 ? 'level' : percent + (ratio < 1 ? '% less time' : '% more time');
+                row.appendChild(delta);
+            }
+        });
+
+        if (rows.length < 2) return;
+        var key = document.createElement('p');
+        key.className = 'bench-key';
+        key.innerHTML = '<span>Underlined</span> is the fastest in its row.';
+        key.setAttribute('aria-hidden', 'true');
+        table.parentElement.after(key);
+    });
+
+    // Tour tabs, following the WAI-ARIA tabs pattern.
+    var tablist = document.querySelector('.tabs');
+    if (tablist) {
+        var tabs = Array.prototype.slice.call(tablist.querySelectorAll('[role="tab"]'));
+        var select = function (tab, focus) {
+            tabs.forEach(function (other) {
+                var on = other === tab;
+                other.setAttribute('aria-selected', on ? 'true' : 'false');
+                other.tabIndex = on ? 0 : -1;
+                document.getElementById(other.getAttribute('aria-controls')).hidden = !on;
+            });
+            if (focus) tab.focus();
+        };
+        tabs.forEach(function (tab, i) {
+            tab.addEventListener('click', function () {
+                select(tab, false);
+            });
+            tab.addEventListener('keydown', function (e) {
+                var next = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+                if (next === undefined) return;
+                e.preventDefault();
+                select(tabs[(next + tabs.length) % tabs.length], true);
+            });
+        });
+        select(tabs[0], false);
+    }
+
+    var toggle = document.querySelector('.nav-toggle');
+    var nav = document.getElementById('site-nav');
+    if (toggle && nav) {
+        var setMenu = function (open) {
+            nav.classList.toggle('is-open', open);
+            toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        };
+        toggle.addEventListener('click', function () {
+            setMenu(!nav.classList.contains('is-open'));
+        });
+        nav.addEventListener('click', function (e) {
+            if (e.target.closest('a')) setMenu(false);
+        });
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && nav.classList.contains('is-open')) {
+                setMenu(false);
+                toggle.focus();
+            }
+        });
+    }
+
+    var ua = navigator.userAgent;
+    var os = /Windows/.test(ua) ? 'windows' : /Linux/.test(ua) && !/Android/.test(ua) ? 'linux' : '';
+    var yours = os && document.querySelector('.platform[data-os="' + os + '"]');
+    if (yours) yours.classList.add('is-yours');
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        var status = document.createElement('span');
+        status.className = 'sr-only';
+        status.setAttribute('role', 'status');
+        document.body.appendChild(status);
+
+        document.querySelectorAll('#install .code').forEach(function (plate) {
+            var code = plate.querySelector('code');
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'copy';
+            button.textContent = 'Copy';
+            button.addEventListener('click', function () {
+                navigator.clipboard.writeText(code.textContent).then(function () {
+                    button.textContent = 'Copied';
+                    status.textContent = 'Copied to the clipboard';
+                    setTimeout(function () {
+                        button.textContent = 'Copy';
+                        status.textContent = '';
+                    }, 1600);
+                });
+            });
+            plate.querySelector('.code-bar').appendChild(button);
+        });
+    }
+
+    // The page ships with the last known version and links to the releases
+    // page; a successful lookup swaps in the current tag and direct downloads.
+    var DOWNLOAD_PREFIX = 'https://github.com/martian56/raven/releases/download/';
+    fetch('https://api.github.com/repos/martian56/raven/releases/latest', {
+        headers: { Accept: 'application/vnd.github+json' }
+    }).then(function (response) {
+        return response.ok ? response.json() : null;
+    }).then(function (release) {
+        if (!release) return;
+        var version = document.getElementById('latest-release-version');
+        if (version && typeof release.tag_name === 'string' && /^v[0-9][0-9A-Za-z.\-]*$/.test(release.tag_name)) {
+            version.textContent = release.tag_name;
+        }
+        var assets = Array.isArray(release.assets) ? release.assets : [];
+        document.querySelectorAll('a[data-asset]').forEach(function (link) {
+            var asset = assets.find(function (a) {
+                return typeof a.name === 'string' && a.name.endsWith(link.dataset.asset) &&
+                    typeof a.browser_download_url === 'string' && a.browser_download_url.indexOf(DOWNLOAD_PREFIX) === 0;
+            });
+            if (!asset) return;
+            link.href = asset.browser_download_url;
+            if (asset.size > 0) {
+                var size = document.createElement('small');
+                size.textContent = Math.round(asset.size / 1048576) + ' MB';
+                link.append(' ', size);
+                link.title = asset.name;
+            }
+        });
+    }).catch(function () {});
+})();
