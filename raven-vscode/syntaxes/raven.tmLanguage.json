@@ -243,7 +243,11 @@
       "patterns": [
         {
           "name": "keyword.control.raven",
-          "match": "\\b(if|elif|else|while|for|loop|in|break|continue|return|match|case|defer|spawn|assert|and|or|not|is|try|except|finally|raise|with|yield|del|pass|lambda)\\b"
+          "match": "\\b(if|elif|else|while|for|loop|in|break|continue|return|match|case|defer|spawn|assert|and|or|not|except|finally|raise|yield|lambda)\\b"
+        },
+        {
+          "name": "keyword.control.raven",
+          "match": "\\b(is|try|with|del|pass)\\b(?!\\s*\\()"
         },
         {
           "name": "keyword.other.macro.raven",
@@ -287,7 +291,7 @@
       "patterns": [
         {
           "name": "variable.language.self.raven",
-          "match": "\\b(self|super)\\b"
+          "match": "\\bself\\b|\\bsuper(?=\\s*\\()"
         },
         {
           "name": "support.type.self.raven",
