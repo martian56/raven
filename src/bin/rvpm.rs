@@ -117,6 +117,7 @@ fn dispatch() -> ExitCode {
         Some("run") => cmd_run(&args[1..]),
         Some("test") => cmd_test(&args[1..]),
         Some("doc") => run(cmd_doc(&args[1..])),
+        Some("clean") => run(cmd_clean(&args[1..])),
         Some("fmt") => cmd_fmt(&args[1..]),
         Some("workspace") => run(cmd_workspace(&args[1..])),
         Some("cache") => match cmd_cache(&args[1..]) {
@@ -1117,6 +1118,111 @@ fn parse_package_selection(
     Ok(selection)
 }
 
+/// Remove the `target` directory of the selected package, or of every
+/// workspace member with `--workspace`. `--doc` removes only `target/doc`.
+fn cmd_clean(args: &[String]) -> Result<Vec<String>, String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return Ok(vec![clean_usage()]);
+    }
+    let mut doc_only = false;
+    let mut dry_run = false;
+    let mut rest = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--doc" => doc_only = true,
+            "--dry-run" | "-n" => dry_run = true,
+            _ => rest.push(a.clone()),
+        }
+    }
+    let selection = parse_package_selection(&rest, "clean", true)?;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let mut dirs = Vec::new();
+    if selection.all {
+        let workspace = Workspace::discover(&cwd)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("no workspace root found from '{}'", cwd.display()))?;
+        dirs.push(workspace.root().to_path_buf());
+        for member in workspace.members() {
+            if !dirs.contains(&member.root) {
+                dirs.push(member.root.clone());
+            }
+        }
+    } else {
+        dirs.push(
+            workspace::resolve_package(&cwd, selection.package.as_deref())
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    let mut lines = Vec::new();
+    let mut total = 0u64;
+    for dir in &dirs {
+        let mut target = dir.join("target");
+        if doc_only {
+            target = target.join("doc");
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&target) else {
+            continue;
+        };
+        let size = if meta.file_type().is_symlink() {
+            0
+        } else {
+            tree_size(&target)
+        };
+        total += size;
+        if !dry_run {
+            if meta.is_dir() {
+                std::fs::remove_dir_all(&target)
+            } else {
+                std::fs::remove_file(&target)
+            }
+            .map_err(|e| format!("could not remove {}: {}", target.display(), e))?;
+        }
+        lines.push(format!(
+            "{} {} ({})",
+            if dry_run { "Would remove" } else { "Removed" },
+            target.display(),
+            human_size(size)
+        ));
+    }
+    if lines.is_empty() {
+        lines.push("Nothing to clean".to_string());
+    } else if lines.len() > 1 {
+        lines.push(format!(
+            "{} {} in total",
+            if dry_run { "Would free" } else { "Freed" },
+            human_size(total)
+        ));
+    }
+    Ok(lines)
+}
+
+/// The total size of the files under `path`, without following symlinks.
+fn tree_size(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    std::fs::read_dir(path)
+        .map(|entries| entries.flatten().map(|e| tree_size(&e.path())).sum())
+        .unwrap_or(0)
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{} B", bytes);
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{:.1} {}", value, UNITS[unit])
+}
+
 fn cmd_workspace(args: &[String]) -> Result<Vec<String>, String> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         return Ok(vec![workspace_usage()]);
@@ -1459,6 +1565,16 @@ Output of failing tests is shown; --nocapture shows it for passing tests too."
         .to_string()
 }
 
+fn clean_usage() -> String {
+    "Usage: rvpm clean [--doc] [--dry-run] [-p <package> | --workspace]
+
+Removes the package's target directory (build output, test binaries, docs).
+--doc removes only target/doc. --dry-run lists what would be removed.
+--workspace cleans the workspace root and every member. The shared package
+cache is left alone; see `rvpm cache clean`."
+        .to_string()
+}
+
 fn workspace_usage() -> String {
     "Usage: rvpm workspace [list]".to_string()
 }
@@ -1508,6 +1624,7 @@ fn command_usage(cmd: &str) -> Option<String> {
         "run" => run_usage(),
         "test" => test_usage(),
         "doc" => doc_usage(),
+        "clean" => clean_usage(),
         "fmt" => fmt_usage(),
         "fetch" => fetch_usage(),
         "lock" => lock_usage(),
@@ -1546,6 +1663,7 @@ fn print_usage() {
     println!("  run [args]     Build the application then run it, forwarding args");
     println!("  test [NAME]    Run fun test_*() tests in *_test.rv files (NAME filters)");
     println!("  doc            Generate API docs into target/doc (--html, --open, --std)");
+    println!("  clean          Remove the target directory (--doc, --dry-run, --workspace)");
     println!("  fmt [paths]    Format .rv files in place (--check to verify only)");
     println!("  fetch <pkg>    Fetch 'github.com/<user>/<repo>@<version>' into the shared cache");
     println!("  lock           Generate or validate rv.lock for the current package");

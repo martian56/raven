@@ -491,6 +491,21 @@ the sources compiled into rvpm, under `~/.rvpm/doc/std-<version>/` (next to
 the package cache), so the stdlib reference is available offline. It works
 outside a package.
 
+### rvpm clean
+
+```bash
+rvpm clean                 # remove target/ of the current package
+rvpm clean --doc           # remove only target/doc
+rvpm clean --dry-run       # list what would be removed, and its size
+rvpm clean --workspace     # clean the workspace root and every member
+rvpm clean -p <package>    # clean one workspace member
+```
+
+Removes the package's `target` directory: compiled binaries, test binaries,
+and generated docs. Sources, `rv.toml`, `rv.lock` and the shared package
+cache are left alone (`rvpm cache clean` clears the cache). The next `build`,
+`run` or `test` rebuilds what it needs.
+
 ### rvpm cache
 
 ```bash
