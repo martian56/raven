@@ -2,6 +2,32 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.19.0] - 2026-12-19
+
+A REPL, a generational garbage collector, and faster JSON, dicts and compiles. No breaking changes.
+
+### Tooling
+
+- `raven` with no arguments starts a REPL when stdin is a terminal, like `python`. Expressions echo their value, variables and definitions persist between inputs, each statement runs once, and errors or panics end only the current input. Ctrl-C stops a running input at its next loop, except while it waits in I/O or `sleep` or has subscribed to the signal through `std.signal`; history is saved to `~/.raven_history`. See the REPL guide.
+- `raven <file.rv> [args...]` is short for `raven run <file.rv> [args...]`.
+- Release packages include the runtime shared library the REPL loads.
+- `raven fmt` keeps `for k, v in` without parentheses inside comprehensions.
+
+### Runtime
+
+- The garbage collector is generational. Typical pauses on a heap of 2 million live objects drop from about 85 ms to under 2 ms, and full collections run much less often. `RAVEN_GC_GENERATIONAL=0` turns it off; `RAVEN_GC_TRACE=summary` prints pause statistics at exit and `RAVEN_GC_VERIFY=1` checks the write barrier.
+
+### Performance
+
+- Dicts with eight or fewer entries need no index table, and `json.parse` builds each repeated object key once. JSON parse and stringify are now faster than CPython's C implementation on large documents.
+- `==`, hashing and printing support for a type is generated only when the program uses it, which cuts compile time by 2 to 4 percent on large programs.
+- Small bounds-checked loops are unrolled and float constants are hoisted out of loops.
+
+### Fixes
+
+- `d.get(k, default)` and `d.pop(k, default)` on a typed dict work when a class defines a one-argument `get` or `pop`.
+- `@derive(ToJson, FromJson)` in an imported module works without a `std.json` import elsewhere.
+
 ## [3.18.0] - 2026-12-18
 
 Classes can have heap fields past the 64th, functions in a script can read its top-level variables, and imports are checked when they are written. One breaking change; the migration note comes first.
