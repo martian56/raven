@@ -1153,20 +1153,43 @@ fn cmd_clean(args: &[String]) -> Result<Vec<String>, String> {
                 .map_err(|e| e.to_string())?,
         );
     }
-    let mut lines = Vec::new();
-    let mut total = 0u64;
+    let mut targets = Vec::new();
     for dir in &dirs {
-        let mut target = dir.join("target");
-        if doc_only {
-            target = target.join("doc");
-        }
-        let Ok(meta) = std::fs::symlink_metadata(&target) else {
+        let target = dir.join("target");
+        let Some(meta) = existing_metadata(&target)? else {
             continue;
         };
+        let target = if doc_only {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing to clean {}: it is a symlink",
+                    target.display()
+                ));
+            }
+            let doc = target.join("doc");
+            let Some(meta) = existing_metadata(&doc)? else {
+                continue;
+            };
+            (doc, meta)
+        } else {
+            (target, meta)
+        };
+        if let Some(nested) = dirs.iter().find(|d| *d != dir && d.starts_with(&target.0)) {
+            return Err(format!(
+                "refusing to remove {}: package {} lies inside it",
+                target.0.display(),
+                nested.display()
+            ));
+        }
+        targets.push(target);
+    }
+    let mut lines = Vec::new();
+    let mut total = 0u64;
+    for (target, meta) in targets {
         let size = if meta.file_type().is_symlink() {
             0
         } else {
-            tree_size(&target)
+            tree_size(&target).map_err(|e| format!("could not read {}: {}", target.display(), e))?
         };
         total += size;
         if !dry_run {
@@ -1196,17 +1219,27 @@ fn cmd_clean(args: &[String]) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
-/// The total size of the files under `path`, without following symlinks.
-fn tree_size(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return 0;
-    };
-    if !meta.is_dir() {
-        return meta.len();
+/// The metadata of `path` without following a final symlink, or `None` when
+/// it does not exist.
+fn existing_metadata(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("could not read {}: {}", path.display(), e)),
     }
-    std::fs::read_dir(path)
-        .map(|entries| entries.flatten().map(|e| tree_size(&e.path())).sum())
-        .unwrap_or(0)
+}
+
+/// The total size of the files under `path`, without following symlinks.
+fn tree_size(path: &Path) -> std::io::Result<u64> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return Ok(meta.len());
+    }
+    let mut total = 0;
+    for entry in std::fs::read_dir(path)? {
+        total += tree_size(&entry?.path())?;
+    }
+    Ok(total)
 }
 
 fn human_size(bytes: u64) -> String {

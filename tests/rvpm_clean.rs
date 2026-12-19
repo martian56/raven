@@ -72,6 +72,29 @@ fn clean_workspace_removes_every_member_target() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn clean_refuses_to_remove_a_member_inside_a_target() {
+    let root = workdir("nested");
+    write(
+        &root.join("rv.toml"),
+        "[workspace]\nmembers = [\"app\", \"app/target/inner\"]\n",
+    );
+    for (dir, name) in [("app", "app"), ("app/target/inner", "inner")] {
+        write(
+            &root.join(dir).join("rv.toml"),
+            &format!("[package]\nname = \"{}\"\nversion = \"0.1.0\"\n", name),
+        );
+        write(&root.join(dir).join("src/main.rv"), "fun main() {}\n");
+    }
+
+    let out = rvpm(&root, &["clean", "--workspace"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("lies inside it"), "{}", stderr(&out));
+    assert!(root.join("app/target/inner/src/main.rv").exists());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn rvpm(current_dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rvpm"))
         .args(args)
