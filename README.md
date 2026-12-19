@@ -27,8 +27,8 @@
 ## Why Raven
 
 - Reads like Python with braces: classes, tuples, comprehensions, `x in xs`, f-string formatting, `len`/`sorted`/`enumerate` and the other builtins, named and default arguments, `x => x * 2` lambdas, inferred types.
-- Runs at native speed: compiled through Cranelift into a native executable. On the benchmarks below it is ahead of Go on seven of nine and within 9% on the other two, faster than C on dictionaries and strings, within 8% of C on recursion, mandelbrot, and the sieve, and ahead of C, Go, and Rust on allocation-heavy code.
-- Compiles fast: a small program builds in about 0.25 seconds, and a 10,000-line program in about 0.77 seconds, roughly four times faster than `go build` on the same program.
+- Runs at native speed: compiled through Cranelift into a native executable. On the benchmarks below it is ahead of Go on six of nine, ahead of C, Go, and Rust on allocation-heavy code, and level with C on spectral norm; C and Rust stay ahead on tight integer and float loops.
+- Compiles fast: a 10,000-line program builds in about 0.77 seconds, roughly four times faster than `go build` on the same program.
 - Static typing with generics, traits, and sum types checked by an exhaustive `match`.
 - A tracing garbage collector and `Result`/`Option` instead of `null`.
 - Goroutines and channels that run in parallel across CPU cores (an M:N scheduler over a multi-threaded collector), with mutexes, wait groups, and `select`, and a C FFI for native libraries.
@@ -54,26 +54,28 @@ fun main() {
 
 ## Performance
 
-Best runs in milliseconds on Windows x86_64 (`benchmarks/runtime`, run with
-`benchmarks/runtime/run.sh`). Times are for the whole process, so each
-includes process startup: a program that only prints one line takes about
-58 ms in both C and Raven on this machine.
+Best of 7 runs in milliseconds, Raven 3.19.0 on a GitHub Actions
+`ubuntu-latest` runner (4 vCPUs). Times are for the whole process, startup
+included. The [`benchmarks`](.github/workflows/benchmarks.yml) workflow runs
+[`benchmarks/runtime`](benchmarks/runtime) on Linux and Windows for every
+release; its job summary has the full tables, including Python and the
+programs without C or Rust versions.
 
-| Benchmark | Raven | C (clang -O2) | Go | Rust (-O) |
+| Benchmark | Raven | C (clang -O2) | Go | Rust (opt-level 3) |
 |-----------|------:|------:|---:|-----:|
-| fib(35), recursion | 90 | 84 | 115 | 83 |
-| 1M dict inserts and lookups | 117 | 131 | 284 | 190 |
-| 20M sieve | 292 | 280 | 317 | 272 |
-| 200k string build | 74 | 79 | 98 | 84 |
-| binary trees, allocation | 207 | 395 | 265 | 442 |
-| mandelbrot 1600x1600, float loop | 280 | 272 | 283 | 268 |
-| spectral norm, n = 2000 | 324 | 247 | 317 | 266 |
-| fannkuch(10), list permutations | 291 | 252 | 268 | 227 |
-| n-body, float math | 453 | 340 | 463 | 279 |
+| fib(35), recursion | 41 | 26 | 47 | 28 |
+| 1M dict inserts and lookups | 50 | 39 | 140 | 117 |
+| 20M sieve | 114 | 97 | 132 | 96 |
+| 200k string build | 16 | 14 | 32 | 15 |
+| binary trees, allocation | 107 | 133 | 106 | 184 |
+| mandelbrot 1600x1600, float loop | 185 | 155 | 156 | 155 |
+| spectral norm, n = 2000 | 191 | 188 | 189 | 188 |
+| fannkuch(10), list permutations | 217 | 184 | 196 | 177 |
+| n-body, float math | 298 | 232 | 386 | 197 |
 
-Compile time for the same programs is about 250 ms with Raven. The
-`benchmarks/compile-time` corpus (10,000 lines: a main file and 62 modules) builds in
-about 0.77 s with Raven against 3.3 s for `go build`.
+The [`benchmarks/compile-time`](benchmarks/compile-time) corpus (10,000 lines:
+a main file and 62 modules) builds in about 0.77 s with Raven against 3.3 s for
+`go build` on a Windows laptop.
 
 ## Install
 
