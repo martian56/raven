@@ -117,6 +117,7 @@ fn dispatch() -> ExitCode {
         Some("run") => cmd_run(&args[1..]),
         Some("test") => cmd_test(&args[1..]),
         Some("doc") => run(cmd_doc(&args[1..])),
+        Some("clean") => run(cmd_clean(&args[1..])),
         Some("fmt") => cmd_fmt(&args[1..]),
         Some("workspace") => run(cmd_workspace(&args[1..])),
         Some("cache") => match cmd_cache(&args[1..]) {
@@ -1117,6 +1118,164 @@ fn parse_package_selection(
     Ok(selection)
 }
 
+/// Remove the `target` directory of the selected package, or of every
+/// workspace member with `--workspace`. `--doc` removes only `target/doc`.
+fn cmd_clean(args: &[String]) -> Result<Vec<String>, String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return Ok(vec![clean_usage()]);
+    }
+    let mut doc_only = false;
+    let mut dry_run = false;
+    let mut rest = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--doc" => doc_only = true,
+            "--dry-run" | "-n" => dry_run = true,
+            _ => rest.push(a.clone()),
+        }
+    }
+    let selection = parse_package_selection(&rest, "clean", true)?;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let workspace = Workspace::discover(&cwd).map_err(|e| e.to_string())?;
+    let mut packages = Vec::new();
+    if let Some(ws) = &workspace {
+        packages.push(ws.root().to_path_buf());
+        packages.extend(ws.members().iter().map(|m| m.root.clone()));
+    }
+    let dirs = if selection.all {
+        if workspace.is_none() {
+            return Err(format!("no workspace root found from '{}'", cwd.display()));
+        }
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for dir in &packages {
+            if !dirs.contains(dir) {
+                dirs.push(dir.clone());
+            }
+        }
+        dirs
+    } else {
+        vec![
+            workspace::resolve_package(&cwd, selection.package.as_deref())
+                .map_err(|e| e.to_string())?,
+        ]
+    };
+    let mut targets = Vec::new();
+    for dir in &dirs {
+        let target = dir.join("target");
+        let Some(meta) = existing_metadata(&target)? else {
+            continue;
+        };
+        let (target, meta) = if doc_only {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing to clean {}: it is a symlink",
+                    target.display()
+                ));
+            }
+            let doc = target.join("doc");
+            let Some(meta) = existing_metadata(&doc)? else {
+                continue;
+            };
+            (doc, meta)
+        } else {
+            (target, meta)
+        };
+        if let Some(nested) = packages
+            .iter()
+            .find(|p| *p != dir && p.starts_with(&target))
+        {
+            return Err(format!(
+                "refusing to remove {}: package {} lies inside it",
+                target.display(),
+                nested.display()
+            ));
+        }
+        let size = if meta.file_type().is_symlink() {
+            0
+        } else {
+            tree_size(&target).map_err(|e| format!("could not read {}: {}", target.display(), e))?
+        };
+        targets.push((target, meta, size));
+    }
+    let mut lines = Vec::new();
+    let mut total = 0u64;
+    for (target, meta, size) in targets {
+        if !dry_run {
+            let removed = if meta.is_dir() {
+                std::fs::remove_dir_all(&target)
+            } else {
+                std::fs::remove_file(&target).or_else(|e| {
+                    if meta.file_type().is_symlink() {
+                        std::fs::remove_dir(&target)
+                    } else {
+                        Err(e)
+                    }
+                })
+            };
+            if let Err(e) = removed {
+                for line in &lines {
+                    println!("{}", line);
+                }
+                return Err(format!("could not remove {}: {}", target.display(), e));
+            }
+        }
+        total += size;
+        lines.push(format!(
+            "{} {} ({})",
+            if dry_run { "Would remove" } else { "Removed" },
+            target.display(),
+            human_size(size)
+        ));
+    }
+    if lines.is_empty() {
+        lines.push("Nothing to clean".to_string());
+    } else if lines.len() > 1 {
+        lines.push(format!(
+            "{} {} in total",
+            if dry_run { "Would free" } else { "Freed" },
+            human_size(total)
+        ));
+    }
+    Ok(lines)
+}
+
+/// The metadata of `path` without following a final symlink, or `None` when
+/// it does not exist.
+fn existing_metadata(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("could not read {}: {}", path.display(), e)),
+    }
+}
+
+/// The total size of the files under `path`, without following symlinks.
+fn tree_size(path: &Path) -> std::io::Result<u64> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return Ok(meta.len());
+    }
+    let mut total = 0;
+    for entry in std::fs::read_dir(path)? {
+        total += tree_size(&entry?.path())?;
+    }
+    Ok(total)
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{} B", bytes);
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{:.1} {}", value, UNITS[unit])
+}
+
 fn cmd_workspace(args: &[String]) -> Result<Vec<String>, String> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         return Ok(vec![workspace_usage()]);
@@ -1459,6 +1618,16 @@ Output of failing tests is shown; --nocapture shows it for passing tests too."
         .to_string()
 }
 
+fn clean_usage() -> String {
+    "Usage: rvpm clean [--doc] [--dry-run] [-p <package> | --workspace]
+
+Removes the package's target directory (build output, test binaries, docs).
+--doc removes only target/doc. --dry-run lists what would be removed.
+--workspace cleans the workspace root and every member. The shared package
+cache is left alone; see `rvpm cache clean`."
+        .to_string()
+}
+
 fn workspace_usage() -> String {
     "Usage: rvpm workspace [list]".to_string()
 }
@@ -1508,6 +1677,7 @@ fn command_usage(cmd: &str) -> Option<String> {
         "run" => run_usage(),
         "test" => test_usage(),
         "doc" => doc_usage(),
+        "clean" => clean_usage(),
         "fmt" => fmt_usage(),
         "fetch" => fetch_usage(),
         "lock" => lock_usage(),
@@ -1546,6 +1716,7 @@ fn print_usage() {
     println!("  run [args]     Build the application then run it, forwarding args");
     println!("  test [NAME]    Run fun test_*() tests in *_test.rv files (NAME filters)");
     println!("  doc            Generate API docs into target/doc (--html, --open, --std)");
+    println!("  clean          Remove the target directory (--doc, --dry-run, --workspace)");
     println!("  fmt [paths]    Format .rv files in place (--check to verify only)");
     println!("  fetch <pkg>    Fetch 'github.com/<user>/<repo>@<version>' into the shared cache");
     println!("  lock           Generate or validate rv.lock for the current package");
