@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build and time every benchmark in Raven, C, Go, Rust, and Python.
 # RAVEN selects the compiler (default: raven on PATH). CC selects a 64-bit C
-# compiler (default: clang). SKIP_PYTHON=1 skips Python.
+# compiler (default: clang). SKIP_PYTHON=1 skips Python. RUNS sets how many
+# timed runs each program gets (default 3). MD=1 prints a Markdown table.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 out="${OUT:-$here/.build}"
@@ -14,26 +15,36 @@ mkdir -p "$out"
 
 ms() { local s e; s=$(date +%s%N); "$@" > /dev/null; e=$(date +%s%N); echo $(( (e - s) / 1000000 )); }
 best() {
-    [ -f "$1" ] || { echo failed; return; }
+    [ -f "$1" ] || { echo "${MISSING:-failed}"; return; }
     local b=999999999 t
-    for _ in 1 2 3; do t=$(ms "$@"); [ "$t" -lt "$b" ] && b=$t; done
+    for _ in $(seq "${RUNS:-3}"); do t=$(ms "$@"); [ "$t" -lt "$b" ] && b=$t; done
     echo "$b"
 }
 
-printf "%-10s %10s %10s %10s %10s %10s %10s\n" bench raven c go rust python raven-build
+if [ "${MD:-0}" = 1 ]; then
+    row() { printf "| %s | %s | %s | %s | %s | %s | %s |\n" "$@"; }
+    row bench raven c go rust python raven-build
+    echo "|---|---:|---:|---:|---:|---:|---:|"
+else
+    row() { printf "%-10s %10s %10s %10s %10s %10s %10s\n" "$@"; }
+    row bench raven c go rust python raven-build
+fi
 for f in "$here"/raven/*.rv; do
     n=$(basename "$f" .rv)
     rm -f "$out/$n-rv.exe" "$out/$n-c.exe" "$out/$n-go.exe" "$out/$n-rs.exe"
     rb=$(ms "$raven" build "$f" -o "$out/$n-rv.exe")
     [ -f "$out/$n-rv.exe" ] || rb=failed
-    "$cc" -O2 -o "$out/$n-c.exe" "$here/c/$n.c" -lm 2>/dev/null || "$cc" -O2 -o "$out/$n-c.exe" "$here/c/$n.c" 2>/dev/null || rm -f "$out/$n-c.exe"
+    if [ -f "$here/c/$n.c" ]; then
+        "$cc" -O2 -o "$out/$n-c.exe" "$here/c/$n.c" -lm >/dev/null 2>&1 || "$cc" -O2 -o "$out/$n-c.exe" "$here/c/$n.c" >/dev/null 2>&1 || rm -f "$out/$n-c.exe"
+    fi
     (cd "$here/go" && go build -o "$out/$n-go.exe" "$n.go")
-    rustc -C opt-level=3 -o "$out/$n-rs.exe" "$here/rust/$n.rs" 2>/dev/null
+    [ -f "$here/rust/$n.rs" ] && rustc -C opt-level=3 -o "$out/$n-rs.exe" "$here/rust/$n.rs" >/dev/null 2>&1
     r=$(best "$out/$n-rv.exe")
-    c=$(best "$out/$n-c.exe")
+    c=$( [ -f "$here/c/$n.c" ] || MISSING=-; best "$out/$n-c.exe")
     g=$(best "$out/$n-go.exe")
-    rs=$(best "$out/$n-rs.exe")
+    rs=$( [ -f "$here/rust/$n.rs" ] || MISSING=-; best "$out/$n-rs.exe")
     if [ "${SKIP_PYTHON:-0}" = 1 ]; then p=-; else p=$(ms python "$here/python/$n.py"); fi
-    printf "%-10s %10s %10s %10s %10s %10s %10s\n" "$n" "$r" "$c" "$g" "$rs" "$p" "$rb"
+    row "$n" "$r" "$c" "$g" "$rs" "$p" "$rb"
 done
-echo "(times in ms, best of 3; python single run; raven-build is compile time)"
+echo
+echo "(times in ms, best of ${RUNS:-3}; python single run; raven-build is compile time)"

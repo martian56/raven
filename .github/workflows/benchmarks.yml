@@ -1,0 +1,82 @@
+name: benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Raven release to benchmark (a tag such as v3.19.0, or latest)
+        default: latest
+      runs:
+        description: Timed runs per program (best is kept)
+        default: "7"
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - .github/workflows/benchmarks.yml
+      - benchmarks/runtime/run.sh
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: x86_64-unknown-linux-gnu.tar.gz
+          - os: windows-latest
+            asset: x86_64-pc-windows-msvc.zip
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Raven
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.release.tag_name || inputs.version || 'latest' }}
+        run: |
+          if [ "$VERSION" = latest ]; then VERSION=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName); fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/raven" && cd "$RUNNER_TEMP/raven"
+          gh release download "$VERSION" -R "$GITHUB_REPOSITORY" -p "*${{ matrix.asset }}"
+          case "${{ matrix.asset }}" in
+            *.zip) 7z x -y ./*.zip >/dev/null ;;
+            *) tar xzf ./*.tar.gz ;;
+          esac
+          dir=$(dirname "$(find "$PWD" -name 'raven' -type f -o -name 'raven.exe' -type f | head -1)")
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Toolchain versions
+        run: |
+          raven --version
+          clang --version | head -1
+          go version
+          rustc --version
+          python --version
+      - name: Run benchmarks
+        env:
+          RUNS: ${{ inputs.runs || '7' }}
+          MD: "1"
+        run: |
+          {
+            echo "## Runtime benchmarks, Raven $VERSION on ${{ matrix.os }}"
+            echo
+            echo "$(nproc 2>/dev/null || echo "$NUMBER_OF_PROCESSORS") vCPUs. Times are whole-process wall clock in ms."
+            echo
+            bash benchmarks/runtime/run.sh
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmarks-${{ matrix.os }}
+          path: results.md
