@@ -27,7 +27,7 @@
 ## Why Raven
 
 - Reads like Python with braces: classes, tuples, comprehensions, `x in xs`, f-string formatting, `len`/`sorted`/`enumerate` and the other builtins, named and default arguments, `x => x * 2` lambdas, inferred types.
-- Runs at native speed: compiled through Cranelift into a native executable. On the benchmarks below it is ahead of Go on six of nine, ahead of C, Go, and Rust on allocation-heavy code, and level with C on spectral norm; C and Rust stay ahead on tight integer and float loops.
+- Runs at native speed: compiled through Cranelift into a native executable. On the benchmarks below it is ahead of Go on five of nine, ahead of C and Rust and level with Go on allocation-heavy code, and level with C on spectral norm; C and Rust stay ahead on tight integer and float loops.
 - Compiles fast: a 10,000-line program builds in about 0.77 seconds, roughly four times faster than `go build` on the same program.
 - Static typing with generics, traits, and sum types checked by an exhaustive `match`.
 - A tracing garbage collector and `Result`/`Option` instead of `null`.
