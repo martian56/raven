@@ -8,7 +8,7 @@ A REPL, a generational garbage collector, and faster JSON, dicts and compiles. N
 
 ### Tooling
 
-- `raven` with no arguments starts a REPL when stdin is a terminal, like `python`. Expressions echo their value, variables and definitions persist between inputs, each statement runs once, and errors or panics end only the current input. Ctrl-C stops a running input; history is saved to `~/.raven_history`. See the REPL guide.
+- `raven` with no arguments starts a REPL when stdin is a terminal, like `python`. Expressions echo their value, variables and definitions persist between inputs, each statement runs once, and errors or panics end only the current input. Ctrl-C stops a running input at its next loop, except while it waits in I/O or `sleep` or has subscribed to the signal through `std.signal`; history is saved to `~/.raven_history`. See the REPL guide.
 - `raven <file.rv> [args...]` is short for `raven run <file.rv> [args...]`.
 - Release packages include the runtime shared library the REPL loads.
 - `raven fmt` keeps `for k, v in` without parentheses inside comprehensions.
