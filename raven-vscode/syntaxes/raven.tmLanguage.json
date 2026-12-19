@@ -243,11 +243,19 @@
       "patterns": [
         {
           "name": "keyword.control.raven",
-          "match": "\\b(if|elif|else|while|for|loop|in|break|continue|return|match|case|defer|spawn|assert|and|or|not|except|finally|raise|yield|lambda)\\b"
+          "match": "\\b(if|elif|else|while|for|loop|in|break|continue|return|match|case|defer|spawn|assert|and|or|not|except|finally|raise|yield)\\b"
         },
         {
           "name": "keyword.control.raven",
-          "match": "\\b(is|try|with|del|pass)\\b(?!\\s*\\()"
+          "match": "\\b(try|with|del|pass)\\b(?!\\s*\\()"
+        },
+        {
+          "name": "keyword.control.raven",
+          "match": "\\bis\\b(?!\\()"
+        },
+        {
+          "name": "keyword.control.raven",
+          "match": "\\blambda\\b(?=\\s*[A-Za-z_:])"
         },
         {
           "name": "keyword.other.macro.raven",
