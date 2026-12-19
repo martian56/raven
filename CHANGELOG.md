@@ -2,6 +2,18 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.20.0] - 2026-12-19
+
+`rvpm clean`, and benchmarks against C, Go and Rust on GitHub runners. No breaking changes.
+
+### Tooling
+
+- `rvpm clean` removes a package's `target` directory, like `cargo clean`. `--doc` removes only `target/doc`, `--dry-run` lists what would be removed and its size, and `--workspace` or `-p <name>` select workspace members. It never follows symlinks, refuses to remove a directory that holds another workspace member, and leaves the package cache alone.
+
+### Benchmarks
+
+- A new workflow runs the runtime benchmarks against C, Go, Rust and Python on Linux and Windows GitHub runners, and the PR benchmark comment includes a C, Go and Rust comparison. The README numbers come from those runs.
+
 ## [3.19.0] - 2026-12-19
 
 A REPL, a generational garbage collector, and faster JSON, dicts and compiles. No breaking changes.
