@@ -612,13 +612,6 @@ h3 {
     margin-bottom: 16px;
 }
 
-.source {
-    max-width: 40em;
-    margin-top: 24px;
-    font-size: var(--size-ui);
-    color: var(--ink-soft);
-}
-
 @media (min-width: 1024px) {
     .split {
         grid-template-columns: repeat(12, minmax(0, 1fr));

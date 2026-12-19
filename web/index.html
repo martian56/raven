@@ -118,14 +118,13 @@ fun main() {
             <div class="wrap split">
                 <div class="split-head">
                     <h2 id="bench-title">Timed against C, Go and Rust</h2>
-                    <p>Raven compiles to machine code and collects garbage, so it wins some of these and loses others. Every number is here, including the ones where it comes last.</p>
+                    <p>Raven compiles to machine code and collects garbage, so it wins some of these and loses others.</p>
                 </div>
                 <div class="split-body">
                     <!-- Benchmark data lives only in the two tables below. Edit the
                          numbers here: script.js reads these cells to mark the fastest
                          entry in each row and to fill the last column, and nothing
-                         else on the page repeats them. Keep the source note in step
-                         with the README. -->
+                         else on the page repeats them. -->
                     <div class="table-scroll">
                         <table class="bench" data-baseline="C">
                             <caption>Run time in milliseconds, best run. Lower is better.</caption>
@@ -145,7 +144,6 @@ fun main() {
                             </tbody>
                         </table>
                     </div>
-                    <p class="source">Source: the performance table in the <a href="https://github.com/martian56/raven#performance">repository README</a>, measured on one Windows x86_64 machine with <code>benchmarks/runtime/run.sh</code>. Each time covers the whole process, startup included: a program that only prints one line takes about 58 ms in both C and Raven on that machine. The table was last updated in November 2026, before the generational collector in 3.19.</p>
 
                     <div class="table-scroll">
                         <table class="bench bench-compile" data-baseline="go build">
@@ -158,7 +156,6 @@ fun main() {
                             </tbody>
                         </table>
                     </div>
-                    <p class="source">Source: the same README section, which also puts a build of each run-time benchmark above at about 250 ms.</p>
                 </div>
             </div>
         </section>
@@ -481,7 +478,6 @@ Hi, ada!</code></pre>
                             </dd>
                         </div>
                     </dl>
-                    <p class="source">Each name is a module under <code>std</code> and opens its reference page. The prelude (<a href="https://martian56.github.io/raven/guide/stdlib/builtins/">builtins</a> and <a href="https://martian56.github.io/raven/guide/stdlib/core/">core traits</a>) is always in scope. Libraries outside the standard library are fetched by <code>rvpm</code> from git tags, and <a href="https://martian56.github.io/raven/guide/libraries/">the libraries page</a> lists them.</p>
                 </div>
             </div>
         </section>
