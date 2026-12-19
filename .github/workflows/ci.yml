@@ -190,6 +190,19 @@ jobs:
     - name: Runtime benchmarks (base against pull request)
       if: ${{ !cancelled() }}
       run: bash benchmarks/runtime/ab.sh "$RUNNER_TEMP/base/raven" "$RUNNER_TEMP/new/raven" | tee "$RUNNER_TEMP/runtime-ab.md"
+    - uses: actions/setup-go@v5
+      if: ${{ !cancelled() }}
+      with:
+        go-version: stable
+    - name: Cross-language benchmarks (this PR against C, Go and Rust)
+      if: ${{ !cancelled() }}
+      env:
+        RAVEN: ${{ runner.temp }}/new/raven
+        OUT: ${{ runner.temp }}/xlang
+        MD: "1"
+        RUNS: "3"
+        SKIP_PYTHON: "1"
+      run: bash benchmarks/runtime/run.sh | tee "$RUNNER_TEMP/xlang.md"
     - name: Write benchmark comment
       if: ${{ !cancelled() }}
       run: |
@@ -205,6 +218,12 @@ jobs:
           echo "Runtime, best of 5 wall-clock runs on the same runner. Shared runners are noisy: treat differences under 10% (25% for channels and locks) as noise."
           echo
           cat "$RUNNER_TEMP/runtime-ab.md" 2>/dev/null || echo "runtime step did not run"
+          echo
+          echo "<details><summary>This PR against C (clang -O2), Go and Rust (opt-level 3), best of 3, ms</summary>"
+          echo
+          cat "$RUNNER_TEMP/xlang.md" 2>/dev/null || echo "cross-language step did not run"
+          echo
+          echo "</details>"
           echo
           echo "<sub>Commit ${{ github.event.pull_request.head.sha }}</sub>"
         } > "$RUNNER_TEMP/bench-comment.md"
