@@ -145,7 +145,11 @@ pub fn monomorphize(hir: &HirProgram) -> Result<MirProgram, RavenError> {
         let Some(f) = index.get(&item.0) else {
             continue;
         };
-        if !has_main || f.name == "main" || f.name == crate::hir::GLOBALS_INIT_FN {
+        if !has_main
+            || f.name == "main"
+            || f.name == crate::hir::GLOBALS_INIT_FN
+            || f.name == crate::hir::REPL_ENTRY_FN
+        {
             worklist.push(item);
         } else {
             lazy.insert(symbol_of(item.0, &item.1, &f.name), item);

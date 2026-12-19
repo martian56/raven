@@ -29,6 +29,7 @@ mod decl;
 mod desugar;
 mod expr;
 mod flow;
+pub use flow::{set_repl_script, ReplScript, REPL_SHOW_FN};
 mod generators;
 pub(crate) mod nested;
 mod pattern;

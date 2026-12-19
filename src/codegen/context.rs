@@ -20,7 +20,9 @@ const STATIC_STRING_TAG: u32 = 0x01;
 const STATIC_STRING_ASCII: u32 = 1 << 29;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
-use cranelift_object::{ObjectModule, ObjectProduct};
+use cranelift_object::ObjectProduct;
+
+use super::Backend;
 
 use crate::mir::{MirFunction, MirProgram, MirType, ReprCLayout};
 
@@ -69,7 +71,9 @@ struct ResolvedReflect {
 /// declaration goes through one of the typed helpers so the symbol
 /// table stays in sync with what Cranelift has been told about.
 pub struct ModuleCx {
-    module: ObjectModule,
+    module: Backend,
+    /// Set for a REPL program compiled in memory.
+    jit: Option<JitGlobals>,
     /// Cranelift function ids keyed by the MIR mangled name.
     functions: HashMap<String, FuncId>,
     /// Runtime intrinsic function ids keyed by their C symbol name.
@@ -155,6 +159,14 @@ pub struct ModuleCx {
     debug_funcs: Vec<DebugFunc>,
 }
 
+/// How a JIT-compiled REPL program reaches the session's state.
+#[derive(Default)]
+pub struct JitGlobals {
+    /// Globals whose slots the REPL owns. They are imported rather than
+    /// defined, and the REPL roots them itself.
+    pub external: std::collections::HashSet<String>,
+}
+
 /// The exported `main` shim plus the Raven `main` it dispatches to.
 struct MainEntry {
     /// The exported `int main(void)` symbol the C runtime starts.
@@ -205,9 +217,10 @@ fn push_run(runs: &mut Vec<(u32, u32)>, start: u32, loc: u32) {
 
 impl ModuleCx {
     /// Build a fresh context wrapping `module`.
-    pub fn new(module: ObjectModule) -> Self {
+    pub fn new(module: Backend) -> Self {
         Self {
             module,
+            jit: None,
             functions: HashMap::new(),
             runtime: HashMap::new(),
             extern_params: HashMap::new(),
@@ -237,6 +250,37 @@ impl ModuleCx {
             cur_loc: NO_LOC,
             debug_funcs: Vec::new(),
         }
+    }
+
+    /// Compile for the REPL: imported globals, and no thread-local data.
+    pub fn set_jit(&mut self, globals: JitGlobals) {
+        self.jit = Some(globals);
+    }
+
+    /// Start type ids from an earlier program's, so a REPL session gives
+    /// a type the same id in every program it compiles. New ids start at
+    /// `next_id`, which never goes back: an id dropped for a redefined
+    /// type may still be on old values.
+    pub fn seed_descriptors(
+        &mut self,
+        descriptors: BTreeMap<String, StructDescriptor>,
+        next_id: u32,
+    ) {
+        self.next_type_id = descriptors
+            .values()
+            .map(|d| d.type_id + 1)
+            .max()
+            .unwrap_or(0)
+            .max(next_id);
+        self.descriptors = descriptors;
+    }
+
+    pub fn descriptors(&self) -> &BTreeMap<String, StructDescriptor> {
+        &self.descriptors
+    }
+
+    pub fn next_type_id(&self) -> u32 {
+        self.next_type_id
     }
 
     /// Intern `loc` as compiled into the current function.
@@ -269,6 +313,17 @@ impl ModuleCx {
         globals: &[crate::mir::ir::MirGlobal],
     ) -> Result<(), CodegenError> {
         for g in globals {
+            if self
+                .jit
+                .as_ref()
+                .is_some_and(|j| j.external.contains(&g.name))
+            {
+                let id = self
+                    .module
+                    .declare_data(&g.name, Linkage::Import, true, false)?;
+                self.globals.insert(g.name.clone(), id);
+                continue;
+            }
             let id = self
                 .module
                 .declare_data(&g.name, Linkage::Local, true, false)?;
@@ -350,6 +405,14 @@ impl ModuleCx {
             return Ok(id);
         }
         let ptr = self.pointer_type();
+        if self.jit.is_some() {
+            let sig = self.make_sig(&[], &[ptr]);
+            let id =
+                self.module
+                    .declare_function("raven_gc_chain_head_slot", Linkage::Import, &sig)?;
+            self.chain_accessor = Some(id);
+            return Ok(id);
+        }
         let chain = self.frame_chain()?;
         let mut sig = Signature::new(self.module.target_config().default_call_conv);
         sig.returns.push(AbiParam::new(ptr));
@@ -661,8 +724,13 @@ impl ModuleCx {
     }
 
     /// Borrow the underlying Cranelift module for low level operations.
-    pub fn module(&mut self) -> &mut ObjectModule {
-        &mut self.module
+    pub fn module(&mut self) -> &mut dyn Module {
+        &mut *self.module
+    }
+
+    /// Whether this program is compiled in memory for the REPL.
+    pub fn is_jit(&self) -> bool {
+        self.jit.is_some()
     }
 
     /// Look up the Cranelift function id for a previously declared MIR
@@ -1215,7 +1283,11 @@ impl ModuleCx {
     pub fn declare_functions(&mut self, program: &MirProgram) -> Result<(), CodegenError> {
         for func in &program.functions {
             let sig = self.signature_for(func)?;
-            let is_main = func.origin == "main";
+            let is_main = if self.jit.is_some() {
+                func.origin == crate::hir::REPL_ENTRY_FN
+            } else {
+                func.origin == "main"
+            };
             let linkage = Linkage::Local;
             let name = if is_main {
                 RAVEN_MAIN_SYMBOL.to_string()
@@ -1245,9 +1317,12 @@ impl ModuleCx {
     fn declare_main_shim(&mut self) -> Result<FuncId, CodegenError> {
         let mut sig = Signature::new(self.module.target_config().default_call_conv);
         sig.returns.push(AbiParam::new(types::I32));
-        let id = self
-            .module
-            .declare_function("main", Linkage::Export, &sig)?;
+        let name = if self.jit.is_some() {
+            "__raven_jit_main"
+        } else {
+            "main"
+        };
+        let id = self.module.declare_function(name, Linkage::Export, &sig)?;
         Ok(id)
     }
 
@@ -1464,6 +1539,7 @@ impl ModuleCx {
         let accessor_ref = self.module.declare_func_in_func(accessor, &mut ctx.func);
         let set_accessor_ref = self
             .runtime_id(intrinsics::RUNTIME_GC_SET_CHAIN_ACCESSOR)
+            .filter(|_| self.jit.is_none())
             .map(|id| self.module.declare_func_in_func(id, &mut ctx.func));
         let ptr_ty = self.module.target_config().pointer_type();
         // Collect descriptors and the registration symbol before the
@@ -1546,10 +1622,12 @@ impl ModuleCx {
             .iter()
             .map(|d| self.module.declare_data_in_func(*d, &mut ctx.func))
             .collect();
+        // The REPL calls the initializers from its guarded `main` instead.
         let init_ref = self
             .functions
             .get(crate::hir::GLOBALS_INIT_FN)
             .copied()
+            .filter(|_| self.jit.is_none())
             .map(|id| self.module.declare_func_in_func(id, &mut ctx.func));
         let mut builder_ctx = FunctionBuilderContext::new();
         {
@@ -1682,7 +1760,44 @@ impl ModuleCx {
     /// Consume the context and return the Cranelift `ObjectProduct`
     /// that knows how to serialize itself to bytes.
     pub fn finish(self) -> ObjectProduct {
-        self.module.finish()
+        match self.module {
+            Backend::Object(m) => (*m).finish(),
+            Backend::Jit(_) => panic!("finish called on a JIT module"),
+        }
+    }
+
+    /// Finalize a JIT module and return it with the address of `main`.
+    pub fn finish_jit(self) -> Result<(cranelift_jit::JITModule, *const u8), CodegenError> {
+        let shim = self.main_entry.as_ref().map(|m| m.shim);
+        let Backend::Jit(m) = self.module else {
+            panic!("finish_jit called on an object module");
+        };
+        let mut m = *m;
+        // cranelift-jit panics on a symbol it cannot resolve (an extern
+        // function no loaded library defines); report that as an error.
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let finalized = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            m.finalize_definitions().map_err(CodegenError::from)
+        }));
+        std::panic::set_hook(hook);
+        match finalized {
+            Ok(r) => r?,
+            Err(payload) => {
+                let msg = payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                let name = msg.strip_prefix("can't resolve symbol ").unwrap_or(&msg);
+                return Err(CodegenError::Codegen(format!(
+                    "cannot find the C symbol `{name}` in the runtime or any loaded library"
+                )));
+            }
+        }
+        let shim = shim.ok_or_else(|| CodegenError::Codegen("the program has no main".into()))?;
+        let main = m.get_finalized_function(shim);
+        Ok((m, main))
     }
 
     /// Build a Cranelift `Signature` from a MIR function's parameter

@@ -35,6 +35,10 @@ use crate::span::Span;
 /// it a root, and codegen calls it from the program entry shim before `main`.
 pub const GLOBALS_INIT_FN: &str = "__raven_init_globals";
 
+/// The REPL's entry point, which runs `main` on a goroutine guarded
+/// against panics.
+pub const REPL_ENTRY_FN: &str = "__repl_entry";
+
 /// One Raven source file after HIR lowering.
 #[derive(Debug, Clone)]
 pub struct HirProgram {

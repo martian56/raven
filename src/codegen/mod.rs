@@ -25,12 +25,38 @@ use std::sync::Arc;
 
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
-use cranelift_module::ModuleError;
+use cranelift_module::{Module, ModuleError};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use crate::mir::MirProgram;
 
-use context::ModuleCx;
+pub use context::{JitGlobals, ModuleCx, StructDescriptor};
+
+/// The Cranelift module a program is compiled into: an object file to
+/// link, or memory the REPL runs it from.
+pub enum Backend {
+    Object(Box<ObjectModule>),
+    Jit(Box<cranelift_jit::JITModule>),
+}
+
+impl std::ops::Deref for Backend {
+    type Target = dyn Module;
+    fn deref(&self) -> &(dyn Module + 'static) {
+        match self {
+            Backend::Object(m) => &**m,
+            Backend::Jit(m) => &**m,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Backend {
+    fn deref_mut(&mut self) -> &mut (dyn Module + 'static) {
+        match self {
+            Backend::Object(m) => &mut **m,
+            Backend::Jit(m) => &mut **m,
+        }
+    }
+}
 
 /// Errors that can surface during codegen.
 ///
@@ -133,16 +159,65 @@ pub fn compile_to_object(
     .map_err(|e| CodegenError::Target(e.to_string()))?;
     let module = ObjectModule::new(builder);
 
-    let mut cx = ModuleCx::new(module);
-    cx.set_repr_c_structs(program.repr_c_structs.clone());
-    cx.declare_runtime_imports()?;
-    cx.declare_externs(program)?;
-    cx.declare_functions(program)?;
-    cx.declare_globals(&program.globals)?;
-    cx.define_functions(program)?;
+    let mut cx = ModuleCx::new(Backend::Object(Box::new(module)));
+    define_program(&mut cx, program)?;
 
     let product = cx.finish();
     product
         .emit()
         .map_err(|e| CodegenError::Codegen(e.to_string()))
+}
+
+fn define_program(cx: &mut ModuleCx, program: &MirProgram) -> Result<(), CodegenError> {
+    cx.set_repr_c_structs(program.repr_c_structs.clone());
+    cx.declare_runtime_imports()?;
+    cx.declare_externs(program)?;
+    cx.declare_functions(program)?;
+    cx.declare_globals(&program.globals)?;
+    cx.define_functions(program)
+}
+
+/// Resolves a symbol a JIT program imports to its address.
+pub type SymbolLookup = Box<dyn Fn(&str) -> Option<*const u8> + Send>;
+
+/// A REPL program compiled into executable memory.
+pub struct JitProgram {
+    /// Owns the code and data; dropping it would free code that values
+    /// built by the program may still point into.
+    pub module: cranelift_jit::JITModule,
+    /// The `int main(void)` entry shim.
+    pub main: *const u8,
+    /// Type ids after this program, to seed the next one.
+    pub descriptors: std::collections::BTreeMap<String, StructDescriptor>,
+    pub next_type_id: u32,
+}
+
+/// Compile `program` into memory. `lookup` resolves imported symbols
+/// (the runtime's functions and the REPL's global slots) before the
+/// platform's own search.
+pub fn compile_jit(
+    program: &MirProgram,
+    globals: JitGlobals,
+    descriptors: std::collections::BTreeMap<String, StructDescriptor>,
+    next_type_id: u32,
+    lookup: SymbolLookup,
+) -> Result<JitProgram, CodegenError> {
+    let isa = host_isa()?;
+    let mut builder =
+        cranelift_jit::JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+    builder.symbol_lookup_fn(lookup);
+    let module = cranelift_jit::JITModule::new(builder);
+    let mut cx = ModuleCx::new(Backend::Jit(Box::new(module)));
+    cx.set_jit(globals);
+    cx.seed_descriptors(descriptors, next_type_id);
+    define_program(&mut cx, program)?;
+    let descriptors = cx.descriptors().clone();
+    let next_type_id = cx.next_type_id();
+    let (module, main) = cx.finish_jit()?;
+    Ok(JitProgram {
+        module,
+        main,
+        descriptors,
+        next_type_id,
+    })
 }

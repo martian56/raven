@@ -369,9 +369,16 @@ impl<'cx, 'func> FunctionLowering<'cx, 'func> {
             .ins()
             .stack_store(types::I64, count, frame.array, ptr.bytes() as i32);
         let rec = builder.ins().stack_addr(ptr, frame.array, 0);
-        let chain = cx.frame_chain().expect("frame chain defines");
-        let gv = cx.module().declare_data_in_func(chain, builder.func);
-        let head = builder.ins().tls_value(ptr, gv);
+        let head = if cx.is_jit() {
+            let accessor = cx.chain_accessor().expect("chain accessor declares");
+            let accessor_ref = cx.module().declare_func_in_func(accessor, builder.func);
+            let call = builder.ins().call(accessor_ref, &[]);
+            builder.inst_results(call)[0]
+        } else {
+            let chain = cx.frame_chain().expect("frame chain defines");
+            let gv = cx.module().declare_data_in_func(chain, builder.func);
+            builder.ins().tls_value(ptr, gv)
+        };
         builder.def_var(frame.head, head);
         let prev = builder.ins().load(ptr, MemFlagsData::trusted(), head, 0);
         builder.ins().stack_store(types::I64, prev, frame.array, 0);

@@ -18,7 +18,7 @@ RUN apt-get update \
         /usr/lib/x86_64-linux-gnu/lib*san.so.* \
     && gcc --version > /dev/null
 
-COPY raven/raven raven/rvpm raven/libraven_runtime*.a /usr/local/bin/
+COPY raven/raven raven/rvpm raven/libraven_runtime* /usr/local/bin/
 
 WORKDIR /app
 CMD ["raven", "--help"]

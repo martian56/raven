@@ -34,6 +34,7 @@ pub mod mir;
 pub mod ops;
 pub mod parser;
 pub mod pkg;
+pub mod repl;
 pub mod resolve;
 pub mod span;
 pub mod stack;

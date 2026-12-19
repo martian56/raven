@@ -102,6 +102,7 @@ jobs:
         run: |
           strip --strip-debug target/${{ matrix.target }}/release/libraven_runtime.a
           strip --strip-debug target/${{ matrix.target }}/release/libraven_runtime_musl.a
+          strip --strip-unneeded target/${{ matrix.target }}/release/libraven_runtime.so
 
       - name: Stage tarball (Linux)
         if: runner.os != 'Windows'
@@ -113,7 +114,7 @@ jobs:
           bindir="target/${{ matrix.target }}/release"
           mkdir -p "stage/$dir"
           cp "$bindir/raven" "$bindir/rvpm" "$bindir/libraven_runtime.a" \
-            "$bindir/libraven_runtime_musl.a" README.md "stage/$dir/"
+            "$bindir/libraven_runtime_musl.a" "$bindir/libraven_runtime.so" README.md "stage/$dir/"
           cat > "stage/$dir/LAYOUT.txt" <<'EOF'
           Raven toolchain layout.
 
@@ -122,8 +123,9 @@ jobs:
           libraven_runtime.a   runtime library the compiler links into programs
           libraven_runtime_musl.a
                                runtime library for static builds (raven build --static)
+          libraven_runtime.so  runtime the REPL (raven with no arguments) loads
 
-          Keep libraven_runtime.a next to the raven binary, or set
+          Keep the runtime libraries next to the raven binary, or set
           RAVEN_RUNTIME_LIB to its path. A C toolchain (cc) must be on PATH so
           raven can link compiled programs, and raven build --static also needs
           musl-gcc. The standard library is embedded in the binaries, so no .rv
@@ -140,16 +142,17 @@ jobs:
           $dir = "raven-$env:VERSION-${{ matrix.target }}"
           $bindir = "target/${{ matrix.target }}/release"
           New-Item -ItemType Directory -Force -Path "stage/$dir" | Out-Null
-          Copy-Item "$bindir/raven.exe", "$bindir/rvpm.exe", "$bindir/raven_runtime.lib", README.md "stage/$dir/"
+          Copy-Item "$bindir/raven.exe", "$bindir/rvpm.exe", "$bindir/raven_runtime.lib", "$bindir/raven_runtime.dll", README.md "stage/$dir/"
           $layout = @'
           Raven toolchain layout.
 
           raven.exe            compiler and build driver
           rvpm.exe             package manager
           raven_runtime.lib    runtime library the compiler links into programs
+          raven_runtime.dll    runtime the REPL (raven with no arguments) loads
 
-          Keep raven_runtime.lib next to raven.exe, or set RAVEN_RUNTIME_LIB to
-          its path. The MSVC build tools (link.exe) must be available so raven
+          Keep the runtime libraries next to raven.exe, or set RAVEN_RUNTIME_LIB to
+          the .lib path. The MSVC build tools (link.exe) must be available so raven
           can link compiled programs. The standard library is embedded in the
           binaries, so no .rv files ship separately.
           '@
@@ -171,7 +174,7 @@ jobs:
           # cargo-deb and cargo-generate-rpm read assets from target/release,
           # so mirror the target-specific artifacts there.
           mkdir -p target/release
-          for f in raven rvpm libraven_runtime.a libraven_runtime_musl.a; do
+          for f in raven rvpm libraven_runtime.a libraven_runtime_musl.a libraven_runtime.so; do
             cp "target/${{ matrix.target }}/release/$f" "target/release/$f"
           done
           cargo deb --no-build --no-strip
