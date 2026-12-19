@@ -1136,30 +1136,36 @@ fn cmd_clean(args: &[String]) -> Result<Vec<String>, String> {
     }
     let selection = parse_package_selection(&rest, "clean", true)?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let mut dirs = Vec::new();
-    if selection.all {
-        let workspace = Workspace::discover(&cwd)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("no workspace root found from '{}'", cwd.display()))?;
-        dirs.push(workspace.root().to_path_buf());
-        for member in workspace.members() {
-            if !dirs.contains(&member.root) {
-                dirs.push(member.root.clone());
+    let workspace = Workspace::discover(&cwd).map_err(|e| e.to_string())?;
+    let mut packages = Vec::new();
+    if let Some(ws) = &workspace {
+        packages.push(ws.root().to_path_buf());
+        packages.extend(ws.members().iter().map(|m| m.root.clone()));
+    }
+    let dirs = if selection.all {
+        if workspace.is_none() {
+            return Err(format!("no workspace root found from '{}'", cwd.display()));
+        }
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for dir in &packages {
+            if !dirs.contains(dir) {
+                dirs.push(dir.clone());
             }
         }
+        dirs
     } else {
-        dirs.push(
+        vec![
             workspace::resolve_package(&cwd, selection.package.as_deref())
                 .map_err(|e| e.to_string())?,
-        );
-    }
+        ]
+    };
     let mut targets = Vec::new();
     for dir in &dirs {
         let target = dir.join("target");
         let Some(meta) = existing_metadata(&target)? else {
             continue;
         };
-        let target = if doc_only {
+        let (target, meta) = if doc_only {
             if meta.file_type().is_symlink() {
                 return Err(format!(
                     "refusing to clean {}: it is a symlink",
@@ -1174,32 +1180,46 @@ fn cmd_clean(args: &[String]) -> Result<Vec<String>, String> {
         } else {
             (target, meta)
         };
-        if let Some(nested) = dirs.iter().find(|d| *d != dir && d.starts_with(&target.0)) {
+        if let Some(nested) = packages
+            .iter()
+            .find(|p| *p != dir && p.starts_with(&target))
+        {
             return Err(format!(
                 "refusing to remove {}: package {} lies inside it",
-                target.0.display(),
+                target.display(),
                 nested.display()
             ));
         }
-        targets.push(target);
-    }
-    let mut lines = Vec::new();
-    let mut total = 0u64;
-    for (target, meta) in targets {
         let size = if meta.file_type().is_symlink() {
             0
         } else {
             tree_size(&target).map_err(|e| format!("could not read {}: {}", target.display(), e))?
         };
-        total += size;
+        targets.push((target, meta, size));
+    }
+    let mut lines = Vec::new();
+    let mut total = 0u64;
+    for (target, meta, size) in targets {
         if !dry_run {
-            if meta.is_dir() {
+            let removed = if meta.is_dir() {
                 std::fs::remove_dir_all(&target)
             } else {
-                std::fs::remove_file(&target)
+                std::fs::remove_file(&target).or_else(|e| {
+                    if meta.file_type().is_symlink() {
+                        std::fs::remove_dir(&target)
+                    } else {
+                        Err(e)
+                    }
+                })
+            };
+            if let Err(e) = removed {
+                for line in &lines {
+                    println!("{}", line);
+                }
+                return Err(format!("could not remove {}: {}", target.display(), e));
             }
-            .map_err(|e| format!("could not remove {}: {}", target.display(), e))?;
         }
+        total += size;
         lines.push(format!(
             "{} {} ({})",
             if dry_run { "Would remove" } else { "Removed" },

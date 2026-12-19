@@ -92,6 +92,10 @@ fn clean_refuses_to_remove_a_member_inside_a_target() {
     assert!(stderr(&out).contains("lies inside it"), "{}", stderr(&out));
     assert!(root.join("app/target/inner/src/main.rv").exists());
 
+    let one = rvpm(&root, &["clean", "-p", "app"]);
+    assert!(!one.status.success(), "{}", stdout(&one));
+    assert!(root.join("app/target/inner/src/main.rv").exists());
+
     let _ = std::fs::remove_dir_all(&root);
 }
 
