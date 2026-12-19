@@ -15,7 +15,7 @@ mkdir -p "$out"
 
 ms() { local s e; s=$(date +%s%N); "$@" > /dev/null; e=$(date +%s%N); echo $(( (e - s) / 1000000 )); }
 best() {
-    [ -f "$1" ] || { echo failed; return; }
+    [ -f "$1" ] || { echo "${MISSING:-failed}"; return; }
     local b=999999999 t
     for _ in $(seq "${RUNS:-3}"); do t=$(ms "$@"); [ "$t" -lt "$b" ] && b=$t; done
     echo "$b"
@@ -34,13 +34,15 @@ for f in "$here"/raven/*.rv; do
     rm -f "$out/$n-rv.exe" "$out/$n-c.exe" "$out/$n-go.exe" "$out/$n-rs.exe"
     rb=$(ms "$raven" build "$f" -o "$out/$n-rv.exe")
     [ -f "$out/$n-rv.exe" ] || rb=failed
-    "$cc" -O2 -o "$out/$n-c.exe" "$here/c/$n.c" -lm 2>/dev/null || "$cc" -O2 -o "$out/$n-c.exe" "$here/c/$n.c" 2>/dev/null || rm -f "$out/$n-c.exe"
+    if [ -f "$here/c/$n.c" ]; then
+        "$cc" -O2 -o "$out/$n-c.exe" "$here/c/$n.c" -lm >/dev/null 2>&1 || "$cc" -O2 -o "$out/$n-c.exe" "$here/c/$n.c" >/dev/null 2>&1 || rm -f "$out/$n-c.exe"
+    fi
     (cd "$here/go" && go build -o "$out/$n-go.exe" "$n.go")
-    rustc -C opt-level=3 -o "$out/$n-rs.exe" "$here/rust/$n.rs" 2>/dev/null
+    [ -f "$here/rust/$n.rs" ] && rustc -C opt-level=3 -o "$out/$n-rs.exe" "$here/rust/$n.rs" >/dev/null 2>&1
     r=$(best "$out/$n-rv.exe")
-    c=$(best "$out/$n-c.exe")
+    c=$( [ -f "$here/c/$n.c" ] || MISSING=-; best "$out/$n-c.exe")
     g=$(best "$out/$n-go.exe")
-    rs=$(best "$out/$n-rs.exe")
+    rs=$( [ -f "$here/rust/$n.rs" ] || MISSING=-; best "$out/$n-rs.exe")
     if [ "${SKIP_PYTHON:-0}" = 1 ]; then p=-; else p=$(ms python "$here/python/$n.py"); fi
     row "$n" "$r" "$c" "$g" "$rs" "$p" "$rb"
 done
