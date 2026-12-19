@@ -243,7 +243,7 @@
       "patterns": [
         {
           "name": "keyword.control.raven",
-          "match": "\\b(if|elif|else|while|for|loop|in|break|continue|return|match|case|defer|spawn|assert|and|or|not)\\b"
+          "match": "\\b(if|elif|else|while|for|loop|in|break|continue|return|match|case|defer|spawn|assert|and|or|not|is|try|except|finally|raise|with|yield|del|pass|lambda)\\b"
         },
         {
           "name": "keyword.other.macro.raven",
@@ -275,7 +275,7 @@
       "patterns": [
         {
           "name": "constant.language.boolean.raven",
-          "match": "\\b(true|false)\\b"
+          "match": "\\b(true|false|True|False)\\b"
         },
         {
           "name": "support.constant.variant.raven",
@@ -287,7 +287,7 @@
       "patterns": [
         {
           "name": "variable.language.self.raven",
-          "match": "\\bself\\b"
+          "match": "\\b(self|super)\\b"
         },
         {
           "name": "support.type.self.raven",
