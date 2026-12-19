@@ -733,6 +733,12 @@ h3 {
     color: var(--ink-soft);
 }
 
+.bench-source {
+    margin-top: 10px;
+    font-size: var(--size-small);
+    color: var(--ink-soft);
+}
+
 .bench-key {
     margin-top: 14px;
     font-size: var(--size-ui);
