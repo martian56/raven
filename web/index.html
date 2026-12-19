@@ -118,7 +118,7 @@ fun main() {
             <div class="wrap split">
                 <div class="split-head">
                     <h2 id="bench-title">Timed against C, Go and Rust</h2>
-                    <p>Raven compiles to machine code and collects garbage, so it wins some of these and loses others.</p>
+                    <p>Raven is garbage collected, like Go, and is ahead of Go on most of these. C and Rust are faster at number crunching.</p>
                 </div>
                 <div class="split-body">
                     <!-- Benchmark data lives only in the two tables below. Edit the
@@ -126,7 +126,7 @@ fun main() {
                          entry in each row and to fill the last column, and nothing
                          else on the page repeats them. -->
                     <div class="table-scroll">
-                        <table class="bench" data-baseline="C">
+                        <table class="bench" data-baseline="Go">
                             <caption>Run time in milliseconds, best run. Lower is better.</caption>
                             <thead>
                                 <tr><th scope="col">Benchmark</th><th scope="col">Raven</th><th scope="col">C <small>clang -O2</small></th><th scope="col">Go</th><th scope="col">Rust <small>opt-level 3</small></th></tr>
