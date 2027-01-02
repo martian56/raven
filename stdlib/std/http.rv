@@ -15,7 +15,7 @@ import std.string
 from std.fmt import from_radix
 import std.collections
 from std.json import JsonValue, ToJson, FromJson, stringify, parse, decode
-from std.fs import is_symlink, is_dir, read, modified, size, open
+from std.fs import is_symlink, is_dir, read, modified, size, open, canonicalize
 from std.time import format_timestamp, parse_timestamp
 from std.sync import wait_group, AtomicInt, sleep_millis, catch_panic, mutex, Mutex
 from std.sync import Context, background, join_ctx
@@ -1596,7 +1596,12 @@ impl Server {
     }
 
     // Serve HTTPS on `host`:`port`. See `listen_tls` and `listen_on`.
-    fun listen_tls_on(self, host: str, port: int, cfg: TlsServerConfig) -> Result[Listening, Error] {
+    fun listen_tls_on(
+        self,
+        host: str,
+        port: int,
+        cfg: TlsServerConfig,
+    ) -> Result[Listening, Error] {
         if host.contains(":") and not host.starts_with("[") {
             return self.listen_tls_addr("[${host}]:${port}", cfg)
         }
@@ -2444,6 +2449,37 @@ fun _path_segments(path: str) -> list[str] {
     return out
 }
 
+// Whether `s` holds a C0 control other than HTAB, or DEL.
+fun _has_control_byte(s: str) -> bool {
+    var i = 0
+    let n = s.byte_len()
+    while i < n {
+        let b = __str_byte_at(s, i)
+        if (b < 32 and b != 9) or b == 127 {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+// `s` without leading and trailing spaces and tabs, the only blanks HTTP
+// allows around a field value. `trim` also takes other whitespace, which a
+// proxy in front would keep as part of the value.
+fun _trim_blanks(s: str) -> str {
+    var start = 0
+    var end = s.byte_len()
+    while start < end and _is_blank_byte(__str_byte_at(s, start)) {
+        start += 1
+    }
+    while end > start and _is_blank_byte(__str_byte_at(s, end - 1)) {
+        end -= 1
+    }
+    return s.byte_slice(start, end)
+}
+
+fun _is_blank_byte(b: int) -> bool = b == 32 or b == 9
+
 // One parsed request plus any bytes read past its body, which belong to the
 // next (pipelined) request on a kept-alive connection.
 class _ReadResult {
@@ -2464,7 +2500,7 @@ fun _is_chunked_only(te: str) -> bool {
     if parts.len() != 1 {
         return false
     }
-    return parts[0].trim().to_lower() == "chunked"
+    return _trim_blanks(parts[0]).to_lower() == "chunked"
 }
 
 // Decode a `Transfer-Encoding: chunked` body, beginning from `initial` (the
@@ -2610,6 +2646,11 @@ fun _read_request(
     var body = buf.byte_slice(split + 4, buf.byte_len())
 
     let lines = head_text.split("\r\n")
+    for line in lines {
+        if _has_control_byte(line) {
+            return Err(error_kind("http", "control byte in the request head"))
+        }
+    }
     if lines.len() == 0 {
         return Err(error_kind("http", "empty request"))
     }
@@ -2632,7 +2673,7 @@ fun _read_request(
     if version != "HTTP/1.0" and version != "HTTP/1.1" {
         return Err(error_kind("http", "unsupported HTTP version"))
     }
-    if not target.starts_with("/") and target != "*" {
+    if (not target.starts_with("/") and target != "*") or target.contains("\t") {
         return Err(error_kind("http", "malformed request target"))
     }
 
@@ -2668,12 +2709,14 @@ fun _read_request(
         if key == "host" and headers.has("host") {
             return Err(error_kind("http", "duplicate Host header"))
         }
-        var value = line.byte_slice(colon + 1, line.byte_len()).trim()
+        var value = _trim_blanks(line.byte_slice(colon + 1, line.byte_len()))
         // Two Content-Length headers with different values are a request
         // smuggling vector; reject the conflict rather than trusting one.
         if key == "content-length" {
-            let existing = headers.get_or("content-length", "")
-            if existing.byte_len() > 0 and existing != value {
+            if value == "" {
+                return Err(error_kind("http", "empty Content-Length"))
+            }
+            if headers.get_or("content-length", value) != value {
                 return Err(error_kind("http", "conflicting Content-Length"))
             }
         }
@@ -2700,8 +2743,8 @@ fun _read_request(
     let q0 = target.byte_index_of("?")
     let limit = _stream_limit(server, method, target if q0 < 0 else target.byte_slice(0, q0))
     var reader: Option[BodyReader] = None
-    let te = headers.get_or("transfer-encoding", "").trim()
-    if te.byte_len() > 0 {
+    let te = headers.get_or("transfer-encoding", "")
+    if headers.has("transfer-encoding") {
         // The server implements only a sole `chunked` coding. Reject any other
         // coding list (`gzip, chunked`, an unknown coding) rather than routing
         // the request with the wrong or an empty body.
@@ -3310,7 +3353,13 @@ fun reason_phrase(status: int) -> str {
 }
 
 // Serve a `Server.static` request from `dir`.
-fun _serve_static(server: Server, dir: str, max_age: int, dotfiles: bool, req: Request) -> Response {
+fun _serve_static(
+    server: Server,
+    dir: str,
+    max_age: int,
+    dotfiles: bool,
+    req: Request,
+) -> Response {
     let missing = server.fallback
     let name = req.param("file")
     // The decoded capture may hold subdirectories (`img/a.svg`) but must stay
@@ -3322,6 +3371,19 @@ fun _serve_static(server: Server, dir: str, max_age: int, dotfiles: bool, req: R
     }
     var path = dir
     if name.byte_len() > 0 {
+        // Windows opens a file through another letter case, a short name
+        // (`GIT~1`) or trailing dots and spaces. Serve only the real name, so
+        // the checks here and on the request path cannot be sidestepped.
+        match canonicalize(dir.concat("/").concat(name)) {
+            case Ok(real) {
+                if not real.ends_with("/".concat(name)) {
+                    return missing(req)
+                }
+            }
+            case Err(_) {
+                return missing(req)
+            }
+        }
         for segment in name.split("/") {
             if segment == "" or segment == "." or (not dotfiles and segment.starts_with(".")) {
                 return missing(req)
@@ -3434,11 +3496,35 @@ fun _at_prefix(
     req: Request,
     next: fun(Request) -> Response,
 ) -> Response {
-    let p = _join_paths(prefix, "")
-    if p == "/" or req.path == p or req.path.starts_with(p.concat("/")) {
+    if _under_prefix(prefix, req.path) {
         return mw(req, next)
     }
     return next(req)
+}
+
+// Whether a route or a static file reached through `path` can lie under
+// `prefix`. Routing drops empty segments and decodes the rest, and a `*name`
+// capture also decodes `%2F`, so the check covers each of those readings.
+fun _under_prefix(prefix: str, path: str) -> bool {
+    let want = _path_segments(prefix)
+    return _starts_with_segments(_path_segments(path), want) or _starts_with_segments(
+        _path_segments(url_decode(path)),
+        want,
+    )
+}
+
+fun _starts_with_segments(got: list[str], want: list[str]) -> bool {
+    if got.len() < want.len() {
+        return false
+    }
+    var i = 0
+    while i < want.len() {
+        if got[i] != want[i] and url_decode(got[i]) != want[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
 }
 
 fun _handle_result(server: Server, req: Request, result: Result[Response, Error]) -> Response {

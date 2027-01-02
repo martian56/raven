@@ -20,7 +20,7 @@ fun main() {
 |----------|---------|
 | `Fraction.new(n, d = 1)` | `n / d`; panics when `d` is 0 |
 | `Fraction.from_bigints(n, d)` | the same from BigInts |
-| `Fraction.parse(s) -> Result[Fraction, Error]` | `"3/4"`, `"-7"`, `"1.25"`, `"2.5e-3"` |
+| `Fraction.parse(s) -> Result[Fraction, Error]` | `"3/4"`, `"-7"`, `"1.25"`, `"2.5e-3"`; an exponent beyond 99999 is an error |
 | `Fraction.from_float(x) -> Result[Fraction, Error]` | the float's exact binary value |
 
 ## Operators and methods

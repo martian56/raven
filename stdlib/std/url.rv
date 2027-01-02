@@ -136,6 +136,11 @@ fun parse(input: str) -> Result[Url, Error] {
             end = question
         }
         var authority = __str_substring(rest, 0, end)
+        // Browsers read a backslash in these schemes as a slash, so the host
+        // would depend on who parses the URL.
+        if authority.contains("\\") and ["http", "https", "ws", "wss"].contains(scheme) {
+            return Err(_url_error("`${input}` has a backslash in its host part"))
+        }
         rest = __str_substring(rest, end, __str_len(rest))
         let at = _find_last(authority, 64)
         if at >= 0 {

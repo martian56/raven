@@ -98,13 +98,18 @@ fun pbkdf2_sha256(password: str, salt: str, iterations: int, length: int) -> str
 }
 
 // `n` bytes (0 to 65536) from the operating system's secure random source.
+// Panics when `n` is out of range or the source fails.
 fun random_bytes(n: int) -> str {
-    return raven_crypto_random_bytes(n)
+    let out = raven_crypto_random_bytes(n)
+    if __str_len(out) != n {
+        panic("crypto: cannot get ${n} random bytes (the range is 0 to 65536)")
+    }
+    return out
 }
 
 // `n` secure random bytes as 2n hex characters, for tokens and ids.
 fun random_hex(n: int) -> str {
-    return raven_crypto_hex(raven_crypto_random_bytes(n))
+    return raven_crypto_hex(random_bytes(n))
 }
 
 fun to_hex(data: str) -> str {

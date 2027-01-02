@@ -7,7 +7,7 @@ use crate::{
     NetStream, Socket,
 };
 use std::io;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::slice;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -405,12 +405,25 @@ pub extern "C" fn raven_ip_flags(s: *const object::String) -> i64 {
         }
         Some(IpAddr::V6(a)) => {
             let first = a.segments()[0];
+            // `::ffff:127.0.0.1` reaches the IPv4 address, so it is as
+            // private as that address is.
+            let mapped = a.to_ipv4_mapped();
+            let v4 = |is: fn(&Ipv4Addr) -> bool| mapped.as_ref().is_some_and(is);
             IP_V6
-                | flag(a.is_loopback(), IP_LOOPBACK)
-                | flag(first & 0xfe00 == 0xfc00, IP_PRIVATE)
-                | flag(a.is_multicast(), IP_MULTICAST)
-                | flag(a.is_unspecified(), IP_UNSPECIFIED)
-                | flag(first & 0xffc0 == 0xfe80, IP_LINK_LOCAL)
+                | flag(a.is_loopback() || v4(Ipv4Addr::is_loopback), IP_LOOPBACK)
+                | flag(
+                    first & 0xfe00 == 0xfc00 || v4(Ipv4Addr::is_private),
+                    IP_PRIVATE,
+                )
+                | flag(a.is_multicast() || v4(Ipv4Addr::is_multicast), IP_MULTICAST)
+                | flag(
+                    a.is_unspecified() || v4(Ipv4Addr::is_unspecified),
+                    IP_UNSPECIFIED,
+                )
+                | flag(
+                    first & 0xffc0 == 0xfe80 || v4(Ipv4Addr::is_link_local),
+                    IP_LINK_LOCAL,
+                )
         }
         None => 0,
     }
@@ -430,8 +443,9 @@ fn prefix_matches(ip: &[u8], net: &[u8], bits: u32) -> bool {
 }
 
 /// Whether `ip` lies in the network `cidr` ("10.0.0.0/8", "fd00::/8"): 1 or
-/// 0, or -1 when either does not parse. Addresses of different families are
-/// never in each other's networks.
+/// 0, or -1 when either does not parse. An IPv4 address written as IPv6
+/// (`::ffff:10.0.0.1`) counts as IPv4 in an IPv4 network; otherwise addresses
+/// of different families are never in each other's networks.
 #[no_mangle]
 pub extern "C" fn raven_ip_in_network(
     ip: *const object::String,
@@ -461,6 +475,9 @@ pub extern "C" fn raven_ip_in_network(
     let inside = match (ip, net) {
         (IpAddr::V4(a), IpAddr::V4(n)) => prefix_matches(&a.octets(), &n.octets(), bits),
         (IpAddr::V6(a), IpAddr::V6(n)) => prefix_matches(&a.octets(), &n.octets(), bits),
+        (IpAddr::V6(a), IpAddr::V4(n)) => a
+            .to_ipv4_mapped()
+            .is_some_and(|a| prefix_matches(&a.octets(), &n.octets(), bits)),
         _ => false,
     };
     inside as i64
@@ -472,6 +489,23 @@ mod tests {
 
     fn rs(s: &str) -> *mut object::String {
         object::raven_string_from_bytes(s.as_ptr(), s.len())
+    }
+
+    #[test]
+    fn mapped_ipv4_counts_as_ipv4() {
+        for (ip, bit) in [
+            ("::ffff:127.0.0.1", IP_LOOPBACK),
+            ("::ffff:10.0.0.1", IP_PRIVATE),
+            ("::ffff:169.254.169.254", IP_LINK_LOCAL),
+        ] {
+            assert_eq!(raven_ip_flags(rs(ip)) & (IP_V6 | bit), IP_V6 | bit, "{ip}");
+        }
+        assert_eq!(raven_ip_flags(rs("::ffff:8.8.8.8")), IP_V6);
+        assert_eq!(
+            raven_ip_in_network(rs("::ffff:127.0.0.1"), rs("127.0.0.0/8")),
+            1
+        );
+        assert_eq!(raven_ip_in_network(rs("::1"), rs("127.0.0.0/8")), 0);
     }
 
     #[test]

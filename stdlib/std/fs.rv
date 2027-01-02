@@ -23,6 +23,8 @@ from std.path import (
 )
 
 extern "C" {
+    fun raven_crypto_random_bytes(n: int) -> str
+    fun raven_crypto_hex(data: str) -> str
     fun raven_fs_modified(path: str) -> int
     fun raven_fs_last_error() -> str
     fun raven_fs_read(path: str) -> str
@@ -451,8 +453,17 @@ impl Resource for TempDir {
 // Write `contents` to a temporary file next to `path`, then rename it over
 // `path`, so readers see the old file or the new one, never half of it.
 fun write_atomic(path: str, contents: str) -> Result[Unit, Error] {
-    let tmp = "${path}.tmp"
-    write(tmp, contents)?
+    // A random name, created only if nothing is there: a file or link placed
+    // at a known name beforehand would otherwise be overwritten or followed.
+    let tmp = "${path}.${raven_crypto_hex(raven_crypto_random_bytes(8))}.tmp"
+    let f = _open(tmp, "x")?
+    let wrote = f.write(contents)
+    let closed = f.close()
+    if wrote.is_err() or closed.is_err() {
+        let _ = remove_file(tmp)
+        wrote?
+        closed?
+    }
     return match rename(tmp, path) {
         case Ok(v) { Ok(v) }
         case Err(e) {

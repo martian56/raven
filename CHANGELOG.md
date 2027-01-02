@@ -2,6 +2,26 @@
 
 All notable changes to Raven are documented in this file.
 
+## [3.20.1] - 2027-01-02
+
+A security release. Rebuild and redeploy any program that uses `std.http` as a server: the standard library is compiled into programs, so updating Raven alone does not fix them.
+
+### Security
+
+- `Server.use_at` matches the request path the way routing does. Other ways of writing a path could reach a route without running its middleware. Affects 3.9.0 to 3.20.0, see [GHSA-rx65-5v6j-vw9q](https://github.com/martian56/raven/security/advisories/GHSA-rx65-5v6j-vw9q).
+- `Server.static` on Windows serves a file only under its real name, not through another letter case, a short name or trailing dots and spaces.
+- The HTTP server answers 400 to control bytes in the request head, an empty `Content-Length` or `Transfer-Encoding`, and a `Transfer-Encoding` value padded with anything but spaces and tabs.
+- `std.mail` sends a lone carriage return in a message as a line ending.
+- `url.parse` refuses a backslash in the host part of `http`, `https`, `ws` and `wss` URLs.
+- `IpAddr` treats an IPv4 address written as IPv6 (`::ffff:127.0.0.1`) like the IPv4 address in `is_loopback`, `is_private`, `is_link_local` and `in_network`.
+- `std.secrets` and the random functions of `std.crypto` panic when they cannot return the bytes asked for, instead of returning an empty string.
+- `fs.write_atomic` writes through a new file with a random name.
+- `Decimal.parse` and `Fraction.parse` refuse exponents beyond 999999 and 99999.
+
+### Dependencies
+
+- `num-bigint` 0.5 and minor updates.
+
 ## [3.20.0] - 2026-12-19
 
 `rvpm clean`, and benchmarks against C, Go and Rust on GitHub runners. No breaking changes.

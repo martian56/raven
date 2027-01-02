@@ -1,0 +1,69 @@
+// Server.use_at guards every form of a path that routing accepts, static
+// files are served only under their real names, and loose request heads get a
+// 400.
+from std.http import Request, Response, Server
+from std.net import connect
+import std.fs
+
+fun status(port: int, head: str) -> str {
+    let s = connect("127.0.0.1:${port}").unwrap()
+    let _ = s.write(head + "\r\n\r\n")
+    let reply = s.read_all().unwrap_or("")
+    s.close()
+    return reply.split(" ")[1] if reply.contains(" ") else "closed"
+}
+
+fun get(port: int, target: str) -> str = status(
+    port,
+    "GET ${target} HTTP/1.1\r\nHost: t\r\nConnection: close",
+)
+
+fun main() {
+    let dir = fs.TempDir.new("raven-path-guard").unwrap()
+    fs.create_dir_all("${dir.path}/private").unwrap()
+    fs.write("${dir.path}/private/plan.txt", "plan").unwrap()
+    fs.write("${dir.path}/open.txt", "open").unwrap()
+
+    let app = Server.new()
+    app.use_at("/admin", (req, next) => Response.unauthorized("no"))
+    app.use_at("/private", (req, next) => Response.unauthorized("no"))
+    app.get("/admin/users", req => Response.text("secret"))
+    app.get("/administer", req => Response.text("other"))
+    app.static("/", dir.path)
+    spawn {
+        let _ = app.listen(0)
+    }
+    let port = app.wait_listening().unwrap().port
+
+    for target in [
+        "/admin",
+        "/admin/users",
+        "//admin/users",
+        "/admin//users",
+        "/%61dmin/users",
+        "/%61dmin/users?x=1",
+        "/administer",
+        "/private/plan.txt",
+        "//private/plan.txt",
+        "/private%2Fplan.txt",
+        "/%70rivate%2fplan.txt",
+        "/open.txt",
+    ] {
+        print(target, get(port, target))
+    }
+    // These open the same files on Windows, so they must not be served there.
+    for target in ["/PRIVATE/plan.txt", "/open.txt.", "/open.txt%20", "/OPEN.TXT"] {
+        print(target, get(port, target))
+    }
+
+    let base = "GET /open.txt HTTP/1.1\r\nHost: t\r\nConnection: close\r\n"
+    print("plain", status(port, base + "X-A:\t ok \t"))
+    print("empty length", status(port, base + "Content-Length:"))
+    print("empty coding", status(port, base + "Transfer-Encoding:"))
+    print("odd blank", status(port, base + "Transfer-Encoding: \u{a0}chunked"))
+    print("vertical tab", status(port, base + "Transfer-Encoding: \u{b}chunked"))
+    print("bare newline", status(port, base + "X-A: a\nContent-Length: 5"))
+    print("newline in target", get(port, "/x\nfake"))
+    app.shutdown()
+    dir.cleanup()
+}

@@ -36,7 +36,7 @@ base64, pass raw bytes to `base64_encode` from [std.encoding](encoding.md).
 | `hmac_sha256(key, data)`, `hmac_sha512(key, data)`, `hmac_sha1(key, data)` | the MAC as raw bytes |
 | `hmac_sha256_hex(key, data)` | the MAC as hex |
 | `pbkdf2_sha256(password, salt, iterations, length)` | `length` derived bytes (1 to 1024), or `""` when an argument is out of range |
-| `random_bytes(n)` | `n` bytes (0 to 65536) from the operating system's secure random source |
+| `random_bytes(n)` | `n` bytes (0 to 65536) from the operating system's secure random source; panics when `n` is out of range |
 | `random_hex(n)` | `n` secure random bytes as `2n` hex characters |
 | `to_hex(data)` | the bytes of `data` as hex |
 | `constant_time_eq(a, b)` | whether `a` and `b` are equal, in time that depends only on their lengths |

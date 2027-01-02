@@ -740,6 +740,10 @@ Middleware has three scopes:
 | `router.use(mw)` | for the router's routes, after routing | yes |
 | `wrap(mw, handler)` | for one route: `app.get("/admin", wrap(require_admin, dashboard))` | yes |
 
+`use_at` matches the path the way routing does, so `//api/x` and `/%61pi/x`
+count as under `/api`. `req.path` is the raw path: do not guard routes with a
+check such as `req.path.starts_with("/admin")`, which those forms get past.
+
 ### CORS
 
 `cors(origin)` is middleware for cross-origin requests. Pass `"*"`, one origin,
@@ -808,7 +812,8 @@ fun main() {
 
 `req.ip` is the socket's peer address. Behind a proxy you control, call
 `app.with_trust_proxy()` to take it from the first `X-Forwarded-For` entry
-instead.
+instead. Use it only when the proxy replaces that header. Many proxies append
+to it, and then the first entry is whatever the client sent.
 
 A header sent more than once arrives as one comma-separated value (`Cookie`
 lines are joined with `"; "`).

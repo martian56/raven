@@ -1,0 +1,14 @@
+backslash host: true
+backslash password: a\b
+::ffff:127.0.0.1 true false true
+::ffff:10.0.0.1 false true false
+::ffff:8.8.8.8 false false false
+::1 true false false
+decimal: true true
+fraction: true 1/400
+token: true
+bytes: true
+sizes: 131072 true
+mail line ends: true
+atomic: two mine
+files: 2

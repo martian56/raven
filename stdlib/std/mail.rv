@@ -218,7 +218,9 @@ fun _addr_list(xs: list[str]) -> str {
     return ", ".join(out)
 }
 
-fun _crlf(s: str) -> str = s.replace("\r\n", "\n").replace("\n", "\r\n")
+// Every line ending as CRLF. A lone CR counts as one: left in the data, a
+// lax server could read it as a line end and miss the dot stuffing.
+fun _crlf(s: str) -> str = s.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
 
 fun _b64_lines(data: str) -> str {
     let enc = base64_encode(data)
