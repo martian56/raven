@@ -1,0 +1,15 @@
+class P {
+    x: int
+}
+
+enum Color {
+    Red,
+    Green,
+}
+
+fun main() {
+    print(P)
+    let c = Color
+    let ps = [1, 2].map(P)
+    print((P), P(1).x, Color.Red)
+}

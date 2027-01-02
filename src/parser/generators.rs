@@ -7,6 +7,11 @@
 //! (from `std.builtins`) whose `next()` calls `step`. The closure lowering
 //! that runs next puts the shared locals in cells. No goroutine or scheduler
 //! is involved.
+//!
+//! A loop that stops early closes the generator it made: `close()` sets
+//! `__closing` and resumes the body, where the check after each `yield`
+//! returns. `add_close_checks` adds those checks before `with` and `finally`
+//! are lowered, so their cleanup runs in front of that `return`.
 
 use crate::ast::visit::{each_child, each_stmt_child, Child};
 use crate::ast::{
@@ -46,6 +51,176 @@ pub(super) fn lower(items: &mut [Decl]) -> Result<bool, RavenError> {
         }
     }
     Ok(any)
+}
+
+/// Add `if __closing { return }` after each `yield` of the generators that
+/// have something to clean up.
+pub(super) fn add_close_checks(items: &mut [Decl]) {
+    if !super::seen().yields {
+        return;
+    }
+    for decl in items.iter_mut() {
+        match &mut decl.kind {
+            DeclKind::Function(f) => close_checks_fn(f),
+            DeclKind::Impl(i) => i.items.iter_mut().for_each(close_checks_fn),
+            DeclKind::Trait(t) => t.members.iter_mut().for_each(close_checks_fn),
+            DeclKind::Struct(s) => s.methods.iter_mut().for_each(close_checks_fn),
+            _ => {}
+        }
+    }
+}
+
+fn close_checks_fn(f: &mut Function) {
+    let FunctionBody::Block(body) = &mut f.body else {
+        return;
+    };
+    for_nested_fns(body, &mut close_checks_fn);
+    if block_yields(body) && any_stmt(body, &mut needs_close) {
+        close_checks_block(body);
+    }
+}
+
+fn needs_close(s: &Stmt) -> bool {
+    match &s.kind {
+        StmtKind::With { .. } | StmtKind::Try { .. } => true,
+        StmtKind::Yield(v) => {
+            matches!(&v.kind, ExprKind::NamedArg { name, value } if name == "from" && makes_value(value))
+        }
+        StmtKind::Expr(e) => matches!(&e.kind, ExprKind::For { iter, .. }
+            if makes_value(iter)
+                && !matches!(&iter.kind, ExprKind::Call { callee, .. }
+                    if matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "range"))),
+        _ => false,
+    }
+}
+
+/// Whether a loop over `e` is the only user of the value: a call, other than
+/// one that hands out a value stored elsewhere.
+pub(crate) fn makes_value(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Paren(x) => makes_value(x),
+        ExprKind::Call { .. } => true,
+        ExprKind::MethodCall { receiver, name, .. } if name == "__for_iter" => {
+            makes_value(receiver)
+        }
+        ExprKind::MethodCall { name, .. } => {
+            !matches!(
+                name.as_str(),
+                "get" | "pop" | "popleft" | "popitem" | "setdefault" | "first" | "last" | "recv"
+            ) && !name.starts_with("unwrap")
+                && name != "expect"
+        }
+        _ => false,
+    }
+}
+
+/// Whether `test` holds for a statement of `b`, outside any lambda or nested
+/// function.
+fn any_stmt(b: &mut Block, test: &mut dyn FnMut(&Stmt) -> bool) -> bool {
+    let mut found = false;
+    for s in &mut b.stmts {
+        found |= test(s);
+        if !matches!(s.kind, StmtKind::Fun(_)) {
+            each_stmt_child(s, &mut |c| found |= any_stmt_in(c, test));
+        }
+    }
+    if let Some(t) = &mut b.trailing {
+        found |= any_stmt_in(Child::Expr(t), test);
+    }
+    found
+}
+
+fn any_stmt_in(c: Child, test: &mut dyn FnMut(&Stmt) -> bool) -> bool {
+    match c {
+        Child::Block(b) => any_stmt(b, test),
+        Child::Expr(e) if matches!(e.kind, ExprKind::Lambda { .. }) => false,
+        Child::Expr(e) => crate::stack::guard(|| {
+            let mut found = false;
+            each_child(e, &mut |c| found |= any_stmt_in(c, test));
+            found
+        }),
+    }
+}
+
+fn close_checks_block(b: &mut Block) {
+    let mut out = Vec::with_capacity(b.stmts.len());
+    for mut s in std::mem::take(&mut b.stmts) {
+        let at = || s.span.in_copy(crate::span::next_copy_id());
+        let block = |stmts: Vec<Stmt>| Block {
+            stmts,
+            trailing: None,
+            span: at(),
+        };
+        let check = || Stmt {
+            kind: StmtKind::Expr(Expr {
+                kind: ExprKind::If {
+                    cond: Box::new(ident(CLOSING, &at())),
+                    then_branch: block(vec![Stmt {
+                        kind: StmtKind::Return(None),
+                        span: at(),
+                    }]),
+                    else_branch: None,
+                },
+                span: at(),
+            }),
+            span: at(),
+        };
+        if let StmtKind::Yield(v) = &mut s.kind {
+            if let ExprKind::NamedArg { name, value } = &mut v.kind {
+                if name == "from" {
+                    let item = format!("__yield${}", crate::span::next_copy_id());
+                    let source = std::mem::replace(&mut **value, ident("None", &s.span));
+                    let each = vec![
+                        Stmt {
+                            kind: StmtKind::Yield(ident(&item, &at())),
+                            span: at(),
+                        },
+                        check(),
+                    ];
+                    out.push(Stmt {
+                        kind: StmtKind::Expr(Expr {
+                            kind: ExprKind::For {
+                                pattern: Pattern {
+                                    kind: PatternKind::Ident(item),
+                                    span: at(),
+                                },
+                                iter: Box::new(source),
+                                body: block(each),
+                            },
+                            span: s.span.clone(),
+                        }),
+                        span: s.span.clone(),
+                    });
+                    continue;
+                }
+            }
+            let check = check();
+            out.push(s);
+            out.push(check);
+            continue;
+        }
+        if !matches!(s.kind, StmtKind::Fun(_)) {
+            each_stmt_child(&mut s, &mut close_checks_in);
+        }
+        out.push(s);
+    }
+    b.stmts = out;
+    if let Some(t) = &mut b.trailing {
+        close_checks_in(Child::Expr(t));
+    }
+}
+
+fn close_checks_in(c: Child) {
+    match c {
+        Child::Block(b) => close_checks_block(b),
+        Child::Expr(e) if matches!(e.kind, ExprKind::Lambda { .. }) => {}
+        Child::Expr(e) => crate::stack::guard(|| each_child(e, &mut close_checks_in)),
+    }
+}
+
+fn is_close_check(s: &Stmt) -> bool {
+    matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::If { cond, .. }, .. })
+        if matches!(&cond.kind, ExprKind::Ident { name, .. } if name == CLOSING))
 }
 
 fn err(msg: &str, span: &Span) -> RavenError {
@@ -92,6 +267,7 @@ fn lower_fn(f: &mut Function) -> Result<bool, RavenError> {
     );
     Renamer::default().block(&mut block);
     let mut flat = Flat::new(&span);
+    flat.closes = any_stmt(&mut block, &mut is_close_check);
     flat.block(block)?;
     flat.finish();
     *body = flat.assemble(&elem);
@@ -464,13 +640,17 @@ fn rename_with(p: &mut Pattern, map: &[(String, String)]) {
 }
 
 const STATE: &str = "__state";
+const CLOSING: &str = "__closing";
 
 /// The body of a generator cut into states.
 struct Flat {
     states: Vec<Vec<Stmt>>,
     cur: Option<usize>,
-    /// Exit and continue states of the loops being cut, innermost last.
-    loops: Vec<(usize, usize)>,
+    /// Exit and continue states of the loops being cut, innermost last, and
+    /// the iterator to close on the way out of a `for` loop that made it.
+    loops: Vec<(usize, usize, Option<String>)>,
+    /// Whether the body checks `__closing`.
+    closes: bool,
     /// The locals that move up into the function.
     hoisted: Vec<Stmt>,
     span: Span,
@@ -482,6 +662,7 @@ impl Flat {
             states: vec![Vec::new()],
             cur: Some(0),
             loops: Vec::new(),
+            closes: false,
             hoisted: Vec::new(),
             span: span.clone(),
         }
@@ -720,7 +901,7 @@ impl Flat {
                 self.cur = Some(head);
                 self.branch(*cond, b, exit);
                 self.cur = Some(b);
-                self.in_loop(exit, head, body)?;
+                self.in_loop(exit, head, None, body)?;
                 self.cur = Some(exit);
                 Ok(())
             }
@@ -728,7 +909,7 @@ impl Flat {
                 let (head, exit) = (self.new_state(), self.new_state());
                 self.goto(head);
                 self.cur = Some(head);
-                self.in_loop(exit, head, body)?;
+                self.in_loop(exit, head, None, body)?;
                 self.cur = Some(exit);
                 Ok(())
             }
@@ -742,8 +923,14 @@ impl Flat {
         }
     }
 
-    fn in_loop(&mut self, exit: usize, head: usize, body: Block) -> Result<(), RavenError> {
-        self.loops.push((exit, head));
+    fn in_loop(
+        &mut self,
+        exit: usize,
+        head: usize,
+        made: Option<String>,
+        body: Block,
+    ) -> Result<(), RavenError> {
+        self.loops.push((exit, head, made));
         self.block(body)?;
         self.goto(head);
         self.loops.pop();
@@ -777,6 +964,8 @@ impl Flat {
             },
         };
         let iter_span = iter.span.clone();
+        let fresh = makes_value(&iter);
+        let mut made = None;
         match iter.into_kind() {
             ExprKind::Range {
                 start,
@@ -890,11 +1079,21 @@ impl Flat {
                 let c = self.cont();
                 self.emit(c);
                 self.cur = Some(b);
+                made = fresh.then_some(it);
             }
         }
-        self.in_loop(exit, head, body)?;
+        self.in_loop(exit, head, made.clone(), body)?;
         self.cur = Some(exit);
+        if let Some(it) = made {
+            let s = self.close_iter(&it);
+            self.emit(s);
+        }
         Ok(())
+    }
+
+    fn close_iter(&self, it: &str) -> Stmt {
+        let call = method(ident(it, &self.at()), "__gen_close", Vec::new(), &self.at());
+        self.expr_stmt(call.into_kind())
     }
 
     fn match_arms(&mut self, mut scrutinee: Expr, arms: Vec<MatchArm>) -> Result<(), RavenError> {
@@ -1001,7 +1200,14 @@ impl Flat {
                 continue;
             }
             if matches!(s.kind, StmtKind::Return(None)) {
-                let stmts = vec![self.set_state(-1), self.ret(None)];
+                let mut stmts: Vec<Stmt> = self
+                    .loops
+                    .iter()
+                    .rev()
+                    .filter_map(|l| l.2.as_ref())
+                    .map(|it| self.close_iter(it))
+                    .collect();
+                stmts.extend([self.set_state(-1), self.ret(None)]);
                 *s = self.expr_stmt(ExprKind::Block(self.block_of(stmts)));
                 continue;
             }
@@ -1051,6 +1257,47 @@ impl Flat {
             }
         });
         res
+    }
+
+    /// `() => { let live = __state > 0; __closing = true; ...; live }`:
+    /// whether the body has to be resumed to clean up. A body that has not
+    /// started yet is marked as finished instead.
+    fn stop_closure(&self) -> Expr {
+        let live = binary(
+            crate::ast::BinaryOp::Gt,
+            ident(STATE, &self.at()),
+            Expr {
+                kind: ExprKind::Int(0),
+                span: self.at(),
+            },
+            &self.at(),
+        );
+        let yes = Expr {
+            kind: ExprKind::Bool(true),
+            span: self.at(),
+        };
+        let no = Expr {
+            kind: ExprKind::Bool(false),
+            span: self.at(),
+        };
+        let ret = |v: Expr| Stmt {
+            kind: StmtKind::Return(Some(v)),
+            span: self.at(),
+        };
+        let resume = self.expr_stmt(ExprKind::If {
+            cond: Box::new(live),
+            then_branch: self.block_of(vec![self.assign(CLOSING, yes.clone()), ret(yes)]),
+            else_branch: None,
+        });
+        Expr {
+            kind: ExprKind::Lambda {
+                params: Vec::new(),
+                ret: Some(named("Bool", Vec::new(), &self.at())),
+                body: LambdaBody::Block(self.block_of(vec![resume, self.set_state(-1), ret(no)])),
+                params_inferred: false,
+            },
+            span: self.at(),
+        }
     }
 
     /// The function body: the moved-up locals, the state, the `step`
@@ -1134,15 +1381,39 @@ impl Flat {
             },
             span: self.at(),
         });
+        let stop = if self.closes {
+            stmts.push(Stmt {
+                kind: StmtKind::Let {
+                    name: CLOSING.into(),
+                    ty: None,
+                    init: Some(Expr {
+                        kind: ExprKind::Bool(false),
+                        span: self.at(),
+                    }),
+                    mutable: true,
+                },
+                span: self.at(),
+            });
+            call("Some", vec![self.stop_closure()], &self.at())
+        } else {
+            ident("None", &self.at())
+        };
         let gen = Expr {
             kind: ExprKind::StructLit {
                 name: "__Gen".into(),
                 generics: vec![copy_type(elem)],
-                fields: vec![FieldInit {
-                    name: "step".into(),
-                    value: step,
-                    span: self.at(),
-                }],
+                fields: vec![
+                    FieldInit {
+                        name: "step".into(),
+                        value: step,
+                        span: self.at(),
+                    },
+                    FieldInit {
+                        name: "stop".into(),
+                        value: stop,
+                        span: self.at(),
+                    },
+                ],
             },
             span: self.at(),
         };

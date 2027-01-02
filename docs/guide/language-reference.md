@@ -584,6 +584,34 @@ comprehensions, and with `next()`. `yield` cannot appear in a lambda, and a
 generator cannot use `defer`. A `for` loop that contains a `yield` binds one
 name; unpack a tuple inside the loop.
 
+A `for` loop that calls a generator function closes the generator when it ends
+early, by `break`, `return` or a failing `?`. The `finally` and `with` cleanup
+around the current `yield` then runs:
+
+```rust
+fun rows() -> Iterator[int] {
+    try {
+        yield 1
+        yield 2
+    } finally {
+        print("closed")
+    }
+}
+
+fun main() {
+    for row in rows() {
+        print(row)
+        break
+    }
+    print("done")
+}
+```
+
+This prints `1`, `closed`, `done`. A generator kept in a variable stays open,
+so a later loop can go on with it; call its `close()` when you are done. One
+that is passed to another function or wrapped, as in `rows().take(1)`, is not
+closed for you either.
+
 ## Control flow
 
 <!-- check: skip -->

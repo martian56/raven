@@ -1,0 +1,31 @@
+error: `P` is a type, not a value
+   ┌─ type_name_as_value.rv:11:11
+   │
+11 │     print(P)
+   │           ^
+   │
+   help: make an object with `P(...)`
+
+error: `Color` is a type, not a value
+   ┌─ type_name_as_value.rv:12:13
+   │
+12 │     let c = Color
+   │             ^^^^^
+   │
+   help: name one of its variants, such as `Color.Variant`
+
+error: `P` is a type, not a value
+   ┌─ type_name_as_value.rv:13:25
+   │
+13 │     let ps = [1, 2].map(P)
+   │                         ^
+   │
+   help: make an object with `P(...)`
+
+error: `P` is a type, not a value
+   ┌─ type_name_as_value.rv:14:12
+   │
+14 │     print((P), P(1).x, Color.Red)
+   │            ^
+   │
+   help: make an object with `P(...)`

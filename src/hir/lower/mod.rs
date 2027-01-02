@@ -129,6 +129,9 @@ pub(crate) struct LowerCtx<'a> {
     pub env: &'a TypeEnv,
     pub typed: &'a TypedFile<'a>,
     next_temp: RefCell<u32>,
+    /// The generators made by the `for` loops around the code being lowered,
+    /// innermost last. A `return` closes them.
+    pub gen_loops: RefCell<Vec<(String, Ty)>>,
     str_iter_bundled: std::cell::OnceCell<bool>,
     /// Top-level functions named like a C function a module declares. They
     /// get a different symbol so the two do not collide.
@@ -163,6 +166,7 @@ impl<'a> LowerCtx<'a> {
             env,
             typed,
             next_temp: RefCell::new(0),
+            gen_loops: RefCell::new(Vec::new()),
             str_iter_bundled: std::cell::OnceCell::new(),
             clashing_fns,
         }

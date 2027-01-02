@@ -1013,13 +1013,7 @@ fn test_pattern(
                     part,
                     MirRvalue::FieldAccess {
                         base: scrut.clone(),
-                        // A class keeps its fields from slot 0; an enum
-                        // value has its discriminant there.
-                        index: if matches!(scrut_ty, Ty::Struct { .. }) {
-                            i
-                        } else {
-                            i + 1
-                        },
+                        index: positional_slot(scrut_ty, i),
                     },
                 );
                 test_pattern(cx, element, &part_ty, &MirOperand::Copy(part), fail);
@@ -1124,9 +1118,6 @@ fn bind_pattern(cx: &mut LowerCx<'_>, pat: &HirPattern, scrut_ty: &Ty, scrut: &M
             elements,
             name: variant,
         } => {
-            // Each element binds the payload at its positional index. The
-            // enum value stores its discriminant in slot 0, so payload
-            // field `i` lives in slot `i + 1`.
             for (i, element) in elements.iter().enumerate() {
                 match &element.kind {
                     HirPatternKind::Binding(name) => {
@@ -1138,7 +1129,7 @@ fn bind_pattern(cx: &mut LowerCx<'_>, pat: &HirPattern, scrut_ty: &Ty, scrut: &M
                             local,
                             MirRvalue::FieldAccess {
                                 base: scrut.clone(),
-                                index: i + 1,
+                                index: positional_slot(scrut_ty, i),
                             },
                         );
                         cx.bind(name.clone(), local);
@@ -1186,6 +1177,16 @@ fn bind_pattern(cx: &mut LowerCx<'_>, pat: &HirPattern, scrut_ty: &Ty, scrut: &M
                 }
             }
         }
+    }
+}
+
+/// The slot of positional pattern element `i`. A class keeps its fields from
+/// slot 0; an enum value has its discriminant there.
+fn positional_slot(scrut_ty: &Ty, i: usize) -> usize {
+    if matches!(scrut_ty, Ty::Struct { .. }) {
+        i
+    } else {
+        i + 1
     }
 }
 

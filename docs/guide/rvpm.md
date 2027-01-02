@@ -391,7 +391,8 @@ name contains it run, so `rvpm test parse` runs `test_parse_empty`,
 `test_parse_nested`, and so on. A test is a zero-argument function
 named `test_*` in a `*_test.rv` file anywhere in the package (commonly
 under `src/` or a `tests/` directory). It asserts with `std.test`; a failed
-assertion panics, which the runner reports as a failure.
+assertion panics, which the runner reports as a failure. A test may return a
+`Result`, so that it can use `?`; it fails when it returns `Err`.
 
 Inside a workspace, `-p` tests one named member and `--workspace` tests all
 members, returning failure if any member fails.

@@ -1,0 +1,129 @@
+// A `for` loop that makes a generator closes it when the loop ends early, so
+// the `finally` and `with` cleanup in the generator runs.
+
+class Lock {
+    name: str
+
+    fun __enter__(self) -> Lock {
+        print("open ${self.name}")
+        return self
+    }
+
+    fun __exit__(self, failed: bool) {
+        print("close ${self.name}")
+    }
+}
+
+fun nums() -> Iterator[int] {
+    try {
+        yield 1
+        yield 2
+    } finally {
+        print("cleanup")
+    }
+}
+
+fun locked(name: str) -> Iterator[int] {
+    with Lock(name) {
+        var i = 0
+        while true {
+            yield i
+            i += 1
+        }
+    }
+}
+
+fun outer() -> Iterator[int] {
+    try {
+        for n in nums() {
+            yield n * 10
+        }
+    } finally {
+        print("outer cleanup")
+    }
+}
+
+fun passed_on() -> Iterator[int] {
+    yield 0
+    yield from nums()
+}
+
+fun picks() -> Iterator[int] {
+    for n in nums() {
+        yield n
+        break
+    }
+    for n in nums() {
+        yield n
+        return
+    }
+}
+
+fun first_over(limit: int) -> int {
+    for n in locked("return") {
+        if n > limit {
+            return n
+        }
+    }
+    return -1
+}
+
+fun parse_all() -> Result[int, Error] {
+    for n in locked("question") {
+        let text = "12" if n == 0 else "x"
+        let v = text.parse_int().ok_or(error("bad item ${n}"))?
+        print("parsed", v)
+    }
+    return Ok(0)
+}
+
+fun nested() -> int {
+    for a in locked("a") {
+        for b in locked("b") {
+            if b == 1 {
+                return a + b
+            }
+        }
+    }
+    return 0
+}
+
+fun main() {
+    for n in nums() {
+        print(n)
+        break
+    }
+    print("-- to the end")
+    for n in nums() {
+        print(n)
+    }
+    print("-- return, ?")
+    print(first_over(1))
+    print(parse_all())
+    print("-- nested")
+    print(nested())
+    for n in outer() {
+        print(n)
+        break
+    }
+    for n in passed_on() {
+        if n == 1 {
+            break
+        }
+    }
+    for n in picks() {
+        print("pick", n)
+    }
+    print("-- held in a variable")
+    let held = nums()
+    for n in held {
+        print(n)
+        break
+    }
+    print(held.next())
+    held.close()
+    print(held.next())
+    let unused = nums()
+    unused.close()
+    print(unused.next())
+}

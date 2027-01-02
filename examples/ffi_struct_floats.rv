@@ -9,6 +9,10 @@
 //   4
 //   30
 //   7.5
+//   1.5 2.25
+//   3.0 4.0
+//   7.0
+//   2.25 Some(0.5) [1.5, 2.25]
 @repr(C)
 class PointF {
     x: CFloat
@@ -52,4 +56,15 @@ fun main() {
 
     // A class mixing an int and a float (one integer eightbyte).
     print(raven_ffi_mixed_sum(Mixed(n: 5, f: 2.5))) // 7.5
+
+    // A CFloat field reads back what was stored, whoever built the object.
+    let q = PointF(1.5, 2.25)
+    print(q.x as float, q.y as float)
+    print(p.x as float, p.y as float)
+    print(raven_ffi_pointf_sum(PointF(p.x, p.y)))
+    var m = Mixed(1, 0.5)
+    let half = Some(m.f)
+    m.f = q.y
+    let many = [q.x, m.f]
+    print(m.f as float, half.map(f => f as float), many.map(f => f as float))
 }

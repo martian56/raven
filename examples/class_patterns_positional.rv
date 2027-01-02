@@ -1,0 +1,61 @@
+// Positional class patterns bind each name to its own field.
+
+class Item {
+    name: str
+    count: int
+}
+
+class Animal {
+    name: str
+    legs: int
+}
+
+class Dog: Animal {
+    breed: str
+}
+
+class Pair[T] {
+    left: T
+    right: T
+}
+
+enum Shape {
+    Dot(Item, int),
+    Empty,
+}
+
+fun main() {
+    let item = Item("hi", 3)
+    match item {
+        case Item(name, count) { print(name, count) }
+    }
+    if let Item(name, count) = item {
+        print(name, count)
+    }
+    match item {
+        case Item(_, count) { print(count) }
+    }
+    for Item(name, count) in [Item("a", 1), Item("b", 2)] {
+        print(name, count)
+    }
+    let pet: Animal = Dog("rex", 4, "pug")
+    match pet {
+        case Dog(name, legs, breed) { print(name, legs, breed) }
+        case _ { print("other") }
+    }
+    match pet {
+        case Animal(name, legs) { print(name, legs) }
+        case _ { print("other") }
+    }
+    match Pair("l", "r") {
+        case Pair(a, b) { print(a, b) }
+    }
+    match Shape.Dot(item, 9) {
+        case Dot(i, n) { print(i.name, n) }
+        case Empty { print("empty") }
+    }
+    match Some(item) {
+        case Some(Item(name, count)) { print(name, count) }
+        case None { print("none") }
+    }
+}

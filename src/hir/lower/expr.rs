@@ -238,6 +238,14 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
         if name == "__gen_iter" && cx.typed.types.is_for_iter(&span) {
             return lower_expr(receiver, &ty, cx);
         }
+        if name == "__gen_close" {
+            let it = lower_expr(receiver, &Ty::Error, cx)?;
+            return Ok(if is_generator(&it.ty) {
+                close_call(it, &span)
+            } else {
+                make_expr(HirExprKind::Unit, Ty::Unit, span)
+            });
+        }
     }
     if let ExprKind::Binary {
         op: BinaryOp::Or,
@@ -1245,6 +1253,7 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                 let pty = param_tys.get(i).cloned().unwrap_or(Ty::Error);
                 lowered_params.push((p.name.clone(), pty, p.span.clone()));
             }
+            let outer_loops = cx.gen_loops.take();
             let body_block = match body {
                 LambdaBody::Block(b) => lower_block_to_block(b, &ret_ty, cx)?,
                 LambdaBody::Expr(e) => {
@@ -1252,6 +1261,7 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
                     block_of_tail(lowered)
                 }
             };
+            cx.gen_loops.replace(outer_loops);
             HirExprKind::Lambda {
                 params: lowered_params,
                 ret: ret_ty,
@@ -1756,7 +1766,7 @@ fn lower_try(
             let err_arm = HirArm {
                 pattern: ctor_pat("Err", vec![bind_pat(&temp_e, span.clone())], span.clone()),
                 guard: None,
-                body: return_expr,
+                body: after_closing(return_expr, in_main, span, cx),
                 span: span.clone(),
             };
             (ok_arm, err_arm)
@@ -1786,7 +1796,7 @@ fn lower_try(
             let err_arm = HirArm {
                 pattern: ctor_pat("None", Vec::new(), span.clone()),
                 guard: None,
-                body: return_expr,
+                body: after_closing(return_expr, in_main, span, cx),
                 span: span.clone(),
             };
             (ok_arm, err_arm)
@@ -2053,7 +2063,8 @@ fn lower_for(
     // A non-range, non-list iterable is any value whose type implements
     // `Iterator<T>`. Drive it through repeated `next()` calls.
     if !matches!(source_expr.ty.strip_self(), Ty::List(_)) {
-        return Ok(lower_iterator_for(pat, source_expr, body, span, cx));
+        let close = is_generator(&source_expr.ty) && crate::parser::makes_value(iter);
+        return Ok(lower_iterator_for(pat, source_expr, close, body, span, cx));
     }
     let list_expr = source_expr;
     let element_ty = match list_expr.ty.strip_self() {
@@ -2097,6 +2108,52 @@ fn lower_for(
     Ok(make_expr(HirExprKind::Block(block), Ty::Unit, span.clone()))
 }
 
+/// Whether `ty` is what a function with `yield` returns.
+fn is_generator(ty: &Ty) -> bool {
+    matches!(ty.strip_self(), Ty::Struct { name, .. } if name.ends_with("__Gen"))
+}
+
+fn close_call(it: HirExpr, span: &Span) -> HirExpr {
+    make_expr(
+        HirExprKind::MethodCall {
+            receiver: Box::new(it),
+            name: "close".into(),
+            args: Vec::new(),
+        },
+        Ty::Unit,
+        span.clone(),
+    )
+}
+
+/// The calls that close the generators of the loops a `return` leaves.
+pub(super) fn close_gen_loops(span: &Span, cx: &LowerCtx<'_>) -> Vec<HirStmt> {
+    cx.gen_loops
+        .borrow()
+        .iter()
+        .rev()
+        .map(|(name, ty)| HirStmt {
+            kind: HirStmtKind::Expr(close_call(ident_expr(name, ty.clone(), span.clone()), span)),
+            span: span.clone(),
+        })
+        .collect()
+}
+
+/// The `return` of a failing `?`, after closing the loops it leaves.
+fn after_closing(ret: HirExpr, panics: bool, span: &Span, cx: &LowerCtx<'_>) -> HirExpr {
+    let stmts = close_gen_loops(span, cx);
+    if panics || stmts.is_empty() {
+        return ret;
+    }
+    let ty = ret.ty.clone();
+    let block = HirBlock {
+        stmts,
+        tail: Some(Box::new(ret)),
+        ty: ty.clone(),
+        span: span.clone(),
+    };
+    make_expr(HirExprKind::Block(block), ty, span.clone())
+}
+
 /// Lower a `for` loop whose source is an arbitrary iterator (any value
 /// whose type implements `Iterator<T>`). The loop drives the iterator by
 /// calling `next()` until it yields `None`:
@@ -2121,6 +2178,7 @@ fn lower_for(
 fn lower_iterator_for(
     pat: &crate::ast::Pattern,
     source: HirExpr,
+    close: bool,
     body: &AstBlock,
     span: &Span,
     cx: &LowerCtx<'_>,
@@ -2140,7 +2198,7 @@ fn lower_iterator_for(
     // __it.next() : Option<element_ty>
     let next_call = make_expr(
         HirExprKind::MethodCall {
-            receiver: Box::new(ident_expr(&it_name, it_ty, span.clone())),
+            receiver: Box::new(ident_expr(&it_name, it_ty.clone(), span.clone())),
             name: "next".into(),
             args: Vec::new(),
         },
@@ -2160,12 +2218,19 @@ fn lower_iterator_for(
         },
         span: span.clone(),
     };
+    if close {
+        let made = (it_name.clone(), it_ty.clone());
+        cx.gen_loops.borrow_mut().push(made);
+    }
     let body_block = lower_block_to_block(body, &Ty::Unit, cx).unwrap_or_else(|_| HirBlock {
         stmts: Vec::new(),
         tail: None,
         ty: Ty::Unit,
         span: span.clone(),
     });
+    if close {
+        cx.gen_loops.borrow_mut().pop();
+    }
     let some_arm = HirArm {
         pattern: some_pat,
         guard: None,
@@ -2207,9 +2272,19 @@ fn lower_iterator_for(
     };
     let loop_expr = make_expr(HirExprKind::Loop(loop_block), Ty::Unit, span.clone());
 
+    let (stmts, tail) = if close {
+        let run = HirStmt {
+            kind: HirStmtKind::Expr(loop_expr),
+            span: span.clone(),
+        };
+        let it = ident_expr(&it_name, it_ty, span.clone());
+        (vec![it_let, run], close_call(it, span))
+    } else {
+        (vec![it_let], loop_expr)
+    };
     let block = HirBlock {
-        stmts: vec![it_let],
-        tail: Some(Box::new(loop_expr)),
+        stmts,
+        tail: Some(Box::new(tail)),
         ty: Ty::Unit,
         span: span.clone(),
     };

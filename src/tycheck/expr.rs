@@ -515,6 +515,9 @@ struct Checker<'a, 'b> {
     /// The expression about to be checked is a condition, so a non-`bool`
     /// value is tested for truthiness.
     in_cond: bool,
+    /// The next expression checked may be a type name: it is a receiver or
+    /// a callee, not a value.
+    type_name_ok: bool,
     /// Per enclosing loop: whether it is broken out of, and the break value type.
     loop_breaks: Vec<(bool, Option<Ty>)>,
     /// Types of diverging expressions; unsolved ones default to `Unit`.
@@ -599,6 +602,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             diverges: false,
             discard_value: false,
             in_cond: false,
+            type_name_ok: false,
             loop_breaks: Vec::new(),
             never_vars: Vec::new(),
             deferred_ops: Vec::new(),
@@ -1581,6 +1585,23 @@ impl<'a, 'b> Checker<'a, 'b> {
                     }
                 }
                 let target_ty = self.check_expr_recover(target);
+                if let ExprKind::Field { name, .. } = &target.kind {
+                    let error = match self.types.members.get(&UseKey::from_span(&target.span)) {
+                        Some(super::Member::Get(_)) => Some((
+                            format!("cannot assign to `{name}`: it is a property without a setter"),
+                            format!("add `set {name}(self, value)` to the class to allow it"),
+                        )),
+                        Some(super::Member::Bound(_) | super::Member::MethodRef { .. }) => Some((
+                            format!("cannot assign to `{name}`: it is a method"),
+                            "store the function in a field instead".to_string(),
+                        )),
+                        _ => None,
+                    };
+                    if let Some((message, hint)) = error {
+                        self.push_error(ty_custom(&message, &target.span).with_hint(hint));
+                        return;
+                    }
+                }
                 if let ExprKind::Index { receiver, .. } = &target.kind {
                     let recv = self
                         .types
@@ -1721,6 +1742,14 @@ impl<'a, 'b> Checker<'a, 'b> {
         Ok(ty)
     }
 
+    /// Check a receiver or a callee, which may name a type.
+    fn check_receiver(&mut self, expr: &Expr) -> Result<Ty, RavenError> {
+        self.type_name_ok = true;
+        let t = self.check_expr(expr);
+        self.type_name_ok = false;
+        t
+    }
+
     /// Check a condition: a `bool`, or a value tested for truthiness.
     fn check_cond(&mut self, cond: &Expr) -> Result<(), RavenError> {
         self.in_cond = true;
@@ -1748,7 +1777,24 @@ impl<'a, 'b> Checker<'a, 'b> {
 
     fn check_expr_inner(&mut self, expr: &Expr) -> Result<Ty, RavenError> {
         let in_cond = std::mem::take(&mut self.in_cond);
+        let type_name_ok = std::mem::take(&mut self.type_name_ok);
         match &expr.kind {
+            ExprKind::Paren(inner) if type_name_ok => return self.check_receiver(inner),
+            ExprKind::Ident { name, .. } if !type_name_ok => {
+                let hint = match self.resolved.binding(&expr.span) {
+                    Some(Binding::Struct(_)) => Some(format!("make an object with `{name}(...)`")),
+                    Some(Binding::Enum(_)) => Some(format!(
+                        "name one of its variants, such as `{name}.Variant`"
+                    )),
+                    _ => None,
+                };
+                if let Some(hint) = hint {
+                    return Err(
+                        ty_custom(&format!("`{name}` is a type, not a value"), &expr.span)
+                            .with_hint(hint),
+                    );
+                }
+            }
             ExprKind::Paren(inner) if in_cond => {
                 self.check_cond(inner)?;
                 return Ok(Ty::Bool);
@@ -2102,7 +2148,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                         args,
                         ..
                     } if name == "__for_iter" && args.is_empty() => {
-                        let rt = self.check_expr(receiver)?;
+                        let rt = self.check_receiver(receiver)?;
                         let r = self.infer.resolve(&rt);
                         if matches!(r.strip_self(), Ty::Struct { name, .. } if name == "Map")
                             && unpacks_pair(pat)
@@ -2662,7 +2708,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
         }
 
-        let callee_ty = self.check_expr(callee)?;
+        let callee_ty = self.check_receiver(callee)?;
         let callee_ty = self.infer.resolve(&callee_ty);
         // `obj(args)` on a class with a `call` method.
         if matches!(callee_ty.strip_self(), Ty::Struct { .. })
@@ -3518,7 +3564,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         // A `for` loop inside a generator steps through `x.__gen_iter()`: an
         // iterator is its own, other values get one from `std.builtins`.
         if name == "__gen_iter" && args.is_empty() {
-            let t = self.check_expr(receiver)?;
+            let t = self.check_receiver(receiver)?;
             let r = self.infer.resolve(&t);
             if self.iterator_elem_ty(r.strip_self(), span).is_some() {
                 self.types.record_for_iter(span);
@@ -3526,9 +3572,16 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
         }
 
+        // `it.__gen_close()` closes a generator; any other value has nothing
+        // to close.
+        if name == "__gen_close" && args.is_empty() {
+            self.check_receiver(receiver)?;
+            return Ok(Ty::Unit);
+        }
+
         // `"${x:8}"`: a prelude function, which picks the side by type.
         if name == "__fmt_width" && args.len() == 2 {
-            let t = self.check_expr(receiver)?;
+            let t = self.check_receiver(receiver)?;
             let r = self.infer.resolve(&t);
             let known = r.strip_self();
             if r.has_var() {
@@ -3566,7 +3619,7 @@ impl<'a, 'b> Checker<'a, 'b> {
 
         // `a is b` desugars to `a.__id() == b.__id()`.
         if name == "__id" && args.is_empty() {
-            let t = self.check_expr(receiver)?;
+            let t = self.check_receiver(receiver)?;
             let t = self.infer.resolve(&t);
             return match t.strip_self() {
                 Ty::Struct { .. } | Ty::List(_) | Ty::Error => Ok(Ty::Int),
@@ -3600,7 +3653,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         }
 
         let on_self = is_self(receiver);
-        let recv_ty = self.check_expr(receiver)?;
+        let recv_ty = self.check_receiver(receiver)?;
         self.check_method_on(recv_ty, on_self, name, generics, args, span)
     }
 
@@ -3639,7 +3692,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             return self.check_method_call(receiver, name, generics, args, span);
         }
         let on_self = is_self(receiver);
-        let recv_ty = self.check_expr(receiver)?;
+        let recv_ty = self.check_receiver(receiver)?;
         let resolved = self.infer.resolve(&recv_ty);
         let trait_has = |t: &str| {
             self.env
@@ -4850,7 +4903,7 @@ impl<'a, 'b> Checker<'a, 'b> {
                 self.class_field_read(&class, name, span)?;
             }
         }
-        let recv = self.check_expr(receiver)?;
+        let recv = self.check_receiver(receiver)?;
         let recv_resolved = self.infer.resolve(&recv);
         let stripped = recv_resolved.strip_self().clone();
         let whole = stripped.clone();
@@ -4950,7 +5003,7 @@ impl<'a, 'b> Checker<'a, 'b> {
     /// The setter method for `receiver.name = v`, when the receiver's class
     /// has no field `name` but a `set name` accessor.
     fn property_setter(&mut self, receiver: &Expr, name: &str) -> Option<String> {
-        let t = self.check_expr(receiver).ok()?;
+        let t = self.check_receiver(receiver).ok()?;
         let t = self.infer.resolve(&t);
         if !matches!(t.strip_self(), Ty::Struct { .. }) || self.field_ty(&t, name).is_some() {
             return None;
@@ -5153,7 +5206,7 @@ impl<'a, 'b> Checker<'a, 'b> {
         index: &Expr,
         span: &Span,
     ) -> Result<Ty, RavenError> {
-        let recv = self.check_expr(receiver)?;
+        let recv = self.check_receiver(receiver)?;
         let rt = self.infer.resolve(&recv);
         // `t[0]` and `t[-1]` on a tuple read the item at that position.
         if let Ty::Struct { name, args, .. } = rt.strip_self() {
