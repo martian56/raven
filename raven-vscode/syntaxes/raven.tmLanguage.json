@@ -330,10 +330,15 @@
           "begin": "\"\"\"",
           "end": "\"\"\""
         },
+        { "include": "#lineStrings" }
+      ]
+    },
+    "lineStrings": {
+      "patterns": [
         {
           "name": "string.quoted.double.c.raven",
           "begin": "c\"",
-          "end": "\"",
+          "end": "\"|$",
           "patterns": [
             {
               "name": "constant.character.escape.raven",
@@ -344,7 +349,7 @@
         {
           "name": "string.quoted.double.raven",
           "begin": "\"",
-          "end": "\"",
+          "end": "\"|$",
           "patterns": [
             {
               "name": "constant.character.escape.raven",
@@ -356,7 +361,7 @@
               "beginCaptures": {
                 "0": { "name": "punctuation.section.interpolation.begin.raven" }
               },
-              "end": "\\}",
+              "end": "\\}|$",
               "endCaptures": {
                 "0": { "name": "punctuation.section.interpolation.end.raven" }
               },
@@ -370,7 +375,7 @@
         {
           "name": "string.quoted.single.raven",
           "begin": "'",
-          "end": "'",
+          "end": "'|$",
           "patterns": [
             {
               "name": "constant.character.escape.raven",
@@ -382,7 +387,7 @@
     },
     "interpolationNestedBraces": {
       "begin": "\\{",
-      "end": "\\}",
+      "end": "\\}|$",
       "patterns": [
         { "include": "#interpolationNestedBraces" },
         { "include": "#interpolationBody" }
@@ -390,7 +395,12 @@
     },
     "interpolationBody": {
       "patterns": [
-        { "include": "#strings" },
+        {
+          "name": "string.quoted.triple.raven",
+          "begin": "\"\"\"",
+          "end": "\"\"\"|$"
+        },
+        { "include": "#lineStrings" },
         { "include": "#numbers" },
         { "include": "#constants" },
         { "include": "#keywords" },
