@@ -31,8 +31,9 @@ Thanks for your interest in contributing to Raven.
 
 `cargo test test_name` runs a single test. After a change under
 `raven-runtime/`, rebuild with `cargo build --workspace` before you run Raven
-programs, or they link against the old runtime. Add `--release` if you run the
-release build of `raven`.
+programs or tests, or they link against the old runtime. If you also run the
+release build of `raven`, repeat the build with `--release`; the tests need the
+debug one.
 
 `cargo test --test golden` runs the programs in `examples/` and compares their
 output with the committed `.rv.out` files. To refresh them after an intended
