@@ -12,7 +12,7 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 name = "raven_runtime"
 
 [dependencies]
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "3.7", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 iana-time-zone = "0.1"
