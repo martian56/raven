@@ -2,7 +2,9 @@
 
 All notable changes to Raven are documented in this file.
 
-## [Unreleased]
+## [3.21.0] - 2027-01-02
+
+Fixes six bugs that gave wrong results or crashed. Two mistakes that used to compile are now errors, and a test that returns `Err` fails.
 
 ### Changed
 
@@ -14,7 +16,7 @@ All notable changes to Raven are documented in this file.
 
 - Positional class patterns such as `case Point(a, b)` read the right fields.
 - A `CFloat` field of a `@repr(C)` class reads back the number that was stored.
-- A `for` loop that calls a generator closes it on `break`, `return` and `?`, so `finally` and `with` in the generator clean up. Generators also have a `close()` method.
+- A `for` loop that calls a generator closes it on `break`, `return` and `?`, so `finally` and `with` in the generator clean up, before the cleanup of a `with` or `try` around the loop. Generators also have a `close()` method, which ends them.
 
 ## [3.20.1] - 2027-01-02
 
