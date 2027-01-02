@@ -1,0 +1,23 @@
+/admin 401
+/admin/users 401
+//admin/users 401
+/admin//users 401
+/%61dmin/users 401
+/%61dmin/users?x=1 401
+/administer 200
+/private/plan.txt 401
+//private/plan.txt 401
+/private%2Fplan.txt 401
+/%70rivate%2fplan.txt 401
+/open.txt 200
+/PRIVATE/plan.txt 404
+/open.txt. 404
+/open.txt%20 404
+/OPEN.TXT 404
+plain 200
+empty length 400
+empty coding 400
+odd blank 400
+vertical tab 400
+bare newline 400
+newline in target 400

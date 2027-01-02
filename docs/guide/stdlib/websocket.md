@@ -24,6 +24,12 @@ fun main() {
 }
 ```
 
+## Checking the origin
+
+Browsers let any site open a WebSocket to your server and send the visitor's
+cookies with it. If a route relies on cookies, compare
+`req.header("origin")` with your own site before you trust the connection.
+
 ## Connecting
 
 | Function | Returns |

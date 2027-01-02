@@ -1,0 +1,41 @@
+// Edge cases where a loose answer would be unsafe: URLs with a backslash in
+// the host part, IPv4 addresses written as IPv6, huge exponents, random bytes
+// out of range, temporary files at a predictable name, and a lone CR in mail.
+import std.crypto
+import std.fs
+import std.mail
+import std.secrets
+import std.url
+from std.decimal import Decimal
+from std.fractions import Fraction
+from std.net import IpAddr
+from std.sync import catch_panic
+
+fun main() {
+    print("backslash host:", url.parse("http://good.com\\@evil.com/").is_err())
+    print("backslash password:", url.parse("postgres://u:a\\b@db/x").unwrap().password)
+
+    for text in ["::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:8.8.8.8", "::1"] {
+        let ip = IpAddr.parse(text).unwrap()
+        print(text, ip.is_loopback(), ip.is_private(), ip.in_network("127.0.0.0/8").unwrap())
+    }
+
+    print("decimal:", Decimal.parse("1e1000000").is_err(), Decimal.parse("1e999999").is_ok())
+    print("fraction:", Fraction.parse("1e100000").is_err(), Fraction.parse("2.5e-3").unwrap())
+
+    print("token:", catch_panic(() => print(secrets.token_hex(-1))).is_some())
+    print("bytes:", catch_panic(() => print(crypto.random_bytes(70000))).is_some())
+    print("sizes:", len(secrets.token_hex(65536)), secrets.token_bytes(0) == "")
+
+    let text = mail.Message.new().text("a\r.\rb\r\nc\nd").to_string()
+    print("mail line ends:", text.contains("a\r\n.\r\nb\r\nc\r\nd"))
+
+    let dir = fs.TempDir.new("raven-hardening").unwrap()
+    let target = "${dir.path}/a.txt"
+    fs.write("${target}.tmp", "mine").unwrap()
+    fs.write_atomic(target, "one").unwrap()
+    fs.write_atomic(target, "two").unwrap()
+    print("atomic:", fs.read(target).unwrap(), fs.read("${target}.tmp").unwrap())
+    print("files:", len(fs.list_dir(dir.path).unwrap()))
+    dir.cleanup()
+}

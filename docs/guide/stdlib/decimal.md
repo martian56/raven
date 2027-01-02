@@ -19,7 +19,7 @@ fun main() {
 
 | Function | Returns |
 |----------|---------|
-| `Decimal.parse(s) -> Result[Decimal, Error]` | `"19.99"`, `"-0.5"`, `"1e3"`, `"2.5E-4"` |
+| `Decimal.parse(s) -> Result[Decimal, Error]` | `"19.99"`, `"-0.5"`, `"1e3"`, `"2.5E-4"`; an exponent beyond 999999 is an error |
 | `Decimal.of(s)` | like `parse`, panicking on bad text; handy for literals |
 | `Decimal.from_int(x)`, `Decimal.from_bigint(x)` | a whole number |
 | `Decimal.from_float(x) -> Result[Decimal, Error]` | the float's shortest text, so `0.1` becomes 0.1 |

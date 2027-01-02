@@ -3979,6 +3979,9 @@ pub extern "C" fn raven_file_open(path: *const object::String, mode: *const obje
             b"w" => Ok(FileHandle::Write(io::BufWriter::new(
                 opts.write(true).create(true).truncate(true).open(path)?,
             ))),
+            b"x" => Ok(FileHandle::Write(io::BufWriter::new(
+                opts.write(true).create_new(true).open(path)?,
+            ))),
             b"a" => Ok(FileHandle::Write(io::BufWriter::new(
                 opts.append(true).create(true).open(path)?,
             ))),
@@ -3991,7 +3994,7 @@ pub extern "C" fn raven_file_open(path: *const object::String, mode: *const obje
             ))),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "mode must be r, w, a, gz, or gzw",
+                "mode must be r, w, x, a, gz, or gzw",
             )),
         }
     });

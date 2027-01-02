@@ -73,6 +73,11 @@ class Fraction {
         if n.is_err() or digits.starts_with("_") {
             return Err(_frac_error("invalid fraction: \"" + text + "\""))
         }
+        // The value writes the exponent out in digits, so a huge one in a
+        // short text could stall the program.
+        if e > 99999 or e < -99999 {
+            return Err(_frac_error("exponent out of range: \"" + text + "\""))
+        }
         if e >= 0 {
             return Ok(_reduced(n.unwrap() * big(10).pow(e), big(1)))
         }

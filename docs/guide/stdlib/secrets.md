@@ -27,5 +27,5 @@ fun main() {
 | `choice(items)` | a random item; panics on an empty list |
 | `compare_digest(a, b)` | whether `a == b`, in time that depends only on the lengths |
 
-`n` for the token functions is 0 to 65536. 32 bytes (256 bits) is plenty for
+`n` for the token functions is 0 to 65536, and they panic outside it. 32 bytes (256 bits) is plenty for
 any token.
