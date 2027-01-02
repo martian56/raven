@@ -1,0 +1,19 @@
+class Person {
+    first: str
+    last: str
+
+    @property
+    fun full(self) -> str = self.first + " " + self.last
+
+    get size(self) -> int = 10
+
+    fun greet(self) -> str = "hi " + self.first
+}
+
+fun main() {
+    let p = Person("Ada", "Lovelace")
+    p.full = "Grace Hopper"
+    p.size += 3
+    p.greet = () => "no"
+    print(p.first)
+}

@@ -56,15 +56,34 @@ pub(crate) fn lower_stmt(stmt: &Stmt, cx: &LowerCtx<'_>) -> Result<Vec<HirStmt>,
                 Some(v) => Some(Box::new(lower_expr(v, &Ty::Error, cx)?)),
                 None => None,
             };
-            let ret = HirExpr {
-                kind: HirExprKind::Return(payload),
-                ty: Ty::Error,
+            let ret = |payload| HirStmt {
+                kind: HirStmtKind::Expr(HirExpr {
+                    kind: HirExprKind::Return(payload),
+                    ty: Ty::Error,
+                    span: stmt.span.clone(),
+                }),
                 span: stmt.span.clone(),
             };
-            Ok(vec![HirStmt {
-                kind: HirStmtKind::Expr(ret),
-                span: stmt.span.clone(),
-            }])
+            let closes = super::expr::close_gen_loops(0, &stmt.span, cx);
+            if closes.is_empty() {
+                return Ok(vec![ret(payload)]);
+            }
+            // The value is computed before the generators are closed.
+            let mut out = Vec::new();
+            let payload = payload.map(|p| {
+                let name = cx.fresh("ret");
+                let ty = p.ty.clone();
+                out.push(super::sugar::let_stmt(
+                    &name,
+                    ty.clone(),
+                    *p,
+                    stmt.span.clone(),
+                ));
+                Box::new(super::sugar::ident_expr(&name, ty, stmt.span.clone()))
+            });
+            out.extend(closes);
+            out.push(ret(payload));
+            Ok(out)
         }
         StmtKind::Break(value) => {
             let payload = match value {

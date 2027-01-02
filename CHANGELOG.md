@@ -2,6 +2,20 @@
 
 All notable changes to Raven are documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- A test that returns `Err` fails in `rvpm test`, which shows the error. It was reported as passed.
+- Assigning to a property without a setter, or to a method, is a compile error. It overwrote the first field of the object.
+- A class or enum name used as a value, as in `print(Point)`, is a compile error. It crashed the program.
+
+### Fixed
+
+- Positional class patterns such as `case Point(a, b)` read the right fields.
+- A `CFloat` field of a `@repr(C)` class reads back the number that was stored.
+- A `for` loop that calls a generator closes it on `break`, `return` and `?`, so `finally` and `with` in the generator clean up. Generators also have a `close()` method.
+
 ## [3.20.1] - 2027-01-02
 
 A security release. Rebuild and redeploy any program that uses `std.http` as a server: the standard library is compiled into programs, so updating Raven alone does not fix them.

@@ -1394,6 +1394,8 @@ fn collect_test_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), OpError>
 #[derive(Debug, Default)]
 struct TestFile {
     tests: Vec<String>,
+    /// The tests declared to return a `Result`, which fail on `Err`.
+    fallible: Vec<String>,
     setup: bool,
     teardown: bool,
 }
@@ -1423,12 +1425,22 @@ fn test_functions_in(file: &Path) -> Result<TestFile, OpError> {
             }
             if func.name.starts_with("test_") {
                 found.tests.push(func.name.clone());
+                if returns_result(func) {
+                    found.fallible.push(func.name.clone());
+                }
             }
             found.setup |= func.name == "setup_each";
             found.teardown |= func.name == "teardown_each";
         }
     }
     Ok(found)
+}
+
+fn returns_result(func: &crate::ast::Function) -> bool {
+    matches!(
+        func.ret.as_ref().map(|t| &t.kind),
+        Some(crate::ast::TypeKind::Path(p)) if p.segments.last().is_some_and(|s| s.name == "Result")
+    )
 }
 
 /// The `import` path the generated dispatcher uses to reach `file` from the
@@ -1470,10 +1482,14 @@ fn generate_test_dispatcher(import: &str, found: &TestFile) -> String {
     src.push_str("fun __rvpm_run(name: str) {\n");
     for (i, name) in names.iter().enumerate() {
         let kw = if i == 0 { "if" } else { "} else if" };
-        src.push_str(&format!(
-            "    {} name.equals(\"{}\") {{\n        {}()\n",
-            kw, name, name
-        ));
+        src.push_str(&format!("    {} name.equals(\"{}\") {{\n", kw, name));
+        if found.fallible.contains(name) {
+            src.push_str(&format!(
+                "        if let Err(e) = {name}() {{\n            panic(\"the test returned Err: ${{e.__failure_text()}}\")\n        }}\n"
+            ));
+        } else {
+            src.push_str(&format!("        {name}()\n"));
+        }
     }
     src.push_str("    }\n}\n\nfun main() {\n    let name = arg_at(1)\n");
     if found.setup {
@@ -2413,6 +2429,22 @@ mod tests {
         assert!(src.contains("import test_a, test_b, setup_each, teardown_each"));
         assert!(src.contains("    setup_each()\n"));
         assert!(src.contains("catch_panic(() => __rvpm_run(name))"));
+    }
+
+    #[test]
+    fn a_test_returning_a_result_fails_on_err() {
+        let proj = TempProject::new("fallible");
+        let f = proj.root.join("a_test.rv");
+        std::fs::write(
+            &f,
+            "fun test_a() {}\nfun test_b() -> Result[int, str] {\n    return Err(\"x\")\n}\n",
+        )
+        .unwrap();
+        let found = test_functions_in(&f).unwrap();
+        assert_eq!(found.fallible, vec!["test_b".to_string()]);
+        let src = generate_test_dispatcher("./a_test", &found);
+        assert!(src.contains("        test_a()\n"));
+        assert!(src.contains("if let Err(e) = test_b() {"));
     }
 
     #[test]

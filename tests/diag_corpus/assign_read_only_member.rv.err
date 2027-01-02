@@ -1,0 +1,23 @@
+error: cannot assign to `full`: it is a property without a setter
+   ┌─ assign_read_only_member.rv:15:5
+   │
+15 │     p.full = "Grace Hopper"
+   │     ^^^^^^
+   │
+   help: add `set full(self, value)` to the class to allow it
+
+error: cannot assign to `size`: it is a property without a setter
+   ┌─ assign_read_only_member.rv:16:5
+   │
+16 │     p.size += 3
+   │     ^^^^^^
+   │
+   help: add `set size(self, value)` to the class to allow it
+
+error: cannot assign to `greet`: it is a method
+   ┌─ assign_read_only_member.rv:17:5
+   │
+17 │     p.greet = () => "no"
+   │     ^^^^^^^
+   │
+   help: store the function in a field instead

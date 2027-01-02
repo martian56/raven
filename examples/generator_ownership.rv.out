@@ -1,0 +1,77 @@
+-- order
+open outer
+open middle
+open inner
+open deep
+close deep
+close inner
+close middle
+close outer
+2
+open loop
+close loop
+finally
+1
+open handler
+close handler
+finally
+Err(second)
+open outer
+open loop
+close loop
+close outer
+Err(bad)
+open outer
+open loop
+close loop
+close outer
+Err(raised)
+-- order in a generator
+open outer
+open loop
+close loop
+close outer
+[1]
+open first
+open between
+open second
+close second
+open third
+close third
+close between
+close first
+[11, 12]
+open first
+open between
+open second
+11
+close second
+close between
+close first
+-- a loop at the end of a generator
+open wrapped
+close wrapped
+-- held by the caller
+open held
+Some(2)
+open other
+Some(2)
+open listed
+-- made by a method
+open get
+close get
+open object iter
+close object iter
+-- nested functions
+open local
+close local
+open down 3
+open down 2
+open down 1
+close down 1
+close down 2
+close down 3
+-- close() ends any generator
+None
+Some(1)
+None []

@@ -45,6 +45,7 @@ pub fn desugar(file: &mut File) -> Result<(), RavenError> {
     for decl in &mut items {
         visit::walk_decl(decl, &mut lower_spawn_expr, &mut lower_spawn_calls);
     }
+    super::generators::add_close_checks(&mut items);
     let scoped = super::scoped::lower(&mut items)?;
     super::flow::lower_loops_and_walrus(&mut items)?;
     let mut pow_error = None;

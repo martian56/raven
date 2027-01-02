@@ -1514,6 +1514,11 @@ fn widen_to_slot(builder: &mut FunctionBuilder<'_>, value: RValue, ptr: CType) -
             } else if ty == types::F64 {
                 // Reinterpret the float's bits as an integer slot value.
                 builder.ins().bitcast(ptr, MemFlagsData::new(), v)
+            } else if ty == types::F32 {
+                // A slot holds a `CFloat` as f64 bits, as the C image code
+                // of `@repr(C)` classes expects.
+                let wide = builder.ins().fpromote(types::F64, v);
+                builder.ins().bitcast(ptr, MemFlagsData::new(), wide)
             } else if ty.is_int() && ty.bytes() < ptr.bytes() {
                 builder.ins().uextend(ptr, v)
             } else {
@@ -1535,6 +1540,10 @@ fn coerce_to(builder: &mut FunctionBuilder<'_>, v: Value, want: CType) -> Value 
     match (got.is_int(), want.is_int()) {
         (true, true) if want.bytes() < got.bytes() => builder.ins().ireduce(want, v),
         (true, true) => builder.ins().uextend(want, v),
+        (true, false) if want == types::F32 && got == types::I64 => {
+            let wide = builder.ins().bitcast(types::F64, MemFlagsData::new(), v);
+            builder.ins().fdemote(types::F32, wide)
+        }
         (true, false) => {
             let int = if got.bytes() == want.bytes() {
                 v
@@ -1544,6 +1553,10 @@ fn coerce_to(builder: &mut FunctionBuilder<'_>, v: Value, want: CType) -> Value 
                 builder.ins().uextend(types::I64, v)
             };
             builder.ins().bitcast(want, MemFlagsData::new(), int)
+        }
+        (false, true) if got == types::F32 && want == types::I64 => {
+            let wide = builder.ins().fpromote(types::F64, v);
+            builder.ins().bitcast(types::I64, MemFlagsData::new(), wide)
         }
         (false, true) => {
             let same = if got == types::F64 {
@@ -1566,6 +1579,9 @@ fn narrow_from_slot(builder: &mut FunctionBuilder<'_>, raw: Value, want: CType) 
     }
     if want == types::F64 {
         return builder.ins().bitcast(types::F64, MemFlagsData::new(), raw);
+    }
+    if want == types::F32 {
+        return coerce_to(builder, raw, want);
     }
     if want.is_int() && got.is_int() && want.bytes() < got.bytes() {
         return builder.ins().ireduce(want, raw);

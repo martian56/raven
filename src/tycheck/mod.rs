@@ -94,6 +94,11 @@ pub struct TypeMap {
     /// `for` heads that iterate through the value's `iter()` method rather
     /// than the value itself.
     pub for_iter_calls: HashSet<UseKey>,
+    /// Calls to a function with `yield`: each makes a generator nothing else
+    /// holds.
+    pub generator_calls: HashSet<UseKey>,
+    /// Values shown in a failure message whose type has no text form.
+    pub textless: HashSet<UseKey>,
     /// Operators on class values that call the class's operator method.
     pub operator_calls: HashSet<UseKey>,
     /// Compound assignments (`v += w`) whose operator calls the target's
@@ -276,6 +281,22 @@ impl TypeMap {
     /// Record that the `for` head at `span` calls `iter()`.
     pub fn record_for_iter(&mut self, span: &Span) {
         self.for_iter_calls.insert(UseKey::from_span(span));
+    }
+
+    pub fn record_generator_call(&mut self, span: &Span) {
+        self.generator_calls.insert(UseKey::from_span(span));
+    }
+
+    pub fn is_generator_call(&self, span: &Span) -> bool {
+        self.generator_calls.contains(&UseKey::from_span(span))
+    }
+
+    pub fn record_textless(&mut self, span: &Span) {
+        self.textless.insert(UseKey::from_span(span));
+    }
+
+    pub fn is_textless(&self, span: &Span) -> bool {
+        self.textless.contains(&UseKey::from_span(span))
     }
 
     /// True when the `for` head at `span` calls `iter()`.

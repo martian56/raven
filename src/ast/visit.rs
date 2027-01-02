@@ -553,6 +553,28 @@ pub fn each_stmt_child(s: &mut super::stmt::Stmt, f: &mut dyn FnMut(Child<'_>)) 
             f(Child::Expr(init));
             f(Child::Block(else_block));
         }
+        StmtKind::With { items, body } => {
+            for item in items {
+                f(Child::Expr(&mut item.value));
+            }
+            f(Child::Block(body));
+        }
+        StmtKind::Try {
+            body,
+            handlers,
+            finally,
+        } => {
+            f(Child::Block(body));
+            for h in handlers {
+                if let Some(g) = &mut h.guard {
+                    f(Child::Expr(g));
+                }
+                f(Child::Block(&mut h.body));
+            }
+            if let Some(b) = finally {
+                f(Child::Block(b));
+            }
+        }
         _ => {}
     }
 }

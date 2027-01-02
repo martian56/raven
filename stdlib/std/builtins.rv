@@ -23,10 +23,22 @@ class __Cell[T] {
 // What a function with `yield` returns: `next` resumes its body.
 class __Gen[T]: Iterator[T] {
     step: fun() -> Option[T]
+    stop: Option[fun() -> bool]
 
     fun next(self) -> Option[T] {
         let step = self.step
         return step()
+    }
+
+    // Ends the generator, after the `finally` and `with` cleanup the body is
+    // paused inside of.
+    fun close(self) {
+        if let Some(stop) = self.stop {
+            if stop() {
+                self.next()
+            }
+        }
+        self.step = () => None
     }
 
     fun to_list(self) -> list[T] {

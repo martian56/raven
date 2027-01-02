@@ -1,0 +1,34 @@
+1
+cleanup
+-- to the end
+1
+2
+cleanup
+-- return, ?
+open return
+close return
+2
+open question
+parsed 12
+close question
+Err(bad item 1)
+-- nested
+open a
+open b
+close b
+close a
+1
+10
+cleanup
+outer cleanup
+cleanup
+pick 1
+cleanup
+pick 1
+cleanup
+-- held in a variable
+1
+Some(2)
+cleanup
+None
+None
