@@ -31,12 +31,25 @@ Thanks for your interest in contributing to Raven.
 
 `cargo test test_name` runs a single test. After a change under
 `raven-runtime/`, rebuild with `cargo build --workspace` before you run Raven
-programs, or they link against the old runtime.
+programs, or they link against the old runtime. Add `--release` if you run the
+release build of `raven`.
 
 `cargo test --test golden` runs the programs in `examples/` and compares their
-output with the committed `.rv.out` files. After an intended output change,
-refresh them with `RAVEN_UPDATE_GOLDEN=1 cargo test --test golden` and commit
-the result.
+output with the committed `.rv.out` files. To refresh them after an intended
+output change:
+
+```bash
+RAVEN_UPDATE_GOLDEN=1 cargo test --test golden
+```
+
+In PowerShell:
+
+```powershell
+$env:RAVEN_UPDATE_GOLDEN = "1"; cargo test --test golden; Remove-Item Env:RAVEN_UPDATE_GOLDEN
+```
+
+Then run `cargo test --test golden` once more without the variable, because the
+refresh does not fail when an example stops compiling, and commit the result.
 
 ## Coding guidelines
 
