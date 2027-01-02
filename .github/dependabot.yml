@@ -43,6 +43,9 @@ updates:
       # refuses to package the extension. Raise both together by hand.
       - dependency-name: "@types/vscode"
         versions: [">=1.75.0"]
+      # Newer majors need a later VS Code than engines.vscode allows.
+      - dependency-name: vscode-languageclient
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
