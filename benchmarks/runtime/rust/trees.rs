@@ -1,19 +1,20 @@
+// A leaf is None: no version of this program allocates its leaves.
 struct Tree {
     l: Option<Box<Tree>>,
     r: Option<Box<Tree>>,
 }
 
-fn make(d: i32) -> Box<Tree> {
+fn make(d: i32) -> Option<Box<Tree>> {
     if d == 0 {
-        return Box::new(Tree { l: None, r: None });
+        return None;
     }
-    Box::new(Tree { l: Some(make(d - 1)), r: Some(make(d - 1)) })
+    Some(Box::new(Tree { l: make(d - 1), r: make(d - 1) }))
 }
 
-fn check(t: &Tree) -> i64 {
-    match (&t.l, &t.r) {
-        (Some(l), Some(r)) => 1 + check(l) + check(r),
-        _ => 1,
+fn check(t: &Option<Box<Tree>>) -> i64 {
+    match t {
+        Some(t) => 1 + check(&t.l) + check(&t.r),
+        None => 1,
     }
 }
 

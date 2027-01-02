@@ -2,17 +2,18 @@ package main
 
 import "fmt"
 
+// A leaf is nil: no version of this program allocates its leaves.
 type T struct{ l, r *T }
 
 func mk(d int) *T {
 	if d == 0 {
-		return &T{}
+		return nil
 	}
 	return &T{mk(d - 1), mk(d - 1)}
 }
 
 func check(t *T) int {
-	if t.l == nil {
+	if t == nil {
 		return 1
 	}
 	return 1 + check(t.l) + check(t.r)

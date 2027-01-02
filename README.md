@@ -27,7 +27,7 @@
 ## Why Raven
 
 - Reads like Python with braces: classes, tuples, comprehensions, `x in xs`, f-string formatting, `len`/`sorted`/`enumerate` and the other builtins, named and default arguments, `x => x * 2` lambdas, inferred types.
-- Runs at native speed: compiled through Cranelift into a native executable. On the benchmarks below it is ahead of Go on five of nine, ahead of C and Rust and level with Go on allocation-heavy code, and level with C on spectral norm; C and Rust stay ahead on tight integer and float loops.
+- Runs at native speed: compiled through Cranelift into a native executable. On the benchmarks below it is ahead of Go on five of nine and level with C on dict, string and allocation-heavy code; Go allocates faster, and C and Rust stay ahead on tight integer and float loops.
 - Compiles fast: a 10,000-line program builds in about 0.77 seconds, roughly four times faster than `go build` on the same program.
 - Static typing with generics, traits, and sum types checked by an exhaustive `match`.
 - A tracing garbage collector and `Result`/`Option` instead of `null`.
@@ -54,7 +54,7 @@ fun main() {
 
 ## Performance
 
-Best of 7 runs in milliseconds, Raven 3.19.0 on a GitHub Actions
+Best of 7 runs in milliseconds, Raven 3.20.1 on a GitHub Actions
 `ubuntu-latest` runner (4 vCPUs). Times are for the whole process, startup
 included. The [`benchmarks`](.github/workflows/benchmarks.yml) workflow runs
 [`benchmarks/runtime`](benchmarks/runtime) on Linux and Windows for every
@@ -63,15 +63,15 @@ programs without C or Rust versions.
 
 | Benchmark | Raven | C (clang -O2) | Go | Rust (opt-level 3) |
 |-----------|------:|------:|---:|-----:|
-| fib(35), recursion | 41 | 26 | 47 | 28 |
-| 1M dict inserts and lookups | 50 | 39 | 140 | 117 |
-| 20M sieve | 114 | 97 | 132 | 96 |
-| 200k string build | 16 | 14 | 32 | 15 |
-| binary trees, allocation | 107 | 133 | 106 | 184 |
-| mandelbrot 1600x1600, float loop | 185 | 155 | 156 | 155 |
-| spectral norm, n = 2000 | 191 | 188 | 189 | 188 |
-| fannkuch(10), list permutations | 217 | 184 | 196 | 177 |
-| n-body, float math | 298 | 232 | 386 | 197 |
+| fib(35), recursion | 25 | 22 | 37 | 23 |
+| 1M dict inserts and lookups | 32 | 33 | 125 | 108 |
+| 20M sieve | 48 | 43 | 69 | 43 |
+| 200k string build | 13 | 13 | 27 | 15 |
+| binary trees, allocation | 56 | 58 | 40 | 81 |
+| mandelbrot 1600x1600, float loop | 137 | 126 | 127 | 127 |
+| spectral norm, n = 2000 | 161 | 161 | 161 | 159 |
+| fannkuch(10), list permutations | 211 | 174 | 187 | 155 |
+| n-body, float math | 262 | 216 | 313 | 179 |
 
 The [`benchmarks/compile-time`](benchmarks/compile-time) corpus (10,000 lines:
 a main file and 62 modules) builds in about 0.77 s with Raven against 3.3 s for
