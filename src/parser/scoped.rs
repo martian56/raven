@@ -436,14 +436,30 @@ fn copy_stmts(b: &Block) -> Vec<Stmt> {
     }
 }
 
+const SCOPE: &str = "__gen_scope";
+const CLOSE_TO: &str = "__gen_close_to";
+
+/// `id.__gen_scope()` marks where a `with` or `try` starts, and
+/// `id.__gen_close_to()` closes the generators of the `for` loops entered
+/// since, so a generator's cleanup runs before the cleanup around it.
+fn marker(what: &str, id: i64, span: &Span) -> Stmt {
+    expr_stmt(method(int(id, span), what, Vec::new(), span))
+}
+
+fn scope_id() -> i64 {
+    crate::span::next_copy_id() as i64
+}
+
 /// Put `before()` in front of every way out of `body`: `return` anywhere,
 /// and `break`/`continue` that leave it. `failed()` goes in front of a `?`
-/// or `raise`.
+/// or `raise`. `scope` is the scope the generators are closed down to.
 fn guard_exits(
     body: &mut Block,
+    scope: i64,
     before: &dyn Fn() -> Vec<Stmt>,
     failed: &dyn Fn() -> Vec<Stmt>,
 ) -> Result<(), RavenError> {
+    let close = |depth: usize, span: &Span| (depth > 0).then(|| marker(CLOSE_TO, scope, span));
     walk_jumps(body, 0, &mut |s, depth| {
         let span = s.span.clone();
         let wrapped = match &mut s.kind {
@@ -457,6 +473,7 @@ fn guard_exits(
                     }
                     None => None,
                 };
+                stmts.extend(close(depth, &span));
                 stmts.extend(before());
                 stmts.push(simple(StmtKind::Return(ret), &span));
                 stmts
@@ -468,7 +485,8 @@ fn guard_exits(
                 stmts
             }
             StmtKind::Raise(_) => {
-                let mut stmts = failed();
+                let mut stmts: Vec<Stmt> = close(depth, &span).into_iter().collect();
+                stmts.extend(failed());
                 let raise = std::mem::replace(&mut s.kind, StmtKind::Pass);
                 stmts.push(simple(raise, &span));
                 stmts
@@ -478,12 +496,14 @@ fn guard_exits(
         *s = expr_stmt(block_expr(wrapped, None, &span));
         true
     });
-    rewrite_tries(body, 0, &mut |x, _, span| {
+    rewrite_tries(body, 0, &mut |x, depth, span| {
         // `{ let t = x; if t.__failed() { failed }; t? }`
         let t = name("try");
+        let mut on_fail: Vec<Stmt> = close(depth, span).into_iter().collect();
+        on_fail.extend(failed());
         let check = if_then(
             method(ident(&t, span), "__failed", Vec::new(), span),
-            failed(),
+            on_fail,
             span,
         );
         let again = Expr {
@@ -513,8 +533,10 @@ fn lower_with(items: Vec<WithItem>, body: Block, span: &Span) -> Result<Stmt, Ra
                 ))]
             }
         };
-        guard_exits(&mut body, &exit(false), &exit(true))?;
+        let scope = scope_id();
+        guard_exits(&mut body, scope, &exit(false), &exit(true))?;
         let mut stmts = vec![
+            marker(SCOPE, scope, span),
             let_stmt(&n, Some(item.value), false, span),
             expr_stmt(method(ident(&n, span), "enter", Vec::new(), span)),
         ];
@@ -557,6 +579,7 @@ fn lower_try(
     let diverges = ends_diverging(&body)
         && handlers.iter().all(|h| ends_diverging(&h.body))
         && !finally.as_ref().is_some_and(finally_jumps);
+    let scope = scope_id();
     let flag = name("try_how");
     let error = name("try_error");
     let cleanup = || finally.as_ref().map(copy_stmts).unwrap_or_default();
@@ -590,6 +613,9 @@ fn lower_try(
                     }
                     None => None,
                 };
+                if depth > 0 {
+                    stmts.push(marker(CLOSE_TO, scope, &span));
+                }
                 stmts.extend(route_jumps(
                     cleanup(),
                     (&flag, &broke_with),
@@ -654,7 +680,10 @@ fn lower_try(
     })?;
     propagate(&mut body, &flag, 0);
 
-    let mut stmts = vec![let_stmt(&flag, Some(int(0, span)), true, span)];
+    let mut stmts = vec![
+        marker(SCOPE, scope, span),
+        let_stmt(&flag, Some(int(0, span)), true, span),
+    ];
     if fails {
         stmts.push(let_stmt(&error, None, true, span));
     }
@@ -675,7 +704,7 @@ fn lower_try(
         let mut arms = Vec::new();
         let mut catch_all = false;
         for h in handlers {
-            arms.push(except_arm(h, &cleanup, &mut catch_all)?);
+            arms.push(except_arm(h, scope, &cleanup, &mut catch_all)?);
         }
         if !catch_all {
             // An error no clause matches goes on out, after the cleanup.
@@ -948,6 +977,7 @@ fn builtin_panics(f: &mut Function, out: &mut std::collections::HashSet<PanicKey
 /// front of every way out of the handler.
 fn except_arm(
     h: ExceptArm,
+    scope: i64,
     cleanup: &dyn Fn() -> Vec<Stmt>,
     catch_all: &mut bool,
 ) -> Result<MatchArm, RavenError> {
@@ -981,7 +1011,7 @@ fn except_arm(
     }
     let mut body = h.body;
     if !cleanup().is_empty() {
-        guard_exits(&mut body, cleanup, cleanup)?;
+        guard_exits(&mut body, scope, cleanup, cleanup)?;
     }
     let mut stmts = body.stmts;
     if let Some(t) = body.trailing {

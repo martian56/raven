@@ -84,32 +84,22 @@ fn needs_close(s: &Stmt) -> bool {
     match &s.kind {
         StmtKind::With { .. } | StmtKind::Try { .. } => true,
         StmtKind::Yield(v) => {
-            matches!(&v.kind, ExprKind::NamedArg { name, value } if name == "from" && makes_value(value))
+            matches!(&v.kind, ExprKind::NamedArg { name, value } if name == "from" && may_make_generator(value))
         }
         StmtKind::Expr(e) => matches!(&e.kind, ExprKind::For { iter, .. }
-            if makes_value(iter)
+            if may_make_generator(iter)
                 && !matches!(&iter.kind, ExprKind::Call { callee, .. }
                     if matches!(&callee.kind, ExprKind::Ident { name, .. } if name == "range"))),
         _ => false,
     }
 }
 
-/// Whether a loop over `e` is the only user of the value: a call, other than
-/// one that hands out a value stored elsewhere.
-pub(crate) fn makes_value(e: &Expr) -> bool {
+/// Whether `e` may call a generator function. The type checker knows; this
+/// only picks the generators that get close checks.
+fn may_make_generator(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Paren(x) => makes_value(x),
-        ExprKind::Call { .. } => true,
-        ExprKind::MethodCall { receiver, name, .. } if name == "__for_iter" => {
-            makes_value(receiver)
-        }
-        ExprKind::MethodCall { name, .. } => {
-            !matches!(
-                name.as_str(),
-                "get" | "pop" | "popleft" | "popitem" | "setdefault" | "first" | "last" | "recv"
-            ) && !name.starts_with("unwrap")
-                && name != "expect"
-        }
+        ExprKind::Paren(x) => may_make_generator(x),
+        ExprKind::Call { .. } | ExprKind::MethodCall { .. } => true,
         _ => false,
     }
 }
@@ -124,8 +114,16 @@ fn any_stmt(b: &mut Block, test: &mut dyn FnMut(&Stmt) -> bool) -> bool {
             each_stmt_child(s, &mut |c| found |= any_stmt_in(c, test));
         }
     }
-    if let Some(t) = &mut b.trailing {
-        found |= any_stmt_in(Child::Expr(t), test);
+    if let Some(t) = b.trailing.take() {
+        let mut s = Stmt {
+            span: t.span.clone(),
+            kind: StmtKind::Expr(*t),
+        };
+        found |= test(&s);
+        each_stmt_child(&mut s, &mut |c| found |= any_stmt_in(c, test));
+        if let StmtKind::Expr(t) = s.kind {
+            b.trailing = Some(Box::new(t));
+        }
     }
     found
 }
@@ -221,6 +219,20 @@ fn close_checks_in(c: Child) {
 fn is_close_check(s: &Stmt) -> bool {
     matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::If { cond, .. }, .. })
         if matches!(&cond.kind, ExprKind::Ident { name, .. } if name == CLOSING))
+}
+
+/// The method and scope of an `id.__gen_scope()` or `id.__gen_close_to()`.
+fn scope_marker(s: &Stmt) -> Option<(&str, i64)> {
+    let StmtKind::Expr(e) = &s.kind else {
+        return None;
+    };
+    let ExprKind::MethodCall { receiver, name, .. } = &e.kind else {
+        return None;
+    };
+    match receiver.kind {
+        ExprKind::Int(id) => Some((name, id)),
+        _ => None,
+    }
 }
 
 fn err(msg: &str, span: &Span) -> RavenError {
@@ -642,13 +654,23 @@ fn rename_with(p: &mut Pattern, map: &[(String, String)]) {
 const STATE: &str = "__state";
 const CLOSING: &str = "__closing";
 
+/// The iterator of a cut `for` loop, and the number its source was marked
+/// with. The loop closes it when the source called a generator function.
+#[derive(Clone)]
+struct Made {
+    iter: String,
+    id: i64,
+}
+
 /// The body of a generator cut into states.
 struct Flat {
     states: Vec<Vec<Stmt>>,
     cur: Option<usize>,
     /// Exit and continue states of the loops being cut, innermost last, and
     /// the iterator to close on the way out of a `for` loop that made it.
-    loops: Vec<(usize, usize, Option<String>)>,
+    loops: Vec<(usize, usize, Option<Made>)>,
+    /// How many loops were open at each `__gen_scope` marker.
+    scopes: Vec<(i64, usize)>,
     /// Whether the body checks `__closing`.
     closes: bool,
     /// The locals that move up into the function.
@@ -662,6 +684,7 @@ impl Flat {
             states: vec![Vec::new()],
             cur: Some(0),
             loops: Vec::new(),
+            scopes: Vec::new(),
             closes: false,
             hoisted: Vec::new(),
             span: span.clone(),
@@ -927,7 +950,7 @@ impl Flat {
         &mut self,
         exit: usize,
         head: usize,
-        made: Option<String>,
+        made: Option<Made>,
         body: Block,
     ) -> Result<(), RavenError> {
         self.loops.push((exit, head, made));
@@ -964,7 +987,6 @@ impl Flat {
             },
         };
         let iter_span = iter.span.clone();
-        let fresh = makes_value(&iter);
         let mut made = None;
         match iter.into_kind() {
             ExprKind::Range {
@@ -1017,6 +1039,8 @@ impl Flat {
                 self.retarget_expr(&mut source, 0)?;
                 let src = self.temp("src");
                 let it = self.temp("iter");
+                let id = crate::span::next_copy_id() as i64;
+                let source = method(source, "__gen_src", vec![self.int(id)], &self.at());
                 let a = self.assign(&src, source);
                 self.emit(a);
                 let cursor = method(
@@ -1079,7 +1103,7 @@ impl Flat {
                 let c = self.cont();
                 self.emit(c);
                 self.cur = Some(b);
-                made = fresh.then_some(it);
+                made = Some(Made { iter: it, id });
             }
         }
         self.in_loop(exit, head, made.clone(), body)?;
@@ -1091,9 +1115,26 @@ impl Flat {
         Ok(())
     }
 
-    fn close_iter(&self, it: &str) -> Stmt {
-        let call = method(ident(it, &self.at()), "__gen_close", Vec::new(), &self.at());
+    fn close_iter(&self, made: &Made) -> Stmt {
+        let it = ident(&made.iter, &self.at());
+        let call = method(it, "__gen_close", vec![self.int(made.id)], &self.at());
         self.expr_stmt(call.into_kind())
+    }
+
+    /// Close the iterators of the loops entered after the first `base`.
+    fn close_loops(&self, base: usize) -> Vec<Stmt> {
+        let inner = self.loops.iter().skip(base).rev();
+        inner
+            .filter_map(|l| l.2.as_ref())
+            .map(|it| self.close_iter(it))
+            .collect()
+    }
+
+    fn int(&self, v: i64) -> Expr {
+        Expr {
+            kind: ExprKind::Int(v),
+            span: self.at(),
+        }
     }
 
     fn match_arms(&mut self, mut scrutinee: Expr, arms: Vec<MatchArm>) -> Result<(), RavenError> {
@@ -1199,14 +1240,23 @@ impl Flat {
                 *s = self.expr_stmt(ExprKind::Block(self.block_of(stmts)));
                 continue;
             }
+            match scope_marker(s) {
+                Some(("__gen_scope", id)) => {
+                    self.scopes.push((id, self.loops.len()));
+                    continue;
+                }
+                Some(("__gen_close_to", id)) => {
+                    let open = self.scopes.iter().rev().find(|(i, _)| *i == id);
+                    let closes = self.close_loops(open.map_or(0, |o| o.1));
+                    let mut stmts = vec![s.clone()];
+                    stmts.extend(closes);
+                    *s = self.expr_stmt(ExprKind::Block(self.block_of(stmts)));
+                    continue;
+                }
+                _ => {}
+            }
             if matches!(s.kind, StmtKind::Return(None)) {
-                let mut stmts: Vec<Stmt> = self
-                    .loops
-                    .iter()
-                    .rev()
-                    .filter_map(|l| l.2.as_ref())
-                    .map(|it| self.close_iter(it))
-                    .collect();
+                let mut stmts = self.close_loops(0);
                 stmts.extend([self.set_state(-1), self.ret(None)]);
                 *s = self.expr_stmt(ExprKind::Block(self.block_of(stmts)));
                 continue;

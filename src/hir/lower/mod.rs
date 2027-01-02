@@ -132,6 +132,10 @@ pub(crate) struct LowerCtx<'a> {
     /// The generators made by the `for` loops around the code being lowered,
     /// innermost last. A `return` closes them.
     pub gen_loops: RefCell<Vec<(String, Ty)>>,
+    /// How many of them were open at each `__gen_scope` marker.
+    pub gen_scopes: RefCell<std::collections::HashMap<i64, usize>>,
+    /// The `__gen_src` marks on calls to a generator function.
+    pub gen_made: RefCell<std::collections::HashSet<i64>>,
     str_iter_bundled: std::cell::OnceCell<bool>,
     /// Top-level functions named like a C function a module declares. They
     /// get a different symbol so the two do not collide.
@@ -167,6 +171,8 @@ impl<'a> LowerCtx<'a> {
             typed,
             next_temp: RefCell::new(0),
             gen_loops: RefCell::new(Vec::new()),
+            gen_scopes: RefCell::default(),
+            gen_made: RefCell::default(),
             str_iter_bundled: std::cell::OnceCell::new(),
             clashing_fns,
         }

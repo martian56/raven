@@ -607,10 +607,11 @@ fun main() {
 }
 ```
 
-This prints `1`, `closed`, `done`. A generator kept in a variable stays open,
-so a later loop can go on with it; call its `close()` when you are done. One
-that is passed to another function or wrapped, as in `rows().take(1)`, is not
-closed for you either.
+This prints `1`, `closed`, `done`. The generator closes before the cleanup of a
+`with` or `try` around the loop. A generator kept in a variable stays open, so a
+later loop can go on with it; call its `close()` when you are done, after which
+`next()` returns `None`. One that is passed to another function or wrapped, as
+in `rows().take(1)`, is not closed for you either.
 
 ## Control flow
 

@@ -3,6 +3,7 @@
 use crate::ast::{BinaryOp, Block as AstBlock, ElseBranch, Expr, ExprKind, LambdaBody, UnaryOp};
 use crate::error::RavenError;
 use crate::span::Span;
+use crate::tycheck::expr::is_generator_ty;
 use crate::tycheck::Ty;
 
 use crate::hir::expr::{
@@ -234,17 +235,27 @@ fn lower_expr_inner(expr: &Expr, _hint: &Ty, cx: &LowerCtx<'_>) -> Result<HirExp
     if cx.is_closure_callback(&span) {
         return Ok(make_expr(HirExprKind::FnTrampoline, ty, span));
     }
-    if let ExprKind::MethodCall { receiver, name, .. } = &expr.kind {
+    if let ExprKind::MethodCall {
+        receiver,
+        name,
+        args,
+        ..
+    } = &expr.kind
+    {
+        if let Some(e) = lower_gen_marker(receiver, name, args, &span, cx)? {
+            return Ok(e);
+        }
+        if name == "__failure_text" {
+            let part = if cx.typed.types.is_textless(&span) {
+                InterpolPart::Text("an error whose type has no `to_string`".into())
+            } else {
+                let value = lower_expr(receiver, &Ty::Str, cx)?;
+                InterpolPart::Expr(Box::new(to_string_if_needed(value)))
+            };
+            return Ok(make_expr(HirExprKind::Interpolate(vec![part]), ty, span));
+        }
         if name == "__gen_iter" && cx.typed.types.is_for_iter(&span) {
             return lower_expr(receiver, &ty, cx);
-        }
-        if name == "__gen_close" {
-            let it = lower_expr(receiver, &Ty::Error, cx)?;
-            return Ok(if is_generator(&it.ty) {
-                close_call(it, &span)
-            } else {
-                make_expr(HirExprKind::Unit, Ty::Unit, span)
-            });
         }
     }
     if let ExprKind::Binary {
@@ -1766,7 +1777,7 @@ fn lower_try(
             let err_arm = HirArm {
                 pattern: ctor_pat("Err", vec![bind_pat(&temp_e, span.clone())], span.clone()),
                 guard: None,
-                body: after_closing(return_expr, in_main, span, cx),
+                body: after_closing(return_expr, span, cx),
                 span: span.clone(),
             };
             (ok_arm, err_arm)
@@ -1796,7 +1807,7 @@ fn lower_try(
             let err_arm = HirArm {
                 pattern: ctor_pat("None", Vec::new(), span.clone()),
                 guard: None,
-                body: after_closing(return_expr, in_main, span, cx),
+                body: after_closing(return_expr, span, cx),
                 span: span.clone(),
             };
             (ok_arm, err_arm)
@@ -2063,7 +2074,7 @@ fn lower_for(
     // A non-range, non-list iterable is any value whose type implements
     // `Iterator<T>`. Drive it through repeated `next()` calls.
     if !matches!(source_expr.ty.strip_self(), Ty::List(_)) {
-        let close = is_generator(&source_expr.ty) && crate::parser::makes_value(iter);
+        let close = is_generator_ty(&source_expr.ty) && makes_generator(iter, cx);
         return Ok(lower_iterator_for(pat, source_expr, close, body, span, cx));
     }
     let list_expr = source_expr;
@@ -2108,9 +2119,76 @@ fn lower_for(
     Ok(make_expr(HirExprKind::Block(block), Ty::Unit, span.clone()))
 }
 
-/// Whether `ty` is what a function with `yield` returns.
-fn is_generator(ty: &Ty) -> bool {
-    matches!(ty.strip_self(), Ty::Struct { name, .. } if name.ends_with("__Gen"))
+/// Whether `e` calls a function with `yield`, so nothing else holds the
+/// generator.
+fn makes_generator(e: &Expr, cx: &LowerCtx<'_>) -> bool {
+    match &e.kind {
+        ExprKind::Paren(x) => makes_generator(x, cx),
+        _ => cx.typed.types.is_generator_call(&e.span),
+    }
+}
+
+/// Lower the calls that `with`, `try` and generators leave around `for`
+/// loops, or `None` for any other method.
+fn lower_gen_marker(
+    receiver: &Expr,
+    name: &str,
+    args: &[Expr],
+    span: &Span,
+    cx: &LowerCtx<'_>,
+) -> Result<Option<HirExpr>, RavenError> {
+    let unit = || make_expr(HirExprKind::Unit, Ty::Unit, span.clone());
+    let lowered = match (name, &receiver.kind, args) {
+        ("__gen_scope", ExprKind::Int(id), []) => {
+            let open = cx.gen_loops.borrow().len();
+            cx.gen_scopes.borrow_mut().insert(*id, open);
+            unit()
+        }
+        // A scope cut into states is not recorded: every loop still open
+        // here is inside it.
+        ("__gen_close_to", ExprKind::Int(id), []) => {
+            let open = cx.gen_scopes.borrow().get(id).copied().unwrap_or(0);
+            let stmts = close_gen_loops(open, span, cx);
+            if stmts.is_empty() {
+                return Ok(Some(unit()));
+            }
+            let block = HirBlock {
+                stmts,
+                tail: None,
+                ty: Ty::Unit,
+                span: span.clone(),
+            };
+            make_expr(HirExprKind::Block(block), Ty::Unit, span.clone())
+        }
+        (
+            "__gen_src",
+            _,
+            [Expr {
+                kind: ExprKind::Int(id),
+                ..
+            }],
+        ) => {
+            if makes_generator(receiver, cx) {
+                cx.gen_made.borrow_mut().insert(*id);
+            }
+            lower_expr(receiver, &Ty::Error, cx)?
+        }
+        (
+            "__gen_close",
+            _,
+            [Expr {
+                kind: ExprKind::Int(id),
+                ..
+            }],
+        ) => {
+            if !cx.gen_made.borrow().contains(id) {
+                return Ok(Some(unit()));
+            }
+            close_call(lower_expr(receiver, &Ty::Error, cx)?, span)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(lowered))
 }
 
 fn close_call(it: HirExpr, span: &Span) -> HirExpr {
@@ -2125,11 +2203,13 @@ fn close_call(it: HirExpr, span: &Span) -> HirExpr {
     )
 }
 
-/// The calls that close the generators of the loops a `return` leaves.
-pub(super) fn close_gen_loops(span: &Span, cx: &LowerCtx<'_>) -> Vec<HirStmt> {
+/// The calls that close the generators of the loops entered after the first
+/// `open`, innermost first.
+pub(super) fn close_gen_loops(open: usize, span: &Span, cx: &LowerCtx<'_>) -> Vec<HirStmt> {
     cx.gen_loops
         .borrow()
         .iter()
+        .skip(open)
         .rev()
         .map(|(name, ty)| HirStmt {
             kind: HirStmtKind::Expr(close_call(ident_expr(name, ty.clone(), span.clone()), span)),
@@ -2138,10 +2218,10 @@ pub(super) fn close_gen_loops(span: &Span, cx: &LowerCtx<'_>) -> Vec<HirStmt> {
         .collect()
 }
 
-/// The `return` of a failing `?`, after closing the loops it leaves.
-fn after_closing(ret: HirExpr, panics: bool, span: &Span, cx: &LowerCtx<'_>) -> HirExpr {
-    let stmts = close_gen_loops(span, cx);
-    if panics || stmts.is_empty() {
+/// The `return` or panic of a failing `?`, after closing the loops it leaves.
+fn after_closing(ret: HirExpr, span: &Span, cx: &LowerCtx<'_>) -> HirExpr {
+    let stmts = close_gen_loops(0, span, cx);
+    if stmts.is_empty() {
         return ret;
     }
     let ty = ret.ty.clone();

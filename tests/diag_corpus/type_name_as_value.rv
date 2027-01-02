@@ -12,4 +12,7 @@ fun main() {
     let c = Color
     let ps = [1, 2].map(P)
     print((P), P(1).x, Color.Red)
+    let p = P(1)
+    print(p is P)
+    print("${P:8}")
 }

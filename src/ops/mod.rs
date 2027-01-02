@@ -1485,7 +1485,7 @@ fn generate_test_dispatcher(import: &str, found: &TestFile) -> String {
         src.push_str(&format!("    {} name.equals(\"{}\") {{\n", kw, name));
         if found.fallible.contains(name) {
             src.push_str(&format!(
-                "        if let Err(e) = {name}() {{\n            panic(\"the test returned Err: ${{e}}\")\n        }}\n"
+                "        if let Err(e) = {name}() {{\n            panic(\"the test returned Err: ${{e.__failure_text()}}\")\n        }}\n"
             ));
         } else {
             src.push_str(&format!("        {name}()\n"));

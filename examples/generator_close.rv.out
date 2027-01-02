@@ -19,8 +19,8 @@ close b
 close a
 1
 10
-outer cleanup
 cleanup
+outer cleanup
 cleanup
 pick 1
 cleanup

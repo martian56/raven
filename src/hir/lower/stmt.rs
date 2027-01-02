@@ -64,7 +64,7 @@ pub(crate) fn lower_stmt(stmt: &Stmt, cx: &LowerCtx<'_>) -> Result<Vec<HirStmt>,
                 }),
                 span: stmt.span.clone(),
             };
-            let closes = super::expr::close_gen_loops(&stmt.span, cx);
+            let closes = super::expr::close_gen_loops(0, &stmt.span, cx);
             if closes.is_empty() {
                 return Ok(vec![ret(payload)]);
             }

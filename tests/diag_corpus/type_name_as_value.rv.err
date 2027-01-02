@@ -29,3 +29,19 @@ error: `P` is a type, not a value
    │            ^
    │
    help: make an object with `P(...)`
+
+error: `P` is a type, not a value
+   ┌─ type_name_as_value.rv:16:16
+   │
+16 │     print(p is P)
+   │                ^
+   │
+   help: make an object with `P(...)`
+
+error: `P` is a type, not a value
+   ┌─ type_name_as_value.rv:17:14
+   │
+17 │     print("${P:8}")
+   │              ^
+   │
+   help: make an object with `P(...)`

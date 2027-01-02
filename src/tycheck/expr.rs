@@ -497,6 +497,8 @@ struct Checker<'a, 'b> {
     /// Binding keys of `const` locals in this body, used to reject a
     /// reassignment of an immutable local.
     const_locals: std::collections::HashSet<BindingKey>,
+    /// Nested functions with `yield`.
+    generator_locals: std::collections::HashSet<BindingKey>,
     /// Type-map keys this body recorded. Finalization resolves only these, not
     /// the whole shared map, so a later body never tries to resolve an earlier
     /// body's variable against its own (foreign) inference context.
@@ -597,6 +599,7 @@ impl<'a, 'b> Checker<'a, 'b> {
             cur_hint: None,
             errors: Vec::new(),
             const_locals: std::collections::HashSet::new(),
+            generator_locals: std::collections::HashSet::new(),
             recorded: Vec::new(),
             loop_kinds: Vec::new(),
             diverges: false,
@@ -1403,6 +1406,9 @@ impl<'a, 'b> Checker<'a, 'b> {
                 // later assignment to it is rejected.
                 if !*mutable {
                     self.const_locals.insert(BindingKey::local(&stmt.span));
+                }
+                if init.as_ref().is_some_and(is_nested_generator) {
+                    self.generator_locals.insert(BindingKey::local(&stmt.span));
                 }
                 let declared = match ty {
                     Some(t) => match self.resolve_ast_ty(t) {
@@ -2789,7 +2795,29 @@ impl<'a, 'b> Checker<'a, 'b> {
             Some(Binding::Extern { .. })
         );
         self.check_fixed_args(&params, args, callee_is_extern)?;
+        if self.calls_generator(callee) {
+            self.types.record_generator_call(span);
+        }
         Ok(ret)
+    }
+
+    /// Whether `callee` names a function with `yield`. A function that only
+    /// returns a generator may hand out one its caller also holds.
+    fn calls_generator(&self, callee: &Expr) -> bool {
+        let callee = match &callee.kind {
+            // A nested function kept in a cell.
+            ExprKind::Field { receiver, name } if name == "value" => receiver,
+            _ => callee,
+        };
+        match self.resolved.binding(&callee.span) {
+            Some(Binding::Function(id)) => self
+                .env
+                .functions
+                .get(&id)
+                .is_some_and(|f| is_generator_ty(&f.ret)),
+            Some(Binding::Local(at)) => self.generator_locals.contains(&BindingKey::local(&at)),
+            _ => false,
+        }
     }
 
     /// Check call arguments against fixed parameters. A call to a C function
@@ -3572,16 +3600,31 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
         }
 
-        // `it.__gen_close()` closes a generator; any other value has nothing
-        // to close.
-        if name == "__gen_close" && args.is_empty() {
-            self.check_receiver(receiver)?;
-            return Ok(Ty::Unit);
+        // Made by the lowering of `for` loops over generators.
+        match (name, args) {
+            ("__gen_src", [_]) => return self.check_receiver(receiver),
+            ("__gen_close", [_]) => {
+                self.check_receiver(receiver)?;
+                return Ok(Ty::Unit);
+            }
+            ("__gen_scope" | "__gen_close_to", []) if matches!(receiver.kind, ExprKind::Int(_)) => {
+                return Ok(Ty::Unit);
+            }
+            _ => {}
+        }
+
+        // The text of the error a test returned, for any type of error.
+        if name == "__failure_text" && args.is_empty() {
+            let t = self.check_expr(receiver)?;
+            if self.require_to_string(&t, &receiver.span).is_err() {
+                self.types.record_textless(span);
+            }
+            return Ok(Ty::Str);
         }
 
         // `"${x:8}"`: a prelude function, which picks the side by type.
         if name == "__fmt_width" && args.len() == 2 {
-            let t = self.check_receiver(receiver)?;
+            let t = self.check_expr(receiver)?;
             let r = self.infer.resolve(&t);
             let known = r.strip_self();
             if r.has_var() {
@@ -3619,7 +3662,7 @@ impl<'a, 'b> Checker<'a, 'b> {
 
         // `a is b` desugars to `a.__id() == b.__id()`.
         if name == "__id" && args.is_empty() {
-            let t = self.check_receiver(receiver)?;
+            let t = self.check_expr(receiver)?;
             let t = self.infer.resolve(&t);
             return match t.strip_self() {
                 Ty::Struct { .. } | Ty::List(_) | Ty::Error => Ok(Ty::Int),
@@ -4390,6 +4433,9 @@ impl<'a, 'b> Checker<'a, 'b> {
             }
             full.insert(p.id.clone(), Ty::Var(v));
         }
+        if is_generator_ty(&sig.ret) {
+            self.types.record_generator_call(span);
+        }
         let user_params: Vec<Ty> = sig
             .params
             .iter()
@@ -4714,6 +4760,9 @@ impl<'a, 'b> Checker<'a, 'b> {
             let a = self.check_arg(arg, pt)?;
             self.unify(pt, &a, &arg.span)?;
         }
+        if is_generator_ty(&sig.ret) {
+            self.types.record_generator_call(span);
+        }
         Ok(sig.ret.clone())
     }
 
@@ -4823,6 +4872,9 @@ impl<'a, 'b> Checker<'a, 'b> {
         for (pt, arg) in user_params.iter().zip(args.iter()) {
             let a = self.check_arg(arg, pt)?;
             self.unify(pt, &a, &arg.span)?;
+        }
+        if is_generator_ty(&sig.ret) {
+            self.types.record_generator_call(span);
         }
         if self.env.trait_method_shadowed(&via, name) {
             let alt = super::env::trait_method_name(name, &via);
@@ -6334,6 +6386,27 @@ fn missing_return(ret: &Ty, span: &Span) -> RavenError {
         span.clone(),
     )
     .with_hint("add a `return` on every path, or end the body with a value")
+}
+
+/// Whether `ty` is what a function with `yield` returns.
+pub(crate) fn is_generator_ty(ty: &Ty) -> bool {
+    matches!(ty.strip_self(), Ty::Struct { name, .. } if name.ends_with("__Gen"))
+}
+
+/// Whether `init` is what a nested function with `yield` lowers to: a lambda,
+/// or a cell with one. Only the generator lowering writes `__Gen` as a type.
+fn is_nested_generator(init: &Expr) -> bool {
+    match &init.kind {
+        ExprKind::Lambda { ret: Some(t), .. } => matches!(
+            &t.kind,
+            crate::ast::TypeKind::Path(p)
+                if p.segments.last().is_some_and(|s| s.name.ends_with("__Gen"))
+        ),
+        ExprKind::StructLit { name, fields, .. } if name.ends_with("__Cell") => {
+            fields.iter().any(|f| is_nested_generator(&f.value))
+        }
+        _ => false,
+    }
 }
 
 /// Whether some impl of `trait_name` covers `concrete`, binding the impl's

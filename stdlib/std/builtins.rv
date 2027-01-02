@@ -30,13 +30,15 @@ class __Gen[T]: Iterator[T] {
         return step()
     }
 
-    // Runs the `finally` and `with` cleanup the body is paused inside of.
+    // Ends the generator, after the `finally` and `with` cleanup the body is
+    // paused inside of.
     fun close(self) {
         if let Some(stop) = self.stop {
             if stop() {
                 self.next()
             }
         }
+        self.step = () => None
     }
 
     fun to_list(self) -> list[T] {

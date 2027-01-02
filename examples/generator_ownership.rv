@@ -1,0 +1,206 @@
+// A `for` loop closes only a generator it made itself, and closes it before
+// the cleanup of the `with` or `try` around the loop.
+
+class Lock {
+    name: str
+
+    fun __enter__(self) -> Lock {
+        print("open ${self.name}")
+        return self
+    }
+
+    fun __exit__(self, failed: bool) {
+        print("close ${self.name}")
+    }
+}
+
+fun rows(name: str) -> Iterator[int] {
+    with Lock(name) {
+        yield 1
+        yield 2
+    }
+}
+
+class Source {
+    name: str
+
+    fun get(self) -> Iterator[int] {
+        with Lock(self.name) {
+            yield 1
+            yield 2
+        }
+    }
+
+    fun iter(self) -> Iterator[int] {
+        with Lock("${self.name} iter") {
+            yield 1
+            yield 2
+        }
+    }
+}
+
+fun identity[T](x: T) -> T = x
+
+fun in_with() -> int {
+    with Lock("outer") {
+        for a in rows("middle") {
+            with Lock("inner") {
+                for b in rows("deep") {
+                    return a + b
+                }
+            }
+        }
+    }
+    return 0
+}
+
+fun in_try() -> int {
+    try {
+        for n in rows("loop") {
+            return n
+        }
+    } finally {
+        print("finally")
+    }
+    return 0
+}
+
+fun in_except() -> Result[int, Error] {
+    try {
+        raise error("first")
+    } except e {
+        for n in rows("handler") {
+            "x".parse_int().ok_or(error("second"))?
+        }
+    } finally {
+        print("finally")
+    }
+    return Ok(0)
+}
+
+fun question() -> Result[int, Error] {
+    with Lock("outer") {
+        for n in rows("loop") {
+            "x".parse_int().ok_or(error("bad"))?
+        }
+    }
+    return Ok(0)
+}
+
+fun raised() -> Result[int, Error] {
+    with Lock("outer") {
+        for n in rows("loop") {
+            raise error("raised")
+        }
+    }
+    return Ok(0)
+}
+
+// The same inside generators, where the loops are cut at each `yield`.
+fun generator_return() -> Iterator[int] {
+    with Lock("outer") {
+        for n in rows("loop") {
+            yield n
+            return
+        }
+    }
+}
+
+fun generator_mixed() -> Iterator[int] {
+    for a in rows("first") {
+        with Lock("between") {
+            for b in rows("second") {
+                yield a * 10 + b
+            }
+            for c in rows("third") {
+                return
+            }
+        }
+    }
+}
+
+fun wrapped() -> Iterator[int] {
+    for n in rows("wrapped") {
+        yield n
+    }
+}
+
+fun plain() -> Iterator[int] {
+    yield 1
+    yield 2
+}
+
+fun main() {
+    print("-- order")
+    print(in_with())
+    print(in_try())
+    print(in_except())
+    print(question())
+    print(raised())
+    print("-- order in a generator")
+    print(list(generator_return()))
+    print(list(generator_mixed()))
+    for n in generator_mixed() {
+        print(n)
+        break
+    }
+    print("-- a loop at the end of a generator")
+    for n in wrapped() {
+        break
+    }
+    print("-- held by the caller")
+    let held = rows("held")
+    for n in identity(held) {
+        break
+    }
+    print(held.next())
+    let other = rows("other")
+    let give = () => other
+    for n in give() {
+        break
+    }
+    print(other.next())
+    let many = [rows("listed")]
+    for n in many.pop() {
+        break
+    }
+    print("-- made by a method")
+    for n in Source("get").get() {
+        break
+    }
+    for n in Source("object") {
+        break
+    }
+    print("-- nested functions")
+    fun local() -> Iterator[int] {
+        with Lock("local") {
+            yield 1
+            yield 2
+        }
+    }
+    for n in local() {
+        break
+    }
+    fun down(n: int) -> Iterator[int] {
+        with Lock("down ${n}") {
+            yield n
+            if n > 0 {
+                yield from down(n - 1)
+            }
+        }
+    }
+    for n in down(3) {
+        if n == 1 {
+            break
+        }
+    }
+    print("-- close() ends any generator")
+    let a = plain()
+    a.close()
+    print(a.next())
+    let b = plain()
+    print(b.next())
+    b.close()
+    b.close()
+    print(b.next(), list(b))
+}
