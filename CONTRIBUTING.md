@@ -13,16 +13,44 @@ Thanks for your interest in contributing to Raven.
 
 - Search existing issues and pull requests to avoid duplicates.
 - For larger changes, open an issue first so we can align on scope and design.
+- Issues labelled `good first issue` suit newcomers; `help wanted` ones need a
+  bit more experience. To take one, comment on it so others know. You do not
+  need to wait to be assigned.
 
 ## Development setup
 
 1. Fork and clone the repository.
-2. Install Rust (stable toolchain).
+2. Install Rust (stable toolchain) and a C toolchain, which Raven uses to link
+   programs: the MSVC Build Tools on Windows, gcc or clang on Linux.
 3. Build:
-   - `cargo build`
-4. Run tests/checks:
-   - `cargo test`
-   - `cargo check`
+   - `cargo build --workspace`
+4. Run the checks CI runs:
+   - `cargo fmt --check`
+   - `cargo clippy --workspace --all-targets -- -D warnings`
+   - `cargo test --workspace`
+
+`cargo test test_name` runs a single test. After a change under
+`raven-runtime/`, rebuild with `cargo build --workspace` before you run Raven
+programs or tests, or they link against the old runtime. If you also run the
+release build of `raven`, repeat the build with `--release`; the tests need the
+debug one.
+
+`cargo test --test golden` runs the programs in `examples/` and compares their
+output with the committed `.rv.out` files. To refresh them after an intended
+output change:
+
+```bash
+RAVEN_UPDATE_GOLDEN=1 cargo test --test golden
+```
+
+In PowerShell:
+
+```powershell
+$env:RAVEN_UPDATE_GOLDEN = "1"; cargo test --test golden; Remove-Item Env:RAVEN_UPDATE_GOLDEN
+```
+
+Then run `cargo test --test golden` once more without the variable, because the
+refresh does not fail when an example stops compiling, and commit the result.
 
 ## Coding guidelines
 
@@ -40,11 +68,20 @@ Thanks for your interest in contributing to Raven.
 
 ## Standard library changes
 
-If you add or change files under `lib/`:
+The modules are the `.rv` files under `stdlib/std/`. They are embedded in the
+compiler, so there are no packaging or installer files to update.
 
-- Ensure all release packaging includes the new/changed stdlib file(s)
-  (Linux package metadata, Windows installer, release artifacts).
-- Add or update docs and examples that reference the module.
+If you change a module:
+
+- Rebuild the compiler, since a built `raven` keeps the old sources.
+- Add tests or an example that covers the change.
+- Update its page under `docs/guide/stdlib/`.
+
+If you add a module, also:
+
+- Add a row to `BUNDLED_MODULES` in `src/resolve/stdlib.rs`.
+- Add its name to `STDLIB_MODULES` in `src/resolve/imports.rs`.
+- Add a page under `docs/guide/stdlib/` and list it in `mkdocs.yml`.
 
 ## Security issues
 
