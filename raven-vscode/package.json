@@ -118,7 +118,7 @@
   "devDependencies": {
     "@types/node": "26.x",
     "@types/vscode": "^1.82.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "repository": {
     "type": "git",
