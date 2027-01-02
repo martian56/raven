@@ -190,7 +190,7 @@ jobs:
     - name: Runtime benchmarks (base against pull request)
       if: ${{ !cancelled() }}
       run: bash benchmarks/runtime/ab.sh "$RUNNER_TEMP/base/raven" "$RUNNER_TEMP/new/raven" | tee "$RUNNER_TEMP/runtime-ab.md"
-    - uses: actions/setup-go@v5
+    - uses: actions/setup-go@v7
       if: ${{ !cancelled() }}
       with:
         go-version: stable
@@ -230,7 +230,7 @@ jobs:
         cat "$RUNNER_TEMP/bench-comment.md" >> "$GITHUB_STEP_SUMMARY"
     - name: Post benchmark comment
       if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
-      uses: marocchino/sticky-pull-request-comment@v2
+      uses: marocchino/sticky-pull-request-comment@v4
       with:
         header: benchmarks
         path: ${{ runner.temp }}/bench-comment.md
